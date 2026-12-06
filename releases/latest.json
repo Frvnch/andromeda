@@ -1,18 +1,23 @@
 {
-  "version": "1.0.3",
-  "versionCode": 6,
-  "pub_date": "2026-12-06T21:43:16Z",
-  "notes": "[fix] Fresh installs on Chromecast and Mac now open straight to the Sign-In screen with no pre-connected Profile 1.\n[ui] Cleaner Andromeda Download Website with aligned buttons and always-visible desktop setup steps.",
+  "version": "1.1.0",
+  "versionCode": 7,
+  "pub_date": "2026-12-06T22:35:58Z",
+  "notes": "[feature] Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.\n[fix] Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.\n[ui] Moved App Version & Updates to the top of Settings > General with an inline Update Now button and clear live status on every device.",
   "changes": [
     {
+      "category": "feature",
+      "en": "Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.",
+      "fr": "Ajout de l'application native Andromeda pour Windows avec thème sombre et mises à jour automatiques intégrées."
+    },
+    {
       "category": "fix",
-      "en": "Fresh installs on Chromecast and Mac now open straight to the Sign-In screen with no pre-connected Profile 1.",
-      "fr": "Les nouvelles installations sur Chromecast et Mac ouvrent désormais directement l'écran de connexion sans « Profile 1 » préconnecté."
+      "en": "Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.",
+      "fr": "Refonte complète du système de mise à jour sur Mac, Windows et Chromecast / Android TV pour une détection et une installation fiables."
     },
     {
       "category": "ui",
-      "en": "Cleaner Andromeda Download Website with aligned buttons and always-visible desktop setup steps.",
-      "fr": "Portail de téléchargement Andromeda simplifié avec boutons alignés et étapes d'installation toujours visibles."
+      "en": "Moved App Version & Updates to the top of Settings > General with an inline Update Now button and clear live status on every device.",
+      "fr": "Section Version et mises à jour placée en haut de Paramètres > Général avec bouton Mettre à jour direct et statut clair sur chaque appareil."
     }
   ],
   "platforms": {
