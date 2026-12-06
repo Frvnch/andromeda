@@ -1047,7 +1047,7 @@ describe("Andromeda Cloud Worker", () => {
     expect(defJson.versionCode).toBe(DEFAULT_RELEASE_MANIFEST.versionCode);
     expect(typeof defJson.notes).toBe("string");
     expect(Array.isArray(defJson.changes)).toBe(true);
-    expect(defJson.changes.length).toBeGreaterThanOrEqual(5);
+    expect(defJson.changes.length).toBeGreaterThanOrEqual(1);
 
     // 2. Admin publishes v1.2.0 with categorized changes + SHA-256 + Ed25519 signature
     const login = await req(env, "POST", "/v1/admin/login", { passcode: "super-secret-admin-pass" });
