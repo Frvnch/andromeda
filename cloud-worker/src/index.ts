@@ -830,6 +830,9 @@ export async function handleRequest(
 
   try {
     // ── Hosted Andromeda Web App & Full PWA (iOS / iPadOS / Mac Safari Add to Dock) ──
+    if (method === "GET" && (path === "/download" || path === "/download/")) {
+      return Response.redirect("https://frvnch.github.io/andromeda/", 302);
+    }
     if (method === "GET" && (path === "/" || path === "/index.html")) {
       return htmlResponse(renderWebAppHtml());
     }

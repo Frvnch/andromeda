@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#06070B">
+  <meta name="color-scheme" content="dark">
+  <title>Andromeda — Download</title>
+  <meta name="description" content="Install Andromeda on macOS, Chromecast / Android TV, or iPhone, iPad & Mac Safari Web App.">
+  <link rel="icon" type="image/svg+xml" href="./assets/andromeda-icon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="ambient-backdrop" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-lockup" href="#top" aria-label="Andromeda">
+        <img class="brand-icon" src="./assets/andromeda-icon.svg" alt="" width="34" height="34">
+        <img class="brand-wordmark" src="./assets/andromeda-wordmark.svg" alt="Andromeda" height="16">
+      </a>
+
+      <div class="header-actions">
+        <a class="header-link" href="#changelog" data-i18n="navWhatsNew">What's New</a>
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-lang="fr" aria-pressed="false">FR</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="container main-content">
+    <!-- Smart Hero -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-icon-ring" aria-hidden="true">
+        <img src="./assets/andromeda-icon.svg" alt="" width="64" height="64">
+      </div>
+
+      <h1 id="hero-title" class="hero-wordmark-wrap">
+        <img class="hero-wordmark" src="./assets/andromeda-wordmark.svg" alt="Andromeda">
+      </h1>
+
+      <p class="hero-tagline" data-i18n="heroTagline">
+        Your personal cinema across Mac, Chromecast, and iPhone.
+      </p>
+
+      <div class="version-pill" id="versionPill" aria-live="polite">
+        <span class="version-dot" aria-hidden="true"></span>
+        <span id="versionText" data-i18n="loadingVersion">Checking latest release…</span>
+      </div>
+
+      <div class="hero-cta-row">
+        <a id="smartCtaBtn" class="btn btn-primary btn-lg" href="#platforms">
+          <span class="btn-icon" id="smartCtaIcon" aria-hidden="true"></span>
+          <span id="smartCtaLabel" data-i18n="smartCtaDefault">Choose Your Device</span>
+        </a>
+        <a class="btn btn-ghost btn-lg" href="#platforms" data-i18n="allPlatformsBtn">
+          All Platforms
+        </a>
+      </div>
+
+      <p class="hero-detected-note" id="detectedNote"></p>
+
+      <!-- Graceful offline / manifest fallback banner -->
+      <div class="fallback-banner" id="fallbackBanner" hidden role="status">
+        <span data-i18n="fallbackNotice">
+          Live release details are temporarily unreachable. Direct links below open our GitHub Releases page.
+        </span>
+        <a class="fallback-link" id="fallbackReleasesLink" href="https://github.com/Frvnch/andromeda/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="openReleasesPage">
+          Open GitHub Releases →
+        </a>
+      </div>
+    </section>
+
+    <!-- 3 Platform Install Cards -->
+    <section id="platforms" class="platforms-section" aria-labelledby="platforms-heading">
+      <div class="section-header">
+        <h2 id="platforms-heading" data-i18n="platformsTitle">Install Andromeda</h2>
+        <p class="section-sub" data-i18n="platformsSubtitle">
+          Pick your device below. Everything stays automatically synced with your Andromeda account.
+        </p>
+      </div>
+
+      <div class="cards-grid">
+        <!-- Card 1: macOS Desktop App -->
+        <article class="platform-card" id="card-mac" data-platform="mac">
+          <div class="card-top">
+            <div class="platform-badge">
+              <svg class="platform-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="12" rx="2"/>
+                <path d="M2 20h20"/>
+              </svg>
+              <span class="platform-kicker" data-i18n="macKicker">Apple Silicon · macOS 13+</span>
+            </div>
+            <span class="recommended-pill" data-recommended-for="mac" hidden data-i18n="recommendedBadge">Recommended</span>
+          </div>
+
+          <h3 class="card-title" data-i18n="macTitle">macOS Desktop App</h3>
+          <p class="card-desc" data-i18n="macDesc">
+            Native hardware-accelerated cinema player with AirPlay, Picture-in-Picture, and built-in auto-updates.
+          </p>
+
+          <div class="card-actions">
+            <a id="macDownloadBtn" class="btn btn-primary btn-full" href="https://github.com/Frvnch/andromeda/releases/latest">
+              <svg class="inline-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span id="macDownloadLabel" data-i18n="macDownloadBtn">Download for Mac (.dmg)</span>
+            </a>
+
+            <div class="meta-row">
+              <span class="meta-chip" id="macSizeChip" hidden></span>
+              <a class="meta-link" id="macZipLink" href="#" hidden data-i18n="macZipAlt">Updater .zip</a>
+              <button type="button" class="copy-chip" id="macShaBtn" hidden>
+                <span data-i18n="copySha">Copy SHA-256</span>
+              </button>
+            </div>
+          </div>
+
+          <details class="guide-box">
+            <summary class="guide-summary">
+              <span data-i18n="macGuideTitle">First-time open on Mac (2 quick steps)</span>
+              <svg class="chevron-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </summary>
+            <div class="guide-body">
+              <ol class="step-list">
+                <li data-i18n="macStep1">Open the downloaded <code>.dmg</code> and drag <strong>Andromeda</strong> into <strong>Applications</strong>.</li>
+                <li data-i18n="macStep2">The first time only, <strong>Right-Click</strong> Andromeda in Applications → click <strong>Open</strong> → confirm <strong>Open</strong>.</li>
+              </ol>
+              <div class="terminal-fallback">
+                <span class="terminal-label" data-i18n="macTerminalHint">Or clear macOS quarantine once in Terminal:</span>
+                <div class="copy-line">
+                  <code class="mono-snippet" id="macXattrCmd">xattr -cr /Applications/Andromeda.app</code>
+                  <button type="button" class="mini-copy-btn" data-copy-target="macXattrCmd" data-i18n="copyBtn">Copy</button>
+                </div>
+              </div>
+              <p class="guide-footnote" data-i18n="macUpdateNote">
+                Future updates verify automatically via Ed25519 + SHA-256 and install inside the app.
+              </p>
+            </div>
+          </details>
+        </article>
+
+        <!-- Card 2: Chromecast / Android TV (APK) -->
+        <article class="platform-card" id="card-android" data-platform="android">
+          <div class="card-top">
+            <div class="platform-badge">
+              <svg class="platform-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="5" width="20" height="13" rx="2"/>
+                <path d="M8 21h8"/>
+                <path d="M12 18v3"/>
+              </svg>
+              <span class="platform-kicker" data-i18n="tvKicker">Google TV · Chromecast · Android 8+</span>
+            </div>
+            <span class="recommended-pill" data-recommended-for="android" hidden data-i18n="recommendedBadge">Recommended</span>
+          </div>
+
+          <h3 class="card-title" data-i18n="tvTitle">Chromecast / Android TV</h3>
+          <p class="card-desc" data-i18n="tvDesc">
+            Smooth 60 FPS remote-first TV experience with surround audio decoding and automatic in-app upgrades.
+          </p>
+
+          <div class="card-actions">
+            <a id="tvDownloadBtn" class="btn btn-primary btn-full" href="https://github.com/Frvnch/andromeda/releases/latest">
+              <svg class="inline-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span id="tvDownloadLabel" data-i18n="tvDownloadBtn">Download APK</span>
+            </a>
+
+            <div class="meta-row">
+              <span class="meta-chip" id="tvSizeChip" hidden></span>
+              <button type="button" class="copy-chip" id="tvShaBtn" hidden>
+                <span data-i18n="copySha">Copy SHA-256</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Easy TV Install Box -->
+          <div class="tv-install-box">
+            <div class="tv-install-head">
+              <span class="tv-box-title" data-i18n="tvBoxTitle">Easy TV Install</span>
+              <span class="tv-short-url" id="shortPortalUrl">frvnch.github.io/andromeda</span>
+            </div>
+
+            <div class="tv-qr-row">
+              <div class="qr-frame" id="tvQrContainer" aria-label="QR Code for Android TV APK"></div>
+              <div class="tv-url-col">
+                <label class="url-label" for="tvDirectUrlInput" data-i18n="tvDirectLinkLabel">Direct APK link for Downloader app:</label>
+                <div class="copy-line">
+                  <input id="tvDirectUrlInput" class="url-input" type="text" readonly value="https://github.com/Frvnch/andromeda/releases/latest" aria-label="Direct APK download URL">
+                  <button type="button" class="mini-copy-btn" id="copyTvUrlBtn" data-i18n="copyBtn">Copy</button>
+                </div>
+                <p class="qr-caption" data-i18n="tvQrCaption">Scan with phone or type the link in Downloader on your TV.</p>
+              </div>
+            </div>
+
+            <ol class="step-list compact">
+              <li data-i18n="tvStep1">Install the free <strong>Downloader</strong> app from Google Play on your TV (or use a file manager) and open the link above.</li>
+              <li data-i18n="tvStep2">When prompted once, enable <strong>"Install unknown apps"</strong> for Downloader, then tap <strong>Install</strong>.</li>
+              <li data-i18n="tvStep3">All future updates download and install automatically inside Andromeda—no sideloading needed again.</li>
+            </ol>
+          </div>
+        </article>
+
+        <!-- Card 3: iPhone, iPad & Mac Web App (PWA) -->
+        <article class="platform-card" id="card-pwa" data-platform="pwa">
+          <div class="card-top">
+            <div class="platform-badge">
+              <svg class="platform-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="6" y="2" width="12" height="20" rx="2.5"/>
+                <line x1="12" y1="18" x2="12.01" y2="18"/>
+              </svg>
+              <span class="platform-kicker" data-i18n="pwaKicker">iPhone · iPad · Mac Safari</span>
+            </div>
+            <span class="recommended-pill" data-recommended-for="pwa" hidden data-i18n="recommendedBadge">Recommended</span>
+          </div>
+
+          <h3 class="card-title" data-i18n="pwaTitle">iPhone, iPad &amp; Mac Web App</h3>
+          <p class="card-desc" data-i18n="pwaDesc">
+            Instant full-screen cinema app with zero App Store required. Always runs the latest version automatically.
+          </p>
+
+          <div class="card-actions">
+            <a id="pwaLaunchBtn" class="btn btn-primary btn-full" href="https://andromeda-cloud.andromeda-cinema.workers.dev/" target="_blank" rel="noopener noreferrer">
+              <svg class="inline-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                <polyline points="15 3 21 3 21 9"/>
+                <line x1="10" y1="14" x2="21" y2="3"/>
+              </svg>
+              <span data-i18n="pwaLaunchBtn">Open Web App</span>
+            </a>
+
+            <div class="meta-row">
+              <span class="meta-chip" data-i18n="pwaAutoBadge">Auto-updated · Instant launch</span>
+            </div>
+          </div>
+
+          <div class="pwa-guides">
+            <div class="pwa-guide-item">
+              <div class="pwa-guide-heading" data-i18n="pwaIosTitle">iPhone &amp; iPad (Safari)</div>
+              <ol class="step-list compact">
+                <li data-i18n="pwaIosStep1">Open Andromeda in <strong>Safari</strong> and tap the <strong>Share</strong> button.</li>
+                <li data-i18n="pwaIosStep2">Scroll down and tap <strong>Add to Home Screen</strong> → <strong>Add</strong>.</li>
+              </ol>
+            </div>
+            <div class="pwa-guide-item">
+              <div class="pwa-guide-heading" data-i18n="pwaMacTitle">Mac (Safari)</div>
+              <ol class="step-list compact">
+                <li data-i18n="pwaMacStep1">Open Andromeda in <strong>Safari</strong>.</li>
+                <li data-i18n="pwaMacStep2">Click <strong>File → Add to Dock…</strong> in the top menu bar.</li>
+              </ol>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Balanced Subtle Coming Soon Strip -->
+      <div class="coming-soon-bar" aria-label="Windows Desktop Coming Soon">
+        <div class="coming-soon-left">
+          <svg class="platform-svg muted" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M3 5.55 10.6 4.5v7.1H3V5.55Zm8.5-1.18L21 3v8.6h-9.5V4.37ZM3 12.4h7.6v7.1L3 18.45V12.4Zm8.5 0H21V21l-9.5-1.37V12.4Z"/>
+          </svg>
+          <span class="coming-soon-name" data-i18n="windowsTitle">Windows Desktop</span>
+          <span class="coming-soon-sub" data-i18n="windowsSub">Native installer planned for a future release</span>
+        </div>
+        <span class="coming-soon-pill" data-i18n="comingSoonBadge">Coming Soon</span>
+      </div>
+    </section>
+
+    <!-- Live Categorized "What's New" Changelog -->
+    <section id="changelog" class="changelog-section" aria-labelledby="changelog-heading">
+      <div class="changelog-card">
+        <div class="changelog-header">
+          <div>
+            <div class="changelog-title-row">
+              <h2 id="changelog-heading" data-i18n="changelogTitle">What's New</h2>
+              <span class="changelog-version" id="changelogVersionBadge" hidden></span>
+            </div>
+            <p class="changelog-sub" id="changelogDateLine"></p>
+          </div>
+          <span class="highlight-pill" id="highlightSummaryPill" hidden></span>
+        </div>
+
+        <ul class="changes-list" id="changesList" aria-live="polite">
+          <li class="change-skeleton" data-i18n="loadingNotes">Loading release notes…</li>
+        </ul>
+
+        <div class="changelog-footer">
+          <a class="footer-releases-link" href="https://github.com/Frvnch/andromeda/releases" target="_blank" rel="noopener noreferrer" data-i18n="viewAllReleases">
+            View full release history on GitHub →
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span class="footer-brand">
+        <img src="./assets/andromeda-icon.svg" alt="" width="18" height="18">
+        <span>Andromeda</span>
+      </span>
+      <span class="footer-note" data-i18n="footerNote">
+        Verified SHA-256 &amp; Ed25519 releases · Private personal cinema
+      </span>
+    </div>
+  </footer>
+
+  <script src="./qr.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

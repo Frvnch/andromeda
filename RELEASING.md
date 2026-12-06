@@ -105,3 +105,11 @@ Supported What's New tags (rendered with color-coded badges in Andromeda's updat
 
 - On first launch after dragging `Andromeda.app` into `/Applications`, **Right-Click → Open** the app and confirm **Open**.
 - Or clear macOS quarantine once in Terminal: `xattr -cr /Applications/Andromeda.app` *(future in-app updates handle quarantine removal automatically after Ed25519 + SHA-256 verification).*
+
+---
+
+## 5. Andromeda Download Portal (Share With Friends & Family)
+
+- **Live Download URL:** `https://frvnch.github.io/andromeda/` *(short & easy to type on TV; `https://andromeda-cloud.andromeda-cinema.workers.dev/download` also redirects here)*
+- **One-Time GitHub Toggle:** Go to **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+- **Zero Maintenance:** Auto-deploys via `.github/workflows/pages.yml` and `.github/workflows/release.yml` and pulls version numbers, download links, SHA-256 hashes, QR code, and categorized EN/FR release notes straight from `latest.json`.

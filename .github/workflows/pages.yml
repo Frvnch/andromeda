@@ -1,0 +1,57 @@
+name: Deploy Andromeda Download Portal (GitHub Pages)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "download-site/**"
+      - "releases/latest.json"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy-pages:
+    name: Build & Deploy Download Portal
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Stage static download site & latest manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          rm -rf _site
+          cp -R download-site _site
+          # Prefer live published GitHub Release latest.json when available; fall back to repo manifest
+          if gh release download --pattern "latest.json" -D _site --clobber 2>/dev/null; then
+            echo "Bundled live published latest.json from latest GitHub Release."
+          elif [[ -f releases/latest.json ]]; then
+            cp releases/latest.json _site/latest.json
+            echo "Bundled repo releases/latest.json fallback."
+          fi
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
