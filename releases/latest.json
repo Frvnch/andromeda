@@ -1,33 +1,33 @@
 {
-  "version": "1.0.0",
-  "versionCode": 3,
-  "pub_date": "2026-12-06T18:00:00Z",
-  "notes": "[feature] Native macOS desktop packaging sharing Andromeda's single core codebase\n[option] Check for Updates button and build version status in Settings > General\n[performance] Lightweight zero-blur TV update dialog optimized for Chromecast HD\n[ui] Categorized What's New release prompt with color-coded EN/FR badges\n[fix] Verified SHA-256 checksum & persistent Android TV release signing upgrades",
+  "version": "1.0.1",
+  "versionCode": 4,
+  "pub_date": "2026-12-06T19:39:24Z",
+  "notes": "[feature] Upgraded Web App to match Mac and Chromecast with Discover, Networks & Studios, Anime, Documentaries, Live Sports, and full-screen episode details\n[feature] New Andromeda Download Portal with automatic Mac, Chromecast QR code, and iPhone/iPad Safari install guides\n[option] Synced Home row ordering, all 6 content category toggles, player quality, and 8 accent colours in Web App Settings\n[ui] Concept 1 obsidian cinema header, full-bleed hero showcase with trailers, and 16:9 widescreen cards across the Web App\n[fix] Fixed invite code approval reliability by capping weekly IMDb rating database updates",
   "changes": [
     {
       "category": "feature",
-      "en": "Native macOS desktop app sharing Andromeda's single core codebase with AirPlay & PiP preserved",
-      "fr": "Application native macOS partageant le cœur unique d'Andromeda avec AirPlay et PiP préservés"
+      "en": "Upgraded Web App to match Mac and Chromecast with Discover, Networks & Studios, Anime, Documentaries, Live Sports, and full-screen episode details",
+      "fr": "Application Web mise à niveau à l'identique du Mac et Chromecast avec Découvrir, Plateformes & Studios, Anime, Documentaires, Sports en direct et fiches complètes"
+    },
+    {
+      "category": "feature",
+      "en": "New Andromeda Download Portal with automatic Mac, Chromecast QR code, and iPhone/iPad Safari install guides",
+      "fr": "Nouveau portail de téléchargement Andromeda avec liens automatiques Mac, code QR Chromecast et guides iPhone/iPad Safari"
     },
     {
       "category": "option",
-      "en": "Manual \"Check for Updates\" button and version status inside Settings > General",
-      "fr": "Bouton « Vérifier les mises à jour » et numéro de version dans Paramètres > Général"
-    },
-    {
-      "category": "performance",
-      "en": "Lightweight zero-blur TV update modal tuned for 60 FPS Chromecast HD navigation",
-      "fr": "Fenêtre de mise à jour allégée sans flou optimisée à 60 FPS sur Chromecast HD"
+      "en": "Synced Home row ordering, all 6 content category toggles, player quality, and 8 accent colours in Web App Settings",
+      "fr": "Ordre de l'accueil, 6 catégories de contenu, qualité du lecteur et 8 couleurs d'accent synchronisés dans l'app Web"
     },
     {
       "category": "ui",
-      "en": "Color-coded What's New badges that remain visible alongside live download progress",
-      "fr": "Pastilles colorées « Nouveautés » visibles en direct pendant le téléchargement"
+      "en": "Concept 1 obsidian cinema header, full-bleed hero showcase with trailers, and 16:9 widescreen cards across the Web App",
+      "fr": "En-tête cinéma obsidienne Concept 1, carrousel plein écran avec bandes-annonces et cartes 16:9 dans l'app Web"
     },
     {
       "category": "fix",
-      "en": "SHA-256 package verification and persistent release signing for in-place updates",
-      "fr": "Vérification SHA-256 des paquets et signature persistante pour les mises à jour sur place"
+      "en": "Fixed invite code approval reliability by capping weekly IMDb rating database updates",
+      "fr": "Fiabilité de l'approbation des demandes de code corrigée grâce à la mise à jour incrémentielle des notes IMDb"
     }
   ],
   "platforms": {
