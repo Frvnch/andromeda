@@ -11,7 +11,7 @@
  * - 5-Tab Settings (General, Home page, Connections, Player with 8 Accent Swatches, and Admin Console with Live Sports Add-ons)
  */
 
-export const PWA_CACHE_VERSION = "andromeda-pwa-v1.0.1";
+export const PWA_CACHE_VERSION = "andromeda-pwa-v1.0.2";
 
 export function renderWebManifestJson(): string {
   return JSON.stringify(

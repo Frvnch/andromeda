@@ -73,35 +73,25 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.0.1",
-  "versionCode": 4,
-  "pub_date": "2026-12-06T19:39:24Z",
-  "notes": "[feature] Upgraded Web App to match Mac and Chromecast with Discover, Networks & Studios, Anime, Documentaries, Live Sports, and full-screen episode details\n[feature] New Andromeda Download Portal with automatic Mac, Chromecast QR code, and iPhone/iPad Safari install guides\n[option] Synced Home row ordering, all 6 content category toggles, player quality, and 8 accent colours in Web App Settings\n[ui] Concept 1 obsidian cinema header, full-bleed hero showcase with trailers, and 16:9 widescreen cards across the Web App\n[fix] Fixed invite code approval reliability by capping weekly IMDb rating database updates",
+  "version": "1.0.2",
+  "versionCode": 5,
+  "pub_date": "2026-12-06T21:39:20Z",
+  "notes": "[fix] Fresh installs on Chromecast, Mac, and Web now open straight to the Sign-In screen with no pre-connected Profile 1.\n[fix] Admin sign-in on the Web App now syncs your full live Simkl library (Watching, Watchlist, Watched, Favorites, and stats).\n[ui] Cleaner Andromeda Download Website with aligned buttons, always-visible Mac setup steps, and clear Safari Web App instructions.",
   "changes": [
     {
-      "category": "feature",
-      "en": "Upgraded Web App to match Mac and Chromecast with Discover, Networks & Studios, Anime, Documentaries, Live Sports, and full-screen episode details",
-      "fr": "Application Web mise à niveau à l'identique du Mac et Chromecast avec Découvrir, Plateformes & Studios, Anime, Documentaires, Sports en direct et fiches complètes"
-    },
-    {
-      "category": "feature",
-      "en": "New Andromeda Download Portal with automatic Mac, Chromecast QR code, and iPhone/iPad Safari install guides",
-      "fr": "Nouveau portail de téléchargement Andromeda avec liens automatiques Mac, code QR Chromecast et guides iPhone/iPad Safari"
-    },
-    {
-      "category": "option",
-      "en": "Synced Home row ordering, all 6 content category toggles, player quality, and 8 accent colours in Web App Settings",
-      "fr": "Ordre de l'accueil, 6 catégories de contenu, qualité du lecteur et 8 couleurs d'accent synchronisés dans l'app Web"
-    },
-    {
-      "category": "ui",
-      "en": "Concept 1 obsidian cinema header, full-bleed hero showcase with trailers, and 16:9 widescreen cards across the Web App",
-      "fr": "En-tête cinéma obsidienne Concept 1, carrousel plein écran avec bandes-annonces et cartes 16:9 dans l'app Web"
+      "category": "fix",
+      "en": "Fresh installs on Chromecast, Mac, and Web now open straight to the Sign-In screen with no pre-connected Profile 1.",
+      "fr": "Les nouvelles installations sur Chromecast, Mac et Web ouvrent désormais directement l'écran de connexion sans « Profile 1 » préconnecté."
     },
     {
       "category": "fix",
-      "en": "Fixed invite code approval reliability by capping weekly IMDb rating database updates",
-      "fr": "Fiabilité de l'approbation des demandes de code corrigée grâce à la mise à jour incrémentielle des notes IMDb"
+      "en": "Admin sign-in on the Web App now syncs your full live Simkl library (Watching, Watchlist, Watched, Favorites, and stats).",
+      "fr": "La connexion Admin sur l'application Web synchronise désormais toute votre bibliothèque Simkl en direct (En cours, À voir, Vus, Favoris et statistiques)."
+    },
+    {
+      "category": "ui",
+      "en": "Cleaner Andromeda Download Website with aligned buttons, always-visible Mac setup steps, and clear Safari Web App instructions.",
+      "fr": "Portail de téléchargement Andromeda simplifié avec boutons alignés, étapes Mac toujours visibles et guide Safari amélioré."
     }
   ],
   "platforms": {
