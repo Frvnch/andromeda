@@ -1143,5 +1143,24 @@ describe("Andromeda Cloud Worker", () => {
     expect(swCode).toContain("self.skipWaiting()");
     expect(swCode).toContain("self.clients.claim()");
     expect(swCode).toContain('req.mode === "navigate"');
+
+    // 5. Web App parity: New Viewer, Returning Viewer, Admin Sign-In, Request Code, & authenticated catalog/streams guards
+    expect(html).toContain('data-auth-mode="new"');
+    expect(html).toContain('data-auth-mode="returning"');
+    expect(html).toContain('data-auth-mode="admin"');
+    expect(html).toContain("/v1/requests/code");
+    expect(html).toContain("/v1/auth/redeem");
+    expect(html).toContain("/v1/admin/login");
+    expect(html).toContain("/v1/admin/overview");
+    expect(html).toContain("/v1/catalog/streams");
+
+    const dlResp = await handleRequest(new Request("https://andromeda-cloud.test/download"), env);
+    expect(dlResp.status).toBe(302);
+    expect(dlResp.headers.get("Location")).toBe("https://frvnch.github.io/andromeda/");
+
+    const unauthBrowse = await handleRequest(new Request("https://andromeda-cloud.test/v1/catalog/browse"), env);
+    expect(unauthBrowse.status).toBe(401);
+    const unauthStreams = await handleRequest(new Request("https://andromeda-cloud.test/v1/catalog/streams?imdbId=tt0111161"), env);
+    expect(unauthStreams.status).toBe(401);
   });
 });

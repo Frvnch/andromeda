@@ -1582,6 +1582,296 @@ export async function handleRequest(
       });
     }
 
+    // ── Authenticated Web App Catalog Browse / Meta / Streams (TMDB v3 + ElfHosted Fallback + TorBox Vault) ─
+    if (method === "GET" && path === "/v1/catalog/browse") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const mediaType = url.searchParams.get("type") === "series" ? "series" : "movie";
+      const catalog = (url.searchParams.get("catalog") ?? "trending").toLowerCase();
+      const query = (url.searchParams.get("q") ?? "").trim();
+      const genreId = (url.searchParams.get("genre") ?? "").trim();
+      const langParam = url.searchParams.get("lang") === "fr" ? "fr-CA" : "en-US";
+      const tmdbType = mediaType === "series" ? "tv" : "movie";
+      const tmdbVault = await getVaultTmdbKey(env);
+
+      // 1. Prefer Admin-configured TMDB v3 key if available
+      if (tmdbVault.apiKey) {
+        try {
+          let tmdbEndpoint = `/trending/${tmdbType}/week`;
+          const qs = new URLSearchParams({ language: langParam, page: "1" });
+          if (catalog === "search" && query) {
+            tmdbEndpoint = `/search/multi`;
+            qs.set("query", query);
+          } else if (genreId && /^\d+$/.test(genreId)) {
+            tmdbEndpoint = `/discover/${tmdbType}`;
+            qs.set("with_genres", genreId);
+            qs.set("sort_by", "popularity.desc");
+          } else if (catalog === "popular") {
+            tmdbEndpoint = `/${tmdbType}/popular`;
+          } else if (catalog === "top") {
+            tmdbEndpoint = `/${tmdbType}/top_rated`;
+          } else if (catalog === "upcoming") {
+            tmdbEndpoint = tmdbType === "movie" ? `/movie/upcoming` : `/tv/on_the_air`;
+          }
+          const target = new URL(`https://api.themoviedb.org/3${tmdbEndpoint}?${qs.toString()}`);
+          const headers: Record<string, string> = { Accept: "application/json" };
+          if (tmdbVault.apiKey.length > 40 && tmdbVault.apiKey.includes(".")) {
+            headers["Authorization"] = `Bearer ${tmdbVault.apiKey}`;
+          } else {
+            target.searchParams.set("api_key", tmdbVault.apiKey);
+          }
+          const r = await fetchWithTimeout(target.toString(), { method: "GET", headers }, 8000);
+          if (r.ok) {
+            const raw = (await r.json()) as { results?: Array<Record<string, unknown>> };
+            const items = (raw.results ?? [])
+              .filter((x) => {
+                if (catalog === "search") return x.media_type === "movie" || x.media_type === "tv";
+                return true;
+              })
+              .slice(0, 24)
+              .map((x) => {
+                const isTv = catalog === "search" ? x.media_type === "tv" : tmdbType === "tv";
+                const rel = String(x.release_date ?? x.first_air_date ?? "");
+                return {
+                  id: `tmdb:${x.id}`,
+                  tmdbId: Number(x.id),
+                  type: isTv ? "series" : "movie",
+                  title: String(x.title ?? x.name ?? "Untitled"),
+                  overview: String(x.overview ?? ""),
+                  year: rel.slice(0, 4),
+                  releaseDate: rel,
+                  rating: typeof x.vote_average === "number" && x.vote_average > 0 ? Number(x.vote_average.toFixed(1)) : null,
+                  posterUrl: x.poster_path ? `https://image.tmdb.org/t/p/w500${x.poster_path}` : "",
+                  backdropUrl: x.backdrop_path ? `https://image.tmdb.org/t/p/w1280${x.backdrop_path}` : "",
+                };
+              });
+            return jsonResponse({ ok: true, source: "tmdb_v3", items });
+          }
+        } catch {
+          // Fall through cleanly to built-in free Stremio TMDB catalog
+        }
+      }
+
+      // 2. Built-in free fallback catalog (same tmdb.elfhosted.com source as native Mac/TV app)
+      try {
+        const stremioType = mediaType === "series" ? "series" : "movie";
+        let stremioUrl: string;
+        if (catalog === "search" && query) {
+          stremioUrl = `https://tmdb.elfhosted.com/catalog/${stremioType}/tmdb.search/search=${encodeURIComponent(query)}.json`;
+        } else if (catalog === "top") {
+          stremioUrl = `https://tmdb.elfhosted.com/catalog/${stremioType}/tmdb.top.json`;
+        } else {
+          stremioUrl = `https://tmdb.elfhosted.com/catalog/${stremioType}/tmdb.popular.json`;
+        }
+        const r = await fetchWithTimeout(stremioUrl, { method: "GET", headers: { Accept: "application/json" } }, 8000);
+        if (r.ok) {
+          const data = (await r.json()) as { metas?: Array<Record<string, unknown>> };
+          const items = (data.metas ?? []).slice(0, 24).map((m) => ({
+            id: String(m.imdb_id ?? m.id ?? ""),
+            imdbId: typeof m.imdb_id === "string" ? m.imdb_id : String(m.id ?? "").startsWith("tt") ? String(m.id) : "",
+            type: stremioType,
+            title: String(m.name ?? "Untitled"),
+            overview: String(m.description ?? ""),
+            year: String(m.releaseInfo ?? m.year ?? "").slice(0, 4),
+            releaseDate: String(m.released ?? "").slice(0, 10),
+            rating: m.imdbRating ? Number(m.imdbRating) : null,
+            posterUrl: typeof m.poster === "string" && !m.poster.endsWith("null") ? m.poster : "",
+            backdropUrl: typeof m.background === "string" && !m.background.endsWith("null") ? m.background : "",
+          }));
+          return jsonResponse({ ok: true, source: "tmdb_addon", items });
+        }
+      } catch {
+        // Ignore
+      }
+      return jsonResponse({ ok: true, source: "empty", items: [] });
+    }
+
+    if (method === "GET" && path === "/v1/catalog/meta") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const mediaType = url.searchParams.get("type") === "series" ? "series" : "movie";
+      const rawId = (url.searchParams.get("id") ?? "").trim();
+      const langParam = url.searchParams.get("lang") === "fr" ? "fr-CA" : "en-US";
+      if (!rawId) return errorResponse("Missing id parameter.", 400);
+
+      let imdbId = rawId.startsWith("tt") ? rawId : "";
+      let meta: Record<string, unknown> = { id: rawId, type: mediaType, imdbId, episodes: [] };
+
+      const tmdbVault = await getVaultTmdbKey(env);
+      const tmdbMatch = rawId.match(/^tmdb:(\d+)$/);
+      if (tmdbMatch && tmdbVault.apiKey) {
+        const tmdbNum = tmdbMatch[1];
+        const tmdbType = mediaType === "series" ? "tv" : "movie";
+        try {
+          const target = new URL(`https://api.themoviedb.org/3/${tmdbType}/${tmdbNum}?language=${langParam}&append_to_response=external_ids`);
+          const headers: Record<string, string> = { Accept: "application/json" };
+          if (tmdbVault.apiKey.length > 40 && tmdbVault.apiKey.includes(".")) {
+            headers["Authorization"] = `Bearer ${tmdbVault.apiKey}`;
+          } else {
+            target.searchParams.set("api_key", tmdbVault.apiKey);
+          }
+          const r = await fetchWithTimeout(target.toString(), { method: "GET", headers }, 8000);
+          if (r.ok) {
+            const d = (await r.json()) as Record<string, any>;
+            imdbId = String(d.imdb_id ?? d.external_ids?.imdb_id ?? "");
+            meta = {
+              id: rawId,
+              imdbId,
+              type: mediaType,
+              title: String(d.title ?? d.name ?? ""),
+              overview: String(d.overview ?? ""),
+              year: String(d.release_date ?? d.first_air_date ?? "").slice(0, 4),
+              runtime: d.runtime ? `${d.runtime} min` : (Array.isArray(d.episode_run_time) && d.episode_run_time[0] ? `${d.episode_run_time[0]} min` : ""),
+              genres: Array.isArray(d.genres) ? d.genres.map((g: any) => String(g.name ?? "")).filter(Boolean) : [],
+              rating: typeof d.vote_average === "number" && d.vote_average > 0 ? Number(d.vote_average.toFixed(1)) : null,
+              backdropUrl: d.backdrop_path ? `https://image.tmdb.org/t/p/w1280${d.backdrop_path}` : "",
+              posterUrl: d.poster_path ? `https://image.tmdb.org/t/p/w500${d.poster_path}` : "",
+              seasons: Array.isArray(d.seasons) ? d.seasons.filter((s: any) => Number(s.season_number) > 0).map((s: any) => ({
+                season: Number(s.season_number),
+                name: String(s.name ?? `Season ${s.season_number}`),
+                episodeCount: Number(s.episode_count ?? 0),
+              })) : [],
+            };
+          }
+        } catch {
+          // Fallback below
+        }
+      }
+
+      if (!imdbId || (mediaType === "series" && (!Array.isArray(meta.seasons) || (meta.seasons as unknown[]).length === 0))) {
+        try {
+          const addonUrl = `https://tmdb.elfhosted.com/meta/${mediaType}/${encodeURIComponent(imdbId || rawId)}.json`;
+          const r = await fetchWithTimeout(addonUrl, { method: "GET", headers: { Accept: "application/json" } }, 7000);
+          if (r.ok) {
+            const d = (await r.json()) as { meta?: Record<string, any> };
+            const m = d.meta;
+            if (m) {
+              if (!imdbId && typeof m.imdb_id === "string") imdbId = m.imdb_id;
+              const videos = Array.isArray(m.videos) ? m.videos : [];
+              const seasonMap = new Map<number, number>();
+              for (const v of videos) {
+                const sn = Number(v.season ?? 0);
+                if (sn > 0) seasonMap.set(sn, (seasonMap.get(sn) ?? 0) + 1);
+              }
+              meta = {
+                ...meta,
+                imdbId: imdbId || (typeof m.id === "string" && m.id.startsWith("tt") ? m.id : ""),
+                title: String(meta.title || m.name || ""),
+                overview: String(meta.overview || m.description || ""),
+                runtime: String(meta.runtime || m.runtime || ""),
+                genres: Array.isArray(meta.genres) && (meta.genres as unknown[]).length ? meta.genres : (Array.isArray(m.genres) ? m.genres : []),
+                seasons: Array.isArray(meta.seasons) && (meta.seasons as unknown[]).length
+                  ? meta.seasons
+                  : [...seasonMap.entries()].sort((a, b) => a[0] - b[0]).map(([season, episodeCount]) => ({ season, name: `Season ${season}`, episodeCount })),
+              };
+            }
+          }
+        } catch {
+          // Ignore
+        }
+      }
+      return jsonResponse({ ok: true, meta });
+    }
+
+    if (method === "GET" && path === "/v1/catalog/streams") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const mediaType = url.searchParams.get("type") === "series" ? "series" : "movie";
+      const imdbId = (url.searchParams.get("imdbId") ?? "").trim();
+      const season = Number.parseInt(url.searchParams.get("season") ?? "1", 10) || 1;
+      const episode = Number.parseInt(url.searchParams.get("episode") ?? "1", 10) || 1;
+      if (!/^tt\d{5,10}$/.test(imdbId)) {
+        return errorResponse("Valid IMDb ID (tt...) is required to resolve streams.", 400);
+      }
+
+      const vault = await getVaultTorboxKey(env);
+      if (!vault.apiKey) {
+        return errorResponse("TorBox streaming key is not configured in Admin Settings yet.", 503, "torbox_not_configured");
+      }
+
+      const streamId = mediaType === "series" ? `${imdbId}:${season}:${episode}` : imdbId;
+      const routingMode = await getStreamRoutingMode(env);
+      const cleanKey = encodeURIComponent(vault.apiKey.trim());
+      const torrentioUrl = `https://torrentio.strem.fun/sort=qualitysize|debridoptions=nodownloadlinks|torbox=${cleanKey}/stream/${mediaType}/${encodeURIComponent(streamId)}.json`;
+
+      const cometCfg = btoa(
+        JSON.stringify({
+          maxResultsPerResolution: 4,
+          maxSize: 0,
+          cachedOnly: true,
+          removeTrash: true,
+          resultFormat: ["all"],
+          debridServices: [{ service: "torbox", apiKey: vault.apiKey.trim() }],
+        })
+      );
+      const cometUrl = `https://comet.elfhosted.com/${cometCfg}/stream/${mediaType}/${encodeURIComponent(streamId)}.json`;
+
+      const fetchAddonStreams = async (endpoint: string, sourceLabel: string) => {
+        try {
+          const r = await fetchWithTimeout(endpoint, { method: "GET", headers: { Accept: "application/json" } }, 9000);
+          if (!r.ok) return [];
+          const d = (await r.json()) as { streams?: Array<Record<string, unknown>> };
+          return (d.streams ?? [])
+            .filter((s) => typeof s.url === "string" && (s.url as string).startsWith("http"))
+            .map((s) => {
+              const rawTitle = `${String(s.name ?? "")} ${String(s.title ?? s.description ?? "")}`;
+              const qualMatch = rawTitle.match(/\b(2160p|4K|1080p|720p|480p)\b/i);
+              const sizeMatch = rawTitle.match(/(\d+(?:\.\d+)?\s*(?:GB|MB))/i);
+              const isMp4 = /\.mp4(\?|$)/i.test(String(s.url)) || /\bmp4\b/i.test(rawTitle);
+              return {
+                source: sourceLabel,
+                quality: qualMatch ? qualMatch[1].toUpperCase() : "HD",
+                size: sizeMatch ? sizeMatch[1] : "",
+                label: `${sourceLabel} · ${qualMatch ? qualMatch[1].toUpperCase() : "HD"}${sizeMatch ? ` · ${sizeMatch[1]}` : ""}${isMp4 ? " · Safari Ready" : ""}`,
+                rawUrl: String(s.url),
+                isMp4,
+              };
+            });
+        } catch {
+          return [];
+        }
+      };
+
+      const [torrentio, comet] = await Promise.all([
+        fetchAddonStreams(torrentioUrl, "Torrentio TB"),
+        fetchAddonStreams(cometUrl, "Comet TB"),
+      ]);
+
+      const seen = new Set<string>();
+      const combined = [...comet, ...torrentio]
+        .filter((s) => {
+          if (seen.has(s.rawUrl)) return false;
+          seen.add(s.rawUrl);
+          return true;
+        })
+        .sort((a, b) => Number(b.isMp4) - Number(a.isMp4))
+        .slice(0, 12);
+
+      const streams = [];
+      for (const s of combined) {
+        let playUrl = s.rawUrl;
+        if (routingMode === "proxied") {
+          const ssrf = isSsrfSafeHttpUrl(s.rawUrl);
+          if (ssrf.ok && isAllowedTorBoxHost(ssrf.parsed.hostname)) {
+            const tok = await signStreamToken({ u: s.rawUrl, k: "torbox" }, env.VAULT_ENCRYPTION_KEY);
+            playUrl = buildProxiedStreamUrl(url.origin, tok);
+          }
+        }
+        streams.push({
+          source: s.source,
+          quality: s.quality,
+          size: s.size,
+          label: s.label,
+          url: playUrl,
+        });
+      }
+
+      return jsonResponse({ ok: true, streamRoutingMode: routingMode, streams });
+    }
+
     // ── Admin Native Web Push Config (VAPID Public Key + Paired Phones) ──────
     if (method === "GET" && path === "/v1/admin/push/config") {
       const auth = await requireSession(request, env, "admin");
