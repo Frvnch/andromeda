@@ -46,6 +46,17 @@ import {
   type ProxyStreamKind,
 } from "./streamProxy";
 import { lookupImdbRatings, syncDailyImdbRatings } from "./imdbRatings";
+import {
+  DISCOVER_GENRES,
+  FILM_STUDIOS,
+  STREAMING_NETWORKS,
+  loadCategoryBundle,
+  loadDetailedMeta,
+  loadDiscoverItems,
+  loadHomeBundle,
+  loadLiveSportsSnapshot,
+  resolveSportsEventStreams,
+} from "./webCatalog";
 
 export interface Env {
   DB: D1Database;
@@ -870,7 +881,7 @@ export async function handleRequest(
         headers: {
           "Content-Type": "application/javascript; charset=utf-8",
           "Service-Worker-Allowed": "/",
-          "Cache-Control": "no-cache",
+          "Cache-Control": "no-store, no-cache, must-revalidate",
         },
       });
     }
@@ -1724,91 +1735,121 @@ export async function handleRequest(
       return jsonResponse({ ok: true, source: "empty", items: [] });
     }
 
+    // ── Authenticated Web App Full-Parity Catalog Routes (Home / Categories / Discover / Sports / Meta) ─
+    if (method === "GET" && path === "/v1/catalog/home") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const lang = url.searchParams.get("lang") === "fr" ? "fr" : "en";
+      const rawCats = (url.searchParams.get("categories") ?? "MOVIES,TV_SERIES,ANIME,DOCUMENTARY,LIVE_SPORTS,ANIMATION").trim();
+      const enabledCats = new Set(rawCats.split(",").map((c) => c.trim().toUpperCase()).filter(Boolean));
+      const tmdbVault = await getVaultTmdbKey(env);
+      const bundle = await loadHomeBundle(env.DB, tmdbVault.apiKey, lang, enabledCats);
+      return jsonResponse({ ok: true, ...bundle });
+    }
+
+    if (method === "GET" && path === "/v1/catalog/category") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const category = (url.searchParams.get("category") ?? "movies").toLowerCase();
+      const lang = url.searchParams.get("lang") === "fr" ? "fr" : "en";
+      const includeAnimation = url.searchParams.get("animation") !== "0";
+      const tmdbVault = await getVaultTmdbKey(env);
+      const rows = await loadCategoryBundle(env.DB, tmdbVault.apiKey, category, lang, includeAnimation);
+      return jsonResponse({ ok: true, category, rows });
+    }
+
+    if (method === "GET" && path === "/v1/catalog/discover") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const filter = (url.searchParams.get("filter") ?? "all").toLowerCase();
+      const sort = (url.searchParams.get("sort") ?? "popular").toLowerCase();
+      const genreRaw = url.searchParams.get("genre");
+      const genreId = genreRaw && /^\d+$/.test(genreRaw) ? Number.parseInt(genreRaw, 10) : undefined;
+      const brandId = (url.searchParams.get("brand") ?? "").trim() || undefined;
+      const brandMedia = (url.searchParams.get("brandMedia") ?? "").trim().toLowerCase() || undefined;
+      const rowId = (url.searchParams.get("rowId") ?? "").trim() || undefined;
+      const page = Math.max(1, Number.parseInt(url.searchParams.get("page") ?? "1", 10) || 1);
+      const lang = url.searchParams.get("lang") === "fr" ? "fr" : "en";
+      const includeAnimation = url.searchParams.get("animation") !== "0";
+
+      if (filter === "brands" && !brandId) {
+        return jsonResponse({
+          ok: true,
+          genres: DISCOVER_GENRES,
+          networks: STREAMING_NETWORKS,
+          studios: FILM_STUDIOS,
+          items: [],
+        });
+      }
+
+      const tmdbVault = await getVaultTmdbKey(env);
+      const res = await loadDiscoverItems(env.DB, tmdbVault.apiKey, {
+        filter,
+        sort,
+        genreId,
+        brandId,
+        brandMedia,
+        rowId,
+        page,
+        lang,
+        includeAnimation,
+      });
+      return jsonResponse({ ok: true, page, genres: DISCOVER_GENRES, ...res });
+    }
+
+    if (method === "GET" && path === "/v1/catalog/sports") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const addons = await listSportsAddons(env, true);
+      const snapshot = await loadLiveSportsSnapshot(addons);
+      return jsonResponse({ ok: true, ...snapshot });
+    }
+
+    if (method === "GET" && path === "/v1/catalog/sports/streams") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const addonId = (url.searchParams.get("addonId") ?? "").trim();
+      const stremioType = (url.searchParams.get("type") ?? "").trim();
+      const stremioId = (url.searchParams.get("id") ?? "").trim();
+      if (!addonId || !stremioType || !stremioId) {
+        return errorResponse("Missing addonId, type, or id.", 400);
+      }
+      const addons = await listSportsAddons(env, true);
+      const streams = await resolveSportsEventStreams(addons, {
+        addonId,
+        stremioType,
+        stremioId,
+        origin: url.origin,
+        vaultKey: env.VAULT_ENCRYPTION_KEY,
+      });
+      return jsonResponse({ ok: true, streams });
+    }
+
     if (method === "GET" && path === "/v1/catalog/meta") {
       const auth = await requireSession(request, env);
       if ("response" in auth) return auth.response;
 
       const mediaType = url.searchParams.get("type") === "series" ? "series" : "movie";
       const rawId = (url.searchParams.get("id") ?? "").trim();
-      const langParam = url.searchParams.get("lang") === "fr" ? "fr-CA" : "en-US";
+      const lang = url.searchParams.get("lang") === "fr" ? "fr" : "en";
+      const seasonRaw = url.searchParams.get("season");
+      const season = seasonRaw && /^\d+$/.test(seasonRaw) ? Number.parseInt(seasonRaw, 10) : undefined;
+      const titleHint = (url.searchParams.get("title") ?? "").trim() || undefined;
       if (!rawId) return errorResponse("Missing id parameter.", 400);
 
-      let imdbId = rawId.startsWith("tt") ? rawId : "";
-      let meta: Record<string, unknown> = { id: rawId, type: mediaType, imdbId, episodes: [] };
-
       const tmdbVault = await getVaultTmdbKey(env);
-      const tmdbMatch = rawId.match(/^tmdb:(\d+)$/);
-      if (tmdbMatch && tmdbVault.apiKey) {
-        const tmdbNum = tmdbMatch[1];
-        const tmdbType = mediaType === "series" ? "tv" : "movie";
-        try {
-          const target = new URL(`https://api.themoviedb.org/3/${tmdbType}/${tmdbNum}?language=${langParam}&append_to_response=external_ids`);
-          const headers: Record<string, string> = { Accept: "application/json" };
-          if (tmdbVault.apiKey.length > 40 && tmdbVault.apiKey.includes(".")) {
-            headers["Authorization"] = `Bearer ${tmdbVault.apiKey}`;
-          } else {
-            target.searchParams.set("api_key", tmdbVault.apiKey);
-          }
-          const r = await fetchWithTimeout(target.toString(), { method: "GET", headers }, 8000);
-          if (r.ok) {
-            const d = (await r.json()) as Record<string, any>;
-            imdbId = String(d.imdb_id ?? d.external_ids?.imdb_id ?? "");
-            meta = {
-              id: rawId,
-              imdbId,
-              type: mediaType,
-              title: String(d.title ?? d.name ?? ""),
-              overview: String(d.overview ?? ""),
-              year: String(d.release_date ?? d.first_air_date ?? "").slice(0, 4),
-              runtime: d.runtime ? `${d.runtime} min` : (Array.isArray(d.episode_run_time) && d.episode_run_time[0] ? `${d.episode_run_time[0]} min` : ""),
-              genres: Array.isArray(d.genres) ? d.genres.map((g: any) => String(g.name ?? "")).filter(Boolean) : [],
-              rating: typeof d.vote_average === "number" && d.vote_average > 0 ? Number(d.vote_average.toFixed(1)) : null,
-              backdropUrl: d.backdrop_path ? `https://image.tmdb.org/t/p/w1280${d.backdrop_path}` : "",
-              posterUrl: d.poster_path ? `https://image.tmdb.org/t/p/w500${d.poster_path}` : "",
-              seasons: Array.isArray(d.seasons) ? d.seasons.filter((s: any) => Number(s.season_number) > 0).map((s: any) => ({
-                season: Number(s.season_number),
-                name: String(s.name ?? `Season ${s.season_number}`),
-                episodeCount: Number(s.episode_count ?? 0),
-              })) : [],
-            };
-          }
-        } catch {
-          // Fallback below
-        }
-      }
-
-      if (!imdbId || (mediaType === "series" && (!Array.isArray(meta.seasons) || (meta.seasons as unknown[]).length === 0))) {
-        try {
-          const addonUrl = `https://tmdb.elfhosted.com/meta/${mediaType}/${encodeURIComponent(imdbId || rawId)}.json`;
-          const r = await fetchWithTimeout(addonUrl, { method: "GET", headers: { Accept: "application/json" } }, 7000);
-          if (r.ok) {
-            const d = (await r.json()) as { meta?: Record<string, any> };
-            const m = d.meta;
-            if (m) {
-              if (!imdbId && typeof m.imdb_id === "string") imdbId = m.imdb_id;
-              const videos = Array.isArray(m.videos) ? m.videos : [];
-              const seasonMap = new Map<number, number>();
-              for (const v of videos) {
-                const sn = Number(v.season ?? 0);
-                if (sn > 0) seasonMap.set(sn, (seasonMap.get(sn) ?? 0) + 1);
-              }
-              meta = {
-                ...meta,
-                imdbId: imdbId || (typeof m.id === "string" && m.id.startsWith("tt") ? m.id : ""),
-                title: String(meta.title || m.name || ""),
-                overview: String(meta.overview || m.description || ""),
-                runtime: String(meta.runtime || m.runtime || ""),
-                genres: Array.isArray(meta.genres) && (meta.genres as unknown[]).length ? meta.genres : (Array.isArray(m.genres) ? m.genres : []),
-                seasons: Array.isArray(meta.seasons) && (meta.seasons as unknown[]).length
-                  ? meta.seasons
-                  : [...seasonMap.entries()].sort((a, b) => a[0] - b[0]).map(([season, episodeCount]) => ({ season, name: `Season ${season}`, episodeCount })),
-              };
-            }
-          }
-        } catch {
-          // Ignore
-        }
-      }
+      const meta = await loadDetailedMeta(env.DB, tmdbVault.apiKey, {
+        id: rawId,
+        type: mediaType,
+        lang,
+        season,
+        titleHint,
+      });
       return jsonResponse({ ok: true, meta });
     }
 

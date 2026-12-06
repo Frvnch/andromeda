@@ -1144,23 +1144,54 @@ describe("Andromeda Cloud Worker", () => {
     expect(swCode).toContain("self.clients.claim()");
     expect(swCode).toContain('req.mode === "navigate"');
 
-    // 5. Web App parity: New Viewer, Returning Viewer, Admin Sign-In, Request Code, & authenticated catalog/streams guards
+    // 5. Web App full Mac & Chromecast parity checks + zero inline JS syntax errors
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+    expect(() => new Function(scriptMatch![1])).not.toThrow();
     expect(html).toContain('data-auth-mode="new"');
     expect(html).toContain('data-auth-mode="returning"');
     expect(html).toContain('data-auth-mode="admin"');
+    expect(html).toContain('class="brand-wordmark"');
+    expect(html).toContain('data-disc-filter="brands"');
+    expect(html).toContain('data-settings-tab="homepage"');
+    expect(html).toContain('data-settings-tab="connections"');
+    expect(html).toContain('data-settings-tab="player"');
+    expect(html).toContain('data-settings-tab="admin"');
     expect(html).toContain("/v1/requests/code");
     expect(html).toContain("/v1/auth/redeem");
     expect(html).toContain("/v1/admin/login");
     expect(html).toContain("/v1/admin/overview");
+    expect(html).toContain("/v1/admin/sports-addons");
+    expect(html).toContain("/v1/catalog/home");
+    expect(html).toContain("/v1/catalog/category");
+    expect(html).toContain("/v1/catalog/discover");
+    expect(html).toContain("/v1/catalog/sports");
     expect(html).toContain("/v1/catalog/streams");
 
     const dlResp = await handleRequest(new Request("https://andromeda-cloud.test/download"), env);
     expect(dlResp.status).toBe(302);
     expect(dlResp.headers.get("Location")).toBe("https://frvnch.github.io/andromeda/");
 
-    const unauthBrowse = await handleRequest(new Request("https://andromeda-cloud.test/v1/catalog/browse"), env);
-    expect(unauthBrowse.status).toBe(401);
-    const unauthStreams = await handleRequest(new Request("https://andromeda-cloud.test/v1/catalog/streams?imdbId=tt0111161"), env);
-    expect(unauthStreams.status).toBe(401);
+    // Unauthenticated catalog routes must be blocked (401)
+    for (const p of [
+      "/v1/catalog/home",
+      "/v1/catalog/category?category=movies",
+      "/v1/catalog/discover?filter=brands",
+      "/v1/catalog/sports",
+      "/v1/catalog/browse",
+      "/v1/catalog/streams?imdbId=tt0111161",
+    ]) {
+      const r = await handleRequest(new Request(`https://andromeda-cloud.test${p}`), env);
+      expect(r.status).toBe(401);
+    }
+
+    // Authenticated Discover Brands Hub returns all 11 Streaming Networks & 10 Film Studios
+    const adminLogin = await req(env, "POST", "/v1/admin/login", { passcode: env.ADMIN_PASSWORD });
+    expect(adminLogin.status).toBe(200);
+    const brandsRes = await req(env, "GET", "/v1/catalog/discover?filter=brands", undefined, String(adminLogin.json.adminToken));
+    expect(brandsRes.status).toBe(200);
+    expect(brandsRes.json.networks.length).toBe(11);
+    expect(brandsRes.json.studios.length).toBe(10);
+    expect(brandsRes.json.genres.length).toBe(24);
   });
 });
