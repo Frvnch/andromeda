@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 /**
  * Deterministic version-sync, categorized changelog validator, and `latest.json` generator
- * for Andromeda (macOS Compose Desktop, Android TV Gradle, and Cloudflare Workers PWA).
+ * for Andromeda (macOS, Windows, and Android TV / Chromecast).
  *
- * Zero external dependencies — runs identically on macOS and Linux CI runners.
+ * Emits BOTH custom categorized EN/FR metadata AND native desktop updater schema keys
+ * (`version`, `notes`, `pub_date`, `platforms.darwin-aarch64`, `platforms.windows-x86_64`,
+ * plus `platforms.mac`, `platforms.windows`, and `platforms.androidTv`).
+ *
+ * Zero external dependencies — runs identically on macOS, Windows, and Linux CI runners.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -236,7 +240,7 @@ function cmdSyncFiles(flags) {
     changesJsonFile: flags["changes-json"],
   });
 
-  // 1. gradle.properties (single source of truth for macOS desktopApp & Android TV androidApp)
+  // 1. gradle.properties (single source of truth for macOS, Windows & Android TV)
   const gradlePath = path.join(rootDir, "gradle.properties");
   const gradleOld = fs.readFileSync(gradlePath, "utf8");
   const gradleNew = gradleOld
@@ -246,29 +250,21 @@ function cmdSyncFiles(flags) {
     die("Failed to update version properties in gradle.properties");
   }
 
-  // 2. cloud-worker/package.json (web/PWA Worker package)
+  // 2. cloud-worker/package.json (Andromeda Cloud Sync API version)
   const pkgPath = path.join(rootDir, "cloud-worker", "package.json");
   const pkgObj = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
   pkgObj.version = version;
   const pkgNew = `${JSON.stringify(pkgObj, null, 2)}\n`;
 
-  // 3. cloud-worker/src/webAppHtml.ts (PWA Service Worker cache version)
-  const pwaPath = path.join(rootDir, "cloud-worker", "src", "webAppHtml.ts");
-  const pwaOld = fs.readFileSync(pwaPath, "utf8");
-  const pwaPattern = /export const PWA_CACHE_VERSION = "andromeda-pwa-v[^"]+";/;
-  if (!pwaPattern.test(pwaOld)) {
-    die(`Could not locate PWA_CACHE_VERSION constant in ${pwaPath}`);
-  }
-  const pwaNew = pwaOld.replace(pwaPattern, `export const PWA_CACHE_VERSION = "andromeda-pwa-v${version}";`);
-
-  // 4. releases/latest.json (repo-tracked manifest template)
+  // 3. releases/latest.json (repo-tracked manifest template)
   const manifestPath = path.join(rootDir, "releases", "latest.json");
   const existingManifest = fs.existsSync(manifestPath)
     ? JSON.parse(fs.readFileSync(manifestPath, "utf8"))
     : {};
   const existingPlatforms = existingManifest.platforms || {
-    mac: { downloadUrl: "", dmgUrl: "", sha256: "", signature: "", sizeBytes: 0 },
-    androidTv: { downloadUrl: "", sha256: "", sizeBytes: 0 },
+    mac: { url: "", downloadUrl: "", dmgUrl: "", sha256: "", signature: "", sizeBytes: 0, dmgSizeBytes: 0 },
+    windows: { url: "", downloadUrl: "", installerUrl: "", sha256: "", signature: "", sizeBytes: 0 },
+    androidTv: { version, versionCode, url: "", downloadUrl: "", latestUrl: "", sha256: "", sizeBytes: 0 },
   };
   const nextManifest = {
     version,
@@ -280,7 +276,7 @@ function cmdSyncFiles(flags) {
   };
   const manifestNew = `${JSON.stringify(nextManifest, null, 2)}\n`;
 
-  // 5. cloud-worker/src/releases.ts (DEFAULT_RELEASE_MANIFEST fallback in Worker)
+  // 4. cloud-worker/src/releases.ts (DEFAULT_RELEASE_MANIFEST fallback in Cloud API)
   const releasesTsPath = path.join(rootDir, "cloud-worker", "src", "releases.ts");
   const releasesTsOld = fs.readFileSync(releasesTsPath, "utf8");
   const blockPattern = /\/\/ <RELEASE_MANIFEST_START>[\s\S]*?\/\/ <RELEASE_MANIFEST_END>/;
@@ -297,7 +293,6 @@ function cmdSyncFiles(flags) {
   if (!dryRun) {
     fs.writeFileSync(gradlePath, gradleNew, "utf8");
     fs.writeFileSync(pkgPath, pkgNew, "utf8");
-    fs.writeFileSync(pwaPath, pwaNew, "utf8");
     fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
     fs.writeFileSync(manifestPath, manifestNew, "utf8");
     fs.writeFileSync(releasesTsPath, releasesTsNew, "utf8");
@@ -313,7 +308,6 @@ function cmdSyncFiles(flags) {
       files: [
         "gradle.properties",
         "cloud-worker/package.json",
-        "cloud-worker/src/webAppHtml.ts",
         "cloud-worker/src/releases.ts",
         "releases/latest.json",
       ],
@@ -327,9 +321,16 @@ function cmdBuildManifest(flags) {
   const macZip = flags["mac-zip"];
   const macDmg = flags["mac-dmg"] || "";
   const macSig = flags["mac-sig"] || "";
+  const winExe = flags["win-exe"] || "";
+  const winSig = flags["win-sig"] || "";
   const androidApk = flags["android-apk"];
   const baseUrl = String(flags["base-url"] || "").replace(/\/+$/, "");
+  const latestBaseUrl = String(flags["latest-base-url"] || "").replace(/\/+$/, "")
+    || (baseUrl.includes("/releases/download/")
+      ? `${baseUrl.split("/releases/download/")[0]}/releases/latest/download`
+      : "");
   const allowMissingSig = Boolean(flags["allow-missing-sig"]);
+  const allowMissingWindows = Boolean(flags["allow-missing-windows"]);
   const sumsOut = flags["sums-out"] || "";
 
   if (!templatePath || !fs.existsSync(templatePath)) die(`Missing --template manifest: ${templatePath}`);
@@ -341,12 +342,24 @@ function cmdBuildManifest(flags) {
     die(`Missing or empty signed Android TV APK (--android-apk): ${androidApk}`);
   }
 
-  let signature = "";
+  let macSignature = "";
   if (macSig && fs.existsSync(macSig)) {
-    signature = fs.readFileSync(macSig, "utf8").trim();
+    macSignature = fs.readFileSync(macSig, "utf8").trim();
   }
-  if (!signature && !allowMissingSig) {
+  if (!macSignature && !allowMissingSig) {
     die(`Missing or empty macOS updater signature file (--mac-sig): ${macSig}`);
+  }
+
+  const hasWinExe = Boolean(winExe && fs.existsSync(winExe) && fs.statSync(winExe).size > 0);
+  if (!hasWinExe && !allowMissingWindows) {
+    die(`Missing or empty Windows installer (--win-exe): ${winExe}`);
+  }
+  let winSignature = "";
+  if (winSig && fs.existsSync(winSig)) {
+    winSignature = fs.readFileSync(winSig, "utf8").trim();
+  }
+  if (hasWinExe && !winSignature && !allowMissingSig) {
+    die(`Missing or empty Windows updater signature file (--win-sig): ${winSig}`);
   }
 
   const base = JSON.parse(fs.readFileSync(templatePath, "utf8"));
@@ -364,23 +377,79 @@ function cmdBuildManifest(flags) {
   const macZipName = path.basename(macZip);
   const macZipSha = sha256File(macZip);
   const macZipSize = fs.statSync(macZip).size;
+  const macZipUrl = baseUrl ? `${baseUrl}/${macZipName}` : "";
 
   const apkName = path.basename(androidApk);
   const apkSha = sha256File(androidApk);
   const apkSize = fs.statSync(androidApk).size;
+  const apkUrl = baseUrl ? `${baseUrl}/${apkName}` : "";
+  const apkLatestUrl = latestBaseUrl ? `${latestBaseUrl}/${apkName}` : apkUrl;
 
   const sumsLines = [
     `${macZipSha}  ${macZipName}`,
-    `${apkSha}  ${apkName}`,
   ];
 
   let dmgUrl = "";
+  let dmgSizeBytes = 0;
   if (macDmg && fs.existsSync(macDmg) && fs.statSync(macDmg).size > 0) {
     const dmgName = path.basename(macDmg);
     const dmgSha = sha256File(macDmg);
-    sumsLines.splice(1, 0, `${dmgSha}  ${dmgName}`);
+    dmgSizeBytes = fs.statSync(macDmg).size;
+    sumsLines.push(`${dmgSha}  ${dmgName}`);
     if (baseUrl) dmgUrl = `${baseUrl}/${dmgName}`;
   }
+
+  let winEntry = null;
+  let winArchEntry = null;
+  let winSha = "";
+  if (hasWinExe) {
+    const winName = path.basename(winExe);
+    winSha = sha256File(winExe);
+    const winSize = fs.statSync(winExe).size;
+    const winUrl = baseUrl ? `${baseUrl}/${winName}` : "";
+    sumsLines.push(`${winSha}  ${winName}`);
+    winEntry = {
+      url: winUrl,
+      downloadUrl: winUrl,
+      installerUrl: winUrl,
+      sha256: winSha,
+      ...(winSignature ? { signature: winSignature } : {}),
+      sizeBytes: winSize,
+    };
+    winArchEntry = {
+      url: winUrl,
+      ...(winSignature ? { signature: winSignature } : {}),
+    };
+  }
+
+  sumsLines.push(`${apkSha}  ${apkName}`);
+
+  const platforms = {
+    mac: {
+      url: macZipUrl,
+      downloadUrl: macZipUrl,
+      ...(dmgUrl ? { dmgUrl } : {}),
+      sha256: macZipSha,
+      ...(macSignature ? { signature: macSignature } : {}),
+      sizeBytes: macZipSize,
+      ...(dmgSizeBytes > 0 ? { dmgSizeBytes } : {}),
+    },
+    "darwin-aarch64": {
+      url: macZipUrl,
+      ...(macSignature ? { signature: macSignature } : {}),
+    },
+    ...(winEntry ? { windows: winEntry } : {}),
+    ...(winArchEntry ? { "windows-x86_64": winArchEntry } : {}),
+    androidTv: {
+      version,
+      versionCode,
+      url: apkUrl,
+      downloadUrl: apkUrl,
+      ...(apkLatestUrl ? { latestUrl: apkLatestUrl } : {}),
+      sha256: apkSha,
+      sizeBytes: apkSize,
+    },
+  };
 
   const manifest = {
     version,
@@ -388,20 +457,7 @@ function cmdBuildManifest(flags) {
     pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
     notes: String(base.notes || "").trim(),
     changes: Array.isArray(base.changes) ? base.changes : [],
-    platforms: {
-      mac: {
-        downloadUrl: baseUrl ? `${baseUrl}/${macZipName}` : "",
-        ...(dmgUrl ? { dmgUrl } : {}),
-        sha256: macZipSha,
-        ...(signature ? { signature } : {}),
-        sizeBytes: macZipSize,
-      },
-      androidTv: {
-        downloadUrl: baseUrl ? `${baseUrl}/${apkName}` : "",
-        sha256: apkSha,
-        sizeBytes: apkSize,
-      },
-    },
+    platforms,
   };
 
   if (!manifest.notes && manifest.changes.length > 0) {
@@ -416,7 +472,19 @@ function cmdBuildManifest(flags) {
     fs.writeFileSync(sumsOut, `${sumsLines.join("\n")}\n`, "utf8");
   }
 
-  process.stdout.write(`${JSON.stringify({ ok: true, out: outPath, version, versionCode, macZipSha, apkSha, signed: Boolean(signature) }, null, 2)}\n`);
+  process.stdout.write(
+    `${JSON.stringify({
+      ok: true,
+      out: outPath,
+      version,
+      versionCode,
+      macZipSha,
+      ...(winSha ? { winSha } : {}),
+      apkSha,
+      macSigned: Boolean(macSignature),
+      winSigned: Boolean(winSignature),
+    }, null, 2)}\n`
+  );
 }
 
 function cmdGithubBody(flags) {
@@ -429,19 +497,23 @@ function cmdGithubBody(flags) {
     "### What's New",
     ...(String(m.notes || "").split(/\r?\n/).filter(Boolean).map((l) => `- ${l}`)),
     "",
-    "### Verification (SHA-256)",
+    "### Downloads & Verification (SHA-256)",
   ];
   if (m.platforms?.mac?.sha256) {
     lines.push(`- **macOS Updater (\`Andromeda-macOS.zip\`):** \`${m.platforms.mac.sha256}\``);
   }
+  if (m.platforms?.windows?.sha256) {
+    lines.push(`- **Windows Installer (\`Andromeda-Windows-Setup.exe\`):** \`${m.platforms.windows.sha256}\``);
+  }
   if (m.platforms?.androidTv?.sha256) {
-    lines.push(`- **Android TV (\`andromeda-tv-release.apk\`):** \`${m.platforms.androidTv.sha256}\``);
+    lines.push(`- **Chromecast / Android TV (\`Andromeda-TV.apk\`):** \`${m.platforms.androidTv.sha256}\``);
   }
   lines.push(
     "",
-    "### First-Time macOS Install Note",
-    "> Andromeda for macOS is ad-hoc signed (zero Apple Developer tax) and verifies updates cryptographically via Ed25519 + SHA-256.",
-    "> On first launch, **Right-Click → Open** `Andromeda.app`, or run `xattr -cr /Applications/Andromeda.app` in Terminal."
+    "### First-Time Desktop Install Notes (Free Local Ed25519 Signing)",
+    "- **macOS:** Drag `Andromeda.app` into **Applications**, then **Right-Click → Open** once (or run `xattr -cr /Applications/Andromeda.app`).",
+    "- **Windows:** Run `Andromeda-Windows-Setup.exe`. If Windows SmartScreen appears on first launch, click **More info → Run anyway**.",
+    "- All future desktop and Android TV updates verify cryptographically and install automatically inside Andromeda."
   );
   process.stdout.write(`${lines.join("\n")}\n`);
 }

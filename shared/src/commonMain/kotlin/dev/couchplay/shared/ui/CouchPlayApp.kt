@@ -592,6 +592,11 @@ fun CouchPlayApp(
                         onOpenPermissionSettings = { controller.openInstallPermissionSettings() },
                         onResumeInstall = { controller.resumeUpdateInstallAfterPermission() },
                         onDismiss = { controller.dismissUpdateModal() },
+                        onOpenDirectDownload = if (!isTvDevice) {
+                            { controller.openDirectInstallerFallback() }
+                        } else {
+                            null
+                        },
                     )
                 }
 
@@ -936,6 +941,7 @@ private fun BrowseTabHost(
                 companionUrl = companionUrl,
                 onCloseSettings = { controller.selectTab(NavTab.HOME) },
                 onCheckForUpdates = { controller.checkForUpdates(manual = true) },
+                onOpenUpdateModal = { controller.openAvailableUpdateModal() },
                 onUpdatePreferences = { controller.updateUserPreferences(it) },
                 onResetAllSettings = { controller.resetAllSettings() },
                 onLogOut = { controller.logOut() },

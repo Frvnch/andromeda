@@ -11,8 +11,14 @@ import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
 
 actual val supportsLocalFilePicker: Boolean = true
-actual val platformDeviceLabel: String =
-    if (System.getProperty("os.name").lowercase().contains("mac")) "Andromeda Mac" else "Andromeda Desktop"
+actual val platformDeviceLabel: String = run {
+    val os = System.getProperty("os.name").orEmpty().lowercase()
+    when {
+        os.contains("mac") -> "Andromeda Mac"
+        os.contains("win") -> "Andromeda Windows"
+        else -> "Andromeda Desktop"
+    }
+}
 
 actual suspend fun pickLocalProfileImage(profileId: String): String? = withContext(Dispatchers.IO) {
     val isMac = System.getProperty("os.name").lowercase().contains("mac")

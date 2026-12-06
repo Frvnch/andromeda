@@ -105,6 +105,7 @@ fun UpdatePromptModal(
     onOpenPermissionSettings: () -> Unit,
     onResumeInstall: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenDirectDownload: (() -> Unit)? = null,
     returnFocusRequester: FocusRequester? = null,
 ) {
     val manifest = uiState.availableManifest ?: return
@@ -569,20 +570,29 @@ fun UpdatePromptModal(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             TvActionButton(
                                 label = strings.updateLaterBtn,
                                 primary = false,
-                                compact = false,
+                                compact = onOpenDirectDownload != null,
                                 onClick = onLater,
                             )
+                            if (onOpenDirectDownload != null && !uiState.fallbackDownloadUrl.isNullOrBlank()) {
+                                TvActionButton(
+                                    label = strings.updateDirectDownloadBtn,
+                                    leadingIcon = Icons.Rounded.Download,
+                                    primary = false,
+                                    compact = true,
+                                    onClick = onOpenDirectDownload,
+                                )
+                            }
                             TvActionButton(
                                 label = strings.retryBtn,
                                 leadingIcon = Icons.Rounded.Refresh,
                                 primary = true,
-                                compact = false,
+                                compact = onOpenDirectDownload != null,
                                 modifier = Modifier.focusRequester(primaryActionFocus),
                                 onClick = onUpdateNow,
                             )

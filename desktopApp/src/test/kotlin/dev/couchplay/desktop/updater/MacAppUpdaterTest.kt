@@ -1,10 +1,12 @@
 package dev.couchplay.desktop.updater
 
 import com.sun.net.httpserver.HttpServer
+import dev.couchplay.desktop.DesktopBuildConfig
 import dev.couchplay.shared.data.update.PlatformReleaseArtifact
 import dev.couchplay.shared.data.update.ReleaseManifest
 import dev.couchplay.shared.data.update.UpdateInstallOutcome
 import dev.couchplay.shared.data.update.UpdateInstallPhase
+import dev.couchplay.shared.data.update.UpdatePlatform
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.InetSocketAddress
@@ -20,8 +22,15 @@ import kotlin.test.assertTrue
 class MacAppUpdaterTest {
 
     @Test
-    fun verifiesEd25519SignatureAndRejectsTamperedChecksumOverHttp() = runBlocking {
-        val payload = "Andromeda macOS test release artifact bytes".repeat(256).toByteArray()
+    fun compileTimeBuildConfigProvidesRealVersionAndPublicKey() {
+        assertTrue(DesktopBuildConfig.VERSION_NAME.matches(Regex("""^\d+\.\d+\.\d+$""")))
+        assertTrue(DesktopBuildConfig.VERSION_CODE >= 1)
+        assertTrue(DesktopBuildConfig.UPDATE_PUBLIC_KEY.isNotBlank())
+    }
+
+    @Test
+    fun verifiesEd25519SignatureAndRejectsTamperedChecksumOnMacAndWindowsOverHttp(): Unit = runBlocking {
+        val payload = "Andromeda desktop test release artifact bytes".repeat(256).toByteArray()
         val goodSha = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
         val badSha = "0".repeat(64)
 
@@ -38,23 +47,34 @@ class MacAppUpdaterTest {
         val tmp = File.createTempFile("andromeda_sig_", ".bin")
         try {
             tmp.writeBytes(payload)
-            assertTrue(MacAppUpdater.verifyEd25519FileSignature(tmp, goodSigB64, pubSpkiB64))
+            assertTrue(DesktopAppUpdater.verifyEd25519FileSignature(tmp, goodSigB64, pubSpkiB64))
             tmp.appendBytes(byteArrayOf(0x01))
-            assertFalse(MacAppUpdater.verifyEd25519FileSignature(tmp, goodSigB64, pubSpkiB64))
+            assertFalse(DesktopAppUpdater.verifyEd25519FileSignature(tmp, goodSigB64, pubSpkiB64))
         } finally {
             tmp.delete()
         }
 
-        // Start local HTTP server serving the artifact and verify SHA-256 mismatch rejection & bad Ed25519 rejection
+        // Start local HTTP server serving both Mac & Windows artifacts
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/Andromeda-macOS.zip") { ex ->
+            ex.sendResponseHeaders(200, payload.size.toLong())
+            ex.responseBody.use { it.write(payload) }
+        }
+        server.createContext("/Andromeda-Windows-Setup.exe") { ex ->
             ex.sendResponseHeaders(200, payload.size.toLong())
             ex.responseBody.use { it.write(payload) }
         }
         server.start()
         try {
             val port = server.address.port
-            val updater = MacAppUpdater(
+            val macUpdater = DesktopAppUpdater(
+                platform = UpdatePlatform.MAC,
+                installedVersionName = "1.0.0",
+                installedVersionCode = 3,
+                updatePublicKeySpkiB64 = pubSpkiB64,
+            )
+            val winUpdater = DesktopAppUpdater(
+                platform = UpdatePlatform.WINDOWS,
                 installedVersionName = "1.0.0",
                 installedVersionCode = 3,
                 updatePublicKeySpkiB64 = pubSpkiB64,
@@ -62,8 +82,8 @@ class MacAppUpdaterTest {
             val manifest = ReleaseManifest(version = "1.1.0", versionCode = 4)
             val seenPhases = mutableListOf<UpdateInstallPhase>()
 
-            // 1. Wrong SHA-256 must fail cleanly and report error
-            val badShaOutcome = updater.downloadAndInstall(
+            // 1. Wrong SHA-256 on macOS must fail cleanly and report error
+            val badShaOutcome = macUpdater.downloadAndInstall(
                 manifest = manifest,
                 artifact = PlatformReleaseArtifact(
                     downloadUrl = "http://127.0.0.1:$port/Andromeda-macOS.zip",
@@ -78,8 +98,8 @@ class MacAppUpdaterTest {
             assertTrue(UpdateInstallPhase.DOWNLOADING in seenPhases)
             assertTrue(UpdateInstallPhase.VERIFYING in seenPhases)
 
-            // 2. Valid SHA-256 but invalid Ed25519 signature must fail cleanly
-            val badSigOutcome = updater.downloadAndInstall(
+            // 2. Valid SHA-256 but invalid Ed25519 signature on macOS must fail cleanly
+            val badSigOutcome = macUpdater.downloadAndInstall(
                 manifest = manifest,
                 artifact = PlatformReleaseArtifact(
                     downloadUrl = "http://127.0.0.1:$port/Andromeda-macOS.zip",
@@ -91,6 +111,34 @@ class MacAppUpdaterTest {
             )
             val sigErr = assertIs<UpdateInstallOutcome.Error>(badSigOutcome)
             assertTrue(sigErr.message.contains("Ed25519", ignoreCase = true))
+
+            // 3. Missing Ed25519 signature on Windows when pubkey is configured must fail with explicit diagnostic + fallbackUrl
+            val winMissingSig = winUpdater.downloadAndInstall(
+                manifest = manifest,
+                artifact = PlatformReleaseArtifact(
+                    downloadUrl = "http://127.0.0.1:$port/Andromeda-Windows-Setup.exe",
+                    sha256 = goodSha,
+                    signature = "",
+                    sizeBytes = payload.size.toLong(),
+                ),
+                onProgress = {},
+            )
+            val winSigErr = assertIs<UpdateInstallOutcome.Error>(winMissingSig)
+            assertTrue(winSigErr.message.contains("Ed25519", ignoreCase = true))
+            assertTrue(!winSigErr.fallbackUrl.isNullOrBlank())
+
+            // 4. Invalid Ed25519 signature on Windows must also be rejected cleanly
+            val winBadSig = winUpdater.downloadAndInstall(
+                manifest = manifest,
+                artifact = PlatformReleaseArtifact(
+                    downloadUrl = "http://127.0.0.1:$port/Andromeda-Windows-Setup.exe",
+                    sha256 = goodSha,
+                    signature = Base64.getEncoder().encodeToString(ByteArray(64) { 0x11 }),
+                    sizeBytes = payload.size.toLong(),
+                ),
+                onProgress = {},
+            )
+            assertIs<UpdateInstallOutcome.Error>(winBadSig)
         } finally {
             server.stop(0)
         }

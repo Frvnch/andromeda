@@ -164,6 +164,7 @@ fun SettingsScreen(
     companionUrl: String? = null,
     onCloseSettings: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
+    onOpenUpdateModal: () -> Unit = {},
     onUpdatePreferences: (UserPreferences) -> Unit = {},
     onResetAllSettings: () -> Unit = {},
     onLogOut: () -> Unit = {},
@@ -442,6 +443,118 @@ fun SettingsScreen(
                             }
                             item { HorizontalDivider(color = Color(0x14FFFFFF)) }
 
+                            // App Version & Cloud Updates (always visible & immediately focusable on Mac, Windows & TV)
+                            item {
+                                val availableVersion = updateUi.availableManifest?.version?.trim().orEmpty()
+                                val hasUpdate = updateUi.hasInstallableUpdate && availableVersion.isNotEmpty()
+                                val statusColor = when {
+                                    updateUi.lastCheckIsError -> Color(0xFFFDA4AF)
+                                    hasUpdate -> Color(0xFF93C5FD)
+                                    !updateUi.lastCheckMessage.isNullOrBlank() && !updateUi.checking -> Color(0xFF6EE7B7)
+                                    else -> CouchColors.TextSecondary
+                                }
+                                val statusLine = buildString {
+                                    val statusMsg = updateUi.lastCheckMessage
+                                    if (!statusMsg.isNullOrBlank()) {
+                                        append(statusMsg)
+                                    } else if (updateUi.lastCheckedMs > 0L) {
+                                        append(if (strings.isFrench) "Dernière vérification : " else "Last checked: ")
+                                        append(formatEpochDateTime(updateUi.lastCheckedMs))
+                                    } else {
+                                        append(
+                                            if (strings.isFrench) {
+                                                "Mises à jour automatiques activées"
+                                            } else {
+                                                "Automatic cloud updates enabled"
+                                            },
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (hasUpdate) Color(0x1C3B82F6) else Color(0x0DFFFFFF))
+                                        .border(
+                                            1.dp,
+                                            if (hasUpdate) Color(0x5560A5FA) else Color(0x16FFFFFF),
+                                            RoundedCornerShape(14.dp),
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f).padding(end = 14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = strings.appUpdatesTitle,
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = Color.White,
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .background(Color(0x18FFFFFF))
+                                                        .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(999.dp))
+                                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "v${updateUi.installedVersionName} (Build ${updateUi.installedVersionCode})",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color(0xFFE5E9F2),
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = statusLine,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = statusColor,
+                                            )
+                                        }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (hasUpdate) {
+                                                TvActionButton(
+                                                    label = "${strings.updateNowBtn} (v$availableVersion)",
+                                                    primary = true,
+                                                    compact = true,
+                                                    onClick = {
+                                                        if (!updateUi.isBusy) {
+                                                            onOpenUpdateModal()
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                            TvActionButton(
+                                                label = if (updateUi.checking) strings.checkingUpdatesBtn else strings.checkForUpdatesBtn,
+                                                leadingIcon = Icons.Rounded.Sync,
+                                                primary = !hasUpdate,
+                                                compact = true,
+                                                onClick = {
+                                                    if (!updateUi.checking && !updateUi.isBusy) {
+                                                        onCheckForUpdates()
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
                             // Preferred Content Language & Menu Language
                             item {
                                 CineLiteSettingRow(
@@ -546,38 +659,6 @@ fun SettingsScreen(
                                                 prefs.enabledCategories + cat
                                             }
                                             onUpdatePreferences(prefs.copy(enabledCategories = next))
-                                        },
-                                    )
-                                }
-                            }
-                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
-
-                            // App Version & Cloud Updates
-                            item {
-                                val versionSubtitle = buildString {
-                                    append("Andromeda v${updateUi.installedVersionName} (Build ${updateUi.installedVersionCode})")
-                                    val statusMsg = updateUi.lastCheckMessage
-                                    if (!statusMsg.isNullOrBlank()) {
-                                        append(" · ")
-                                        append(statusMsg)
-                                    } else if (updateUi.lastCheckedMs > 0L) {
-                                        append(" · ")
-                                        append(if (strings.isFrench) "Vérifié : " else "Checked: ")
-                                        append(formatEpochDateTime(updateUi.lastCheckedMs))
-                                    }
-                                }
-                                CineLiteSettingRow(
-                                    title = strings.appUpdatesTitle,
-                                    subtitle = versionSubtitle,
-                                ) {
-                                    TvActionButton(
-                                        label = if (updateUi.checking) strings.checkingUpdatesBtn else strings.checkForUpdatesBtn,
-                                        leadingIcon = Icons.Rounded.Sync,
-                                        compact = true,
-                                        onClick = {
-                                            if (!updateUi.checking && !updateUi.isBusy) {
-                                                onCheckForUpdates()
-                                            }
                                         },
                                     )
                                 }

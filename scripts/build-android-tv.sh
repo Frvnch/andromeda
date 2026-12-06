@@ -61,7 +61,7 @@ if [[ "$RELEASE_ONLY" == "true" ]]; then
   ./gradlew :shared:desktopTest :androidApp:assembleRelease "${GRADLE_ARGS[@]}"
 else
   ./gradlew :shared:desktopTest :androidApp:assembleDebug :androidApp:assembleRelease "${GRADLE_ARGS[@]}"
-  cp "$ROOT_DIR/androidApp/build/outputs/apk/debug/androidApp-debug.apk" "$DIST_DIR/andromeda-tv-debug.apk"
+  cp "$ROOT_DIR/androidApp/build/outputs/apk/debug/androidApp-debug.apk" "$DIST_DIR/Andromeda-TV-debug.apk"
 fi
 
 RELEASE_APK_SRC="$ROOT_DIR/androidApp/build/outputs/apk/release/androidApp-release.apk"
@@ -69,22 +69,24 @@ if [[ ! -s "$RELEASE_APK_SRC" ]]; then
   echo "ERROR: Expected signed release APK not found at $RELEASE_APK_SRC" >&2
   exit 1
 fi
-cp "$RELEASE_APK_SRC" "$DIST_DIR/andromeda-tv-release.apk"
+# Permanent, non-versioned release filename so GitHub's /releases/latest/download/Andromeda-TV.apk
+# works forever with a single reusable AFTVnews Downloader short code.
+cp "$RELEASE_APK_SRC" "$DIST_DIR/Andromeda-TV.apk"
 
-APK_SHA="$(node "$ROOT_DIR/scripts/sign-update.mjs" sha256 "$DIST_DIR/andromeda-tv-release.apk")"
-APK_SIZE="$(wc -c < "$DIST_DIR/andromeda-tv-release.apk" | tr -d ' ')"
+APK_SHA="$(node "$ROOT_DIR/scripts/sign-update.mjs" sha256 "$DIST_DIR/Andromeda-TV.apk")"
+APK_SIZE="$(wc -c < "$DIST_DIR/Andromeda-TV.apk" | tr -d ' ')"
 
 echo ""
 echo "=== Andromeda Android TV Build Complete ==="
 if [[ "$RELEASE_ONLY" != "true" ]]; then
-  echo "Debug APK:   $DIST_DIR/andromeda-tv-debug.apk"
+  echo "Debug APK:   $DIST_DIR/Andromeda-TV-debug.apk"
 fi
-echo "Release APK: $DIST_DIR/andromeda-tv-release.apk ($APK_SIZE bytes)"
+echo "Release APK: $DIST_DIR/Andromeda-TV.apk ($APK_SIZE bytes)"
 echo "APK SHA256:  $APK_SHA"
 
 if [[ -n "$DEPLOY_TARGET" ]]; then
   echo "Deploying to Chromecast at $DEPLOY_TARGET..."
   adb connect "$DEPLOY_TARGET"
-  adb -s "$DEPLOY_TARGET" install -r "$DIST_DIR/andromeda-tv-release.apk"
+  adb -s "$DEPLOY_TARGET" install -r "$DIST_DIR/Andromeda-TV.apk"
   adb -s "$DEPLOY_TARGET" shell am start -n dev.andromeda.tv/dev.couchplay.tv.MainActivity
 fi

@@ -1,7 +1,8 @@
 /**
- * Cloud-hosted Release Manifest (`latest.json`) for Andromeda macOS & Android TV in-app updates.
- * Schema is safe for both Andromeda's structured categorized changelog AND standard Tauri-style
- * string `notes` parsing (`[feature]`, `[option]`, `[performance]`, `[ui]`, `[fix]`).
+ * Cloud-hosted Release Manifest (`latest.json`) for Andromeda macOS, Windows & Android TV in-app updates.
+ * Conforms strictly to BOTH Andromeda's structured categorized EN/FR metadata AND standard native
+ * desktop updater schema keys (`version`, `notes`, `pub_date`, `platforms.darwin-aarch64`,
+ * `platforms.windows-x86_64`, plus `platforms.mac`, `platforms.windows`, and `platforms.androidTv`).
  */
 
 export type ReleaseChangeCategory = "feature" | "option" | "performance" | "ui" | "fix";
@@ -13,11 +14,17 @@ export interface ReleaseChangeEntry {
 }
 
 export interface PlatformArtifact {
-  downloadUrl: string;
+  url?: string;
+  downloadUrl?: string;
   dmgUrl?: string;
-  sha256: string;
+  installerUrl?: string;
+  latestUrl?: string;
+  version?: string;
+  versionCode?: number;
+  sha256?: string;
   signature?: string;
   sizeBytes?: number;
+  dmgSizeBytes?: number;
 }
 
 export interface ReleaseManifest {
@@ -28,7 +35,11 @@ export interface ReleaseManifest {
   changes: ReleaseChangeEntry[];
   platforms: {
     mac?: PlatformArtifact;
+    windows?: PlatformArtifact;
     androidTv?: PlatformArtifact;
+    "darwin-aarch64"?: PlatformArtifact;
+    "darwin-x86_64"?: PlatformArtifact;
+    "windows-x86_64"?: PlatformArtifact;
   };
 }
 
@@ -76,34 +87,42 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
   "version": "1.0.3",
   "versionCode": 6,
   "pub_date": "2026-12-06T21:43:16Z",
-  "notes": "[fix] Fresh installs on Chromecast, Mac, and Web now open straight to the Sign-In screen with no pre-connected Profile 1.\n[fix] Admin sign-in on the Web App now syncs your full live Simkl library (Watching, Watchlist, Watched, Favorites, and stats).\n[ui] Cleaner Andromeda Download Website with aligned buttons, always-visible Mac setup steps, and clear Safari Web App instructions.",
+  "notes": "[fix] Fresh installs on Chromecast and Mac now open straight to the Sign-In screen with no pre-connected Profile 1.\n[ui] Cleaner Andromeda Download Website with aligned buttons and always-visible desktop setup steps.",
   "changes": [
     {
       "category": "fix",
-      "en": "Fresh installs on Chromecast, Mac, and Web now open straight to the Sign-In screen with no pre-connected Profile 1.",
-      "fr": "Les nouvelles installations sur Chromecast, Mac et Web ouvrent désormais directement l'écran de connexion sans « Profile 1 » préconnecté."
-    },
-    {
-      "category": "fix",
-      "en": "Admin sign-in on the Web App now syncs your full live Simkl library (Watching, Watchlist, Watched, Favorites, and stats).",
-      "fr": "La connexion Admin sur l'application Web synchronise désormais toute votre bibliothèque Simkl en direct (En cours, À voir, Vus, Favoris et statistiques)."
+      "en": "Fresh installs on Chromecast and Mac now open straight to the Sign-In screen with no pre-connected Profile 1.",
+      "fr": "Les nouvelles installations sur Chromecast et Mac ouvrent désormais directement l'écran de connexion sans « Profile 1 » préconnecté."
     },
     {
       "category": "ui",
-      "en": "Cleaner Andromeda Download Website with aligned buttons, always-visible Mac setup steps, and clear Safari Web App instructions.",
-      "fr": "Portail de téléchargement Andromeda simplifié avec boutons alignés, étapes Mac toujours visibles et guide Safari amélioré."
+      "en": "Cleaner Andromeda Download Website with aligned buttons and always-visible desktop setup steps.",
+      "fr": "Portail de téléchargement Andromeda simplifié avec boutons alignés et étapes d'installation toujours visibles."
     }
   ],
   "platforms": {
     "mac": {
+      "url": "",
       "downloadUrl": "",
       "dmgUrl": "",
       "sha256": "",
       "signature": "",
       "sizeBytes": 0
     },
-    "androidTv": {
+    "windows": {
+      "url": "",
       "downloadUrl": "",
+      "installerUrl": "",
+      "sha256": "",
+      "signature": "",
+      "sizeBytes": 0
+    },
+    "androidTv": {
+      "version": "1.0.3",
+      "versionCode": 6,
+      "url": "",
+      "downloadUrl": "",
+      "latestUrl": "https://github.com/Frvnch/andromeda/releases/latest/download/Andromeda-TV.apk",
       "sha256": "",
       "sizeBytes": 0
     }
@@ -111,34 +130,82 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
 };
 // <RELEASE_MANIFEST_END>
 
-function sanitizeArtifact(raw: unknown): PlatformArtifact | undefined {
+function assertHttpsIfPresent(val: string | undefined, fieldName: string): void {
+  if (val && !val.startsWith("https://")) {
+    throw new Error(`Platform ${fieldName} must use HTTPS.`);
+  }
+}
+
+function sanitizeArtifact(raw: unknown, nativeOnly = false): PlatformArtifact | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const obj = raw as Record<string, unknown>;
+  const url = typeof obj.url === "string" ? obj.url.trim() : "";
   const downloadUrl = typeof obj.downloadUrl === "string" ? obj.downloadUrl.trim() : "";
   const dmgUrl = typeof obj.dmgUrl === "string" ? obj.dmgUrl.trim() : undefined;
+  const installerUrl = typeof obj.installerUrl === "string" ? obj.installerUrl.trim() : undefined;
+  const latestUrl = typeof obj.latestUrl === "string" ? obj.latestUrl.trim() : undefined;
+  const version = typeof obj.version === "string" ? obj.version.trim() : undefined;
+  const versionCode =
+    typeof obj.versionCode === "number" && Number.isInteger(obj.versionCode) && obj.versionCode > 0
+      ? obj.versionCode
+      : undefined;
   const sha256 = typeof obj.sha256 === "string" ? obj.sha256.trim().toLowerCase() : "";
   const signature = typeof obj.signature === "string" ? obj.signature.trim() : undefined;
   const sizeBytes =
     typeof obj.sizeBytes === "number" && Number.isFinite(obj.sizeBytes) && obj.sizeBytes >= 0
       ? Math.floor(obj.sizeBytes)
-      : 0;
+      : undefined;
+  const dmgSizeBytes =
+    typeof obj.dmgSizeBytes === "number" && Number.isFinite(obj.dmgSizeBytes) && obj.dmgSizeBytes >= 0
+      ? Math.floor(obj.dmgSizeBytes)
+      : undefined;
 
-  if (downloadUrl && !downloadUrl.startsWith("https://")) {
-    throw new Error("Platform downloadUrl must use HTTPS.");
-  }
-  if (dmgUrl && !dmgUrl.startsWith("https://")) {
-    throw new Error("Platform dmgUrl must use HTTPS.");
-  }
+  assertHttpsIfPresent(url, "url");
+  assertHttpsIfPresent(downloadUrl, "downloadUrl");
+  assertHttpsIfPresent(dmgUrl, "dmgUrl");
+  assertHttpsIfPresent(installerUrl, "installerUrl");
+  assertHttpsIfPresent(latestUrl, "latestUrl");
   if (sha256 && !/^[0-9a-f]{64}$/.test(sha256)) {
     throw new Error("Platform sha256 must be a valid 64-character lowercase hex digest.");
   }
+
+  if (nativeOnly) {
+    const resolvedUrl = url || downloadUrl;
+    return {
+      url: resolvedUrl,
+      ...(signature ? { signature } : {}),
+    };
+  }
+
+  const resolvedDownloadUrl = downloadUrl || url;
   return {
-    downloadUrl,
+    ...(version ? { version } : {}),
+    ...(versionCode ? { versionCode } : {}),
+    ...(url || resolvedDownloadUrl ? { url: url || resolvedDownloadUrl } : {}),
+    downloadUrl: resolvedDownloadUrl,
     ...(dmgUrl ? { dmgUrl } : {}),
+    ...(installerUrl ? { installerUrl } : {}),
+    ...(latestUrl ? { latestUrl } : {}),
     sha256,
     ...(signature ? { signature } : {}),
-    sizeBytes,
+    sizeBytes: sizeBytes ?? 0,
+    ...(dmgSizeBytes ? { dmgSizeBytes } : {}),
   };
+}
+
+export function manifestHasAnyDownloadUrl(m: ReleaseManifest): boolean {
+  const p = m.platforms || {};
+  return Boolean(
+    p.mac?.downloadUrl ||
+      p.mac?.url ||
+      p.mac?.dmgUrl ||
+      p["darwin-aarch64"]?.url ||
+      p.windows?.downloadUrl ||
+      p.windows?.url ||
+      p["windows-x86_64"]?.url ||
+      p.androidTv?.downloadUrl ||
+      p.androidTv?.url
+  );
 }
 
 export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseManifest {
@@ -189,7 +256,11 @@ export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseMani
     : {}) as Record<string, unknown>;
 
   const mac = sanitizeArtifact(rawPlatforms.mac);
+  const windows = sanitizeArtifact(rawPlatforms.windows);
   const androidTv = sanitizeArtifact(rawPlatforms.androidTv);
+  const darwinAarch64 = sanitizeArtifact(rawPlatforms["darwin-aarch64"], true);
+  const darwinX86_64 = sanitizeArtifact(rawPlatforms["darwin-x86_64"], true);
+  const windowsX86_64 = sanitizeArtifact(rawPlatforms["windows-x86_64"], true);
 
   return {
     version,
@@ -199,6 +270,10 @@ export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseMani
     changes,
     platforms: {
       ...(mac ? { mac } : {}),
+      ...(darwinAarch64 ? { "darwin-aarch64": darwinAarch64 } : {}),
+      ...(darwinX86_64 ? { "darwin-x86_64": darwinX86_64 } : {}),
+      ...(windows ? { windows } : {}),
+      ...(windowsX86_64 ? { "windows-x86_64": windowsX86_64 } : {}),
       ...(androidTv ? { androidTv } : {}),
     },
   };

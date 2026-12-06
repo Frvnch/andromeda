@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#06070B">
   <meta name="color-scheme" content="dark">
   <title>Andromeda — Download</title>
-  <meta name="description" content="Install Andromeda on macOS, Chromecast / Android TV, or iPhone, iPad & Mac Safari Web App.">
+  <meta name="description" content="Download native Andromeda apps for macOS, Windows, and Chromecast / Android TV.">
   <link rel="icon" type="image/svg+xml" href="./assets/andromeda-icon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
   <link rel="stylesheet" href="./styles.css">
@@ -43,7 +43,7 @@
       </h1>
 
       <p class="hero-tagline" data-i18n="heroTagline">
-        Your personal cinema across Mac, Chromecast, and iPhone.
+        Your personal cinema across Mac, Windows, and Chromecast / Android TV.
       </p>
 
       <div class="version-pill" id="versionPill" aria-live="polite">
@@ -54,9 +54,9 @@
       <div class="hero-cta-row">
         <a id="smartCtaBtn" class="btn btn-primary btn-lg" href="#platforms">
           <span class="btn-icon" id="smartCtaIcon" aria-hidden="true"></span>
-          <span id="smartCtaLabel" data-i18n="smartCtaDefault">Choose Your Device</span>
+          <span id="smartCtaLabel" data-i18n="smartCtaDefault">Choose Your Platform</span>
         </a>
-        <a class="btn btn-ghost btn-lg" href="#platforms" data-i18n="allPlatformsBtn">
+        <a id="allPlatformsBtn" class="btn btn-ghost btn-lg" href="#platforms" data-i18n="allPlatformsBtn">
           All Platforms
         </a>
       </div>
@@ -74,12 +74,12 @@
       </div>
     </section>
 
-    <!-- 3 Platform Install Cards -->
+    <!-- 3 Native Platform Download Cards -->
     <section id="platforms" class="platforms-section" aria-labelledby="platforms-heading">
       <div class="section-header">
-        <h2 id="platforms-heading" data-i18n="platformsTitle">Install Andromeda</h2>
+        <h2 id="platforms-heading" data-i18n="platformsTitle">Download Andromeda</h2>
         <p class="section-sub" data-i18n="platformsSubtitle">
-          Pick your device below. Everything stays automatically synced with your Andromeda account.
+          Native apps for Mac, Windows, and TV — all automatically synced with your Andromeda account.
         </p>
       </div>
 
@@ -121,19 +121,67 @@
 
           <div class="guide-box">
             <div class="guide-head">
-              <span class="guide-title" data-i18n="macGuideTitle">First-time open on Mac (2 quick steps)</span>
+              <span class="guide-title" data-i18n="macGuideTitle">First-time open on Mac</span>
             </div>
             <ol class="step-list">
               <li data-i18n="macStep1">Open the downloaded <code>.dmg</code> and drag <strong>Andromeda</strong> into <strong>Applications</strong>.</li>
-              <li data-i18n="macStep2">The first time only, <strong>Right-Click</strong> Andromeda in Applications → click <strong>Open</strong> → confirm <strong>Open</strong>.</li>
+              <li data-i18n="macStep2">First time only: <strong>Right-Click</strong> Andromeda in Applications → click <strong>Open</strong> (or run <code>xattr -cr /Applications/Andromeda.app</code>).</li>
             </ol>
             <p class="guide-footnote" data-i18n="macUpdateNote">
-              Future updates download and install automatically inside the app.
+              Future updates download and install automatically inside Andromeda.
             </p>
           </div>
         </article>
 
-        <!-- Card 2: Chromecast / Android TV (APK) -->
+        <!-- Card 2: Windows Desktop App -->
+        <article class="platform-card" id="card-windows" data-platform="windows">
+          <span class="recommended-pill" data-recommended-for="windows" hidden data-i18n="recommendedBadge">Recommended</span>
+
+          <div class="card-top">
+            <div class="platform-badge">
+              <svg class="platform-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M3 5.55 10.6 4.5v7.1H3V5.55Zm8.5-1.18L21 3v8.6h-9.5V4.37ZM3 12.4h7.6v7.1L3 18.45V12.4Zm8.5 0H21V21l-9.5-1.37V12.4Z"/>
+              </svg>
+              <span class="platform-kicker" data-i18n="winKicker">Windows 10 / 11 · 64-bit</span>
+            </div>
+          </div>
+
+          <h3 class="card-title" data-i18n="winTitle">Windows Desktop App</h3>
+          <p class="card-desc" data-i18n="winDesc">
+            Native desktop cinema app with dark obsidian UI, cloud profile sync, and automatic in-app updates.
+          </p>
+
+          <div class="card-actions">
+            <a id="winDownloadBtn" class="btn btn-primary btn-full" href="https://github.com/Frvnch/andromeda/releases/latest">
+              <svg class="inline-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span id="winDownloadLabel" data-i18n="winDownloadBtn">Download for Windows</span>
+            </a>
+
+            <div class="meta-row">
+              <span class="meta-chip" id="winSizeChip" hidden></span>
+              <span class="meta-chip" data-i18n="winInstallerChip">Windows Installer (.exe)</span>
+            </div>
+          </div>
+
+          <div class="guide-box">
+            <div class="guide-head">
+              <span class="guide-title" data-i18n="winGuideTitle">First-time open on Windows</span>
+            </div>
+            <ol class="step-list">
+              <li data-i18n="winStep1">Run the downloaded <code>.exe</code> installer to add <strong>Andromeda</strong> to your PC.</li>
+              <li data-i18n="winStep2">If <strong>Windows SmartScreen</strong> appears, click <strong>More info</strong> → <strong>Run anyway</strong>.</li>
+            </ol>
+            <p class="guide-footnote" data-i18n="winUpdateNote">
+              Future updates download and install automatically inside Andromeda.
+            </p>
+          </div>
+        </article>
+
+        <!-- Card 3: Chromecast / Android TV (APK) -->
         <article class="platform-card" id="card-android" data-platform="android">
           <span class="recommended-pill" data-recommended-for="android" hidden data-i18n="recommendedBadge">Recommended</span>
 
@@ -154,7 +202,7 @@
           </p>
 
           <div class="card-actions">
-            <a id="tvDownloadBtn" class="btn btn-primary btn-full" href="https://github.com/Frvnch/andromeda/releases/latest">
+            <a id="tvDownloadBtn" class="btn btn-primary btn-full" href="https://github.com/Frvnch/andromeda/releases/latest/download/Andromeda-TV.apk">
               <svg class="inline-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                 <polyline points="7 10 12 15 17 10"/>
@@ -169,102 +217,37 @@
             </div>
           </div>
 
-          <!-- Easy TV Install Box -->
+          <!-- Easy TV Install Box (zero QR code, zero redundant site URL badge) -->
           <div class="tv-install-box">
             <div class="tv-install-head">
               <span class="tv-box-title" data-i18n="tvBoxTitle">Easy TV Install</span>
-              <span class="tv-short-url" id="shortPortalUrl">frvnch.github.io/andromeda</span>
             </div>
 
-            <div class="tv-qr-row">
-              <div class="qr-frame" id="tvQrContainer" aria-label="QR Code for Android TV APK"></div>
-              <div class="tv-url-col">
-                <label class="url-label" for="tvDirectUrlInput" data-i18n="tvDirectLinkLabel">Direct APK link for Downloader app:</label>
-                <div class="copy-line">
-                  <input id="tvDirectUrlInput" class="url-input" type="text" readonly value="https://github.com/Frvnch/andromeda/releases/latest" aria-label="Direct APK download URL">
-                  <button type="button" class="mini-copy-btn" id="copyTvUrlBtn" data-i18n="copyBtn">Copy</button>
-                </div>
-                <p class="qr-caption" data-i18n="tvQrCaption">Scan with phone or type the link in Downloader on your TV.</p>
+            <!-- Prominent Downloader Code box (automatically shown once DOWNLOADER_CODE is set) -->
+            <div class="downloader-code-box" id="downloaderCodeBox" hidden>
+              <div class="downloader-code-top">
+                <span class="downloader-code-label" data-i18n="tvDownloaderCodeLabel">Downloader Code</span>
+                <button type="button" class="mini-copy-btn" id="copyCodeBtn" data-i18n="copyBtn">Copy</button>
+              </div>
+              <div class="downloader-code-value" id="downloaderCodeValue"></div>
+              <p class="downloader-code-hint" id="downloaderCodeHint"></p>
+            </div>
+
+            <div class="tv-url-col">
+              <label class="url-label" for="tvDirectUrlInput" data-i18n="tvDirectLinkLabel">Permanent direct APK link:</label>
+              <div class="copy-line">
+                <input id="tvDirectUrlInput" class="url-input" type="text" readonly value="https://github.com/Frvnch/andromeda/releases/latest/download/Andromeda-TV.apk" aria-label="Permanent direct APK download URL">
+                <button type="button" class="mini-copy-btn" id="copyTvUrlBtn" data-i18n="copyBtn">Copy</button>
               </div>
             </div>
 
             <ol class="step-list compact">
-              <li data-i18n="tvStep1">Install the free <strong>Downloader</strong> app from Google Play on your TV (or use a file manager) and open the link above.</li>
-              <li data-i18n="tvStep2">When prompted once, enable <strong>"Install unknown apps"</strong> for Downloader, then tap <strong>Install</strong>.</li>
-              <li data-i18n="tvStep3">All future updates download and install automatically inside Andromeda—no sideloading needed again.</li>
+              <li data-i18n="tvStep1">Install the free <strong>Downloader</strong> app from Google Play on your Chromecast / Android TV and enter the link above.</li>
+              <li data-i18n="tvStep2">When prompted once, enable <strong>"Install unknown apps"</strong> for Downloader, then select <strong>Install</strong>.</li>
+              <li data-i18n="tvStep3">All future updates download and install automatically inside Andromeda.</li>
             </ol>
           </div>
         </article>
-
-        <!-- Card 3: iPhone, iPad & Mac Web App (PWA) -->
-        <article class="platform-card" id="card-pwa" data-platform="pwa">
-          <span class="recommended-pill" data-recommended-for="pwa" hidden data-i18n="recommendedBadge">Recommended</span>
-
-          <div class="card-top">
-            <div class="platform-badge">
-              <svg class="platform-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="6" y="2" width="12" height="20" rx="2.5"/>
-                <line x1="12" y1="18" x2="12.01" y2="18"/>
-              </svg>
-              <span class="platform-kicker" data-i18n="pwaKicker">iPhone · iPad · Mac Safari</span>
-            </div>
-          </div>
-
-          <h3 class="card-title" data-i18n="pwaTitle">iPhone, iPad &amp; Mac Web App</h3>
-          <p class="card-desc" data-i18n="pwaDesc">
-            Instant full-screen cinema app with zero App Store required. Always runs the latest version automatically.
-          </p>
-
-          <div class="card-actions">
-            <a id="pwaLaunchBtn" class="btn btn-primary btn-full" href="https://andromeda-cloud.andromeda-cinema.workers.dev/" target="_blank" rel="noopener noreferrer">
-              <svg class="inline-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-                <polyline points="15 3 21 3 21 9"/>
-                <line x1="10" y1="14" x2="21" y2="3"/>
-              </svg>
-              <span data-i18n="pwaLaunchBtn">Open Web App</span>
-            </a>
-
-            <div class="meta-row">
-              <span class="meta-chip" data-i18n="pwaAutoBadge">Auto-updated · Instant launch</span>
-            </div>
-          </div>
-
-          <div class="pwa-guide-box">
-            <div class="pwa-guide-sections">
-              <div class="pwa-guide-section">
-                <div class="pwa-guide-heading" data-i18n="pwaIosTitle">iPhone &amp; iPad (Safari)</div>
-                <ol class="step-list compact">
-                  <li data-i18n="pwaIosStep1">Tap the <strong>Share</strong> icon</li>
-                  <li data-i18n="pwaIosStep2">Tap <strong>"Add to Home Screen"</strong></li>
-                </ol>
-              </div>
-              <div class="pwa-guide-divider" aria-hidden="true"></div>
-              <div class="pwa-guide-section">
-                <div class="pwa-guide-heading" data-i18n="pwaMacTitle">Mac (Safari)</div>
-                <ol class="step-list compact">
-                  <li data-i18n="pwaMacStep1">Click <strong>File</strong> in the menu bar</li>
-                  <li data-i18n="pwaMacStep2">Click <strong>"Add to Dock"</strong></li>
-                </ol>
-              </div>
-            </div>
-            <p class="guide-footnote" data-i18n="pwaFootnote">
-              Launches full-screen like a native app and stays updated automatically — no App Store needed.
-            </p>
-          </div>
-        </article>
-      </div>
-
-      <!-- Balanced Subtle Coming Soon Strip -->
-      <div class="coming-soon-bar" aria-label="Windows Desktop Coming Soon">
-        <div class="coming-soon-left">
-          <svg class="platform-svg muted" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M3 5.55 10.6 4.5v7.1H3V5.55Zm8.5-1.18L21 3v8.6h-9.5V4.37ZM3 12.4h7.6v7.1L3 18.45V12.4Zm8.5 0H21V21l-9.5-1.37V12.4Z"/>
-          </svg>
-          <span class="coming-soon-name" data-i18n="windowsTitle">Windows Desktop</span>
-          <span class="coming-soon-sub" data-i18n="windowsSub">Native installer planned for a future release</span>
-        </div>
-        <span class="coming-soon-pill" data-i18n="comingSoonBadge">Coming Soon</span>
       </div>
     </section>
 
@@ -307,7 +290,6 @@
     </div>
   </footer>
 
-  <script src="./qr.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

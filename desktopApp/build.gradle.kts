@@ -21,17 +21,57 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-compose:3.0.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation("net.java.dev.jna:jna:5.14.0")
     testImplementation(kotlin("test"))
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }
 
-val andromedaVersionName = providers.gradleProperty("andromeda.versionName").orElse("1.0.0").get()
-val andromedaVersionCode = providers.gradleProperty("andromeda.versionCode").orElse("3").get().toInt()
+val andromedaVersionName = providers.gradleProperty("andromeda.versionName").orElse("1.0.0").get().trim()
+val andromedaVersionCode = providers.gradleProperty("andromeda.versionCode").orElse("3").get().trim().toInt()
 val andromedaUpdatePublicKey = providers.gradleProperty("andromeda.updatePublicKey")
     .orElse(providers.environmentVariable("ANDROMEDA_UPDATE_PUBLIC_KEY"))
     .orElse("")
     .get()
     .trim()
+
+val generatedBuildConfigDir = layout.buildDirectory.dir("generated/source/buildConfig/main/kotlin")
+val generateDesktopBuildConfig by tasks.registering {
+    val outDir = generatedBuildConfigDir
+    val vName = andromedaVersionName
+    val vCode = andromedaVersionCode
+    val pubKey = andromedaUpdatePublicKey
+    inputs.property("versionName", vName)
+    inputs.property("versionCode", vCode)
+    inputs.property("updatePublicKey", pubKey)
+    outputs.dir(outDir)
+    doLast {
+        val pkgDir = outDir.get().asFile.resolve("dev/couchplay/desktop")
+        pkgDir.mkdirs()
+        val escapedName = vName.replace("\\", "\\\\").replace("\"", "\\\"")
+        val escapedPubKey = pubKey.replace("\\", "\\\\").replace("\"", "\\\"")
+        pkgDir.resolve("DesktopBuildConfig.kt").writeText(
+            """
+            package dev.couchplay.desktop
+
+            /**
+             * Compile-time version & free Ed25519 updater public key baked from gradle.properties.
+             * Ensures macOS & Windows binaries always report their real compiled version & build number.
+             */
+            object DesktopBuildConfig {
+                const val VERSION_NAME: String = "$escapedName"
+                const val VERSION_CODE: Int = $vCode
+                const val UPDATE_PUBLIC_KEY: String = "$escapedPubKey"
+            }
+            """.trimIndent() + "\n",
+        )
+    }
+}
+
+sourceSets {
+    main {
+        kotlin.srcDir(generateDesktopBuildConfig)
+    }
+}
 
 compose.desktop {
     application {
@@ -49,7 +89,7 @@ compose.desktop {
         jvmArgs(*appJvmArgs.toTypedArray())
 
         nativeDistributions {
-            targetFormats(TargetFormat.Dmg)
+            targetFormats(TargetFormat.Dmg, TargetFormat.Exe)
             packageName = "Andromeda"
             packageVersion = andromedaVersionName
             description = "Andromeda Personal Media Client"
@@ -89,6 +129,14 @@ compose.desktop {
                         </dict>
                     """.trimIndent()
                 }
+            }
+            windows {
+                menu = true
+                shortcut = true
+                perUserInstall = true
+                menuGroup = "Andromeda"
+                upgradeUuid = "9d4c2c6e-8b3d-4e7f-9f64-2a1d6f8b3c10"
+                iconFile.set(project.file("icons/Andromeda.ico"))
             }
         }
     }

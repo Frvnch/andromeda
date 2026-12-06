@@ -9,8 +9,9 @@ import android.util.Log
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Receives Android's [PackageInstaller] session commit result and launches the system
- * upgrade confirmation prompt when [PackageInstaller.STATUS_PENDING_USER_ACTION] is returned.
+ * Receives Android's [PackageInstaller] session commit result and dispatches the system
+ * upgrade confirmation prompt directly through the foreground Activity (avoiding Android 12+
+ * background BroadcastReceiver activity-start blocks), with automatic FileProvider fallback.
  */
 class ApkInstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -27,13 +28,28 @@ class ApkInstallResultReceiver : BroadcastReceiver() {
                     intent.getParcelableExtra(Intent.EXTRA_INTENT)
                 }
                 if (confirmIntent != null) {
-                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { context.startActivity(confirmIntent) }
-                        .onFailure { err ->
-                            callbackRef.get()?.invoke(false, "Could not open installer prompt: ${err.message}")
+                    val launchedViaActivity = activityLauncherRef.get()?.invoke(confirmIntent) == true
+                    if (!launchedViaActivity) {
+                        confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val directOk = runCatching {
+                            context.startActivity(confirmIntent)
+                            true
+                        }.getOrDefault(false)
+                        if (!directOk) {
+                            val fallbackOk = fallbackInstallerRef.get()?.invoke() == true
+                            if (!fallbackOk) {
+                                callbackRef.get()?.invoke(
+                                    false,
+                                    "Could not open Android TV installer prompt. Please retry or install from Settings.",
+                                )
+                            }
                         }
+                    }
                 } else {
-                    callbackRef.get()?.invoke(false, "System installer confirmation was missing.")
+                    val fallbackOk = fallbackInstallerRef.get()?.invoke() == true
+                    if (!fallbackOk) {
+                        callbackRef.get()?.invoke(false, "System installer confirmation was missing.")
+                    }
                 }
             }
 
@@ -52,6 +68,13 @@ class ApkInstallResultReceiver : BroadcastReceiver() {
                 )
             }
 
+            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> {
+                callbackRef.get()?.invoke(
+                    false,
+                    "This APK is not compatible with this Android TV device.",
+                )
+            }
+
             PackageInstaller.STATUS_FAILURE_STORAGE -> {
                 callbackRef.get()?.invoke(false, "Not enough free storage space on Android TV to install update.")
             }
@@ -67,9 +90,19 @@ class ApkInstallResultReceiver : BroadcastReceiver() {
         private const val TAG = "AndromedaUpdater"
         const val ACTION_INSTALL_RESULT = "dev.andromeda.tv.action.APK_INSTALL_RESULT"
         private val callbackRef = AtomicReference<((Boolean, String?) -> Unit)?>(null)
+        private val activityLauncherRef = AtomicReference<((Intent) -> Boolean)?>(null)
+        private val fallbackInstallerRef = AtomicReference<(() -> Boolean)?>(null)
 
         fun setCallback(callback: ((Boolean, String?) -> Unit)?) {
             callbackRef.set(callback)
+        }
+
+        fun setActivityLauncher(launcher: ((Intent) -> Boolean)?) {
+            activityLauncherRef.set(launcher)
+        }
+
+        fun setFallbackInstaller(fallback: (() -> Boolean)?) {
+            fallbackInstallerRef.set(fallback)
         }
     }
 }

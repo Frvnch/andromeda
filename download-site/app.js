@@ -1,39 +1,42 @@
 /**
- * Andromeda Download Portal — Dynamic `latest.json` loader, smart device detector,
- * EN/FR localization, categorized changelog badges, clipboard helpers, and offline fallback.
+ * Andromeda Native Download Website — Dynamic cache-busted `latest.json` loader,
+ * smart OS detection (macOS, Windows, Android / TV), EN/FR localization,
+ * Downloader code support, and live categorized What's New changelog.
  */
 (function () {
   "use strict";
 
+  // Permanent AFTVnews Downloader short code for https://github.com/Frvnch/andromeda/releases/latest/download/Andromeda-TV.apk
+  const DOWNLOADER_CODE = "6930254";
+
   const CONFIG = {
     githubRepo: "Frvnch/andromeda",
     releasesLatestPage: "https://github.com/Frvnch/andromeda/releases/latest",
+    permanentApkUrl: "https://github.com/Frvnch/andromeda/releases/latest/download/Andromeda-TV.apk",
+    githubLatestManifestUrl: "https://github.com/Frvnch/andromeda/releases/latest/download/latest.json",
     cloudManifestUrl: "https://andromeda-cloud.andromeda-cinema.workers.dev/releases/latest.json",
-    pwaAppUrl: "https://andromeda-cloud.andromeda-cinema.workers.dev/",
-    shortPortalDisplay: "frvnch.github.io/andromeda",
   };
 
   const I18N = {
     en: {
       pageTitle: "Andromeda — Download",
       navWhatsNew: "What's New",
-      heroTagline: "Your personal cinema across Mac, Chromecast, and iPhone.",
+      heroTagline: "Your personal cinema across Mac, Windows, and Chromecast / Android TV.",
       loadingVersion: "Checking latest release…",
       latestReleaseFallback: "Latest Release on GitHub",
-      smartCtaDefault: "Choose Your Device",
+      smartCtaDefault: "Choose Your Platform",
       smartCtaMac: "Download for Mac",
-      smartCtaAndroid: "Download for Android TV",
-      smartCtaIos: "Open Web App",
-      smartCtaWeb: "Open Web App",
+      smartCtaWindows: "Download for Windows",
+      smartCtaAndroid: "Download APK",
       allPlatformsBtn: "All Platforms",
       detectedMac: "Detected macOS — ready to download the native Apple Silicon app.",
-      detectedIos: "Detected iPhone / iPad — launch the full-screen Safari Web App.",
-      detectedAndroid: "Detected Android / TV — ready to download the signed APK.",
-      detectedWeb: "Choose your preferred platform below or launch the Web App instantly.",
+      detectedWindows: "Detected Windows — ready to download the native Windows installer.",
+      detectedAndroid: "Detected Android / TV — ready to download the signed TV APK.",
+      detectedOther: "Andromeda runs natively on Mac, Windows, and Chromecast / Android TV.",
       fallbackNotice: "Live release details are temporarily unreachable. Direct links below open our GitHub Releases page.",
       openReleasesPage: "Open GitHub Releases →",
-      platformsTitle: "Install Andromeda",
-      platformsSubtitle: "Pick your device below. Everything stays automatically synced with your Andromeda account.",
+      platformsTitle: "Download Andromeda",
+      platformsSubtitle: "Native apps for Mac, Windows, and TV — all automatically synced with your Andromeda account.",
       recommendedBadge: "Recommended",
       macKicker: "Apple Silicon · macOS 13+",
       macTitle: "macOS Desktop App",
@@ -41,12 +44,20 @@
       macDownloadBtn: "Download for Mac",
       macDownloadFallback: "Get Mac App on GitHub",
       macInstallerChip: "macOS Installer (.dmg)",
-      copied: "Copied!",
-      copyBtn: "Copy",
-      macGuideTitle: "First-time open on Mac (2 quick steps)",
+      macGuideTitle: "First-time open on Mac",
       macStep1: "Open the downloaded <code>.dmg</code> and drag <strong>Andromeda</strong> into <strong>Applications</strong>.",
-      macStep2: "The first time only, <strong>Right-Click</strong> Andromeda in Applications → click <strong>Open</strong> → confirm <strong>Open</strong>.",
-      macUpdateNote: "Future updates download and install automatically inside the app.",
+      macStep2: "First time only: <strong>Right-Click</strong> Andromeda in Applications → click <strong>Open</strong> (or run <code>xattr -cr /Applications/Andromeda.app</code>).",
+      macUpdateNote: "Future updates download and install automatically inside Andromeda.",
+      winKicker: "Windows 10 / 11 · 64-bit",
+      winTitle: "Windows Desktop App",
+      winDesc: "Native desktop cinema app with dark obsidian UI, cloud profile sync, and automatic in-app updates.",
+      winDownloadBtn: "Download for Windows",
+      winDownloadFallback: "Get Windows App on GitHub",
+      winInstallerChip: "Windows Installer (.exe)",
+      winGuideTitle: "First-time open on Windows",
+      winStep1: "Run the downloaded <code>.exe</code> installer to add <strong>Andromeda</strong> to your PC.",
+      winStep2: "If <strong>Windows SmartScreen</strong> appears, click <strong>More info</strong> → <strong>Run anyway</strong>.",
+      winUpdateNote: "Future updates download and install automatically inside Andromeda.",
       tvKicker: "Google TV · Chromecast · Android 8+",
       tvTitle: "Chromecast / Android TV",
       tvDesc: "Smooth 60 FPS remote-first TV experience with surround audio decoding and automatic in-app upgrades.",
@@ -54,26 +65,14 @@
       tvDownloadFallback: "Get TV APK on GitHub",
       tvInstallerChip: "Android TV Package (.apk)",
       tvBoxTitle: "Easy TV Install",
-      tvDirectLinkLabel: "Direct APK link for Downloader app:",
-      tvQrCaption: "Scan with phone or type the link in Downloader on your TV.",
-      tvStep1: "Install the free <strong>Downloader</strong> app from Google Play on your TV (or use a file manager) and open the link above.",
-      tvStep2: "When prompted once, enable <strong>\"Install unknown apps\"</strong> for Downloader, then tap <strong>Install</strong>.",
-      tvStep3: "All future updates download and install automatically inside Andromeda—no sideloading needed again.",
-      pwaKicker: "iPhone · iPad · Mac Safari",
-      pwaTitle: "iPhone, iPad & Mac Web App",
-      pwaDesc: "Instant full-screen cinema app with zero App Store required. Always runs the latest version automatically.",
-      pwaLaunchBtn: "Open Web App",
-      pwaAutoBadge: "Auto-updated · Instant launch",
-      pwaIosTitle: "iPhone & iPad (Safari)",
-      pwaIosStep1: "Tap the <strong>Share</strong> icon",
-      pwaIosStep2: "Tap <strong>\"Add to Home Screen\"</strong>",
-      pwaMacTitle: "Mac (Safari)",
-      pwaMacStep1: "Click <strong>File</strong> in the menu bar",
-      pwaMacStep2: "Click <strong>\"Add to Dock\"</strong>",
-      pwaFootnote: "Launches full-screen like a native app and stays updated automatically — no App Store needed.",
-      windowsTitle: "Windows Desktop",
-      windowsSub: "Native installer planned for a future release",
-      comingSoonBadge: "Coming Soon",
+      tvDownloaderCodeLabel: "Downloader Code",
+      tvDownloaderCodeStep: "Open Downloader on Chromecast → enter code <code>{CODE}</code> → Install",
+      tvDirectLinkLabel: "Permanent direct APK link:",
+      tvStep1: "Install the free <strong>Downloader</strong> app from Google Play on your Chromecast / Android TV and enter the link above.",
+      tvStep2: "When prompted once, enable <strong>\"Install unknown apps\"</strong> for Downloader, then select <strong>Install</strong>.",
+      tvStep3: "All future updates download and install automatically inside Andromeda.",
+      copied: "Copied!",
+      copyBtn: "Copy",
       changelogTitle: "What's New",
       loadingNotes: "Loading release notes…",
       noNotesFallback: "See the latest release notes and binaries directly on GitHub Releases.",
@@ -109,36 +108,43 @@
     fr: {
       pageTitle: "Andromeda — Téléchargement",
       navWhatsNew: "Nouveautés",
-      heroTagline: "Votre cinéma personnel sur Mac, Chromecast et iPhone.",
+      heroTagline: "Votre cinéma personnel sur Mac, Windows et Chromecast / Android TV.",
       loadingVersion: "Vérification de la dernière version…",
       latestReleaseFallback: "Dernière version sur GitHub",
-      smartCtaDefault: "Choisir votre appareil",
+      smartCtaDefault: "Choisir votre plateforme",
       smartCtaMac: "Télécharger pour Mac",
-      smartCtaAndroid: "Télécharger pour Android TV",
-      smartCtaIos: "Ouvrir l'app Web",
-      smartCtaWeb: "Ouvrir l'app Web",
+      smartCtaWindows: "Télécharger pour Windows",
+      smartCtaAndroid: "Télécharger l'APK",
       allPlatformsBtn: "Toutes les plateformes",
       detectedMac: "macOS détecté — prêt à télécharger l'application native Apple Silicon.",
-      detectedIos: "iPhone / iPad détecté — ouvrez l'application Web plein écran dans Safari.",
+      detectedWindows: "Windows détecté — prêt à télécharger l'installateur natif Windows.",
       detectedAndroid: "Android / TV détecté — prêt à télécharger l'APK signé.",
-      detectedWeb: "Choisissez votre appareil ci-dessous ou ouvrez l'application Web instantanément.",
+      detectedOther: "Andromeda fonctionne nativement sur Mac, Windows et Chromecast / Android TV.",
       fallbackNotice: "Les détails de version en direct sont temporairement inaccessibles. Les boutons ci-dessous ouvrent notre page GitHub Releases.",
       openReleasesPage: "Ouvrir GitHub Releases →",
-      platformsTitle: "Installer Andromeda",
-      platformsSubtitle: "Choisissez votre appareil ci-dessous. Tout reste synchronisé automatiquement avec votre compte Andromeda.",
+      platformsTitle: "Télécharger Andromeda",
+      platformsSubtitle: "Applications natives pour Mac, Windows et TV — synchronisées automatiquement avec votre compte Andromeda.",
       recommendedBadge: "Recommandé",
       macKicker: "Apple Silicon · macOS 13+",
       macTitle: "Application macOS",
       macDesc: "Lecteur cinéma natif accéléré matériellement avec AirPlay, Picture-in-Picture et mises à jour intégrées.",
       macDownloadBtn: "Télécharger pour Mac",
-      macDownloadFallback: "Télécharger pour Mac sur GitHub",
+      macDownloadFallback: "Mac sur GitHub",
       macInstallerChip: "Installateur macOS (.dmg)",
-      copied: "Copié !",
-      copyBtn: "Copier",
-      macGuideTitle: "Première ouverture sur Mac (2 étapes simples)",
+      macGuideTitle: "Première ouverture sur Mac",
       macStep1: "Ouvrez le fichier <code>.dmg</code> téléchargé et glissez <strong>Andromeda</strong> dans <strong>Applications</strong>.",
-      macStep2: "La première fois seulement, faites <strong>Clic droit</strong> sur Andromeda dans Applications → <strong>Ouvrir</strong> → confirmez <strong>Ouvrir</strong>.",
-      macUpdateNote: "Les prochaines mises à jour se téléchargent et s'installent automatiquement dans l'application.",
+      macStep2: "La première fois seulement : <strong>Clic droit</strong> sur Andromeda dans Applications → <strong>Ouvrir</strong> (ou exécutez <code>xattr -cr /Applications/Andromeda.app</code>).",
+      macUpdateNote: "Les prochaines mises à jour se téléchargent et s'installent automatiquement dans Andromeda.",
+      winKicker: "Windows 10 / 11 · 64 bits",
+      winTitle: "Application Windows",
+      winDesc: "Application cinéma native pour PC avec thème sombre obsidienne, synchronisation cloud et mises à jour intégrées.",
+      winDownloadBtn: "Télécharger pour Windows",
+      winDownloadFallback: "Windows sur GitHub",
+      winInstallerChip: "Installateur Windows (.exe)",
+      winGuideTitle: "Première ouverture sur Windows",
+      winStep1: "Exécutez le fichier <code>.exe</code> téléchargé pour installer <strong>Andromeda</strong> sur votre PC.",
+      winStep2: "Si <strong>Windows SmartScreen</strong> s'affiche, cliquez sur <strong>Informations complémentaires</strong> → <strong>Exécuter quand même</strong>.",
+      winUpdateNote: "Les prochaines mises à jour se téléchargent et s'installent automatiquement dans Andromeda.",
       tvKicker: "Google TV · Chromecast · Android 8+",
       tvTitle: "Chromecast / Android TV",
       tvDesc: "Interface télécommande fluide à 60 FPS avec décodage audio surround et mises à jour automatiques intégrées.",
@@ -146,26 +152,14 @@
       tvDownloadFallback: "Télécharger l'APK sur GitHub",
       tvInstallerChip: "Paquet Android TV (.apk)",
       tvBoxTitle: "Installation facile sur TV",
-      tvDirectLinkLabel: "Lien direct APK pour l'app Downloader :",
-      tvQrCaption: "Scannez avec votre téléphone ou saisissez le lien dans Downloader sur votre TV.",
-      tvStep1: "Installez l'app gratuite <strong>Downloader</strong> depuis Google Play sur votre TV (ou un gestionnaire de fichiers) et ouvrez le lien ci-dessus.",
-      tvStep2: "Lors de la première demande, autorisez <strong>« Installer des applications inconnues »</strong> pour Downloader, puis cliquez sur <strong>Installer</strong>.",
+      tvDownloaderCodeLabel: "Code Downloader",
+      tvDownloaderCodeStep: "Ouvrez Downloader sur Chromecast → entrez le code <code>{CODE}</code> → Installer",
+      tvDirectLinkLabel: "Lien direct permanent de l'APK :",
+      tvStep1: "Installez l'app gratuite <strong>Downloader</strong> depuis Google Play sur votre Chromecast / Android TV et entrez le lien ci-dessus.",
+      tvStep2: "Lors de la première demande, autorisez <strong>« Installer des applications inconnues »</strong> pour Downloader, puis sélectionnez <strong>Installer</strong>.",
       tvStep3: "Toutes les mises à jour suivantes se téléchargent et s'installent automatiquement dans Andromeda.",
-      pwaKicker: "iPhone · iPad · Mac Safari",
-      pwaTitle: "App Web iPhone, iPad & Mac",
-      pwaDesc: "Application plein écran instantanée sans App Store. Toujours à jour automatiquement.",
-      pwaLaunchBtn: "Ouvrir l'app Web",
-      pwaAutoBadge: "Toujours à jour · Lancement instantané",
-      pwaIosTitle: "iPhone & iPad (Safari)",
-      pwaIosStep1: "Touchez l'icône <strong>Partager</strong>",
-      pwaIosStep2: "Touchez <strong>« Sur l'écran d'accueil »</strong>",
-      pwaMacTitle: "Mac (Safari)",
-      pwaMacStep1: "Cliquez sur <strong>Fichier</strong> dans la barre de menus",
-      pwaMacStep2: "Cliquez sur <strong>« Ajouter au Dock »</strong>",
-      pwaFootnote: "S'ouvre en plein écran comme une app native et reste à jour automatiquement — sans App Store.",
-      windowsTitle: "Windows (PC)",
-      windowsSub: "Installateur natif prévu dans une prochaine version",
-      comingSoonBadge: "Bientôt disponible",
+      copied: "Copié !",
+      copyBtn: "Copier",
       changelogTitle: "Nouveautés",
       loadingNotes: "Chargement des notes de version…",
       noNotesFallback: "Consultez les notes de version et téléchargements directement sur GitHub Releases.",
@@ -202,8 +196,8 @@
 
   const ICON_DOWNLOAD =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
-  const ICON_EXTERNAL =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+  const ICON_PLATFORMS =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
 
   const state = {
     lang: detectInitialLanguage(),
@@ -227,7 +221,7 @@
       const saved = localStorage.getItem("andromeda_dl_lang");
       if (saved === "fr" || saved === "en") return saved;
     } catch {
-      // Ignore storage failures
+      // Ignore storage errors
     }
     const langs = Array.isArray(navigator.languages) && navigator.languages.length
       ? navigator.languages
@@ -237,20 +231,26 @@
 
   function detectDeviceOs() {
     const override = (getQueryParam("os") || "").toLowerCase();
-    if (["mac", "ios", "android", "web"].includes(override)) return override;
+    if (["mac", "windows", "android", "other", "ios"].includes(override)) {
+      return override === "ios" ? "other" : override;
+    }
     const ua = navigator.userAgent || "";
     const platform = navigator.platform || "";
     const maxTouch = navigator.maxTouchPoints || 0;
+    // iPhone / iPad -> neutral native platforms view
     if (/iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(platform) && maxTouch > 1)) {
-      return "ios";
+      return "other";
     }
     if (/Android|GoogleTV|AFT|BRAVIA|SmartTV/i.test(ua)) {
       return "android";
     }
+    if (/Win/i.test(platform) || /Windows/i.test(ua)) {
+      return "windows";
+    }
     if (/Mac/i.test(platform) || /Macintosh/i.test(ua)) {
       return "mac";
     }
-    return "web";
+    return "other";
   }
 
   function normalizeCategory(raw) {
@@ -338,17 +338,26 @@
     return s.startsWith("https://") || s.startsWith("http://127.0.0.1") || s.startsWith("http://localhost");
   }
 
+  function withCacheBuster(url) {
+    const sep = url.includes("?") ? "&" : "?";
+    return `${url}${sep}t=${Date.now()}`;
+  }
+
   function hasAnyDownloadUrl(m) {
     if (!m || !m.platforms) return false;
-    return isSafeUrl(m.platforms.mac?.dmgUrl) ||
-      isSafeUrl(m.platforms.androidTv?.downloadUrl);
+    const p = m.platforms;
+    return isSafeUrl(p.mac?.dmgUrl) ||
+      isSafeUrl(p.windows?.downloadUrl) ||
+      isSafeUrl(p.windows?.url) ||
+      isSafeUrl(p["windows-x86_64"]?.url) ||
+      isSafeUrl(p.androidTv?.downloadUrl);
   }
 
   async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const resp = await fetch(url, { cache: "no-store", signal: controller.signal });
+      const resp = await fetch(withCacheBuster(url), { cache: "no-store", signal: controller.signal });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       return await resp.json();
     } finally {
@@ -361,6 +370,7 @@
     const assets = Array.isArray(release.assets) ? release.assets : [];
     const findAsset = (suffix) => assets.find((a) => String(a.name || "").toLowerCase().endsWith(suffix));
     const macDmg = findAsset(".dmg");
+    const winExe = findAsset(".exe");
     const apk = findAsset(".apk");
     const version = String(release.tag_name).replace(/^v/, "").trim();
     const buildMatch = String(release.body || "").match(/Build\s+(\d+)/i);
@@ -374,7 +384,11 @@
       platforms: {
         mac: {
           dmgUrl: macDmg?.browser_download_url || "",
-          sizeBytes: macDmg?.size || 0,
+          dmgSizeBytes: macDmg?.size || 0,
+        },
+        windows: {
+          downloadUrl: winExe?.browser_download_url || "",
+          sizeBytes: winExe?.size || 0,
         },
         androidTv: {
           downloadUrl: apk?.browser_download_url || "",
@@ -421,7 +435,6 @@
       );
       const ghManifest = manifestFromGithubApi(ghRelease);
       if (ghManifest && ghManifest.version) {
-        // Merge localized changes from cloud/local manifest if version matches
         if (bestPartial && bestPartial.version === ghManifest.version && Array.isArray(bestPartial.changes) && bestPartial.changes.length) {
           ghManifest.changes = bestPartial.changes;
           ghManifest.notes = bestPartial.notes || ghManifest.notes;
@@ -429,7 +442,7 @@
         return ghManifest;
       }
     } catch {
-      // Ignore if no GitHub Release exists yet or offline
+      // Ignore if offline or rate-limited
     }
 
     if (bestPartial) return bestPartial;
@@ -458,7 +471,7 @@
         triggerBtn.classList.add("is-copied");
         clearTimeout(triggerBtn._copyTimer);
         triggerBtn._copyTimer = setTimeout(() => {
-          triggerBtn.textContent = triggerBtn.dataset.prevLabel || I18N[state.lang].copyBtn;
+          triggerBtn.textContent = I18N[state.lang].copyBtn;
           triggerBtn.classList.remove("is-copied");
         }, 1800);
       }
@@ -493,11 +506,18 @@
     const dict = I18N[state.lang];
     const m = state.manifest;
     const mac = m?.platforms?.mac || {};
+    const win = m?.platforms?.windows || {};
+    const winArch = m?.platforms?.["windows-x86_64"] || {};
     const tv = m?.platforms?.androidTv || {};
 
     const macDmgUrl = isSafeUrl(mac.dmgUrl) ? mac.dmgUrl : "";
     const macPrimaryUrl = macDmgUrl || CONFIG.releasesLatestPage;
-    const tvApkUrl = isSafeUrl(tv.downloadUrl) ? tv.downloadUrl : CONFIG.releasesLatestPage;
+
+    const winExeUrl = [win.installerUrl, win.downloadUrl, win.url, winArch.url].find(isSafeUrl) || "";
+    const winPrimaryUrl = winExeUrl || CONFIG.releasesLatestPage;
+
+    const tvManifestApkUrl = [tv.downloadUrl, tv.url].find(isSafeUrl) || "";
+    const tvPrimaryUrl = tvManifestApkUrl || CONFIG.permanentApkUrl;
 
     // 1. Version Pill
     const versionPill = document.getElementById("versionPill");
@@ -522,6 +542,7 @@
     const smartBtn = document.getElementById("smartCtaBtn");
     const smartIcon = document.getElementById("smartCtaIcon");
     const smartLabel = document.getElementById("smartCtaLabel");
+    const allPlatformsBtn = document.getElementById("allPlatformsBtn");
     const detectedNote = document.getElementById("detectedNote");
 
     document.querySelectorAll(".platform-card").forEach((c) => c.classList.remove("is-recommended"));
@@ -539,34 +560,44 @@
       smartIcon.innerHTML = ICON_DOWNLOAD;
       smartLabel.textContent = m?.version ? `${dict.smartCtaMac} (v${m.version})` : dict.smartCtaMac;
       smartBtn.href = macPrimaryUrl;
-      smartBtn.removeAttribute("target");
+      if (macDmgUrl) smartBtn.removeAttribute("target");
+      else {
+        smartBtn.target = "_blank";
+        smartBtn.rel = "noopener noreferrer";
+      }
+      if (allPlatformsBtn) allPlatformsBtn.hidden = false;
       detectedNote.textContent = dict.detectedMac;
+    } else if (state.os === "windows") {
+      highlightPlatform("windows");
+      smartIcon.innerHTML = ICON_DOWNLOAD;
+      smartLabel.textContent = m?.version ? `${dict.smartCtaWindows} (v${m.version})` : dict.smartCtaWindows;
+      smartBtn.href = winPrimaryUrl;
+      if (winExeUrl) smartBtn.removeAttribute("target");
+      else {
+        smartBtn.target = "_blank";
+        smartBtn.rel = "noopener noreferrer";
+      }
+      if (allPlatformsBtn) allPlatformsBtn.hidden = false;
+      detectedNote.textContent = dict.detectedWindows;
     } else if (state.os === "android") {
       highlightPlatform("android");
       smartIcon.innerHTML = ICON_DOWNLOAD;
       smartLabel.textContent = m?.version ? `${dict.smartCtaAndroid} (v${m.version})` : dict.smartCtaAndroid;
-      smartBtn.href = tvApkUrl;
+      smartBtn.href = tvPrimaryUrl;
       smartBtn.removeAttribute("target");
+      if (allPlatformsBtn) allPlatformsBtn.hidden = false;
       detectedNote.textContent = dict.detectedAndroid;
-    } else if (state.os === "ios") {
-      highlightPlatform("pwa");
-      smartIcon.innerHTML = ICON_EXTERNAL;
-      smartLabel.textContent = dict.smartCtaIos;
-      smartBtn.href = CONFIG.pwaAppUrl;
-      smartBtn.target = "_blank";
-      smartBtn.rel = "noopener noreferrer";
-      detectedNote.textContent = dict.detectedIos;
     } else {
-      highlightPlatform("pwa");
-      smartIcon.innerHTML = ICON_EXTERNAL;
-      smartLabel.textContent = dict.smartCtaWeb;
-      smartBtn.href = CONFIG.pwaAppUrl;
-      smartBtn.target = "_blank";
-      smartBtn.rel = "noopener noreferrer";
-      detectedNote.textContent = dict.detectedWeb;
+      // Neutral CTA for iOS / mobile / Linux browsers scrolling cleanly to the 3 native platforms
+      smartIcon.innerHTML = ICON_PLATFORMS;
+      smartLabel.textContent = dict.smartCtaDefault;
+      smartBtn.href = "#platforms";
+      smartBtn.removeAttribute("target");
+      if (allPlatformsBtn) allPlatformsBtn.hidden = true;
+      detectedNote.textContent = dict.detectedOther;
     }
 
-    // 3. macOS Card (user-facing .dmg installer only — never updater .zip/.sig or checksums)
+    // 3. Card 1 — macOS Desktop App (.dmg only — zero updater .zip/.sig or hashes)
     const macBtn = document.getElementById("macDownloadBtn");
     const macLabel = document.getElementById("macDownloadLabel");
     const macSizeChip = document.getElementById("macSizeChip");
@@ -580,40 +611,56 @@
       macBtn.target = "_blank";
       macBtn.rel = "noopener noreferrer";
     }
-
     const macSize = formatBytes(mac.dmgSizeBytes || mac.sizeBytes);
     macSizeChip.textContent = macSize;
     macSizeChip.hidden = !macSize;
 
-    // 4. Android TV Card + QR Code
+    // 4. Card 2 — Windows Desktop App (.exe installer wired to latest.json)
+    const winBtn = document.getElementById("winDownloadBtn");
+    const winLabel = document.getElementById("winDownloadLabel");
+    const winSizeChip = document.getElementById("winSizeChip");
+
+    winBtn.href = winPrimaryUrl;
+    if (winExeUrl) {
+      winLabel.textContent = dict.winDownloadBtn;
+      winBtn.removeAttribute("target");
+    } else {
+      winLabel.textContent = dict.winDownloadFallback;
+      winBtn.target = "_blank";
+      winBtn.rel = "noopener noreferrer";
+    }
+    const winSize = formatBytes(win.sizeBytes);
+    winSizeChip.textContent = winSize;
+    winSizeChip.hidden = !winSize;
+
+    // 5. Card 3 — Chromecast / Android TV (APK + optional Downloader Code + permanent direct URL)
     const tvBtn = document.getElementById("tvDownloadBtn");
     const tvLabel = document.getElementById("tvDownloadLabel");
     const tvSizeChip = document.getElementById("tvSizeChip");
     const tvUrlInput = document.getElementById("tvDirectUrlInput");
-    const tvQrContainer = document.getElementById("tvQrContainer");
+    const codeBox = document.getElementById("downloaderCodeBox");
+    const codeValue = document.getElementById("downloaderCodeValue");
+    const codeHint = document.getElementById("downloaderCodeHint");
 
-    tvBtn.href = tvApkUrl;
-    if (isSafeUrl(tv.downloadUrl)) {
-      tvLabel.textContent = dict.tvDownloadBtn;
-      tvBtn.removeAttribute("target");
-    } else {
-      tvLabel.textContent = dict.tvDownloadFallback;
-      tvBtn.target = "_blank";
-      tvBtn.rel = "noopener noreferrer";
-    }
+    tvBtn.href = tvPrimaryUrl;
+    tvLabel.textContent = dict.tvDownloadBtn;
+    tvBtn.removeAttribute("target");
 
     const tvSize = formatBytes(tv.sizeBytes);
     tvSizeChip.textContent = tvSize;
     tvSizeChip.hidden = !tvSize;
 
-    tvUrlInput.value = tvApkUrl;
-    document.getElementById("shortPortalUrl").textContent = CONFIG.shortPortalDisplay;
-    if (window.AndromedaQr && typeof window.AndromedaQr.renderQrSvg === "function") {
-      tvQrContainer.innerHTML = window.AndromedaQr.renderQrSvg(tvApkUrl);
-    }
+    // Always display the permanent latest APK URL in the copyable input for Downloader
+    tvUrlInput.value = isSafeUrl(tv.latestUrl) ? tv.latestUrl : CONFIG.permanentApkUrl;
 
-    // 5. PWA Card URL
-    document.getElementById("pwaLaunchBtn").href = CONFIG.pwaAppUrl;
+    const cleanCode = String(getQueryParam("code") || DOWNLOADER_CODE || "").trim();
+    if (cleanCode) {
+      codeBox.hidden = false;
+      codeValue.textContent = cleanCode;
+      codeHint.innerHTML = dict.tvDownloaderCodeStep.replace("{CODE}", cleanCode.replace(/[<>&"]/g, ""));
+    } else {
+      codeBox.hidden = true;
+    }
 
     // 6. Live Categorized What's New Changelog
     renderChangelog();
@@ -692,6 +739,14 @@
       const val = document.getElementById("tvDirectUrlInput").value;
       copyText(val, e.currentTarget);
     });
+
+    const copyCodeBtn = document.getElementById("copyCodeBtn");
+    if (copyCodeBtn) {
+      copyCodeBtn.addEventListener("click", (e) => {
+        const val = document.getElementById("downloaderCodeValue").textContent.trim();
+        copyText(val, e.currentTarget);
+      });
+    }
   }
 
   async function init() {

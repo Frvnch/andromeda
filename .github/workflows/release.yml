@@ -1,10 +1,10 @@
-name: Release Andromeda (Mac, Android TV & PWA)
+name: Release Andromeda (macOS, Windows & Android TV)
 
 # 100% Free Signing Pipeline:
-# - ZERO paid Apple Developer account, certificates, or notarization required.
-# - macOS app is ad-hoc signed; in-app updater ZIP is cryptographically signed with a free local Ed25519 keypair.
-# - Android TV release APK is signed with a free self-signed Java keystore stored in GitHub Secrets.
-# - Fails explicitly if the macOS .sig file or release-signed Android TV APK is missing (never publishes silently unsigned).
+# - ZERO paid Apple Developer account, Apple notarization, or paid Windows EV/code-signing certificate required.
+# - macOS app is ad-hoc signed; macOS updater ZIP & Windows NSIS Setup EXE are both signed with the same free local Ed25519 keypair.
+# - Android TV release APK is signed with a free self-signed Java keystore stored in GitHub Secrets and published under the permanent filename `Andromeda-TV.apk`.
+# - Fails explicitly if any binary or `.sig` signature is missing or invalid (never publishes silently unsigned).
 
 on:
   push:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build & publish (e.g. v1.0.1)"
+        description: "Existing release tag to build & publish (e.g. v1.0.4)"
         required: true
         type: string
 
@@ -28,10 +28,10 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # 1. Verify Cloudflare Worker & Full PWA (runs in parallel)
+  # 1. Verify Cloud Sync API & Release Manifest Tests (runs in parallel)
   # ---------------------------------------------------------------------------
-  verify-pwa:
-    name: Verify PWA & Cloud Worker
+  verify-cloud-api:
+    name: Verify Cloud Sync API & Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -55,7 +55,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # 2. Build macOS App & Free Ed25519-Signed Updater Bundle (runs in parallel)
-  #    NO APPLE_CERTIFICATE, APPLE_ID, APPLE_TEAM_ID, or Apple notarization!
+  #    ZERO paid Apple certificates or notarization required!
   # ---------------------------------------------------------------------------
   build-macos:
     name: Build macOS (Free Ed25519 Updater Signing)
@@ -71,7 +71,7 @@ jobs:
           ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
         run: |
           if [[ -z "${ANDROMEDA_UPDATE_PRIVATE_KEY:-}" ]]; then
-            echo "::error::Missing required GitHub Secret: ANDROMEDA_UPDATE_PRIVATE_KEY. Generate a free Ed25519 keypair with 'node scripts/sign-update.mjs keygen' (see RELEASING.md). No paid Apple Developer account is needed."
+            echo "::error::Missing required GitHub Secret: ANDROMEDA_UPDATE_PRIVATE_KEY. Generate a free Ed25519 keypair with 'node scripts/sign-update.mjs keygen' (see RELEASING.md). No paid Apple or Windows certificate is needed."
             exit 1
           fi
 
@@ -136,7 +136,86 @@ jobs:
             dist/Andromeda-macOS.dmg
 
   # ---------------------------------------------------------------------------
-  # 3. Build Android TV Signed Release APK (runs in parallel)
+  # 3. Build Windows Desktop App (.exe NSIS Installer + Free Ed25519 Signature)
+  #    Uses the EXACT same free local Ed25519 keypair as macOS (zero paid Windows cert!)
+  # ---------------------------------------------------------------------------
+  build-windows:
+    name: Build Windows (NSIS Installer + Free Ed25519 Signing)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Guard — require free Ed25519 updater private key secret
+        shell: pwsh
+        env:
+          ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:ANDROMEDA_UPDATE_PRIVATE_KEY)) {
+            Write-Error "Missing required GitHub Secret: ANDROMEDA_UPDATE_PRIVATE_KEY. Uses the same free Ed25519 keypair as macOS (zero paid Windows code-signing certificate needed)."
+            exit 1
+          }
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build Windows NSIS installer (.exe) & sign with free Ed25519 key
+        shell: pwsh
+        env:
+          ANDROMEDA_REQUIRE_UPDATER_SIG: "true"
+          ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
+          ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
+        run: |
+          ./scripts/build-windows-app.ps1
+
+      - name: Guard — verify Windows installer .exe & Ed25519 .sig exist and pass cryptographic check
+        shell: pwsh
+        env:
+          ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
+          ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
+        run: |
+          foreach ($req in @("dist/Andromeda-Windows-Setup.exe", "dist/Andromeda-Windows-Setup.exe.sig")) {
+            if (-not (Test-Path $req) -or (Get-Item $req).Length -le 0) {
+              Write-Error "Expected Windows release artifact is missing or empty: $req"
+              exit 1
+            }
+          }
+          $tmpKey = [System.IO.Path]::GetTempFileName()
+          try {
+            [System.IO.File]::WriteAllText($tmpKey, ($env:ANDROMEDA_UPDATE_PRIVATE_KEY.Trim() + "`n"))
+            $pubKey = (node scripts/sign-update.mjs pubkey $tmpKey).Trim()
+            $verifyStatus = (node scripts/sign-update.mjs verify dist/Andromeda-Windows-Setup.exe dist/Andromeda-Windows-Setup.exe.sig $pubKey).Trim()
+            if ($verifyStatus -ne "VALID") {
+              Write-Error "Windows updater Ed25519 signature verification failed!"
+              exit 1
+            }
+            Write-Host "Verified Windows installer Ed25519 signature (public key: $pubKey)"
+          } finally {
+            Remove-Item -Force $tmpKey -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: andromeda-windows
+          if-no-files-found: error
+          path: |
+            dist/Andromeda-Windows-Setup.exe
+            dist/Andromeda-Windows-Setup.exe.sig
+
+  # ---------------------------------------------------------------------------
+  # 4. Build Android TV Signed Release APK (`Andromeda-TV.apk` permanent filename)
   #    Uses free self-signed keystore from GitHub Secrets (never committed to git)
   # ---------------------------------------------------------------------------
   build-android-tv:
@@ -194,7 +273,6 @@ jobs:
             fi
           fi
           echo "Android SDK ready at ${SDK_ROOT}"
-          ls -la "${SDK_ROOT}/build-tools" "${SDK_ROOT}/platforms"
 
       - name: Decode Android release keystore into runner temp directory
         env:
@@ -218,9 +296,9 @@ jobs:
           chmod +x ./gradlew ./scripts/build-android-tv.sh
           ./scripts/build-android-tv.sh --release-only
 
-      - name: Guard — verify APK exists, is validly signed & NOT debug-signed
+      - name: Guard — verify Andromeda-TV.apk exists, is validly signed & NOT debug-signed
         run: |
-          APK="dist/andromeda-tv-release.apk"
+          APK="dist/Andromeda-TV.apk"
           if [[ ! -s "$APK" ]]; then
             echo "::error::Expected signed Android TV APK is missing or empty: $APK"
             exit 1
@@ -246,36 +324,15 @@ jobs:
         with:
           name: andromeda-android-tv
           if-no-files-found: error
-          path: dist/andromeda-tv-release.apk
+          path: dist/Andromeda-TV.apk
 
   # ---------------------------------------------------------------------------
-  # Future Platform Slot — Windows Desktop (uncomment & add to publish-release.needs)
-  # ---------------------------------------------------------------------------
-  # build-windows:
-  #   name: Build Windows (Free Ed25519 Updater Signing)
-  #   runs-on: windows-latest
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #       with:
-  #         ref: ${{ inputs.tag || github.ref }}
-  #     - uses: actions/setup-java@v4
-  #       with:
-  #         distribution: "temurin"
-  #         java-version: "17"
-  #         cache: "gradle"
-  #     - run: ./gradlew.bat :desktopApp:packageMsi --console=plain
-  #     - uses: actions/upload-artifact@v4
-  #       with:
-  #         name: andromeda-windows
-  #         path: desktopApp/build/compose/binaries/main/msi/*.msi
-
-  # ---------------------------------------------------------------------------
-  # 4. Publish GitHub Release, SHA-256 Checksums, latest.json & Deploy PWA
+  # 5. Publish GitHub Release, SHA-256 Checksums & Multi-Platform latest.json
   # ---------------------------------------------------------------------------
   publish-release:
-    name: Publish GitHub Release, latest.json & PWA
+    name: Publish GitHub Release & latest.json
     runs-on: ubuntu-latest
-    needs: [verify-pwa, build-macos, build-android-tv]
+    needs: [verify-cloud-api, build-macos, build-windows, build-android-tv]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -287,7 +344,7 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Download macOS & Android TV artifacts
+      - name: Download macOS, Windows & Android TV artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -301,7 +358,9 @@ jobs:
             release-assets/Andromeda-macOS.zip \
             release-assets/Andromeda-macOS.zip.sig \
             release-assets/Andromeda-macOS.dmg \
-            release-assets/andromeda-tv-release.apk
+            release-assets/Andromeda-Windows-Setup.exe \
+            release-assets/Andromeda-Windows-Setup.exe.sig \
+            release-assets/Andromeda-TV.apk
           do
             if [[ ! -s "$f" ]]; then
               echo "::error::Refusing to publish release: required artifact missing or empty: $f"
@@ -323,6 +382,7 @@ jobs:
       - name: Generate SHA-256 checksums, categorized latest.json & GitHub Release notes
         run: |
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+          LATEST_BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download"
           node scripts/release-manifest.mjs build-manifest \
             --template releases/latest.json \
             --out release-assets/latest.json \
@@ -332,8 +392,11 @@ jobs:
             --mac-zip release-assets/Andromeda-macOS.zip \
             --mac-sig release-assets/Andromeda-macOS.zip.sig \
             --mac-dmg release-assets/Andromeda-macOS.dmg \
-            --android-apk release-assets/andromeda-tv-release.apk \
-            --base-url "${BASE_URL}"
+            --win-exe release-assets/Andromeda-Windows-Setup.exe \
+            --win-sig release-assets/Andromeda-Windows-Setup.exe.sig \
+            --android-apk release-assets/Andromeda-TV.apk \
+            --base-url "${BASE_URL}" \
+            --latest-base-url "${LATEST_BASE_URL}"
 
           node scripts/release-manifest.mjs github-body \
             --manifest release-assets/latest.json > release-assets/RELEASE_NOTES.md
@@ -343,7 +406,7 @@ jobs:
           echo "=== latest.json ==="
           cat release-assets/latest.json
 
-      - name: Create or update GitHub Release with binaries & latest.json
+      - name: Create or update GitHub Release with all native binaries & latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -351,7 +414,9 @@ jobs:
             release-assets/Andromeda-macOS.zip
             release-assets/Andromeda-macOS.zip.sig
             release-assets/Andromeda-macOS.dmg
-            release-assets/andromeda-tv-release.apk
+            release-assets/Andromeda-Windows-Setup.exe
+            release-assets/Andromeda-Windows-Setup.exe.sig
+            release-assets/Andromeda-TV.apk
             release-assets/latest.json
             release-assets/SHA256SUMS.txt
           )
@@ -366,27 +431,14 @@ jobs:
               --notes-file release-assets/RELEASE_NOTES.md
           fi
 
-      - name: Deploy updated PWA & Cloud Worker to Cloudflare (optional secret)
-        working-directory: cloud-worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
-            echo "Skipping Cloudflare PWA deploy (CLOUDFLARE_API_TOKEN secret not set)."
-            exit 0
-          fi
-          npm ci --no-audit --no-fund
-          npx wrangler deploy
-
-      - name: Publish live latest.json to Andromeda Cloud Worker (optional secret)
+      - name: Publish live latest.json to Andromeda Cloud Sync API (optional secret)
         env:
           ANDROMEDA_CLOUD_URL: ${{ secrets.ANDROMEDA_CLOUD_URL || 'https://andromeda-cloud.andromeda-cinema.workers.dev' }}
           ANDROMEDA_ADMIN_PASSWORD: ${{ secrets.ANDROMEDA_ADMIN_PASSWORD }}
         run: |
           if [[ -z "${ANDROMEDA_ADMIN_PASSWORD:-}" ]]; then
-            echo "Skipping live Andromeda Cloud latest.json sync (ANDROMEDA_ADMIN_PASSWORD secret not set)."
-            echo "The signed latest.json is still published on the GitHub Release assets."
+            echo "Skipping direct Andromeda Cloud manifest push (ANDROMEDA_ADMIN_PASSWORD secret not set)."
+            echo "Andromeda Cloud and native apps auto-sync directly from GitHub Releases & GitHub Pages."
             exit 0
           fi
           BASE="${ANDROMEDA_CLOUD_URL%/}"
@@ -401,14 +453,14 @@ jobs:
             -H "Content-Type: application/json" \
             --data-binary "@release-assets/latest.json" >/dev/null
 
-          LIVE_CODE="$(curl -fsSL "${BASE}/releases/latest.json" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.versionCode);')"
+          LIVE_CODE="$(curl -fsSL "${BASE}/releases/latest.json?t=$(date +%s)" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.versionCode);')"
           if [[ "${LIVE_CODE}" != "${RELEASE_VERSION_CODE}" ]]; then
             echo "::error::Cloud /releases/latest.json reported versionCode=${LIVE_CODE}, expected ${RELEASE_VERSION_CODE}"
             exit 1
           fi
           echo "Verified live cloud manifest at ${BASE}/releases/latest.json (versionCode=${LIVE_CODE})"
 
-      - name: Upload latest.json artifact for Download Portal Pages deploy
+      - name: Upload latest.json artifact for Download Website Pages deploy
         uses: actions/upload-artifact@v4
         with:
           name: andromeda-latest-manifest
@@ -416,10 +468,10 @@ jobs:
           path: release-assets/latest.json
 
   # ---------------------------------------------------------------------------
-  # 5. Auto-Deploy Andromeda Download Portal (GitHub Pages) with Fresh latest.json
+  # 6. Auto-Deploy Andromeda 3-Card Native Download Website (GitHub Pages)
   # ---------------------------------------------------------------------------
   deploy-download-site:
-    name: Deploy Download Portal (GitHub Pages)
+    name: Deploy Download Website (GitHub Pages)
     runs-on: ubuntu-latest
     needs: [publish-release]
     environment:
@@ -437,7 +489,7 @@ jobs:
           name: andromeda-latest-manifest
           path: _manifest
 
-      - name: Stage Download Portal static bundle
+      - name: Stage Download Website static bundle (native download portal only)
         run: |
           rm -rf _site
           cp -R download-site _site

@@ -1,5 +1,5 @@
-/* Andromeda Download Portal — Concept 1 Obsidian Cinema Aesthetic
-   Crisp obsidian surfaces, pure white/silver typography, zero generic neon glows. */
+/* Andromeda Download Website — Concept 1 Obsidian Cinema Aesthetic
+   Balanced 3-Card Native Layout (macOS, Windows, Chromecast / Android TV). */
 
 :root {
   --bg-obsidian: #06070B;
@@ -87,7 +87,7 @@ body {
   position: sticky;
   top: 0;
   z-index: 30;
-  background: rgba(6, 7, 11, 0.82);
+  background: rgba(6, 7, 11, 0.84);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
@@ -190,7 +190,7 @@ body {
 .hero {
   text-align: center;
   max-width: 720px;
-  margin: 0 auto clamp(48px, 7vw, 76px);
+  margin: 0 auto clamp(48px, 7vw, 72px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -233,7 +233,7 @@ body {
   color: var(--text-secondary);
   font-size: clamp(1rem, 2.2vw, 1.2rem);
   font-weight: 400;
-  max-width: 540px;
+  max-width: 560px;
 }
 
 .version-pill {
@@ -381,7 +381,7 @@ body {
   font-size: 0.95rem;
 }
 
-/* 3-Column Platform Cards — CSS Subgrid aligns all primary CTA buttons on one crisp horizontal line */
+/* 3-Column Platform Cards — CSS Subgrid aligns all 3 primary CTA buttons on the EXACT same horizontal line */
 .cards-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -421,8 +421,7 @@ body {
     min-height: 4.5em;
   }
   .guide-box,
-  .tv-install-box,
-  .pwa-guide-box {
+  .tv-install-box {
     flex: 1;
     height: auto;
   }
@@ -462,10 +461,6 @@ body {
   flex-shrink: 0;
 }
 
-.platform-svg.muted {
-  color: var(--text-muted);
-}
-
 .platform-kicker {
   font-size: 0.77rem;
   font-weight: 600;
@@ -476,7 +471,7 @@ body {
   text-overflow: ellipsis;
 }
 
-/* Subtle pinned top-right badge — zero layout height, never pushes buttons out of alignment */
+/* Subtle pinned top-right badge — zero layout height, never shifts primary buttons out of alignment */
 .recommended-pill {
   position: absolute;
   top: 18px;
@@ -537,7 +532,7 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
-/* Always-Open Mac Guide Box */
+/* Always-Open First-Time Install Boxes (Mac & Windows) */
 .guide-box {
   height: 100%;
   border-radius: var(--radius-lg);
@@ -566,7 +561,7 @@ body {
   margin: 0;
   padding-left: 18px;
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -583,13 +578,107 @@ body {
   font-weight: 600;
 }
 
-.step-list code {
+.step-list code,
+.downloader-code-hint code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   padding: 1px 5px;
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.07);
   color: #FFFFFF;
+  word-break: break-word;
+}
+
+.guide-footnote {
+  margin: auto 0 0;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+/* TV Easy Install Box (Clean — zero QR code, zero redundant site URL badge) */
+.tv-install-box {
+  height: 100%;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tv-install-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tv-box-title {
+  font-size: 0.85rem;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+/* Prominent Downloader Code Box (shown when DOWNLOADER_CODE is configured) */
+.downloader-code-box {
+  border-radius: var(--radius-md);
+  background: #08090D;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.downloader-code-box[hidden] {
+  display: none;
+}
+
+.downloader-code-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.downloader-code-label {
+  font-size: 0.73rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.downloader-code-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+  color: #FFFFFF;
+  line-height: 1.15;
+}
+
+.downloader-code-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.tv-url-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.url-label {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
 }
 
 .copy-line {
@@ -606,7 +695,7 @@ body {
   flex: 1;
   min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   color: #E2E7F0;
   background: transparent;
   border: 0;
@@ -638,172 +727,6 @@ body {
   background: rgba(16, 185, 129, 0.22);
   border-color: rgba(52, 211, 153, 0.45);
   color: #6EE7B7;
-}
-
-.guide-footnote {
-  margin: auto 0 0;
-  padding-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-  font-size: 0.79rem;
-  color: var(--text-muted);
-  line-height: 1.45;
-}
-
-/* TV Easy Install Box */
-.tv-install-box {
-  height: 100%;
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  padding: 15px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-
-.tv-install-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.tv-box-title {
-  font-size: 0.85rem;
-  font-weight: 650;
-  color: var(--text-primary);
-}
-
-.tv-short-url {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.74rem;
-  color: var(--text-secondary);
-  background: rgba(255, 255, 255, 0.06);
-  padding: 3px 8px;
-  border-radius: 6px;
-}
-
-.tv-qr-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.qr-frame {
-  width: 86px;
-  height: 86px;
-  flex-shrink: 0;
-  border-radius: 10px;
-  background: #FFFFFF;
-  padding: 5px;
-  display: grid;
-  place-items: center;
-}
-
-.qr-frame svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.tv-url-col {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.url-label {
-  font-size: 0.76rem;
-  color: var(--text-secondary);
-}
-
-.qr-caption {
-  margin: 0;
-  font-size: 0.73rem;
-  color: var(--text-muted);
-  line-height: 1.35;
-}
-
-/* Unified PWA Guide Box — matches Mac & Chromecast card density with zero empty gap */
-.pwa-guide-box {
-  height: 100%;
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  padding: 15px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.pwa-guide-sections {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.pwa-guide-section {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.pwa-guide-heading {
-  font-size: 0.85rem;
-  font-weight: 650;
-  color: var(--text-primary);
-}
-
-.pwa-guide-divider {
-  height: 1px;
-  background: rgba(255, 255, 255, 0.06);
-}
-
-/* Subtle Windows Coming Soon Strip */
-.coming-soon-bar {
-  margin-top: 16px;
-  padding: 14px 20px;
-  border-radius: var(--radius-lg);
-  background: rgba(13, 15, 20, 0.65);
-  border: 1px dashed rgba(255, 255, 255, 0.11);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.coming-soon-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.coming-soon-name {
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.coming-soon-sub {
-  font-size: 0.84rem;
-  color: var(--text-muted);
-}
-
-.coming-soon-pill {
-  font-size: 0.73rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
-  color: var(--text-secondary);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 /* Live Categorized What's New Changelog */
@@ -994,12 +917,12 @@ body {
   font-size: 0.82rem;
 }
 
-/* Responsive Breakpoints */
-@media (max-width: 1024px) {
+/* Responsive Breakpoints: 3-column desktop -> single-column mobile */
+@media (max-width: 960px) {
   .cards-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
     grid-template-rows: auto;
-    gap: 20px;
+    gap: 18px;
   }
   .platform-card {
     display: flex;
@@ -1007,41 +930,16 @@ body {
     grid-row: auto;
     grid-template-rows: none;
     gap: 14px;
+    padding: 20px;
   }
   .guide-box,
-  .tv-install-box,
-  .pwa-guide-box {
+  .tv-install-box {
     flex: 1;
     height: auto;
-  }
-  #card-pwa {
-    grid-column: 1 / -1;
-  }
-  #card-pwa .pwa-guide-sections {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-  }
-  #card-pwa .pwa-guide-divider {
-    display: none;
   }
 }
 
 @media (max-width: 680px) {
-  .cards-grid {
-    grid-template-columns: 1fr;
-  }
-  #card-pwa {
-    grid-column: auto;
-  }
-  #card-pwa .pwa-guide-sections {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-  #card-pwa .pwa-guide-divider {
-    display: block;
-  }
   .header-link {
     display: none;
   }
@@ -1049,16 +947,6 @@ body {
     flex-direction: column;
   }
   .hero-cta-row .btn {
-    width: 100%;
-  }
-  .platform-card {
-    padding: 20px;
-  }
-  .tv-qr-row {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .tv-url-col {
     width: 100%;
   }
   .change-row {

@@ -3,7 +3,6 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST_TOOL="$ROOT_DIR/scripts/release-manifest.mjs"
-SIGN_TOOL="$ROOT_DIR/scripts/sign-update.mjs"
 
 if [[ -z "${JAVA_HOME:-}" && -d "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" ]]; then
   export JAVA_HOME="/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"
@@ -14,7 +13,7 @@ fi
 
 usage() {
   cat <<'EOF'
-Andromeda Deterministic Release Script (Mac, Android TV & PWA)
+Andromeda Deterministic Release Script (macOS, Windows & Android TV)
 
 Usage:
   ./scripts/release.sh <patch|minor|major|X.Y.Z> --notes "<categorized notes>" [options]
@@ -29,7 +28,6 @@ Options:
   --version-code <int>      Explicit integer versionCode (default: current + 1)
   --dry-run                 Validate version, notes, and pre-flight checks without changing files or git
   --local                   Build macOS + Android TV locally, compute SHA-256 hashes, and generate dist/latest.json
-  --deploy-pwa              Deploy cloud-worker PWA (wrangler deploy) and push latest.json if admin password is set
   --no-push                 Commit and tag locally without pushing to origin
   --base-download-url <url> Override download base URL for --local manifest generation
   --skip-checks             Skip pre-flight typecheck/compile sanity checks (not recommended)
@@ -38,7 +36,7 @@ Options:
 Examples:
   ./scripts/release.sh patch --dry-run --notes "[fix] Faster Chromecast startup\n[ui] Cleaner subtitle picker"
   ./scripts/release.sh minor --notes-file /tmp/release-notes.txt
-  ./scripts/release.sh 1.1.0 --local --notes "[feature] Added keyboard shortcuts"
+  ./scripts/release.sh 1.1.0 --local --notes "[feature] Added native Windows desktop app"
 EOF
 }
 
@@ -49,7 +47,6 @@ CHANGES_JSON=""
 VERSION_CODE=""
 DRY_RUN=false
 LOCAL_BUILD=false
-DEPLOY_PWA=false
 NO_PUSH=false
 SKIP_CHECKS=false
 BASE_DOWNLOAD_URL=""
@@ -82,10 +79,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --local)
       LOCAL_BUILD=true
-      shift
-      ;;
-    --deploy-pwa)
-      DEPLOY_PWA=true
       shift
       ;;
     --no-push)
@@ -202,7 +195,7 @@ echo "==> 2/5 Running pre-flight build & typecheck sanity checks..."
 if [[ "$SKIP_CHECKS" == "true" ]]; then
   echo "    Skipped (--skip-checks)."
 else
-  echo "    [PWA / Cloud Worker] Running TypeScript typecheck & Vitest suite..."
+  echo "    [Cloud Sync API] Running TypeScript typecheck & Vitest suite..."
   (
     cd "$ROOT_DIR/cloud-worker"
     if [[ ! -d node_modules ]]; then
@@ -212,10 +205,10 @@ else
     npm test
   )
 
-  echo "    [Kotlin / Mac / Android TV] Running compile & updater verification..."
+  echo "    [Kotlin / macOS / Windows / Android TV] Running compile & updater verification..."
   (
     cd "$ROOT_DIR"
-    ./gradlew :shared:compileKotlinDesktop :desktopApp:compileKotlin :androidApp:compileDebugKotlin :desktopApp:test --console=plain
+    ./gradlew :shared:compileKotlinDesktop :desktopApp:compileKotlin :androidApp:compileDebugKotlin :shared:desktopTest :desktopApp:test --console=plain
   )
 fi
 
@@ -232,9 +225,8 @@ if [[ "$DRY_RUN" == "true" ]]; then
   echo ""
   echo "=== DRY-RUN PASSED (zero files modified, nothing committed or published) ==="
   echo "Files that would be synced in lockstep:"
-  echo "  - gradle.properties             (andromeda.versionName=${NEXT_VERSION}, andromeda.versionCode=${NEXT_CODE} -> Mac + Android TV)"
+  echo "  - gradle.properties             (andromeda.versionName=${NEXT_VERSION}, andromeda.versionCode=${NEXT_CODE} -> macOS, Windows & Android TV)"
   echo "  - cloud-worker/package.json     (\"version\": \"${NEXT_VERSION}\")"
-  echo "  - cloud-worker/src/webAppHtml.ts (PWA_CACHE_VERSION = \"andromeda-pwa-v${NEXT_VERSION}\")"
   echo "  - cloud-worker/src/releases.ts  (DEFAULT_RELEASE_MANIFEST)"
   echo "  - releases/latest.json          (categorized notes & version metadata)"
   if [[ "$IN_GIT_REPO" == "true" ]]; then
@@ -242,7 +234,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
     echo "  - Commit version bump & release notes"
     echo "  - Create annotated tag: ${TAG_NAME}"
     if [[ "$NO_PUSH" == "false" && -n "$GIT_REMOTE_URL" ]]; then
-      echo "  - Push HEAD & ${TAG_NAME} to origin (${GIT_REMOTE_URL})"
+      echo "  - Push HEAD & ${TAG_NAME} to origin (${GIT_REMOTE_URL}) -> builds macOS, Windows & Android TV in GitHub Actions"
     elif [[ "$NO_PUSH" == "true" ]]; then
       echo "  - Push skipped (--no-push)"
     else
@@ -255,7 +247,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
 fi
 
 echo ""
-echo "==> 3/5 Syncing version v${NEXT_VERSION} (build ${NEXT_CODE}) across Mac, Android TV, and PWA..."
+echo "==> 3/5 Syncing version v${NEXT_VERSION} (build ${NEXT_CODE}) across macOS, Windows, and Android TV..."
 node "$MANIFEST_TOOL" sync-files \
   --root "$ROOT_DIR" \
   --version "$NEXT_VERSION" \
@@ -280,7 +272,8 @@ if [[ "$LOCAL_BUILD" == "true" ]]; then
     --version-code "$NEXT_CODE"
     --mac-zip "$ROOT_DIR/dist/Andromeda-macOS.zip"
     --mac-dmg "$ROOT_DIR/dist/Andromeda-macOS.dmg"
-    --android-apk "$ROOT_DIR/dist/andromeda-tv-release.apk"
+    --android-apk "$ROOT_DIR/dist/Andromeda-TV.apk"
+    --allow-missing-windows
   )
   if [[ -n "$BASE_DOWNLOAD_URL" ]]; then
     MANIFEST_BUILD_ARGS+=(--base-url "$BASE_DOWNLOAD_URL")
@@ -297,37 +290,12 @@ if [[ "$LOCAL_BUILD" == "true" ]]; then
   echo "    Generated $ROOT_DIR/dist/latest.json & $ROOT_DIR/dist/SHA256SUMS.txt"
 fi
 
-if [[ "$DEPLOY_PWA" == "true" ]]; then
-  echo ""
-  echo "==> Deploying Andromeda PWA / Cloud Worker via Wrangler..."
-  (
-    cd "$ROOT_DIR/cloud-worker"
-    npx wrangler deploy
-  )
-  if [[ -n "${ANDROMEDA_ADMIN_PASSWORD:-}" && -f "$ROOT_DIR/dist/latest.json" ]]; then
-    CLOUD_URL="${ANDROMEDA_CLOUD_URL:-https://andromeda-cloud.andromeda-cinema.workers.dev}"
-    echo "    Publishing dist/latest.json to ${CLOUD_URL}/v1/admin/releases/latest..."
-    ADMIN_TOKEN="$(
-      curl -fsSL -X POST "${CLOUD_URL%/}/v1/admin/login" \
-        -H "Content-Type: application/json" \
-        -d "{\"passcode\":$(node -e 'console.log(JSON.stringify(process.env.ANDROMEDA_ADMIN_PASSWORD))'),\"deviceName\":\"release.sh\"}" \
-        | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if(!d.adminToken) process.exit(1); console.log(d.adminToken);'
-    )"
-    curl -fsSL -X PUT "${CLOUD_URL%/}/v1/admin/releases/latest" \
-      -H "Authorization: Bearer ${ADMIN_TOKEN}" \
-      -H "Content-Type: application/json" \
-      --data-binary "@$ROOT_DIR/dist/latest.json" >/dev/null
-    echo "    Live latest.json updated on Andromeda Cloud!"
-  fi
-fi
-
 echo ""
 echo "==> 5/5 Finalizing Git commit, tag, and cloud release trigger..."
 if [[ "$IN_GIT_REPO" == "true" ]]; then
   SYNCED_FILES=(
     gradle.properties
     cloud-worker/package.json
-    cloud-worker/src/webAppHtml.ts
     cloud-worker/src/releases.ts
     releases/latest.json
   )

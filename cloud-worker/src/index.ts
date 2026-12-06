@@ -9,24 +9,15 @@ import {
   sha256Hex,
   timingSafeEqual,
 } from "./crypto";
-import {
-  ANDROMEDA_ICON_180_B64,
-  ANDROMEDA_ICON_192_B64,
-  ANDROMEDA_ICON_512_B64,
-  ANDROMEDA_ICON_PNG_B64,
-} from "./pwaIcon";
+import { ANDROMEDA_ICON_PNG_B64 } from "./pwaIcon";
 import {
   renderAdminManifestJson,
   renderAdminPhoneAppHtml,
   renderAdminServiceWorkerJs,
 } from "./phoneAppHtml";
 import {
-  renderWebAppHtml,
-  renderWebManifestJson,
-  renderWebServiceWorkerJs,
-} from "./webAppHtml";
-import {
   DEFAULT_RELEASE_MANIFEST,
+  manifestHasAnyDownloadUrl,
   validateAndNormalizeReleaseManifest,
 } from "./releases";
 import {
@@ -870,24 +861,29 @@ export async function handleRequest(
   const method = request.method.toUpperCase();
 
   try {
-    // ── Hosted Andromeda Web App & Full PWA (iOS / iPadOS / Mac Safari Add to Dock) ──
-    if (method === "GET" && (path === "/download" || path === "/download/")) {
+    // ── Public Web App / PWA removed — redirect visitors straight to the native Download Website ──
+    if (method === "GET" && (path === "/" || path === "/index.html" || path === "/download" || path === "/download/")) {
       return Response.redirect("https://frvnch.github.io/andromeda/", 302);
     }
-    if (method === "GET" && (path === "/" || path === "/index.html")) {
-      return htmlResponse(renderWebAppHtml());
-    }
     if (method === "GET" && (path === "/manifest.webmanifest" || path === "/manifest.json")) {
-      return new Response(renderWebManifestJson(), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/manifest+json; charset=utf-8",
-          "Cache-Control": "no-cache",
-        },
+      return new Response("Not Found", {
+        status: 404,
+        headers: { "Cache-Control": "no-store" },
       });
     }
     if (method === "GET" && path === "/sw.js") {
-      return new Response(renderWebServiceWorkerJs(), {
+      // Self-unregistering cleanup worker so any previously installed browser PWA clears caches cleanly
+      const unregisterSw = [
+        "self.addEventListener('install', () => self.skipWaiting());",
+        "self.addEventListener('activate', (event) => {",
+        "  event.waitUntil((async () => {",
+        "    const keys = await caches.keys();",
+        "    await Promise.all(keys.map((k) => caches.delete(k)));",
+        "    await self.registration.unregister();",
+        "  })());",
+        "});",
+      ].join("\n");
+      return new Response(unregisterSw, {
         status: 200,
         headers: {
           "Content-Type": "application/javascript; charset=utf-8",
@@ -896,38 +892,8 @@ export async function handleRequest(
         },
       });
     }
-    if (method === "GET" && (path === "/icons/apple-touch-icon-180.png" || path === "/apple-touch-icon.png")) {
-      const pngBytes = decodeBase64Bytes(ANDROMEDA_ICON_180_B64);
-      return new Response(pngBytes as unknown as BodyInit, {
-        status: 200,
-        headers: {
-          "Content-Type": "image/png",
-          "Cache-Control": "public, max-age=86400",
-        },
-      });
-    }
-    if (method === "GET" && path === "/icons/icon-192.png") {
-      const pngBytes = decodeBase64Bytes(ANDROMEDA_ICON_192_B64);
-      return new Response(pngBytes as unknown as BodyInit, {
-        status: 200,
-        headers: {
-          "Content-Type": "image/png",
-          "Cache-Control": "public, max-age=86400",
-        },
-      });
-    }
-    if (method === "GET" && path === "/icons/icon-512.png") {
-      const pngBytes = decodeBase64Bytes(ANDROMEDA_ICON_512_B64);
-      return new Response(pngBytes as unknown as BodyInit, {
-        status: 200,
-        headers: {
-          "Content-Type": "image/png",
-          "Cache-Control": "public, max-age=86400",
-        },
-      });
-    }
 
-    // ── Cloud Release Manifest (latest.json) for macOS & Android TV In-App Updates ──
+    // ── Cloud Release Manifest (latest.json) for macOS, Windows & Android TV In-App Updates ──
     if (method === "GET" && (path === "/releases/latest.json" || path === "/v1/releases/latest.json")) {
       let manifest = DEFAULT_RELEASE_MANIFEST;
       try {
@@ -943,27 +909,38 @@ export async function handleRequest(
         console.warn(JSON.stringify({ event: "release_manifest_fallback", error: String(err) }));
       }
 
-      // Auto-sync live signed releases from GitHub Pages (zero Cloudflare API token needed on GitHub)
+      // Auto-sync live signed releases from GitHub Releases & GitHub Pages with cache-busting
       if (url.hostname !== "andromeda-cloud.test") {
-        try {
-          const pagesResp = await fetch("https://frvnch.github.io/andromeda/latest.json", {
-            headers: { Accept: "application/json" },
-            signal: AbortSignal.timeout(2500),
-            cf: { cacheTtl: 120, cacheEverything: true },
-          } as RequestInit);
-          if (pagesResp.ok) {
-            const live = validateAndNormalizeReleaseManifest(await pagesResp.json());
-            const localHasUrl = Boolean(manifest.platforms.mac?.downloadUrl || manifest.platforms.androidTv?.downloadUrl);
-            const liveHasUrl = Boolean(live.platforms.mac?.downloadUrl || live.platforms.androidTv?.downloadUrl);
-            if (
-              live.versionCode > manifest.versionCode ||
-              (live.versionCode === manifest.versionCode && liveHasUrl && !localHasUrl)
-            ) {
-              manifest = live;
+        const bust = Date.now();
+        const upstreamUrls = [
+          `https://github.com/Frvnch/andromeda/releases/latest/download/latest.json?t=${bust}`,
+          `https://frvnch.github.io/andromeda/latest.json?t=${bust}`,
+        ];
+        for (const upstream of upstreamUrls) {
+          try {
+            const upstreamResp = await fetch(upstream, {
+              headers: {
+                Accept: "application/json",
+                "Cache-Control": "no-store, no-cache",
+              },
+              cache: "no-store",
+              signal: AbortSignal.timeout(3000),
+            });
+            if (upstreamResp.ok) {
+              const live = validateAndNormalizeReleaseManifest(await upstreamResp.json());
+              const localHasUrl = manifestHasAnyDownloadUrl(manifest);
+              const liveHasUrl = manifestHasAnyDownloadUrl(live);
+              if (
+                live.versionCode > manifest.versionCode ||
+                (live.versionCode === manifest.versionCode && liveHasUrl && !localHasUrl)
+              ) {
+                manifest = live;
+              }
+              if (liveHasUrl) break;
             }
+          } catch (err) {
+            console.warn(JSON.stringify({ event: "release_manifest_upstream_sync_skipped", upstream, error: String(err) }));
           }
-        } catch (err) {
-          console.warn(JSON.stringify({ event: "release_manifest_pages_sync_skipped", error: String(err) }));
         }
       }
 
@@ -972,7 +949,8 @@ export async function handleRequest(
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           ...CORS_HEADERS,
-          "Cache-Control": "no-cache",
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          Pragma: "no-cache",
         },
       });
     }

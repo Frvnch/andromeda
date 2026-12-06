@@ -18,10 +18,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.IntByReference
 import dev.couchplay.desktop.player.DesktopPlayerScreen
 import dev.couchplay.desktop.player.DesktopTrailerScreen
 import dev.couchplay.desktop.player.MacEmbeddedNativeBridge
-import dev.couchplay.desktop.updater.MacAppUpdater
+import dev.couchplay.desktop.updater.DesktopAppUpdater
 import dev.couchplay.shared.data.simkl.SimklMarkStatus
 import dev.couchplay.shared.platform.DesktopFileStore
 import dev.couchplay.shared.platform.DesktopSecureStore
@@ -30,10 +34,41 @@ import dev.couchplay.shared.ui.CouchPlayController
 import dev.couchplay.shared.ui.components.AppPlatform
 import dev.couchplay.shared.ui.components.FocusTrapRegistry
 import dev.couchplay.shared.ui.components.PlatformConfig
+import java.awt.Color as AwtColor
+import java.awt.Window as AwtWindow
 import javax.imageio.ImageIO
+import kotlin.concurrent.thread
+import kotlin.system.exitProcess
+
+private interface Dwmapi : Library {
+    fun DwmSetWindowAttribute(
+        hwnd: Pointer,
+        dwAttribute: Int,
+        pvAttribute: IntByReference,
+        cbAttribute: Int,
+    ): Int
+}
+
+private fun applyWindowsDarkTitleBar(window: AwtWindow) {
+    runCatching {
+        val hwnd = Native.getComponentPointer(window) ?: return
+        val dwmapi = Native.load("dwmapi", Dwmapi::class.java)
+        val enableDark = IntByReference(1)
+        // Windows 11 / Windows 10 20H1+ (DWMWA_USE_IMMERSIVE_DARK_MODE = 20)
+        val hr = dwmapi.DwmSetWindowAttribute(hwnd, 20, enableDark, 4)
+        if (hr != 0) {
+            // Older Windows 10 1903/1909 fallback (attribute 19)
+            dwmapi.DwmSetWindowAttribute(hwnd, 19, enableDark, 4)
+        }
+        // Windows 11 obsidian caption bar tint (DWMWA_CAPTION_COLOR = 35, COLORREF = 0x00BBGGRR for #06070B)
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, IntByReference(0x000B0706), 4)
+    }
+}
 
 fun main(args: Array<String>) {
+    val osName = System.getProperty("os.name").orEmpty().lowercase()
     val isMac = MacEmbeddedNativeBridge.isMacOs()
+    val isWindows = osName.contains("win")
     if (isMac) {
         System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
         System.setProperty("apple.awt.application.name", "Andromeda")
@@ -48,8 +83,8 @@ fun main(args: Array<String>) {
     application {
         val dataDir = DesktopSecureStore.defaultDataDir()
         val controllerHolder = remember { arrayOfNulls<CouchPlayController>(1) }
-        val macUpdater = remember {
-            MacAppUpdater(
+        val desktopUpdater = remember {
+            DesktopAppUpdater(
                 onRequestAppShutdownForRelaunch = {
                     javax.swing.SwingUtilities.invokeLater {
                         if (MacEmbeddedNativeBridge.ensureLoaded()) {
@@ -57,6 +92,11 @@ fun main(args: Array<String>) {
                         }
                         controllerHolder[0]?.dispose()
                         exitApplication()
+                    }
+                    // Guarantee JVM exits cleanly even if OkHttp/coroutine keep-alive threads linger
+                    thread(isDaemon = true, name = "andromeda-update-exit") {
+                        runCatching { Thread.sleep(1_500L) }
+                        exitProcess(0)
                     }
                 },
             )
@@ -66,7 +106,7 @@ fun main(args: Array<String>) {
                 stateFileStore = DesktopFileStore(dataDir.resolve("couchplay_state.json")),
                 secretStore = DesktopSecureStore(dataDir.resolve("secrets.json")),
                 simklCacheStore = DesktopFileStore(dataDir.resolve("simkl_watching_cache.json")),
-                platformUpdater = macUpdater,
+                platformUpdater = desktopUpdater,
             ).also { controllerHolder[0] = it }
         }
         val focusTrapRegistry = remember { FocusTrapRegistry() }
@@ -92,7 +132,7 @@ fun main(args: Array<String>) {
             state = rememberWindowState(width = 1360.dp, height = 820.dp),
             onPreviewKeyEvent = { ev ->
                 if (ev.type == KeyEventType.KeyDown) {
-                    // Dev toggle for TV remote navigation on Mac: Cmd+Shift+T (or Ctrl+Shift+T)
+                    // Dev toggle for TV remote navigation on Desktop: Cmd+Shift+T (or Ctrl+Shift+T)
                     if (ev.key == Key.T && ev.isShiftPressed && (ev.isMetaPressed || ev.isCtrlPressed)) {
                         platformConfig = if (platformConfig.isTV) {
                             PlatformConfig(platform = AppPlatform.DESKTOP, isSimulatedTvOnDesktop = false)
@@ -112,11 +152,16 @@ fun main(args: Array<String>) {
                 false
             },
         ) {
-            LaunchedEffect(isMac) {
+            LaunchedEffect(isMac, isWindows) {
+                val obsidian = AwtColor(6, 7, 11)
+                window.background = obsidian
+                window.rootPane.background = obsidian
                 if (isMac) {
                     window.rootPane.putClientProperty("apple.awt.fullWindowContent", true)
                     window.rootPane.putClientProperty("apple.awt.transparentTitleBar", true)
                     window.rootPane.putClientProperty("apple.awt.windowTitleVisible", false)
+                } else if (isWindows) {
+                    applyWindowsDarkTitleBar(window)
                 }
             }
 

@@ -226,6 +226,7 @@ data class AppStrings(
     val updateOpenSettingsBtn: String,
     val updateContinueInstallBtn: String,
     val updateDoneBtn: String,
+    val updateDirectDownloadBtn: String,
 ) {
     fun categoryLabel(category: ContentCategory): String = when (category) {
         ContentCategory.MOVIES -> catMovies
@@ -450,6 +451,7 @@ val EnglishStrings = AppStrings(
     updateOpenSettingsBtn = "Open Android Settings",
     updateContinueInstallBtn = "Continue Install",
     updateDoneBtn = "Done",
+    updateDirectDownloadBtn = "Download Installer",
 )
 
 val FrenchStrings = AppStrings(
@@ -665,6 +667,7 @@ val FrenchStrings = AppStrings(
     updateOpenSettingsBtn = "Ouvrir les paramètres",
     updateContinueInstallBtn = "Poursuivre l'installation",
     updateDoneBtn = "Terminer",
+    updateDirectDownloadBtn = "Télécharger manuellement",
 )
 
 fun stringsForLanguage(code: String): AppStrings =

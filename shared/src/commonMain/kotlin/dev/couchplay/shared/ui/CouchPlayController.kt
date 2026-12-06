@@ -37,6 +37,7 @@ import dev.couchplay.shared.data.update.AppUpdateUiState
 import dev.couchplay.shared.data.update.ManifestFetchResult
 import dev.couchplay.shared.data.update.NoOpPlatformAppUpdater
 import dev.couchplay.shared.data.update.PlatformAppUpdater
+import dev.couchplay.shared.data.update.UpdateEvaluation
 import dev.couchplay.shared.data.update.UpdateInstallOutcome
 import dev.couchplay.shared.data.update.UpdateInstallPhase
 import dev.couchplay.shared.model.CatalogRow
@@ -3306,23 +3307,23 @@ class CouchPlayController(
             if (manual) {
                 _updateUi.value = _updateUi.value.copy(
                     checking = true,
-                    lastCheckMessage = null,
+                    lastCheckMessage = if (isFr) "Vérification des mises à jour..." else "Checking for updates...",
                     lastCheckIsError = false,
                 )
             }
 
-            val manifestUrl = updateClient.resolveManifestUrl(
+            val manifestUrls = updateClient.resolveManifestUrls(
                 cloudBaseUrl = store.cloudBaseUrl.value,
                 overrideUrl = platformUpdater.manifestUrlOverride,
             )
-            when (val res = updateClient.fetchLatestManifest(manifestUrl)) {
+            when (val res = updateClient.fetchBestManifest(manifestUrls, platformUpdater.platform)) {
                 is ManifestFetchResult.Failure -> {
                     if (manual) {
                         val msg = if (res.offlineOrNetwork) {
                             if (isFr) {
-                                "Impossible de joindre le serveur de mises à jour. Vérifiez votre connexion."
+                                "Impossible de joindre le serveur de mises à jour (${res.reason})."
                             } else {
-                                "Could not reach the update server. Check your connection."
+                                "Could not reach the update server (${res.reason})."
                             }
                         } else {
                             res.reason
@@ -3331,9 +3332,10 @@ class CouchPlayController(
                             checking = false,
                             lastCheckMessage = msg,
                             lastCheckIsError = true,
+                            fallbackDownloadUrl = AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE,
                         )
                     }
-                    // Silent auto-checks fail completely silently when offline (do not advance 24h throttle)
+                    // Silent auto-checks fail completely silently when offline (do not advance throttle)
                 }
 
                 is ManifestFetchResult.Success -> {
@@ -3341,59 +3343,158 @@ class CouchPlayController(
                     val updatedPersist = persisted.copy(lastAutoCheckMs = now)
                     store.saveUpdateCheckPersistence(updatedPersist)
 
-                    val artifact = AppUpdateClient.resolveInstallableUpdate(
-                        manifest = manifest,
-                        installedVersionCode = platformUpdater.installedVersionCode,
-                        platform = platformUpdater.platform,
-                    )
-                    if (artifact == null) {
-                        val upToDateMsg = if (isFr) "Andromeda est à jour." else "You're up to date."
-                        _updateUi.value = _updateUi.value.copy(
-                            checking = false,
-                            lastCheckedMs = now,
-                            lastCheckMessage = if (manual) upToDateMsg else _updateUi.value.lastCheckMessage,
-                            lastCheckIsError = false,
+                    when (
+                        val eval = AppUpdateClient.evaluateUpdate(
+                            manifest = manifest,
+                            installedVersionCode = platformUpdater.installedVersionCode,
+                            installedVersionName = platformUpdater.installedVersionName,
+                            platform = platformUpdater.platform,
                         )
-                        if (manual) {
-                            _statusBanner.value = "$upToDateMsg (v${platformUpdater.installedVersionName})"
+                    ) {
+                        UpdateEvaluation.UpToDate -> {
+                            val upToDateMsg = if (isFr) {
+                                "Andromeda est à jour (v${platformUpdater.installedVersionName})."
+                            } else {
+                                "You're up to date (v${platformUpdater.installedVersionName})."
+                            }
+                            _updateUi.value = _updateUi.value.copy(
+                                checking = false,
+                                lastCheckedMs = now,
+                                lastCheckMessage = if (manual) upToDateMsg else _updateUi.value.lastCheckMessage,
+                                lastCheckIsError = false,
+                                availableManifest = null,
+                                targetArtifact = null,
+                                fallbackDownloadUrl = null,
+                            )
+                            if (manual) {
+                                _statusBanner.value = upToDateMsg
+                            }
+                            return@launch
                         }
-                        return@launch
-                    }
 
-                    if (!manual && AppUpdateClient.isSnoozed(updatedPersist, manifest.versionCode, now)) {
-                        _updateUi.value = _updateUi.value.copy(
-                            checking = false,
-                            lastCheckedMs = now,
-                            availableManifest = manifest,
-                            targetArtifact = artifact,
-                        )
-                        return@launch
-                    }
+                        is UpdateEvaluation.MissingPlatformPackage -> {
+                            val remoteVer = manifest.effectiveVersion(platformUpdater.platform).ifBlank { manifest.version }
+                            val missingMsg = if (isFr) {
+                                "La version v$remoteVer est publiée, mais aucun paquet pour cet appareil n'est encore disponible."
+                            } else {
+                                "Version v$remoteVer is published, but no installer for this platform is available yet."
+                            }
+                            _updateUi.value = _updateUi.value.copy(
+                                checking = false,
+                                lastCheckedMs = now,
+                                lastCheckMessage = if (manual) missingMsg else _updateUi.value.lastCheckMessage,
+                                lastCheckIsError = manual,
+                                availableManifest = null,
+                                targetArtifact = null,
+                                fallbackDownloadUrl = AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE,
+                            )
+                            if (manual) {
+                                _statusBanner.value = missingMsg
+                            }
+                            return@launch
+                        }
 
-                    _updateUi.value = _updateUi.value.copy(
-                        checking = false,
-                        lastCheckedMs = now,
-                        lastCheckMessage = null,
-                        lastCheckIsError = false,
-                        modalVisible = true,
-                        availableManifest = manifest,
-                        targetArtifact = artifact,
-                        phase = UpdateInstallPhase.AVAILABLE,
-                        bytesDownloaded = 0L,
-                        totalBytes = artifact.sizeBytes,
-                        statusDetail = "",
-                        errorMessage = null,
-                        guidedInstallMessage = null,
-                    )
+                        is UpdateEvaluation.UpdateAvailable -> {
+                            val artifact = eval.artifact
+                            val remoteCode = manifest.effectiveVersionCode(platformUpdater.platform)
+                            val remoteVer = manifest.effectiveVersion(platformUpdater.platform).ifBlank { manifest.version }
+                            val availMsg = if (isFr) {
+                                "Mise à jour disponible : v$remoteVer (Build $remoteCode)"
+                            } else {
+                                "Update available: v$remoteVer (Build $remoteCode)"
+                            }
+                            val fallbackUrl = artifact.directFallbackUrl()
+                                .ifBlank { AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE }
+
+                            if (!manual && AppUpdateClient.isSnoozed(updatedPersist, remoteCode, now)) {
+                                _updateUi.value = _updateUi.value.copy(
+                                    checking = false,
+                                    lastCheckedMs = now,
+                                    lastCheckMessage = availMsg,
+                                    lastCheckIsError = false,
+                                    availableManifest = manifest,
+                                    targetArtifact = artifact,
+                                    fallbackDownloadUrl = fallbackUrl,
+                                )
+                                return@launch
+                            }
+
+                            _updateUi.value = _updateUi.value.copy(
+                                checking = false,
+                                lastCheckedMs = now,
+                                lastCheckMessage = availMsg,
+                                lastCheckIsError = false,
+                                modalVisible = true,
+                                availableManifest = manifest,
+                                targetArtifact = artifact,
+                                fallbackDownloadUrl = fallbackUrl,
+                                phase = UpdateInstallPhase.AVAILABLE,
+                                bytesDownloaded = 0L,
+                                totalBytes = artifact.sizeBytes,
+                                statusDetail = "",
+                                errorMessage = null,
+                                guidedInstallMessage = null,
+                            )
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    fun openAvailableUpdateModal() {
+        val current = _updateUi.value
+        if (current.availableManifest != null && current.targetArtifact != null) {
+            _updateUi.value = current.copy(
+                modalVisible = true,
+                phase = if (current.isBusy) current.phase else UpdateInstallPhase.AVAILABLE,
+                errorMessage = if (current.isBusy) current.errorMessage else null,
+            )
+        } else {
+            checkForUpdates(manual = true)
+        }
+    }
+
+    fun openDirectInstallerFallback() {
+        val current = _updateUi.value
+        val url = current.fallbackDownloadUrl
+            ?.takeIf { it.isNotBlank() }
+            ?: current.targetArtifact?.directFallbackUrl()?.takeIf { it.isNotBlank() }
+            ?: AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE
+        val opened = platformUpdater.openExternalUrl(url)
+        if (!opened) {
+            val isFr = activeProfileState.value.preferences.uiLanguage.equals("fr", ignoreCase = true)
+            _statusBanner.value = if (isFr) {
+                "Téléchargez manuellement depuis : $url"
+            } else {
+                "Download manually from: $url"
+            }
+        }
+    }
+
+    fun onNativeInstallResult(success: Boolean, errorMessage: String?) {
+        val current = _updateUi.value
+        if (success) {
+            _updateUi.value = current.copy(
+                phase = UpdateInstallPhase.INSTALLED_GUIDED,
+                errorMessage = null,
+            )
+        } else if (!errorMessage.isNullOrBlank()) {
+            _updateUi.value = current.copy(
+                modalVisible = true,
+                phase = UpdateInstallPhase.ERROR,
+                errorMessage = errorMessage,
+                lastCheckMessage = errorMessage,
+                lastCheckIsError = true,
+            )
+            _statusBanner.value = errorMessage
         }
     }
 
     fun snoozeAvailableUpdate() {
         val current = _updateUi.value
         if (current.isBusy) return
-        val versionCode = current.availableManifest?.versionCode ?: 0
+        val versionCode = current.availableManifest?.effectiveVersionCode(platformUpdater.platform) ?: 0
         _updateUi.value = current.copy(
             modalVisible = false,
             errorMessage = null,
@@ -3431,6 +3532,7 @@ class CouchPlayController(
         updateInstallJob?.cancel()
         updateInstallJob = scope.launch {
             _updateUi.value = _updateUi.value.copy(
+                modalVisible = true,
                 phase = UpdateInstallPhase.DOWNLOADING,
                 bytesDownloaded = 0L,
                 totalBytes = artifact.sizeBytes,
@@ -3453,7 +3555,10 @@ class CouchPlayController(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                UpdateInstallOutcome.Error(t.message ?: "Update failed.")
+                UpdateInstallOutcome.Error(
+                    message = t.message ?: "Update failed.",
+                    fallbackUrl = artifact.directFallbackUrl(),
+                )
             }
             applyUpdateOutcome(outcome)
         }
@@ -3531,6 +3636,13 @@ class CouchPlayController(
                 _updateUi.value = _updateUi.value.copy(
                     phase = UpdateInstallPhase.ERROR,
                     errorMessage = outcome.message,
+                    lastCheckMessage = outcome.message,
+                    lastCheckIsError = true,
+                    fallbackDownloadUrl = outcome.fallbackUrl
+                        ?.takeIf { it.isNotBlank() }
+                        ?: _updateUi.value.fallbackDownloadUrl
+                        ?: _updateUi.value.targetArtifact?.directFallbackUrl()
+                        ?: AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE,
                 )
             }
         }

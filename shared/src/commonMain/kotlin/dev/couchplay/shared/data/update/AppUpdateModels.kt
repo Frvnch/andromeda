@@ -1,5 +1,6 @@
 package dev.couchplay.shared.data.update
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
@@ -51,29 +52,79 @@ data class ReleaseChangeItem(
 
 @Serializable
 data class PlatformReleaseArtifact(
+    val url: String = "",
     val downloadUrl: String = "",
     val dmgUrl: String = "",
+    val installerUrl: String = "",
+    val latestUrl: String = "",
+    val version: String = "",
+    val versionCode: Int = 0,
     val sha256: String = "",
     val signature: String = "",
     val sizeBytes: Long = 0L,
+    val dmgSizeBytes: Long = 0L,
 ) {
+    fun primaryDownloadUrl(): String =
+        downloadUrl.trim()
+            .ifBlank { url.trim() }
+            .ifBlank { installerUrl.trim() }
+
+    fun directFallbackUrl(): String =
+        dmgUrl.trim()
+            .ifBlank { installerUrl.trim() }
+            .ifBlank { latestUrl.trim() }
+            .ifBlank { primaryDownloadUrl() }
+
     fun isDownloadable(): Boolean {
-        val u = downloadUrl.trim()
-        return u.startsWith("https://") ||
-            u.startsWith("http://127.0.0.1") ||
-            u.startsWith("http://localhost")
+        val u = primaryDownloadUrl()
+        return isSafeDownloadUrl(u)
+    }
+
+    fun mergedWith(fallback: PlatformReleaseArtifact?): PlatformReleaseArtifact {
+        if (fallback == null) return this
+        return copy(
+            url = url.ifBlank { fallback.url },
+            downloadUrl = downloadUrl.ifBlank { fallback.downloadUrl.ifBlank { fallback.url } },
+            dmgUrl = dmgUrl.ifBlank { fallback.dmgUrl },
+            installerUrl = installerUrl.ifBlank { fallback.installerUrl },
+            latestUrl = latestUrl.ifBlank { fallback.latestUrl },
+            version = version.ifBlank { fallback.version },
+            versionCode = if (versionCode > 0) versionCode else fallback.versionCode,
+            sha256 = sha256.ifBlank { fallback.sha256 },
+            signature = signature.ifBlank { fallback.signature },
+            sizeBytes = if (sizeBytes > 0L) sizeBytes else fallback.sizeBytes,
+            dmgSizeBytes = if (dmgSizeBytes > 0L) dmgSizeBytes else fallback.dmgSizeBytes,
+        )
+    }
+
+    companion object {
+        fun isSafeDownloadUrl(raw: String): Boolean {
+            val u = raw.trim()
+            return u.startsWith("https://") ||
+                u.startsWith("http://127.0.0.1") ||
+                u.startsWith("http://localhost")
+        }
     }
 }
 
 @Serializable
 data class ReleasePlatformsDto(
     val mac: PlatformReleaseArtifact? = null,
+    val windows: PlatformReleaseArtifact? = null,
     val androidTv: PlatformReleaseArtifact? = null,
+    @SerialName("darwin-aarch64")
+    val darwinAarch64: PlatformReleaseArtifact? = null,
+    @SerialName("darwin-x86_64")
+    val darwinX86_64: PlatformReleaseArtifact? = null,
+    @SerialName("windows-x86_64")
+    val windowsX86_64: PlatformReleaseArtifact? = null,
 )
 
 /**
- * Cloud-hosted release manifest (`latest.json`) supporting both structured `changes` entries
- * and Tauri-schema-safe tagged string `notes` (`[feature]`, `[option]`, `[performance]`, `[ui]`, `[fix]`).
+ * Cloud-hosted release manifest (`latest.json`) supporting BOTH Andromeda's structured
+ * categorized EN/FR metadata AND standard native desktop updater schema keys
+ * (`version`, `notes`, `pub_date`, `platforms.darwin-aarch64`, `platforms.windows-x86_64`,
+ * plus `platforms.mac`, `platforms.windows`, and `platforms.androidTv`).
  */
 @Serializable
 data class ReleaseManifest(
@@ -91,8 +142,23 @@ data class ReleaseManifest(
     }
 
     fun artifactFor(platform: UpdatePlatform): PlatformReleaseArtifact? = when (platform) {
-        UpdatePlatform.MAC -> platforms.mac
+        UpdatePlatform.MAC -> {
+            val archFallback = platforms.darwinAarch64 ?: platforms.darwinX86_64
+            platforms.mac?.mergedWith(archFallback) ?: archFallback
+        }
+        UpdatePlatform.WINDOWS -> {
+            val archFallback = platforms.windowsX86_64
+            platforms.windows?.mergedWith(archFallback) ?: archFallback
+        }
         UpdatePlatform.ANDROID_TV -> platforms.androidTv
+    }
+
+    fun effectiveVersion(platform: UpdatePlatform): String =
+        artifactFor(platform)?.version?.trim()?.takeIf { it.isNotBlank() } ?: version.trim()
+
+    fun effectiveVersionCode(platform: UpdatePlatform): Int {
+        val platCode = artifactFor(platform)?.versionCode ?: 0
+        return if (platCode > 0) platCode else versionCode
     }
 
     /**
@@ -154,6 +220,7 @@ data class ReleaseManifest(
 
 enum class UpdatePlatform {
     MAC,
+    WINDOWS,
     ANDROID_TV,
 }
 
@@ -184,6 +251,7 @@ data class AppUpdateUiState(
     val modalVisible: Boolean = false,
     val availableManifest: ReleaseManifest? = null,
     val targetArtifact: PlatformReleaseArtifact? = null,
+    val fallbackDownloadUrl: String? = null,
     val phase: UpdateInstallPhase = UpdateInstallPhase.AVAILABLE,
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = 0L,
@@ -191,6 +259,9 @@ data class AppUpdateUiState(
     val errorMessage: String? = null,
     val guidedInstallMessage: String? = null,
 ) {
+    val hasInstallableUpdate: Boolean
+        get() = availableManifest != null && targetArtifact != null
+
     val progressFraction: Float?
         get() = if (totalBytes > 0L) {
             (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -214,7 +285,7 @@ data class UpdateProgressEvent(
 sealed interface UpdateInstallOutcome {
     data class InstalledOrLaunched(val guidedMessage: String? = null) : UpdateInstallOutcome
     data object NeedsInstallPermission : UpdateInstallOutcome
-    data class Error(val message: String) : UpdateInstallOutcome
+    data class Error(val message: String, val fallbackUrl: String? = null) : UpdateInstallOutcome
 }
 
 interface PlatformAppUpdater {
@@ -228,6 +299,7 @@ interface PlatformAppUpdater {
 
     fun canInstallPackagesDirectly(): Boolean = true
     fun openUnknownSourcesPermissionSettings(): Boolean = false
+    fun openExternalUrl(url: String): Boolean = false
 
     suspend fun downloadAndInstall(
         manifest: ReleaseManifest,

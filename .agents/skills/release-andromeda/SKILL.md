@@ -1,7 +1,7 @@
 ---
 name: release-andromeda
 description: >-
-  Ship a new Andromeda release across macOS, Android TV, and the Cloudflare Workers PWA
+  Ship a new Andromeda release across macOS, Windows, and Android TV / Chromecast
   using the deterministic `scripts/release.sh` pipeline. Trigger when the user runs
   `/release-andromeda` or asks to release, tag, or ship a new version of Andromeda.
 ---
@@ -18,7 +18,7 @@ Follow this exact checklist in order whenever shipping a new Andromeda release. 
    - If there are uncommitted or untracked changes, list them clearly and warn the user before proceeding (ask whether to commit/stash them first or continue deliberately).
 
 2. **Offer a Quick Backup Snapshot of the Previous Stable Build**
-   - Ask the user whether they want to save a quick timestamped backup snapshot of the previous stable build (`dist/Andromeda-macOS.zip`, `dist/Andromeda-macOS.dmg`, `dist/andromeda-tv-release.apk`, and `releases/latest.json`) into `../Backups/v_<currentVersion>_<YYYY-MM-DD>/` (or `Backups/`) before cutting the new release.
+   - Ask the user whether they want to save a quick timestamped backup snapshot of the previous stable build (`dist/Andromeda-macOS.zip`, `dist/Andromeda-macOS.dmg`, `dist/Andromeda-TV.apk`, and `releases/latest.json`) into `../Backups/v_<currentVersion>_<YYYY-MM-DD>/` (or `Backups/`) before cutting the new release.
    - If the user says yes, copy the existing artifacts cleanly and report the backup folder path.
 
 3. **Inspect Commits & Draft Categorized What's New + Version Bump**
@@ -38,10 +38,9 @@ Follow this exact checklist in order whenever shipping a new Andromeda release. 
 
 5. **Run `scripts/release.sh` (Never Improvise Manual Build Steps)**
    - Once confirmed, write the confirmed categorized lines to a temporary notes file (or pass `--notes-file`) and execute `./scripts/release.sh` with the confirmed bump and notes.
-   - Include `--deploy-pwa` automatically so the local Wrangler session publishes the updated PWA & versioned Service Worker cache (`andromeda-pwa-vX.Y.Z`) straight to Cloudflare with zero CI token setup required (unless the user explicitly asks to skip PWA deployment).
-   - **Never** improvise manual `gradlew`, `ditto`, `hdiutil`, `sed`, or `git tag` commands when `scripts/release.sh` exists—let the script run pre-flight checks, bump all platforms (`gradle.properties`, `cloud-worker/package.json`, `cloud-worker/src/webAppHtml.ts`, `cloud-worker/src/releases.ts`, `releases/latest.json`), commit, tag `vX.Y.Z`, and push (or run with `--local` if the user explicitly requested a local build).
+   - **Never** improvise manual `gradlew`, `ditto`, `hdiutil`, `sed`, or `git tag` commands when `scripts/release.sh` exists—let the script run pre-flight checks, bump all platforms (`gradle.properties`, `cloud-worker/package.json`, `cloud-worker/src/releases.ts`, `releases/latest.json`), commit, tag `vX.Y.Z`, and push (triggering parallel GitHub Actions builds for macOS, Windows, Android TV `Andromeda-TV.apk`, and the GitHub Pages Download Website).
    - If the script aborts on a pre-flight check or signing guard, report the exact failure and stop without bypassing checks.
 
 6. **Confirm Release Kickoff & Print URLs**
    - Confirm the commit and `vX.Y.Z` tag were pushed (or local artifacts + `dist/latest.json` were generated cleanly).
-   - Print the GitHub Actions workflow run URL (`https://github.com/<owner>/<repo>/actions/workflows/release.yml`) and the GitHub Release page URL (`https://github.com/<owner>/<repo>/releases/tag/vX.Y.Z`), plus the live PWA/manifest check URL (`https://andromeda-cloud.andromeda-cinema.workers.dev/releases/latest.json`).
+   - Print the GitHub Actions workflow run URL (`https://github.com/<owner>/<repo>/actions/workflows/release.yml`), the GitHub Release page URL (`https://github.com/<owner>/<repo>/releases/tag/vX.Y.Z`), and the Download Website URL (`https://frvnch.github.io/andromeda/`).

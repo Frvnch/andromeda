@@ -1,5 +1,6 @@
 package dev.couchplay.tv.updater
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -7,6 +8,8 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
+import androidx.core.content.FileProvider
 import dev.andromeda.tv.BuildConfig
 import dev.couchplay.shared.data.update.PlatformAppUpdater
 import dev.couchplay.shared.data.update.PlatformReleaseArtifact
@@ -15,6 +18,7 @@ import dev.couchplay.shared.data.update.UpdateInstallOutcome
 import dev.couchplay.shared.data.update.UpdateInstallPhase
 import dev.couchplay.shared.data.update.UpdatePlatform
 import dev.couchplay.shared.data.update.UpdateProgressEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -27,12 +31,14 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
- * Android TV / Chromecast in-app updater:
- * 1. Downloads the signed release APK with live byte progress.
+ * Native Android TV / Chromecast in-app updater (zero WebView CORS issues):
+ * 1. Downloads the signed release APK natively via OkHttp (cleanly following GitHub ->
+ *    objects.githubusercontent.com redirects) while streaming real byte/percentage progress.
  * 2. Verifies SHA-256 integrity against `latest.json`.
- * 3. Guides the user once to Android TV's "Install unknown apps" permission screen if needed.
- * 4. Hands the verified APK straight to Android's [PackageInstaller] API for in-place upgrade
- *    without wiping Andromeda profiles, credentials, or settings.
+ * 3. Checks `canRequestPackageInstalls()` and guides the user once to Android TV's
+ *    "Install unknown apps" toggle if disabled (auto-resuming on Activity return).
+ * 4. Installs in-place via Android's [PackageInstaller] API (with foreground Activity confirmation
+ *    dispatch AND automatic [FileProvider] `ACTION_VIEW` fallback) without wiping user profiles or settings.
  */
 class AndroidAppUpdater(
     private val context: Context,
@@ -57,7 +63,7 @@ class AndroidAppUpdater(
         context.packageManager.canRequestPackageInstalls()
 
     override fun openUnknownSourcesPermissionSettings(): Boolean {
-        return runCatching {
+        val openedUnknownSources = runCatching {
             val intent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}"),
@@ -67,6 +73,19 @@ class AndroidAppUpdater(
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+        if (openedUnknownSources) return true
+
+        // Fallback for TV OEM builds without direct unknown-sources deep link
+        return runCatching {
+            val fallback = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+            true
+        }.getOrDefault(false)
     }
 
     override suspend fun downloadAndInstall(
@@ -74,7 +93,7 @@ class AndroidAppUpdater(
         artifact: PlatformReleaseArtifact,
         onProgress: (UpdateProgressEvent) -> Unit,
     ): UpdateInstallOutcome = withContext(Dispatchers.IO) {
-        val url = artifact.downloadUrl.trim()
+        val url = artifact.primaryDownloadUrl()
         if (url.isBlank()) {
             return@withContext UpdateInstallOutcome.Error("Missing Android TV APK download URL in release manifest.")
         }
@@ -84,15 +103,21 @@ class AndroidAppUpdater(
         updatesDir.listFiles()?.forEach { f ->
             if (f.name.endsWith(".apk") || f.name.endsWith(".part")) f.delete()
         }
-        val partFile = File(updatesDir, "andromeda-v${manifest.versionCode}.apk.part")
-        val finalApk = File(updatesDir, "andromeda-v${manifest.versionCode}.apk")
+        val targetCode = manifest.effectiveVersionCode(UpdatePlatform.ANDROID_TV).takeIf { it > 0 } ?: manifest.versionCode
+        val partFile = File(updatesDir, "Andromeda-TV-v$targetCode.apk.part")
+        val finalApk = File(updatesDir, "Andromeda-TV-v$targetCode.apk")
 
         try {
-            val request = Request.Builder().url(url).get().build()
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Andromeda-AndroidTV/$installedVersionName")
+                .header("Cache-Control", "no-store, no-cache")
+                .get()
+                .build()
             val response = httpClient.newCall(request).execute()
             response.use { resp ->
                 if (!resp.isSuccessful) {
-                    return@withContext UpdateInstallOutcome.Error("Download failed (HTTP ${resp.code}).")
+                    return@withContext UpdateInstallOutcome.Error("APK download failed (HTTP ${resp.code}).")
                 }
                 val body = resp.body
                     ?: return@withContext UpdateInstallOutcome.Error("Empty response from update server.")
@@ -120,7 +145,7 @@ class AndroidAppUpdater(
                             digest.update(buffer, 0, read)
                             downloaded += read
                             val now = System.currentTimeMillis()
-                            if (now - lastEmitMs >= 120L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                            if (now - lastEmitMs >= 100L || (totalBytes > 0L && downloaded >= totalBytes)) {
                                 lastEmitMs = now
                                 onProgress(
                                     UpdateProgressEvent(
@@ -158,9 +183,11 @@ class AndroidAppUpdater(
                 }
                 verifiedPendingApk = finalApk
             }
+        } catch (ce: CancellationException) {
+            partFile.delete()
+            throw ce
         } catch (t: Throwable) {
             partFile.delete()
-            if (t is kotlinx.coroutines.CancellationException) throw t
             return@withContext UpdateInstallOutcome.Error(
                 t.message?.takeIf { it.isNotBlank() } ?: "Unable to download Android TV update.",
             )
@@ -170,7 +197,7 @@ class AndroidAppUpdater(
             return@withContext UpdateInstallOutcome.NeedsInstallPermission
         }
 
-        commitApkToPackageInstaller(finalApk, onProgress)
+        installVerifiedApk(finalApk, onProgress)
     }
 
     override suspend fun resumeInstallAfterPermission(
@@ -183,10 +210,19 @@ class AndroidAppUpdater(
         if (!canInstallPackagesDirectly()) {
             return@withContext UpdateInstallOutcome.NeedsInstallPermission
         }
-        commitApkToPackageInstaller(apk, onProgress)
+        installVerifiedApk(apk, onProgress)
     }
 
-    private fun commitApkToPackageInstaller(
+    /**
+     * Launches the verified pending APK directly via Android's FileProvider + ACTION_VIEW
+     * as a rock-solid fallback if PackageInstaller confirmation cannot be opened on an OEM TV build.
+     */
+    fun launchPendingViaFileProvider(hostActivity: Activity? = null): Boolean {
+        val apk = verifiedPendingApk?.takeIf { it.isFile } ?: return false
+        return launchViaFileProvider(apk, hostActivity)
+    }
+
+    private fun installVerifiedApk(
         apkFile: File,
         onProgress: (UpdateProgressEvent) -> Unit,
     ): UpdateInstallOutcome {
@@ -198,12 +234,31 @@ class AndroidAppUpdater(
             ),
         )
 
+        val sessionOutcome = commitApkToPackageInstaller(apkFile)
+        if (sessionOutcome is UpdateInstallOutcome.InstalledOrLaunched) {
+            return sessionOutcome
+        }
+
+        Log.w(TAG, "PackageInstaller commit failed, attempting FileProvider ACTION_VIEW fallback")
+        if (launchViaFileProvider(apkFile, null)) {
+            return UpdateInstallOutcome.InstalledOrLaunched(
+                guidedMessage = "Confirm the Android TV installer prompt to finish updating Andromeda without losing your settings.",
+            )
+        }
+
+        return sessionOutcome
+    }
+
+    private fun commitApkToPackageInstaller(apkFile: File): UpdateInstallOutcome {
         var session: PackageInstaller.Session? = null
         return try {
             val installer = context.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(context.packageName)
                 setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
             }
             val sessionId = installer.createSession(params)
             session = installer.openSession(sessionId)
@@ -222,6 +277,7 @@ class AndroidAppUpdater(
 
             val resultIntent = Intent(context, ApkInstallResultReceiver::class.java).apply {
                 action = ApkInstallResultReceiver.ACTION_INSTALL_RESULT
+                `package` = context.packageName
             }
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -240,5 +296,32 @@ class AndroidAppUpdater(
             runCatching { session?.abandon() }
             UpdateInstallOutcome.Error(t.message ?: "Failed to launch Android TV PackageInstaller.")
         }
+    }
+
+    private fun launchViaFileProvider(apkFile: File, hostActivity: Activity?): Boolean = runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile,
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (hostActivity == null) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        if (hostActivity != null && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
+            hostActivity.startActivity(installIntent)
+        } else {
+            context.startActivity(installIntent)
+        }
+        true
+    }.onFailure { err ->
+        Log.e(TAG, "FileProvider install intent failed: ${err.message}", err)
+    }.getOrDefault(false)
+
+    companion object {
+        private const val TAG = "AndromedaUpdater"
     }
 }

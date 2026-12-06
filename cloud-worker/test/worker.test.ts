@@ -1077,19 +1077,40 @@ describe("Andromeda Cloud Worker", () => {
         versionCode: 4,
         pub_date: "2026-12-07T12:00:00Z",
         changes: [
-          { category: "feature", en: "Native macOS app updater", fr: "Mise à jour native macOS" },
+          { category: "feature", en: "Native Windows desktop app", fr: "Application native Windows" },
           { category: "performance", en: "Faster Chromecast scrolling", fr: "Défilement Chromecast plus rapide" },
         ],
         platforms: {
           mac: {
-            downloadUrl: "https://github.com/andromeda/releases/download/v1.2.0/Andromeda-macOS.zip",
-            dmgUrl: "https://github.com/andromeda/releases/download/v1.2.0/Andromeda-macOS.dmg",
+            url: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-macOS.zip",
+            downloadUrl: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-macOS.zip",
+            dmgUrl: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-macOS.dmg",
             sha256: "a".repeat(64),
             signature: "dGVzdC1zaWc=",
             sizeBytes: 52000000,
           },
+          "darwin-aarch64": {
+            url: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-macOS.zip",
+            signature: "dGVzdC1zaWc=",
+          },
+          windows: {
+            url: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-Windows-Setup.exe",
+            downloadUrl: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-Windows-Setup.exe",
+            installerUrl: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-Windows-Setup.exe",
+            sha256: "c".repeat(64),
+            signature: "d2luLXNpZw==",
+            sizeBytes: 64000000,
+          },
+          "windows-x86_64": {
+            url: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-Windows-Setup.exe",
+            signature: "d2luLXNpZw==",
+          },
           androidTv: {
-            downloadUrl: "https://github.com/andromeda/releases/download/v1.2.0/andromeda-tv-release.apk",
+            version: "1.2.0",
+            versionCode: 4,
+            url: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-TV.apk",
+            downloadUrl: "https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-TV.apk",
+            latestUrl: "https://github.com/Frvnch/andromeda/releases/latest/download/Andromeda-TV.apk",
             sha256: "b".repeat(64),
             sizeBytes: 5100000,
           },
@@ -1098,113 +1119,46 @@ describe("Andromeda Cloud Worker", () => {
       adminToken
     );
     expect(goodPublish.status).toBe(200);
-    expect(goodPublish.json.manifest.notes).toContain("[feature] Native macOS app updater");
+    expect(goodPublish.json.manifest.notes).toContain("[feature] Native Windows desktop app");
 
     const latestResp = await handleRequest(new Request("https://andromeda-cloud.test/releases/latest.json"), env);
     expect(latestResp.status).toBe(200);
+    expect(latestResp.headers.get("Cache-Control")).toContain("no-store");
     const latestJson = (await latestResp.json()) as Record<string, any>;
     expect(latestJson.version).toBe("1.2.0");
     expect(latestJson.versionCode).toBe(4);
     expect(latestJson.platforms.mac.sha256).toBe("a".repeat(64));
+    expect(latestJson.platforms["darwin-aarch64"].url).toContain("Andromeda-macOS.zip");
+    expect(latestJson.platforms.windows.sha256).toBe("c".repeat(64));
+    expect(latestJson.platforms["windows-x86_64"].signature).toBe("d2luLXNpZw==");
     expect(latestJson.platforms.androidTv.sha256).toBe("b".repeat(64));
+    expect(latestJson.platforms.androidTv.downloadUrl).toContain("Andromeda-TV.apk");
   });
 
-  it("passes full PWA installability checks (manifest.webmanifest, Concept 1 non-transparent icons, Apple tags, safe areas, SW)", async () => {
+  it("removes the public Web App / PWA, redirects visitors to the Download Website, and keeps catalog API auth intact", async () => {
     const env = makeEnv();
 
-    // 1. Root HTML includes Apple standalone tags, manifest.webmanifest, viewport-fit=cover, safe-area insets & SW
-    const htmlResp = await handleRequest(new Request("https://andromeda-cloud.test/"), env);
-    expect(htmlResp.status).toBe(200);
-    expect(htmlResp.headers.get("Content-Type")).toContain("text/html");
-    const html = await htmlResp.text();
-    expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest">');
-    expect(html).toContain('<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180.png">');
-    expect(html).toContain('<meta name="apple-mobile-web-app-title" content="Andromeda">');
-    expect(html).toContain('<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">');
-    expect(html).toContain("viewport-fit=cover");
-    expect(html).toContain("env(safe-area-inset-top");
-    expect(html).toContain("env(safe-area-inset-bottom");
-    expect(html).toContain('serviceWorker.register("/sw.js"');
-    expect(html).toContain(":focus-visible");
-
-    // 2. manifest.webmanifest fields & icons
-    const manifestResp = await handleRequest(new Request("https://andromeda-cloud.test/manifest.webmanifest"), env);
-    expect(manifestResp.status).toBe(200);
-    expect(manifestResp.headers.get("Content-Type")).toContain("application/manifest+json");
-    const manifest = (await manifestResp.json()) as Record<string, any>;
-    expect(manifest.name).toBe("Andromeda");
-    expect(manifest.short_name).toBe("Andromeda");
-    expect(manifest.display).toBe("standalone");
-    expect(manifest.background_color).toBe("#06070b");
-    expect(manifest.theme_color).toBe("#06070b");
-    const iconSizes = manifest.icons.map((i: any) => i.sizes);
-    expect(iconSizes).toContain("192x192");
-    expect(iconSizes).toContain("512x512");
-
-    // 3. Verify all 3 served Concept 1 PNGs have exact dimensions and RGB non-transparent colorType=2
-    const checks: Array<[string, number]> = [
-      ["/icons/apple-touch-icon-180.png", 180],
-      ["/icons/icon-192.png", 192],
-      ["/icons/icon-512.png", 512],
-    ];
-    for (const [iconPath, expectedSize] of checks) {
-      const r = await handleRequest(new Request(`https://andromeda-cloud.test${iconPath}`), env);
-      expect(r.status).toBe(200);
-      expect(r.headers.get("Content-Type")).toBe("image/png");
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      // PNG signature 89 50 4E 47
-      expect(bytes[0]).toBe(0x89);
-      expect(bytes[1]).toBe(0x50);
-      expect(bytes[2]).toBe(0x4e);
-      expect(bytes[3]).toBe(0x47);
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const width = view.getUint32(16, false);
-      const height = view.getUint32(20, false);
-      const colorType = bytes[25]; // 2 = Truecolour RGB (no alpha channel)
-      expect(width).toBe(expectedSize);
-      expect(height).toBe(expectedSize);
-      expect(colorType).toBe(2);
+    // 1. Root & /download redirect straight to the 3-card native Download Website
+    for (const p of ["/", "/index.html", "/download"]) {
+      const resp = await handleRequest(new Request(`https://andromeda-cloud.test${p}`), env);
+      expect(resp.status).toBe(302);
+      expect(resp.headers.get("Location")).toBe("https://frvnch.github.io/andromeda/");
     }
 
-    // 4. Service worker registers cleanly and uses network-first navigation + skipWaiting/clients.claim
+    // 2. Public Web App PWA manifests return 404
+    for (const p of ["/manifest.webmanifest", "/manifest.json"]) {
+      const resp = await handleRequest(new Request(`https://andromeda-cloud.test${p}`), env);
+      expect(resp.status).toBe(404);
+    }
+
+    // 3. /sw.js serves a self-unregistering cleanup worker with no-store cache control
     const swResp = await handleRequest(new Request("https://andromeda-cloud.test/sw.js"), env);
     expect(swResp.status).toBe(200);
-    expect(swResp.headers.get("Content-Type")).toContain("application/javascript");
-    expect(swResp.headers.get("Service-Worker-Allowed")).toBe("/");
+    expect(swResp.headers.get("Cache-Control")).toContain("no-store");
     const swCode = await swResp.text();
-    expect(swCode).toContain("self.skipWaiting()");
-    expect(swCode).toContain("self.clients.claim()");
-    expect(swCode).toContain('req.mode === "navigate"');
+    expect(swCode).toContain("self.registration.unregister()");
 
-    // 5. Web App full Mac & Chromecast parity checks + zero inline JS syntax errors
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    expect(scriptMatch).toBeTruthy();
-    expect(() => new Function(scriptMatch![1])).not.toThrow();
-    expect(html).toContain('data-auth-mode="new"');
-    expect(html).toContain('data-auth-mode="returning"');
-    expect(html).toContain('data-auth-mode="admin"');
-    expect(html).toContain('class="brand-wordmark"');
-    expect(html).toContain('data-disc-filter="brands"');
-    expect(html).toContain('data-settings-tab="homepage"');
-    expect(html).toContain('data-settings-tab="connections"');
-    expect(html).toContain('data-settings-tab="player"');
-    expect(html).toContain('data-settings-tab="admin"');
-    expect(html).toContain("/v1/requests/code");
-    expect(html).toContain("/v1/auth/redeem");
-    expect(html).toContain("/v1/admin/login");
-    expect(html).toContain("/v1/admin/overview");
-    expect(html).toContain("/v1/admin/sports-addons");
-    expect(html).toContain("/v1/catalog/home");
-    expect(html).toContain("/v1/catalog/category");
-    expect(html).toContain("/v1/catalog/discover");
-    expect(html).toContain("/v1/catalog/sports");
-    expect(html).toContain("/v1/catalog/streams");
-
-    const dlResp = await handleRequest(new Request("https://andromeda-cloud.test/download"), env);
-    expect(dlResp.status).toBe(302);
-    expect(dlResp.headers.get("Location")).toBe("https://frvnch.github.io/andromeda/");
-
-    // Unauthenticated catalog routes must be blocked (401)
+    // 4. Unauthenticated catalog routes remain blocked (401)
     for (const p of [
       "/v1/catalog/home",
       "/v1/catalog/category?category=movies",
@@ -1217,7 +1171,7 @@ describe("Andromeda Cloud Worker", () => {
       expect(r.status).toBe(401);
     }
 
-    // Authenticated Discover Brands Hub returns all 11 Streaming Networks & 10 Film Studios
+    // 5. Authenticated Discover Brands Hub still returns all 11 Streaming Networks & 10 Film Studios
     const adminLogin = await req(env, "POST", "/v1/admin/login", { passcode: env.ADMIN_PASSWORD });
     expect(adminLogin.status).toBe(200);
     const brandsRes = await req(env, "GET", "/v1/catalog/discover?filter=brands", undefined, String(adminLogin.json.adminToken));
@@ -1225,8 +1179,6 @@ describe("Andromeda Cloud Worker", () => {
     expect(brandsRes.json.networks.length).toBe(11);
     expect(brandsRes.json.studios.length).toBe(10);
     expect(brandsRes.json.genres.length).toBe(24);
-    expect(html).toContain("/v1/me/simkl/library");
-    expect(html).not.toContain("Profile 1");
   });
 
   it("hydrates live Simkl library for Admin account on Web and handles token refresh", async () => {

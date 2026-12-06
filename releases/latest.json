@@ -2,34 +2,42 @@
   "version": "1.0.3",
   "versionCode": 6,
   "pub_date": "2026-12-06T21:43:16Z",
-  "notes": "[fix] Fresh installs on Chromecast, Mac, and Web now open straight to the Sign-In screen with no pre-connected Profile 1.\n[fix] Admin sign-in on the Web App now syncs your full live Simkl library (Watching, Watchlist, Watched, Favorites, and stats).\n[ui] Cleaner Andromeda Download Website with aligned buttons, always-visible Mac setup steps, and clear Safari Web App instructions.",
+  "notes": "[fix] Fresh installs on Chromecast and Mac now open straight to the Sign-In screen with no pre-connected Profile 1.\n[ui] Cleaner Andromeda Download Website with aligned buttons and always-visible desktop setup steps.",
   "changes": [
     {
       "category": "fix",
-      "en": "Fresh installs on Chromecast, Mac, and Web now open straight to the Sign-In screen with no pre-connected Profile 1.",
-      "fr": "Les nouvelles installations sur Chromecast, Mac et Web ouvrent désormais directement l'écran de connexion sans « Profile 1 » préconnecté."
-    },
-    {
-      "category": "fix",
-      "en": "Admin sign-in on the Web App now syncs your full live Simkl library (Watching, Watchlist, Watched, Favorites, and stats).",
-      "fr": "La connexion Admin sur l'application Web synchronise désormais toute votre bibliothèque Simkl en direct (En cours, À voir, Vus, Favoris et statistiques)."
+      "en": "Fresh installs on Chromecast and Mac now open straight to the Sign-In screen with no pre-connected Profile 1.",
+      "fr": "Les nouvelles installations sur Chromecast et Mac ouvrent désormais directement l'écran de connexion sans « Profile 1 » préconnecté."
     },
     {
       "category": "ui",
-      "en": "Cleaner Andromeda Download Website with aligned buttons, always-visible Mac setup steps, and clear Safari Web App instructions.",
-      "fr": "Portail de téléchargement Andromeda simplifié avec boutons alignés, étapes Mac toujours visibles et guide Safari amélioré."
+      "en": "Cleaner Andromeda Download Website with aligned buttons and always-visible desktop setup steps.",
+      "fr": "Portail de téléchargement Andromeda simplifié avec boutons alignés et étapes d'installation toujours visibles."
     }
   ],
   "platforms": {
     "mac": {
+      "url": "",
       "downloadUrl": "",
       "dmgUrl": "",
       "sha256": "",
       "signature": "",
       "sizeBytes": 0
     },
-    "androidTv": {
+    "windows": {
+      "url": "",
       "downloadUrl": "",
+      "installerUrl": "",
+      "sha256": "",
+      "signature": "",
+      "sizeBytes": 0
+    },
+    "androidTv": {
+      "version": "1.0.3",
+      "versionCode": 6,
+      "url": "",
+      "downloadUrl": "",
+      "latestUrl": "https://github.com/Frvnch/andromeda/releases/latest/download/Andromeda-TV.apk",
       "sha256": "",
       "sizeBytes": 0
     }

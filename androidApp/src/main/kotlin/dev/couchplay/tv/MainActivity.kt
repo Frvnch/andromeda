@@ -101,11 +101,29 @@ class MainActivity : ComponentActivity() {
             deviceSupportsDolbyVision = deviceSupportsDolbyVision,
             platformUpdater = androidUpdater,
         )
+        ApkInstallResultReceiver.setActivityLauncher { confirmIntent ->
+            if (isFinishing || isDestroyed) {
+                false
+            } else {
+                runOnUiThread {
+                    runCatching {
+                        startActivity(confirmIntent)
+                    }.onFailure { err ->
+                        Log.w("AndromedaUpdater", "Foreground confirmIntent failed: ${err.message}")
+                        if (!androidUpdater.launchPendingViaFileProvider(this)) {
+                            controller.onNativeInstallResult(false, "Could not open installer prompt: ${err.message}")
+                        }
+                    }
+                }
+                true
+            }
+        }
+        ApkInstallResultReceiver.setFallbackInstaller {
+            androidUpdater.launchPendingViaFileProvider(this)
+        }
         ApkInstallResultReceiver.setCallback { ok, errMsg ->
             runOnUiThread {
-                if (!ok && !errMsg.isNullOrBlank()) {
-                    controller.showStatusMessage(errMsg)
-                }
+                controller.onNativeInstallResult(ok, errMsg)
             }
         }
         companionServer = TvCompanionServer(
@@ -233,6 +251,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        ApkInstallResultReceiver.setActivityLauncher(null)
+        ApkInstallResultReceiver.setFallbackInstaller(null)
         ApkInstallResultReceiver.setCallback(null)
         if (::companionServer.isInitialized) companionServer.stop()
         if (::controller.isInitialized) controller.dispose()
