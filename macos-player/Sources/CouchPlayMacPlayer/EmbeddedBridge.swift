@@ -1,0 +1,350 @@
+import Cocoa
+import Foundation
+import WebKit
+
+public typealias AndromedaEventCallback = @convention(c) (UnsafePointer<CChar>?) -> Void
+
+// MARK: - Inline Same-Window Trailer Player View (WKWebView)
+
+final class TrailerRootView: NSView, WKNavigationDelegate {
+    private let webView: WKWebView
+    private let cubeLoader = WiseBatCubeNSView()
+    private let onClose: () -> Void
+
+    init(youtubeId: String, title: String, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        let cfg = WKWebViewConfiguration()
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.allowsAirPlayForMediaPlayback = true
+        self.webView = WKWebView(frame: .zero, configuration: cfg)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            webView.topAnchor.constraint(equalTo: topAnchor),
+            webView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+
+        cubeLoader.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(cubeLoader)
+        NSLayoutConstraint.activate([
+            cubeLoader.centerXAnchor.constraint(equalTo: centerXAnchor),
+            cubeLoader.centerYAnchor.constraint(equalTo: centerYAnchor),
+            cubeLoader.widthAnchor.constraint(equalToConstant: 52),
+            cubeLoader.heightAnchor.constraint(equalToConstant: 52),
+        ])
+        cubeLoader.startAnimating()
+
+        // Floating glass Back + Title header clearing macOS traffic lights
+        let headerBar = makeGlassPanel(cornerRadius: 18)
+        headerBar.translatesAutoresizingMaskIntoConstraints = false
+        let backBtn = NSButton(frame: .zero)
+        backBtn.isBordered = false
+        backBtn.title = ""
+        backBtn.target = self
+        backBtn.action = #selector(onBack)
+        if let img = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13.5, weight: .bold)) {
+            backBtn.image = img
+        }
+        backBtn.contentTintColor = .white
+
+        let titleLbl = NSTextField(labelWithString: title)
+        titleLbl.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        titleLbl.textColor = .white
+        titleLbl.lineBreakMode = .byTruncatingTail
+
+        let row = NSStackView(views: [backBtn, titleLbl])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        headerBar.addSubview(row)
+        addSubview(headerBar)
+        NSLayoutConstraint.activate([
+            headerBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 82),
+            headerBar.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            row.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -16),
+            row.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 7),
+            row.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: -7),
+        ])
+
+        let safeYt = youtubeId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        let html = """
+        <!doctype html>
+        <html>
+        <head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}
+        iframe{width:100%;height:100%;border:0}</style></head>
+        <body>
+        <iframe src="https://www.youtube-nocookie.com/embed/\(safeYt)?autoplay=1&rel=0&modestbranding=1&playsinline=1"
+          allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
+        </body></html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://www.youtube-nocookie.com"))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func onBack() { onClose() }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        cubeLoader.stopAnimating()
+        cubeLoader.isHidden = true
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        cubeLoader.stopAnimating()
+        cubeLoader.isHidden = true
+    }
+
+    func cleanup() {
+        cubeLoader.stopAnimating()
+        webView.navigationDelegate = nil
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+    }
+}
+
+// MARK: - Singleton In-Window Host Controller (Zero Separate Windows!)
+
+final class EmbeddedHostController {
+    static let shared = EmbeddedHostController()
+
+    private weak var hostWindow: NSWindow?
+    private var activeCinemaView: CinemaRootView?
+    private var activeTrailerView: TrailerRootView?
+    private var activeVm: PlayerViewModel?
+    private var eventMonitor: Any?
+    private var eventCallback: AndromedaEventCallback?
+
+    private func resolveWindow(windowLayerPtr: UnsafeMutableRawPointer?) -> NSWindow? {
+        if let raw = windowLayerPtr {
+            let layer = Unmanaged<CALayer>.fromOpaque(raw).takeRetainedValue()
+            for w in NSApp.windows {
+                if let cv = w.contentView {
+                    if cv.layer === layer || cv.layer?.sublayers?.contains(where: { $0 === layer }) == true {
+                        return w
+                    }
+                }
+            }
+        }
+        return NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible })
+    }
+
+    func attachPlayer(windowLayerPtr: UnsafeMutableRawPointer?, configJson: String, callback: AndromedaEventCallback?) {
+        DispatchQueue.main.async {
+            self.detachInternal(emitClosed: false)
+            guard let win = self.resolveWindow(windowLayerPtr: windowLayerPtr),
+                  let contentView = win.contentView else {
+                self.fire(callback, json: "{\"type\":\"error\",\"message\":\"Unable to locate Andromeda host window\"}")
+                return
+            }
+            guard let data = configJson.data(using: .utf8),
+                  let cfg = try? JSONDecoder().decode(EmbeddedPlayerConfig.self, from: data) else {
+                self.fire(callback, json: "{\"type\":\"error\",\"message\":\"Invalid player configuration\"}")
+                return
+            }
+
+            self.hostWindow = win
+            self.eventCallback = callback
+
+            let vm = PlayerViewModel(config: cfg)
+            vm.window = win
+            vm.eventSink = { [weak self] jsonStr in
+                self?.fire(self?.eventCallback, json: jsonStr)
+            }
+            vm.onHudVisibilityChanged = { [weak self] visible in
+                self?.setTrafficLights(visible: visible)
+            }
+            vm.onRequestClose = { [weak self] in
+                self?.detachInternal(emitClosed: true)
+            }
+
+            let cinema = CinemaRootView(vm: vm)
+            cinema.frame = contentView.bounds
+            cinema.autoresizingMask = [.width, .height]
+            cinema.layer?.zPosition = 1000
+            contentView.addSubview(cinema, positioned: .above, relativeTo: nil)
+            cinema.needsLayout = true
+            cinema.layoutSubtreeIfNeeded()
+            win.makeFirstResponder(cinema)
+
+            self.activeVm = vm
+            self.activeCinemaView = cinema
+
+            self.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .keyDown]) { [weak self] ev in
+                guard let self, let curVm = self.activeVm else { return ev }
+                if ev.type == .mouseMoved {
+                    curVm.revealHud()
+                    return ev
+                }
+                if ev.type == .keyDown {
+                    return self.handlePlayerKey(ev, vm: curVm) ? nil : ev
+                }
+                return ev
+            }
+
+            vm.start()
+        }
+    }
+
+    func attachTrailer(windowLayerPtr: UnsafeMutableRawPointer?, youtubeId: String, title: String, callback: AndromedaEventCallback?) {
+        DispatchQueue.main.async {
+            self.detachInternal(emitClosed: false)
+            guard let win = self.resolveWindow(windowLayerPtr: windowLayerPtr),
+                  let contentView = win.contentView else {
+                self.fire(callback, json: "{\"type\":\"closed\"}")
+                return
+            }
+
+            self.hostWindow = win
+            self.eventCallback = callback
+
+            let trailer = TrailerRootView(youtubeId: youtubeId, title: title) { [weak self] in
+                self?.detachInternal(emitClosed: true)
+            }
+            trailer.frame = contentView.bounds
+            trailer.autoresizingMask = [.width, .height]
+            trailer.layer?.zPosition = 1000
+            contentView.addSubview(trailer, positioned: .above, relativeTo: nil)
+            win.makeFirstResponder(trailer)
+            self.activeTrailerView = trailer
+
+            self.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] ev in
+                guard let self, self.activeTrailerView != nil else { return ev }
+                if ev.keyCode == 53 { // Esc
+                    self.detachInternal(emitClosed: true)
+                    return nil
+                }
+                return ev
+            }
+        }
+    }
+
+    func sendCommand(_ json: String) {
+        activeVm?.handleJsonCommand(json)
+    }
+
+    func detach() {
+        DispatchQueue.main.async {
+            self.detachInternal(emitClosed: false)
+        }
+    }
+
+    private func detachInternal(emitClosed: Bool) {
+        if let mon = eventMonitor {
+            NSEvent.removeMonitor(mon)
+            eventMonitor = nil
+        }
+        setTrafficLights(visible: true)
+
+        let cb = eventCallback
+        if let vm = activeVm {
+            vm.cleanup()
+            activeVm = nil
+        }
+        if let cv = activeCinemaView {
+            cv.removeFromSuperview()
+            activeCinemaView = nil
+        }
+        if let tv = activeTrailerView {
+            tv.cleanup()
+            tv.removeFromSuperview()
+            activeTrailerView = nil
+        }
+        if let cv = hostWindow?.contentView {
+            hostWindow?.makeFirstResponder(cv)
+        }
+        if emitClosed {
+            fire(cb, json: "{\"type\":\"closed\"}")
+        }
+        eventCallback = nil
+    }
+
+    private func handlePlayerKey(_ ev: NSEvent, vm: PlayerViewModel) -> Bool {
+        switch ev.keyCode {
+        case 49: vm.togglePlayPause(); return true // Space
+        case 123: vm.seekRelative(seconds: -10); return true // Left
+        case 124: vm.seekRelative(seconds: 10); return true // Right
+        case 126: vm.setVolume(vm.volume + 0.1); return true // Up
+        case 125: vm.setVolume(vm.volume - 0.1); return true // Down
+        case 3: vm.toggleFullscreen(); return true // f
+        case 46: vm.toggleMute(); return true // m
+        case 53: // Esc
+            if vm.activePopover != nil {
+                vm.closePopover()
+                return true
+            }
+            if vm.isFullscreen {
+                vm.toggleFullscreen()
+                return true
+            }
+            detachInternal(emitClosed: true)
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func setTrafficLights(visible: Bool) {
+        guard let win = hostWindow else { return }
+        let target: CGFloat = visible ? 1.0 : 0.0
+        for btnType: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            if let btn = win.standardWindowButton(btnType) {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.2
+                    btn.animator().alphaValue = target
+                }
+            }
+        }
+    }
+
+    private func fire(_ cb: AndromedaEventCallback?, json: String) {
+        guard let cb else { return }
+        json.withCString { ptr in cb(ptr) }
+    }
+}
+
+// MARK: - C ABI Exports for JNI / JAWT Shim
+
+@_cdecl("andromeda_attach_player")
+public func andromeda_attach_player(
+    _ windowLayerPtr: UnsafeMutableRawPointer?,
+    _ configJsonPtr: UnsafePointer<CChar>?,
+    _ callback: AndromedaEventCallback?
+) {
+    let json = configJsonPtr.map { String(cString: $0) } ?? "{}"
+    EmbeddedHostController.shared.attachPlayer(windowLayerPtr: windowLayerPtr, configJson: json, callback: callback)
+}
+
+@_cdecl("andromeda_attach_trailer")
+public func andromeda_attach_trailer(
+    _ windowLayerPtr: UnsafeMutableRawPointer?,
+    _ youtubeIdPtr: UnsafePointer<CChar>?,
+    _ titlePtr: UnsafePointer<CChar>?,
+    _ callback: AndromedaEventCallback?
+) {
+    let yt = youtubeIdPtr.map { String(cString: $0) } ?? ""
+    let title = titlePtr.map { String(cString: $0) } ?? "Official Trailer"
+    EmbeddedHostController.shared.attachTrailer(windowLayerPtr: windowLayerPtr, youtubeId: yt, title: title, callback: callback)
+}
+
+@_cdecl("andromeda_send_command")
+public func andromeda_send_command(_ commandJsonPtr: UnsafePointer<CChar>?) {
+    guard let ptr = commandJsonPtr else { return }
+    EmbeddedHostController.shared.sendCommand(String(cString: ptr))
+}
+
+@_cdecl("andromeda_detach")
+public func andromeda_detach() {
+    EmbeddedHostController.shared.detach()
+}

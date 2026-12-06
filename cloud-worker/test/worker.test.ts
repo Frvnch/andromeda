@@ -1,0 +1,1147 @@
+import { describe, expect, it } from "vitest";
+import { handleRequest, normalizeStremioManifestUrl, type Env } from "../src/index";
+import { DEFAULT_RELEASE_MANIFEST } from "../src/releases";
+import {
+  isAllowedTorBoxHost,
+  isSsrfSafeHttpUrl,
+  rewriteHlsPlaylist,
+  signStreamToken,
+  verifyStreamToken,
+} from "../src/streamProxy";
+import {
+  base64UrlToBytes,
+  buildVapidAuthHeader,
+  bytesToBase64Url,
+  encryptWebPushPayload,
+  generateVapidKeys,
+} from "../src/webpush";
+
+/**
+ * Lightweight deterministic in-memory D1 simulator for end-to-end Worker verification.
+ */
+class MockD1Database {
+  vault = new Map<string, { key: string; encrypted_value: string; updated_at: number }>();
+  users = new Map<string, Record<string, unknown>>();
+  inviteCodes = new Map<string, Record<string, unknown>>();
+  sessions = new Map<string, Record<string, unknown>>();
+  codeRequests = new Map<string, Record<string, unknown>>();
+  pushSubscriptions = new Map<string, Record<string, unknown>>();
+  sportsAddons = new Map<string, Record<string, unknown>>();
+  appSettings = new Map<string, { key: string; value: string; updated_at: number }>();
+  imdbRatings = new Map<string, { tconst: string; rating: number; votes: number; updated_at: number }>();
+
+  async batch(stmts: Array<{ run(): Promise<unknown> }>) {
+    const out = [];
+    for (const s of stmts) out.push(await s.run());
+    return out;
+  }
+
+  prepare(sql: string) {
+    const db = this;
+    const norm = sql.replace(/\s+/g, " ").trim();
+    const bound: unknown[] = [];
+
+    const stmt = {
+      bind(...args: unknown[]) {
+        bound.push(...args);
+        return stmt;
+      },
+      async first<T>(): Promise<T | null> {
+        const res = await stmt.all<T>();
+        return res.results[0] ?? null;
+      },
+      async all<T>(): Promise<{ results: T[] }> {
+        if (norm.startsWith("SELECT token_hash, user_id, role")) {
+          const s = db.sessions.get(String(bound[0]));
+          return { results: s ? ([{ ...s }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT key, encrypted_value, updated_at FROM app_vault WHERE key = ?")) {
+          const v = db.vault.get(String(bound[0]));
+          return { results: v ? ([{ ...v }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT * FROM users WHERE username = ? COLLATE NOCASE AND role = 'viewer'")) {
+          const target = String(bound[0]).toLowerCase();
+          const hit = [...db.users.values()].find(
+            (u) => u.role === "viewer" && String(u.username).toLowerCase() === target
+          );
+          return { results: hit ? ([{ ...hit }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT id, created_at FROM code_requests WHERE ip_hash = ? AND created_at > ?")) {
+          const rows = [...db.codeRequests.values()]
+            .filter((r) => r.ip_hash === bound[0] && Number(r.created_at) > Number(bound[1]))
+            .sort((a, b) => Number(b.created_at) - Number(a.created_at));
+          return { results: rows.slice(0, 1).map((r) => ({ id: r.id, created_at: r.created_at })) as T[] };
+        }
+        if (norm.startsWith("SELECT COUNT(*) AS cnt FROM code_requests WHERE ip_hash = ? AND created_at > ?")) {
+          const cnt = [...db.codeRequests.values()].filter(
+            (r) => r.ip_hash === bound[0] && Number(r.created_at) > Number(bound[1])
+          ).length;
+          return { results: [{ cnt }] as T[] };
+        }
+        if (norm.startsWith("SELECT id, status, created_at FROM code_requests WHERE requester_name = ?")) {
+          const target = String(bound[0]).toLowerCase();
+          const cutoff = Number(bound[1]);
+          const rows = [...db.codeRequests.values()]
+            .filter(
+              (r) =>
+                String(r.requester_name).toLowerCase() === target &&
+                (r.status === "pending" || Number(r.created_at) > cutoff)
+            )
+            .sort((a, b) => Number(b.created_at) - Number(a.created_at));
+          return { results: rows.slice(0, 1).map((r) => ({ id: r.id, status: r.status, created_at: r.created_at })) as T[] };
+        }
+        if (norm.startsWith("SELECT COUNT(*) AS cnt FROM code_requests WHERE created_at > ?")) {
+          const cnt = [...db.codeRequests.values()].filter(
+            (r) => Number(r.created_at) > Number(bound[0])
+          ).length;
+          return { results: [{ cnt }] as T[] };
+        }
+        if (norm.startsWith("SELECT * FROM code_requests WHERE status = 'pending'")) {
+          const rows = [...db.codeRequests.values()]
+            .filter((r) => r.status === "pending")
+            .sort((a, b) => Number(b.created_at) - Number(a.created_at));
+          return { results: rows.map((r) => ({ ...r })) as T[] };
+        }
+        if (norm.startsWith("SELECT * FROM code_requests WHERE action_token_hash = ?")) {
+          const hit = [...db.codeRequests.values()].find((r) => r.action_token_hash === bound[0]);
+          return { results: hit ? ([{ ...hit }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT * FROM code_requests WHERE id = ?")) {
+          const hit = db.codeRequests.get(String(bound[0]));
+          return { results: hit ? ([{ ...hit }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT * FROM users WHERE role = 'viewer'")) {
+          const rows = [...db.users.values()]
+            .filter((u) => u.role === "viewer")
+            .sort((a, b) => Number(b.created_at) - Number(a.created_at))
+            .map((u) => ({ ...u }));
+          return { results: rows as T[] };
+        }
+        if (norm.startsWith("SELECT id FROM users WHERE username = ?")) {
+          const target = String(bound[0]).toLowerCase();
+          const hit = [...db.users.values()].find(
+            (u) => String(u.username).toLowerCase() === target
+          );
+          return { results: hit ? ([{ id: hit.id }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT id FROM users WHERE id = ? AND role = 'viewer'")) {
+          const u = db.users.get(String(bound[0]));
+          return { results: u && u.role === "viewer" ? ([{ id: u.id }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT * FROM users WHERE id = ? AND role = 'viewer'")) {
+          const u = db.users.get(String(bound[0]));
+          return { results: u && u.role === "viewer" ? ([{ ...u }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT * FROM users WHERE id = ?")) {
+          const u = db.users.get(String(bound[0]));
+          return { results: u ? ([{ ...u }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT id, user_id, code_hash, code_display, code_type, created_at, used_at, revoked_at FROM invite_codes WHERE user_id = ?")) {
+          const rows = [...db.inviteCodes.values()]
+            .filter((c) => c.user_id === bound[0])
+            .sort((a, b) => Number(b.created_at) - Number(a.created_at));
+          return { results: rows.slice(0, 1).map((c) => ({ ...c })) as T[] };
+        }
+        if (norm.startsWith("SELECT id, user_id, code_hash, code_display, code_type, created_at, used_at, revoked_at FROM invite_codes WHERE code_hash = ?")) {
+          const hit = [...db.inviteCodes.values()].find((c) => c.code_hash === bound[0]);
+          return { results: hit ? ([{ ...hit }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT id, endpoint, p256dh, auth, device_label FROM push_subscriptions")) {
+          const rows = [...db.pushSubscriptions.values()].sort(
+            (a, b) => Number(b.created_at) - Number(a.created_at)
+          );
+          return { results: rows.map((r) => ({ ...r })) as T[] };
+        }
+        if (norm.startsWith("SELECT value, updated_at FROM app_settings WHERE key = ?")) {
+          const s = db.appSettings.get(String(bound[0]));
+          return { results: s ? ([{ value: s.value, updated_at: s.updated_at }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT * FROM sports_addons WHERE enabled = 1")) {
+          const rows = [...db.sportsAddons.values()]
+            .filter((a) => Number(a.enabled) === 1)
+            .sort((a, b) => Number(a.created_at) - Number(b.created_at));
+          return { results: rows.map((r) => ({ ...r })) as T[] };
+        }
+        if (norm.startsWith("SELECT * FROM sports_addons ORDER BY created_at ASC")) {
+          const rows = [...db.sportsAddons.values()].sort(
+            (a, b) => Number(a.created_at) - Number(b.created_at)
+          );
+          return { results: rows.map((r) => ({ ...r })) as T[] };
+        }
+        if (norm.startsWith("SELECT * FROM sports_addons WHERE id = ?")) {
+          const hit = db.sportsAddons.get(String(bound[0]));
+          return { results: hit ? ([{ ...hit }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT tconst, rating, votes FROM imdb_ratings WHERE tconst IN")) {
+          const set = new Set(bound.map(String));
+          const rows = [...db.imdbRatings.values()].filter((r) => set.has(r.tconst));
+          return { results: rows as T[] };
+        }
+        throw new Error(`Unhandled SELECT in MockD1: ${norm}`);
+      },
+      async run(): Promise<{ meta: { changes: number } }> {
+        if (norm.startsWith("INSERT INTO sessions")) {
+          const [token_hash, user_id, device_name, created_at, last_seen_at] = bound;
+          const role = norm.includes("'admin'") ? "admin" : "viewer";
+          const actualUserId = role === "admin" ? "admin" : String(user_id);
+          const actualDevice = role === "admin" ? String(user_id) : String(device_name);
+          const actualCreated = role === "admin" ? Number(device_name) : Number(created_at);
+          const actualSeen = role === "admin" ? Number(created_at) : Number(last_seen_at);
+          db.sessions.set(String(token_hash), {
+            token_hash: String(token_hash),
+            user_id: actualUserId,
+            role,
+            device_name: actualDevice,
+            created_at: actualCreated,
+            last_seen_at: actualSeen,
+            revoked_at: null,
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("UPDATE sessions SET last_seen_at = ?")) {
+          const s = db.sessions.get(String(bound[1]));
+          if (s) s.last_seen_at = Number(bound[0]);
+          return { meta: { changes: s ? 1 : 0 } };
+        }
+        if (norm.startsWith("UPDATE sessions SET revoked_at = ? WHERE user_id = ?")) {
+          let changes = 0;
+          for (const s of db.sessions.values()) {
+            if (s.user_id === bound[1] && s.revoked_at === null) {
+              s.revoked_at = Number(bound[0]);
+              changes++;
+            }
+          }
+          return { meta: { changes } };
+        }
+        if (norm.startsWith("INSERT INTO app_vault")) {
+          db.vault.set(String(bound[0]), {
+            key: String(bound[0]),
+            encrypted_value: String(bound[1]),
+            updated_at: Number(bound[2]),
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("INSERT INTO code_requests")) {
+          const [id, requester_name, request_type, note, device_name, ip_hash, action_token_hash, created_at] = bound;
+          db.codeRequests.set(String(id), {
+            id: String(id),
+            requester_name: String(requester_name),
+            request_type: String(request_type),
+            note: String(note),
+            device_name: String(device_name),
+            ip_hash: String(ip_hash),
+            status: "pending",
+            action_token_hash: String(action_token_hash),
+            resolved_user_id: null,
+            generated_code_masked: null,
+            created_at: Number(created_at),
+            resolved_at: null,
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("UPDATE code_requests SET status = 'approved'")) {
+          const r = db.codeRequests.get(String(bound[3]));
+          if (r) {
+            r.status = "approved";
+            r.resolved_user_id = String(bound[0]);
+            r.generated_code_masked = String(bound[1]);
+            r.action_token_hash = null;
+            r.resolved_at = Number(bound[2]);
+          }
+          return { meta: { changes: r ? 1 : 0 } };
+        }
+        if (norm.startsWith("UPDATE code_requests SET status = 'declined'")) {
+          const r = db.codeRequests.get(String(bound[1]));
+          if (r) {
+            r.status = "declined";
+            r.action_token_hash = null;
+            r.resolved_at = Number(bound[0]);
+          }
+          return { meta: { changes: r ? 1 : 0 } };
+        }
+        if (norm.startsWith("INSERT INTO users")) {
+          const [id, username, avatar_color, last_code_generated_at, created_at, updated_at] = bound;
+          db.users.set(String(id), {
+            id: String(id),
+            username: String(username),
+            avatar_color: String(avatar_color),
+            avatar_image_url: null,
+            role: "viewer",
+            status: "active",
+            profile_state_json: "{}",
+            encrypted_secrets_json: "",
+            last_code_generated_at: Number(last_code_generated_at),
+            last_redeemed_at: null,
+            last_synced_at: null,
+            created_at: Number(created_at),
+            updated_at: Number(updated_at),
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("UPDATE invite_codes SET revoked_at = ? WHERE user_id = ?")) {
+          let changes = 0;
+          for (const c of db.inviteCodes.values()) {
+            if (c.user_id === bound[1] && c.used_at === null && c.revoked_at === null) {
+              c.revoked_at = Number(bound[0]);
+              changes++;
+            }
+          }
+          return { meta: { changes } };
+        }
+        if (norm.startsWith("INSERT INTO invite_codes")) {
+          const [id, user_id, code_hash, code_display, code_type, created_at] = bound;
+          db.inviteCodes.set(String(id), {
+            id: String(id),
+            user_id: String(user_id),
+            code_hash: String(code_hash),
+            code_display: String(code_display),
+            code_type: String(code_type),
+            created_at: Number(created_at),
+            used_at: null,
+            revoked_at: null,
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("UPDATE users SET last_code_generated_at = ?")) {
+          const u = db.users.get(String(bound[2]));
+          if (u) {
+            u.last_code_generated_at = Number(bound[0]);
+            u.updated_at = Number(bound[1]);
+          }
+          return { meta: { changes: u ? 1 : 0 } };
+        }
+        if (norm.startsWith("UPDATE users SET status = 'revoked'")) {
+          const u = db.users.get(String(bound[1]));
+          if (u) {
+            u.status = "revoked";
+            u.updated_at = Number(bound[0]);
+          }
+          return { meta: { changes: u ? 1 : 0 } };
+        }
+        if (norm.startsWith("UPDATE users SET status = 'active'")) {
+          const u = db.users.get(String(bound[1]));
+          if (u) {
+            u.status = "active";
+            u.updated_at = Number(bound[0]);
+          }
+          return { meta: { changes: u ? 1 : 0 } };
+        }
+        if (norm.startsWith("UPDATE invite_codes SET used_at = ?, code_display = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL")) {
+          const c = db.inviteCodes.get(String(bound[2]));
+          if (c && c.used_at === null && c.revoked_at === null) {
+            c.used_at = Number(bound[0]);
+            c.code_display = String(bound[1]);
+            return { meta: { changes: 1 } };
+          }
+          return { meta: { changes: 0 } };
+        }
+        if (norm.startsWith("UPDATE users SET last_redeemed_at = ?")) {
+          const u = db.users.get(String(bound[2]));
+          if (u) {
+            u.last_redeemed_at = Number(bound[0]);
+            u.updated_at = Number(bound[1]);
+          }
+          return { meta: { changes: u ? 1 : 0 } };
+        }
+        if (norm.startsWith("UPDATE users SET username = ?")) {
+          const u = db.users.get(String(bound[7]));
+          if (u) {
+            u.username = bound[0];
+            u.avatar_color = bound[1];
+            u.avatar_image_url = bound[2];
+            u.profile_state_json = bound[3];
+            u.encrypted_secrets_json = bound[4];
+            u.last_synced_at = bound[5];
+            u.updated_at = bound[6];
+          }
+          return { meta: { changes: u ? 1 : 0 } };
+        }
+        if (norm.startsWith("UPDATE users SET avatar_color = ?")) {
+          const u = db.users.get(String(bound[6]));
+          if (u) {
+            u.avatar_color = bound[0];
+            u.avatar_image_url = bound[1];
+            u.profile_state_json = bound[2];
+            u.encrypted_secrets_json = bound[3];
+            u.last_synced_at = bound[4];
+            u.updated_at = bound[5];
+          }
+          return { meta: { changes: u ? 1 : 0 } };
+        }
+        if (norm.startsWith("DELETE FROM sessions WHERE user_id = ?")) {
+          for (const [k, s] of db.sessions.entries()) {
+            if (s.user_id === bound[0]) db.sessions.delete(k);
+          }
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("DELETE FROM invite_codes WHERE user_id = ?")) {
+          for (const [k, c] of db.inviteCodes.entries()) {
+            if (c.user_id === bound[0]) db.inviteCodes.delete(k);
+          }
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("DELETE FROM users WHERE id = ?")) {
+          db.users.delete(String(bound[0]));
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("INSERT INTO push_subscriptions")) {
+          const [id, endpoint, p256dh, auth, device_label, created_at] = bound;
+          db.pushSubscriptions.set(String(endpoint), {
+            id: String(id),
+            endpoint: String(endpoint),
+            p256dh: String(p256dh),
+            auth: String(auth),
+            device_label: String(device_label),
+            created_at: Number(created_at),
+            last_used_at: null,
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("INSERT INTO app_settings")) {
+          db.appSettings.set(String(bound[0]), {
+            key: String(bound[0]),
+            value: String(bound[1]),
+            updated_at: Number(bound[2]),
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("INSERT INTO sports_addons")) {
+          const [id, manifest_url, name, version, icon_url, description, capabilities_json, created_at, updated_at] = bound;
+          const existing = [...db.sportsAddons.values()].find((a) => a.manifest_url === manifest_url);
+          const finalId = existing ? String(existing.id) : String(id);
+          db.sportsAddons.set(finalId, {
+            id: finalId,
+            manifest_url: String(manifest_url),
+            name: String(name),
+            version: String(version),
+            icon_url: icon_url ?? null,
+            description: String(description),
+            capabilities_json: String(capabilities_json),
+            enabled: 1,
+            created_at: existing ? Number(existing.created_at) : Number(created_at),
+            updated_at: Number(updated_at),
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("UPDATE sports_addons SET")) {
+          const [name, version, icon_url, description, capabilities_json, enabled, updated_at, id] = bound;
+          const existing = db.sportsAddons.get(String(id));
+          if (existing) {
+            existing.name = name;
+            existing.version = version;
+            existing.icon_url = icon_url;
+            existing.description = description;
+            existing.capabilities_json = capabilities_json;
+            existing.enabled = enabled;
+            existing.updated_at = updated_at;
+          }
+          return { meta: { changes: existing ? 1 : 0 } };
+        }
+        if (norm.startsWith("DELETE FROM sports_addons WHERE id = ?")) {
+          db.sportsAddons.delete(String(bound[0]));
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("INSERT INTO imdb_ratings")) {
+          db.imdbRatings.set(String(bound[0]), {
+            tconst: String(bound[0]),
+            rating: Number(bound[1]),
+            votes: Number(bound[2]),
+            updated_at: Number(bound[3]),
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("UPDATE push_subscriptions SET last_used_at = ?")) {
+          for (const sub of db.pushSubscriptions.values()) {
+            if (sub.id === bound[1]) sub.last_used_at = Number(bound[0]);
+          }
+          return { meta: { changes: 1 } };
+        }
+        if (norm === "DELETE FROM push_subscriptions") {
+          const cnt = db.pushSubscriptions.size;
+          db.pushSubscriptions.clear();
+          return { meta: { changes: cnt } };
+        }
+        if (norm.startsWith("DELETE FROM push_subscriptions WHERE endpoint = ?")) {
+          const deleted = db.pushSubscriptions.delete(String(bound[0])) ? 1 : 0;
+          return { meta: { changes: deleted } };
+        }
+        if (norm.startsWith("DELETE FROM push_subscriptions WHERE id = ?")) {
+          for (const [ep, sub] of db.pushSubscriptions.entries()) {
+            if (sub.id === bound[0]) db.pushSubscriptions.delete(ep);
+          }
+          return { meta: { changes: 1 } };
+        }
+        throw new Error(`Unhandled RUN in MockD1: ${norm}`);
+      },
+    };
+    return stmt;
+  }
+}
+
+function makeEnv(): Env {
+  return {
+    DB: new MockD1Database() as unknown as D1Database,
+    ADMIN_PASSWORD: "super-secret-admin-pass",
+    VAULT_ENCRYPTION_KEY: "vault-master-test-key-256bit",
+  };
+}
+
+async function req(
+  env: Env,
+  method: string,
+  path: string,
+  body?: unknown,
+  token?: string
+): Promise<{ status: number; json: Record<string, any> }> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const response = await handleRequest(
+    new Request(`https://andromeda-cloud.test${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+    env
+  );
+  return { status: response.status, json: (await response.json()) as Record<string, any> };
+}
+
+describe("Andromeda Cloud Worker", () => {
+  it("enforces strict one-time-only invite codes and restores full cloud state for Returning Viewers", async () => {
+    const env = makeEnv();
+
+    // 1. Admin login rejects wrong passcode and accepts correct one
+    const badLogin = await req(env, "POST", "/v1/admin/login", { passcode: "wrong" });
+    expect(badLogin.status).toBe(401);
+
+    const login = await req(env, "POST", "/v1/admin/login", {
+      passcode: "super-secret-admin-pass",
+      deviceName: "Admin Mac",
+    });
+    expect(login.status).toBe(200);
+    const adminToken = login.json.adminToken as string;
+    expect(adminToken.length).toBeGreaterThan(20);
+
+    // 2. Admin saves TorBox API key into encrypted cloud vault
+    const vaultRes = await req(
+      env,
+      "POST",
+      "/v1/admin/torbox-key",
+      { apiKey: "11223344-5566-7788-99aa-bbccddeeff00" },
+      adminToken
+    );
+    expect(vaultRes.status).toBe(200);
+    expect(vaultRes.json.hasTorboxKey).toBe(true);
+
+    // 3. Admin creates viewer "Alex" -> receives 1-time code & lastCodeGeneratedAt
+    const created = await req(
+      env,
+      "POST",
+      "/v1/admin/users",
+      { username: "Alex", avatarColorHex: "#30D158" },
+      adminToken
+    );
+    expect(created.status).toBe(201);
+    const firstCode = created.json.code as string;
+    const alexId = created.json.user.id as string;
+    expect(firstCode).toMatch(/^ANDR-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+    expect(created.json.user.lastCodeGeneratedAt).toBeTypeOf("number");
+    expect(created.json.user.activeCode).toBe(firstCode);
+
+    // 4. Alex redeems the one-time code -> gets assigned username + TorBox streaming key
+    const firstRedeem = await req(env, "POST", "/v1/auth/redeem", {
+      code: firstCode.toLowerCase(),
+      mode: "new",
+      deviceName: "Alex Mac",
+    });
+    expect(firstRedeem.status).toBe(200);
+    expect(firstRedeem.json.user.username).toBe("Alex");
+    expect(firstRedeem.json.isReturningUser).toBe(false);
+    expect(firstRedeem.json.torboxApiKey).toBe("11223344-5566-7788-99aa-bbccddeeff00");
+    const alexSession = firstRedeem.json.sessionToken as string;
+
+    // 5. Friend tries to reuse the EXACT SAME code -> rejected with 409!
+    const replayAttempt = await req(env, "POST", "/v1/auth/redeem", {
+      code: firstCode,
+      mode: "new",
+    });
+    expect(replayAttempt.status).toBe(409);
+    expect(replayAttempt.json.code).toBe("code_already_used");
+
+    // 6. Alex connects Simkl & changes subtitle prefs -> backed up automatically to cloud
+    const pushRes = await req(
+      env,
+      "PUT",
+      "/v1/me/state",
+      {
+        avatarColorHex: "#BF5AF2",
+        profileState: {
+          playerSettings: { defaultSpeed: 1.25 },
+          simkl: { enabled: true, connected: true, username: "alex_simkl" },
+          progress: [{ canonicalId: "tt1234567", title: "Dune", positionMs: 60000, durationMs: 120000 }],
+        },
+        simklSecrets: {
+          clientId: "simkl-client-abc",
+          accessToken: "simkl-at-xyz",
+          refreshToken: "simkl-rt-999",
+          expiresAt: "9999999999999",
+        },
+      },
+      alexSession
+    );
+    expect(pushRes.status).toBe(200);
+
+    // 7. After an app reset/update, Admin generates a NEW one-time code for Alex
+    const regen = await req(
+      env,
+      "POST",
+      `/v1/admin/users/${alexId}/generate-code`,
+      {},
+      adminToken
+    );
+    expect(regen.status).toBe(200);
+    const reloginCode = regen.json.code as string;
+    expect(reloginCode).not.toBe(firstCode);
+    expect(regen.json.lastCodeGeneratedAt).toBeGreaterThanOrEqual(created.json.user.lastCodeGeneratedAt);
+
+    // 8. Alex signs back in as Returning Viewer -> EVERYTHING restored automatically!
+    const returning = await req(env, "POST", "/v1/auth/redeem", {
+      code: reloginCode,
+      mode: "returning",
+      deviceName: "Alex Chromecast",
+    });
+    expect(returning.status).toBe(200);
+    expect(returning.json.isReturningUser).toBe(true);
+    expect(returning.json.user.username).toBe("Alex");
+    expect(returning.json.user.avatarColorHex).toBe("#BF5AF2");
+    expect(returning.json.torboxApiKey).toBe("11223344-5566-7788-99aa-bbccddeeff00");
+    expect(returning.json.profileState.simkl.username).toBe("alex_simkl");
+    expect(returning.json.profileState.progress).toHaveLength(1);
+    expect(returning.json.simklSecrets.clientId).toBe("simkl-client-abc");
+    expect(returning.json.simklSecrets.accessToken).toBe("simkl-at-xyz");
+
+    // 9. Re-using the re-login code is also strictly blocked (409)
+    const replayRelogin = await req(env, "POST", "/v1/auth/redeem", { code: reloginCode });
+    expect(replayRelogin.status).toBe(409);
+
+    // 10. Admin revokes Alex -> active session immediately denied (401)
+    const revokeRes = await req(env, "POST", `/v1/admin/users/${alexId}/revoke`, {}, adminToken);
+    expect(revokeRes.status).toBe(200);
+    expect(revokeRes.json.user.status).toBe("revoked");
+
+    const blockedPull = await req(env, "GET", "/v1/me/state", undefined, returning.json.sessionToken);
+    expect(blockedPull.status).toBe(401);
+  });
+
+  it("revokes older unused code when Admin generates a newer code for the same user", async () => {
+    const env = makeEnv();
+    const login = await req(env, "POST", "/v1/admin/login", { passcode: "super-secret-admin-pass" });
+    const adminToken = login.json.adminToken as string;
+
+    const created = await req(env, "POST", "/v1/admin/users", { username: "Sarah" }, adminToken);
+    const oldCode = created.json.code as string;
+    const sarahId = created.json.user.id as string;
+
+    const regen = await req(env, "POST", `/v1/admin/users/${sarahId}/generate-code`, {}, adminToken);
+    const newCode = regen.json.code as string;
+
+    // Old unused code is now revoked (410)
+    const tryOld = await req(env, "POST", "/v1/auth/redeem", { code: oldCode });
+    expect(tryOld.status).toBe(410);
+
+    // New code works cleanly
+    const tryNew = await req(env, "POST", "/v1/auth/redeem", { code: newCode });
+    expect(tryNew.status).toBe(200);
+    expect(tryNew.json.user.username).toBe("Sarah");
+  });
+
+  it("enforces spam cooldown on code requests and creates managed user on Admin approval", async () => {
+    const env = makeEnv();
+    const login = await req(env, "POST", "/v1/admin/login", { passcode: "super-secret-admin-pass" });
+    const adminToken = login.json.adminToken as string;
+
+    // 1. Viewer submits code request with real name
+    const req1Resp = await handleRequest(
+      new Request("https://andromeda-cloud.test/v1/requests/code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.10" },
+        body: JSON.stringify({ name: "Marc Tremblay", requestType: "new", note: "New Apple TV" }),
+      }),
+      env
+    );
+    expect(req1Resp.status).toBe(201);
+    const req1Json = (await req1Resp.json()) as Record<string, any>;
+    const requestId = req1Json.requestId as string;
+
+    // 2. Immediate second request from same IP is blocked by 15-min spam cooldown (429)
+    const spamResp = await handleRequest(
+      new Request("https://andromeda-cloud.test/v1/requests/code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.10" },
+        body: JSON.stringify({ name: "Spammer", requestType: "new" }),
+      }),
+      env
+    );
+    expect(spamResp.status).toBe(429);
+
+    // 3. Duplicate pending request for same name from another IP is rejected (409)
+    const dupNameResp = await handleRequest(
+      new Request("https://andromeda-cloud.test/v1/requests/code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.20" },
+        body: JSON.stringify({ name: "marc tremblay", requestType: "new" }),
+      }),
+      env
+    );
+    expect(dupNameResp.status).toBe(409);
+
+    // 4. Admin sees pending request in overview and approves it -> user + 1-time code appear in Managed Accounts!
+    const overviewBefore = await req(env, "GET", "/v1/admin/overview", undefined, adminToken);
+    expect(overviewBefore.json.pendingRequests).toHaveLength(1);
+    expect(overviewBefore.json.pendingRequests[0].requesterName).toBe("Marc Tremblay");
+
+    const approved = await req(env, "POST", `/v1/admin/requests/${requestId}/approve`, {}, adminToken);
+    expect(approved.status).toBe(200);
+    expect(approved.json.code).toMatch(/^ANDR-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+    expect(approved.json.user.username).toBe("Marc Tremblay");
+
+    const overviewAfter = await req(env, "GET", "/v1/admin/overview", undefined, adminToken);
+    expect(overviewAfter.json.pendingRequests).toHaveLength(0);
+    expect(overviewAfter.json.users.some((u: any) => u.username === "Marc Tremblay" && u.activeCode === approved.json.code)).toBe(true);
+
+    // 5. Marc redeems the approved code successfully
+    const redeem = await req(env, "POST", "/v1/auth/redeem", { code: approved.json.code });
+    expect(redeem.status).toBe(200);
+    expect(redeem.json.user.username).toBe("Marc Tremblay");
+  });
+
+  it("produces RFC 8292 VAPID JWT & RFC 8291 aes128gcm payloads that decrypt cleanly and serves Admin PWA", async () => {
+    // 1. Verify VAPID ES256 signature mathematically
+    const vapid = await generateVapidKeys();
+    const headerStr = await buildVapidAuthHeader(
+      "https://web.push.apple.com/QBSomeEndpointToken",
+      "mailto:admin@andromeda-cinema.workers.dev",
+      vapid.jwk
+    );
+    expect(headerStr).toMatch(/^vapid t=[^,]+, k=[^,]+$/);
+    const match = headerStr.match(/^vapid t=([^,]+), k=(.+)$/)!;
+    const [jwtH, jwtP, jwtS] = match[1].split(".");
+    const payloadObj = JSON.parse(new TextDecoder().decode(base64UrlToBytes(jwtP)));
+    expect(payloadObj.aud).toBe("https://web.push.apple.com");
+    expect(payloadObj.sub).toBe("mailto:admin@andromeda-cinema.workers.dev");
+
+    const verifyKey = await crypto.subtle.importKey(
+      "raw",
+      base64UrlToBytes(match[2]) as unknown as BufferSource,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const validSig = await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      verifyKey,
+      base64UrlToBytes(jwtS) as unknown as BufferSource,
+      new TextEncoder().encode(`${jwtH}.${jwtP}`)
+    );
+    expect(validSig).toBe(true);
+
+    // 2. Simulate iPhone/Chrome browser decrypting RFC 8291 aes128gcm push body!
+    const uaPair = (await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"]
+    )) as CryptoKeyPair;
+    const uaPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", uaPair.publicKey));
+    const authSecret = new Uint8Array(16);
+    crypto.getRandomValues(authSecret);
+
+    const originalJson = JSON.stringify({
+      title: "Andromeda Code Request: Élodie",
+      body: "Élodie (New Viewer) requested an access code.",
+      url: "https://andromeda-cloud.test/admin/review/abc123",
+    });
+
+    const encrypted = await encryptWebPushPayload(
+      originalJson,
+      bytesToBase64Url(uaPubRaw),
+      bytesToBase64Url(authSecret)
+    );
+
+    // Parse RFC 8188 header: salt(16) || rs(4) || idlen(1) || asPub(65) || ciphertext
+    const salt = encrypted.slice(0, 16);
+    const rs = new DataView(encrypted.buffer, encrypted.byteOffset).getUint32(16, false);
+    const idLen = encrypted[20];
+    expect(rs).toBe(4096);
+    expect(idLen).toBe(65);
+    const asPubRaw = encrypted.slice(21, 86);
+    const ciphertext = encrypted.slice(86);
+
+    const asPubKey = await crypto.subtle.importKey(
+      "raw",
+      asPubRaw as unknown as BufferSource,
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      []
+    );
+    const sharedSecret = new Uint8Array(
+      await crypto.subtle.deriveBits({ name: "ECDH", public: asPubKey }, uaPair.privateKey, 256)
+    );
+    async function hmac(keyB: Uint8Array, dataB: Uint8Array): Promise<Uint8Array> {
+      const k = await crypto.subtle.importKey("raw", keyB as unknown as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      return new Uint8Array(await crypto.subtle.sign("HMAC", k, dataB as unknown as BufferSource));
+    }
+    const te = new TextEncoder();
+    const prkKey = await hmac(authSecret, sharedSecret);
+    const keyInfo = new Uint8Array([...te.encode("WebPush: info\0"), ...uaPubRaw, ...asPubRaw, 0x01]);
+    const ikm = await hmac(prkKey, keyInfo);
+    const prk = await hmac(salt, ikm);
+    const cek = (await hmac(prk, new Uint8Array([...te.encode("Content-Encoding: aes128gcm\0"), 0x01]))).slice(0, 16);
+    const nonce = (await hmac(prk, new Uint8Array([...te.encode("Content-Encoding: nonce\0"), 0x01]))).slice(0, 12);
+
+    const decKey = await crypto.subtle.importKey("raw", cek as unknown as BufferSource, { name: "AES-GCM", length: 128 }, false, ["decrypt"]);
+    const decryptedPadded = new Uint8Array(
+      await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce as unknown as BufferSource }, decKey, ciphertext as unknown as BufferSource)
+    );
+    // Strip trailing 0x02 final-record delimiter
+    expect(decryptedPadded[decryptedPadded.length - 1]).toBe(0x02);
+    const decryptedText = new TextDecoder().decode(decryptedPadded.slice(0, -1));
+    expect(decryptedText).toBe(originalJson);
+
+    // 3. Verify PWA assets & Admin subscribe/overview/unsubscribe endpoints
+    const env = makeEnv();
+    const login = await req(env, "POST", "/v1/admin/login", { passcode: "super-secret-admin-pass" });
+    const adminToken = login.json.adminToken as string;
+
+    const pwaResp = await handleRequest(new Request("https://andromeda-cloud.test/admin/phone"), env);
+    expect(pwaResp.status).toBe(200);
+    expect(await pwaResp.text()).toContain("Add to Home Screen");
+
+    const swResp = await handleRequest(new Request("https://andromeda-cloud.test/admin/sw.js"), env);
+    expect(swResp.status).toBe(200);
+    expect(swResp.headers.get("Service-Worker-Allowed")).toBe("/admin/");
+
+    const iconResp = await handleRequest(new Request("https://andromeda-cloud.test/admin/icon-192.png"), env);
+    expect(iconResp.status).toBe(200);
+    expect(iconResp.headers.get("Content-Type")).toBe("image/png");
+
+    const pushCfg = await req(env, "GET", "/v1/admin/push/config", undefined, adminToken);
+    expect(pushCfg.status).toBe(200);
+    expect(pushCfg.json.vapidPublicKey.length).toBeGreaterThan(80);
+
+    const subRes = await req(
+      env,
+      "POST",
+      "/v1/admin/push/subscribe",
+      {
+        endpoint: "https://web.push.apple.com/QBSomeTestDevice",
+        p256dh: bytesToBase64Url(uaPubRaw),
+        auth: bytesToBase64Url(authSecret),
+        deviceLabel: "iPhone",
+      },
+      adminToken
+    );
+    expect(subRes.status).toBe(200);
+    expect(subRes.json.notifications.enabled).toBe(true);
+    expect(subRes.json.notifications.channel).toBe("webpush");
+    expect(subRes.json.notifications.subscribedCount).toBe(1);
+    expect(subRes.json.notifications.deviceLabels).toEqual(["iPhone"]);
+  });
+
+  it("enforces stream proxy HMAC tokens, SSRF/allowlist guards, HLS rewriting, stream routing mode & IMDb batch ratings", async () => {
+    const env = makeEnv();
+    const secret = env.VAULT_ENCRYPTION_KEY;
+
+    // 1. SSRF & allowlist validation
+    expect(isSsrfSafeHttpUrl("http://127.0.0.1:8080/video.mp4").ok).toBe(false);
+    expect(isSsrfSafeHttpUrl("http://192.168.0.50/secret").ok).toBe(false);
+    expect(isSsrfSafeHttpUrl("http://169.254.169.254/latest/meta-data").ok).toBe(false);
+    expect(isSsrfSafeHttpUrl("https://cdn.torbox.app/file.mkv").ok).toBe(true);
+    expect(isAllowedTorBoxHost("store-01.torbox.app")).toBe(true);
+    expect(isAllowedTorBoxHost("evil-open-proxy.example")).toBe(false);
+    expect(normalizeStremioManifestUrl("stremio://sports.example.com/addon")).toBe(
+      "https://sports.example.com/addon/manifest.json"
+    );
+
+    // 2. HMAC stream token signing & tamper rejection
+    const tok = await signStreamToken(
+      {
+        u: "https://cdn.torbox.app/media/movie.mkv",
+        h: { Referer: "https://sports.example.com", "X-Forwarded-For": "1.2.3.4" },
+        k: "torbox",
+      },
+      secret
+    );
+    const verified = await verifyStreamToken(tok, secret);
+    expect(verified).not.toBeNull();
+    expect(verified!.u).toBe("https://cdn.torbox.app/media/movie.mkv");
+    expect(verified!.h?.Referer).toBe("https://sports.example.com");
+    expect(verified!.h?.["X-Forwarded-For"]).toBeUndefined();
+    expect(await verifyStreamToken(`${tok}tampered`, secret)).toBeNull();
+
+    // 3. HLS .m3u8 playlist rewriting preserves proxy routing for segments & keys
+    const sampleM3u8 = [
+      "#EXTM3U",
+      "#EXT-X-VERSION:3",
+      '#EXT-X-KEY:METHOD=AES-128,URI="keys/stream.key"',
+      "#EXTINF:6.0,",
+      "seg_001.ts",
+      "#EXTINF:6.0,",
+      "https://edge.live.example/hls/seg_002.ts",
+    ].join("\n");
+    const rewritten = await rewriteHlsPlaylist(
+      sampleM3u8,
+      "https://edge.live.example/hls/master.m3u8",
+      "https://andromeda-cloud.test",
+      { Referer: "https://sports.example.com" },
+      "sports",
+      secret
+    );
+    expect(rewritten).toContain('URI="https://andromeda-cloud.test/v1/stream/proxy?token=');
+    const rewrittenLines = rewritten.split("\n");
+    expect(rewrittenLines[4]).toMatch(/^https:\/\/andromeda-cloud\.test\/v1\/stream\/proxy\?token=/);
+    expect(rewrittenLines[6]).toMatch(/^https:\/\/andromeda-cloud\.test\/v1\/stream\/proxy\?token=/);
+
+    // 4. Stream routing mode toggle, /v1/stream/sign auth + allowlist, and /v1/ratings/imdb
+    const login = await req(env, "POST", "/v1/admin/login", { passcode: "super-secret-admin-pass" });
+    const adminToken = login.json.adminToken as string;
+
+    const modeRes = await req(env, "PUT", "/v1/admin/stream-routing", { mode: "proxied" }, adminToken);
+    expect(modeRes.status).toBe(200);
+    expect(modeRes.json.streamRoutingMode).toBe("proxied");
+
+    const runtimeCfg = await req(env, "GET", "/v1/config/runtime", undefined, adminToken);
+    expect(runtimeCfg.status).toBe(200);
+    expect(runtimeCfg.json.streamRoutingMode).toBe("proxied");
+
+    // Unauthenticated sign blocked
+    const unauthSign = await req(env, "POST", "/v1/stream/sign", {
+      url: "https://cdn.torbox.app/movie.mp4",
+      kind: "torbox",
+    });
+    expect(unauthSign.status).toBe(401);
+
+    // Arbitrary host blocked for torbox kind
+    const badHostSign = await req(
+      env,
+      "POST",
+      "/v1/stream/sign",
+      { url: "https://random-site.example/file.mp4", kind: "torbox" },
+      adminToken
+    );
+    expect(badHostSign.status).toBe(403);
+
+    // Valid TorBox URL signed cleanly
+    const okSign = await req(
+      env,
+      "POST",
+      "/v1/stream/sign",
+      { url: "https://store-04.torbox.app/dl/abc.mkv", kind: "torbox" },
+      adminToken
+    );
+    expect(okSign.status).toBe(200);
+    expect(okSign.json.proxiedUrl).toContain("/v1/stream/proxy?token=");
+
+    // Unsigned proxy request rejected
+    const badProxy = await handleRequest(
+      new Request("https://andromeda-cloud.test/v1/stream/proxy?token=invalid"),
+      env
+    );
+    expect(badProxy.status).toBe(403);
+
+    // IMDb ratings batch lookup
+    const db = env.DB as unknown as MockD1Database;
+    db.imdbRatings.set("tt0111161", { tconst: "tt0111161", rating: 9.3, votes: 2900000, updated_at: Date.now() });
+    db.imdbRatings.set("tt0903747", { tconst: "tt0903747", rating: 9.5, votes: 2200000, updated_at: Date.now() });
+    const ratingsRes = await req(env, "POST", "/v1/ratings/imdb", { ids: ["tt0111161", "tt0903747", "tt9999999"] });
+    expect(ratingsRes.status).toBe(200);
+    expect(ratingsRes.json.ratings.tt0111161.rating).toBe(9.3);
+    expect(ratingsRes.json.ratings.tt0903747.rating).toBe(9.5);
+    expect(ratingsRes.json.ratings.tt9999999).toBeUndefined();
+  });
+
+  it("allows authenticated GET /v1/me/state reads even when D1 session touch writes fail (code 7500)", async () => {
+    const env = makeEnv();
+    const login = await req(env, "POST", "/v1/admin/login", { passcode: "super-secret-admin-pass", deviceName: "TV" });
+    expect(login.status).toBe(200);
+    const adminToken = String(login.json.adminToken);
+
+    const save = await req(
+      env,
+      "PUT",
+      "/v1/me/state",
+      {
+        username: "Didier",
+        profileState: { preferences: { uiLanguage: "en" } },
+      },
+      adminToken
+    );
+    expect(save.status).toBe(200);
+
+    // Simulate stale last_seen_at (>1h old) + D1 write limit exceeded (code 7500)
+    const db = env.DB as unknown as MockD1Database;
+    for (const s of db.sessions.values()) {
+      s.last_seen_at = 0;
+    }
+    const origPrepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      if (sql.startsWith("UPDATE sessions SET last_seen_at")) {
+        return {
+          bind() {
+            return this;
+          },
+          async run() {
+            throw new Error("D1_ERROR: exceeded D1's free tier daily row write limit [code: 7500]");
+          },
+        };
+      }
+      return origPrepare(sql);
+    }) as typeof db.prepare;
+
+    const pull = await req(env, "GET", "/v1/me/state", undefined, adminToken);
+    expect(pull.status).toBe(200);
+    expect(pull.json.ok).toBe(true);
+    expect(pull.json.user.username).toBe("Didier");
+  });
+
+  it("serves & updates cloud latest.json release manifest with categorized changes and validates SHA-256/HTTPS", async () => {
+    const env = makeEnv();
+
+    // 1. Public default manifest works out of the box
+    const defResp = await handleRequest(new Request("https://andromeda-cloud.test/releases/latest.json"), env);
+    expect(defResp.status).toBe(200);
+    const defJson = (await defResp.json()) as Record<string, any>;
+    expect(defJson.version).toBe(DEFAULT_RELEASE_MANIFEST.version);
+    expect(defJson.versionCode).toBe(DEFAULT_RELEASE_MANIFEST.versionCode);
+    expect(typeof defJson.notes).toBe("string");
+    expect(Array.isArray(defJson.changes)).toBe(true);
+    expect(defJson.changes.length).toBeGreaterThanOrEqual(5);
+
+    // 2. Admin publishes v1.2.0 with categorized changes + SHA-256 + Ed25519 signature
+    const login = await req(env, "POST", "/v1/admin/login", { passcode: "super-secret-admin-pass" });
+    const adminToken = String(login.json.adminToken);
+
+    const badPublish = await req(
+      env,
+      "PUT",
+      "/v1/admin/releases/latest",
+      {
+        version: "1.2.0",
+        versionCode: 4,
+        platforms: {
+          mac: { downloadUrl: "http://insecure.example.com/mac.zip", sha256: "abc" },
+        },
+      },
+      adminToken
+    );
+    expect(badPublish.status).toBe(400);
+
+    const goodPublish = await req(
+      env,
+      "PUT",
+      "/v1/admin/releases/latest",
+      {
+        version: "1.2.0",
+        versionCode: 4,
+        pub_date: "2026-12-07T12:00:00Z",
+        changes: [
+          { category: "feature", en: "Native macOS app updater", fr: "Mise à jour native macOS" },
+          { category: "performance", en: "Faster Chromecast scrolling", fr: "Défilement Chromecast plus rapide" },
+        ],
+        platforms: {
+          mac: {
+            downloadUrl: "https://github.com/andromeda/releases/download/v1.2.0/Andromeda-macOS.zip",
+            dmgUrl: "https://github.com/andromeda/releases/download/v1.2.0/Andromeda-macOS.dmg",
+            sha256: "a".repeat(64),
+            signature: "dGVzdC1zaWc=",
+            sizeBytes: 52000000,
+          },
+          androidTv: {
+            downloadUrl: "https://github.com/andromeda/releases/download/v1.2.0/andromeda-tv-release.apk",
+            sha256: "b".repeat(64),
+            sizeBytes: 5100000,
+          },
+        },
+      },
+      adminToken
+    );
+    expect(goodPublish.status).toBe(200);
+    expect(goodPublish.json.manifest.notes).toContain("[feature] Native macOS app updater");
+
+    const latestResp = await handleRequest(new Request("https://andromeda-cloud.test/releases/latest.json"), env);
+    expect(latestResp.status).toBe(200);
+    const latestJson = (await latestResp.json()) as Record<string, any>;
+    expect(latestJson.version).toBe("1.2.0");
+    expect(latestJson.versionCode).toBe(4);
+    expect(latestJson.platforms.mac.sha256).toBe("a".repeat(64));
+    expect(latestJson.platforms.androidTv.sha256).toBe("b".repeat(64));
+  });
+
+  it("passes full PWA installability checks (manifest.webmanifest, Concept 1 non-transparent icons, Apple tags, safe areas, SW)", async () => {
+    const env = makeEnv();
+
+    // 1. Root HTML includes Apple standalone tags, manifest.webmanifest, viewport-fit=cover, safe-area insets & SW
+    const htmlResp = await handleRequest(new Request("https://andromeda-cloud.test/"), env);
+    expect(htmlResp.status).toBe(200);
+    expect(htmlResp.headers.get("Content-Type")).toContain("text/html");
+    const html = await htmlResp.text();
+    expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest">');
+    expect(html).toContain('<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180.png">');
+    expect(html).toContain('<meta name="apple-mobile-web-app-title" content="Andromeda">');
+    expect(html).toContain('<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">');
+    expect(html).toContain("viewport-fit=cover");
+    expect(html).toContain("env(safe-area-inset-top");
+    expect(html).toContain("env(safe-area-inset-bottom");
+    expect(html).toContain('serviceWorker.register("/sw.js"');
+    expect(html).toContain(":focus-visible");
+
+    // 2. manifest.webmanifest fields & icons
+    const manifestResp = await handleRequest(new Request("https://andromeda-cloud.test/manifest.webmanifest"), env);
+    expect(manifestResp.status).toBe(200);
+    expect(manifestResp.headers.get("Content-Type")).toContain("application/manifest+json");
+    const manifest = (await manifestResp.json()) as Record<string, any>;
+    expect(manifest.name).toBe("Andromeda");
+    expect(manifest.short_name).toBe("Andromeda");
+    expect(manifest.display).toBe("standalone");
+    expect(manifest.background_color).toBe("#06070b");
+    expect(manifest.theme_color).toBe("#06070b");
+    const iconSizes = manifest.icons.map((i: any) => i.sizes);
+    expect(iconSizes).toContain("192x192");
+    expect(iconSizes).toContain("512x512");
+
+    // 3. Verify all 3 served Concept 1 PNGs have exact dimensions and RGB non-transparent colorType=2
+    const checks: Array<[string, number]> = [
+      ["/icons/apple-touch-icon-180.png", 180],
+      ["/icons/icon-192.png", 192],
+      ["/icons/icon-512.png", 512],
+    ];
+    for (const [iconPath, expectedSize] of checks) {
+      const r = await handleRequest(new Request(`https://andromeda-cloud.test${iconPath}`), env);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("Content-Type")).toBe("image/png");
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      // PNG signature 89 50 4E 47
+      expect(bytes[0]).toBe(0x89);
+      expect(bytes[1]).toBe(0x50);
+      expect(bytes[2]).toBe(0x4e);
+      expect(bytes[3]).toBe(0x47);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const width = view.getUint32(16, false);
+      const height = view.getUint32(20, false);
+      const colorType = bytes[25]; // 2 = Truecolour RGB (no alpha channel)
+      expect(width).toBe(expectedSize);
+      expect(height).toBe(expectedSize);
+      expect(colorType).toBe(2);
+    }
+
+    // 4. Service worker registers cleanly and uses network-first navigation + skipWaiting/clients.claim
+    const swResp = await handleRequest(new Request("https://andromeda-cloud.test/sw.js"), env);
+    expect(swResp.status).toBe(200);
+    expect(swResp.headers.get("Content-Type")).toContain("application/javascript");
+    expect(swResp.headers.get("Service-Worker-Allowed")).toBe("/");
+    const swCode = await swResp.text();
+    expect(swCode).toContain("self.skipWaiting()");
+    expect(swCode).toContain("self.clients.claim()");
+    expect(swCode).toContain('req.mode === "navigate"');
+  });
+});

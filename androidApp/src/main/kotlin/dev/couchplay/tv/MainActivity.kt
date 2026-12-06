@@ -1,0 +1,240 @@
+package dev.couchplay.tv
+
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
+import android.media.MediaCodecList
+import android.os.Bundle
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import dev.couchplay.shared.data.simkl.SimklMarkStatus
+import dev.couchplay.shared.data.update.UpdateInstallPhase
+import dev.couchplay.shared.platform.AndroidFileStore
+import dev.couchplay.shared.platform.AndroidSecureStore
+import dev.couchplay.shared.platform.configureAndroidTvImageLoader
+import dev.couchplay.shared.ui.CouchPlayApp
+import dev.couchplay.shared.ui.CouchPlayController
+import dev.couchplay.shared.ui.components.AppPlatform
+import dev.couchplay.shared.ui.components.FocusTrapRegistry
+import dev.couchplay.shared.ui.components.PlatformConfig
+import dev.couchplay.tv.companion.TvCompanionServer
+import dev.couchplay.tv.player.AndroidMedia3Player
+import dev.couchplay.tv.player.AndroidTrailerPlayer
+import dev.couchplay.tv.updater.AndroidAppUpdater
+import dev.couchplay.tv.updater.ApkInstallResultReceiver
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+    private lateinit var controller: CouchPlayController
+    private lateinit var companionServer: TvCompanionServer
+    private lateinit var androidUpdater: AndroidAppUpdater
+
+    private fun detectAndroidPlatform(): PlatformConfig {
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val isTvUiMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            packageManager.hasSystemFeature("android.software.leanback")
+        val hasTouchscreen = packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+        val isTv = isTvUiMode || hasLeanback || !hasTouchscreen
+        return PlatformConfig(
+            platform = if (isTv) AppPlatform.TV else AppPlatform.TV, // androidApp targets TV / Chromecast
+            isSimulatedTvOnDesktop = false,
+        )
+    }
+
+    private fun detectAndroidVideoCapabilities(): Pair<String?, Boolean> {
+        var supports4K = false
+        var supportsDolbyVision = false
+        runCatching {
+            val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            for (info in codecs) {
+                if (info.isEncoder) continue
+                for (type in info.supportedTypes) {
+                    if (type.equals("video/dolby-vision", ignoreCase = true)) {
+                        supportsDolbyVision = true
+                    }
+                    if (type.equals("video/hevc", ignoreCase = true) || type.equals("video/avc", ignoreCase = true)) {
+                        val isHardware = !info.name.startsWith("c2.android.", ignoreCase = true) &&
+                            !info.name.startsWith("OMX.google.", ignoreCase = true)
+                        if (isHardware) {
+                            val vcaps = runCatching { info.getCapabilitiesForType(type).videoCapabilities }.getOrNull()
+                            if (vcaps != null && vcaps.isSizeSupported(3840, 2160)) {
+                                supports4K = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val maxQ = if (supports4K) null else "1080p"
+        Log.i("AndromedaTV", "Hardware video caps: supports4K=$supports4K maxQuality=${maxQ ?: "4K"} supportsDolbyVision=$supportsDolbyVision")
+        return maxQ to supportsDolbyVision
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureAndroidTvImageLoader(this)
+
+        val stateStore = AndroidFileStore(File(filesDir, "couchplay_state.json"))
+        val secretStore = AndroidSecureStore(this)
+        val simklCache = AndroidFileStore(File(cacheDir, "simkl_watching_cache.json"))
+        val (deviceMaxVideoQuality, deviceSupportsDolbyVision) = detectAndroidVideoCapabilities()
+        androidUpdater = AndroidAppUpdater(applicationContext)
+        controller = CouchPlayController(
+            stateFileStore = stateStore,
+            secretStore = secretStore,
+            simklCacheStore = simklCache,
+            deviceMaxVideoQuality = deviceMaxVideoQuality,
+            deviceSupportsDolbyVision = deviceSupportsDolbyVision,
+            platformUpdater = androidUpdater,
+        )
+        ApkInstallResultReceiver.setCallback { ok, errMsg ->
+            runOnUiThread {
+                if (!ok && !errMsg.isNullOrBlank()) {
+                    controller.showStatusMessage(errMsg)
+                }
+            }
+        }
+        companionServer = TvCompanionServer(
+            syncRepository = controller.store,
+            secretStore = secretStore,
+            simklManager = controller.simklManager,
+            onSourcesOrSettingsChanged = { controller.onCompanionStateChanged() },
+        )
+        val platformConfig = detectAndroidPlatform()
+
+        setContent {
+            val baseDensity = LocalDensity.current
+            val widthPx = resources.displayMetrics.widthPixels
+            // Match Mac Desktop's 1360dp reference width on 1080p & 4K TVs so the UI isn't
+            // zoomed in (Chromecast HD's default 320dpi/2.0x density only yields 960x540dp).
+            val tvDensity = remember(widthPx, baseDensity) {
+                val scaled = if (widthPx > 0) widthPx / 1360f else baseDensity.density
+                Density(density = scaled.coerceIn(1.0f, 4.0f), fontScale = 1.0f)
+            }
+
+            CompositionLocalProvider(LocalDensity provides tvDensity) {
+                val profileState by controller.activeProfileState.collectAsState()
+                val focusTrapRegistry = remember { FocusTrapRegistry() }
+                var companionUrl by remember { mutableStateOf<String?>(null) }
+
+                BackHandler {
+                    val handled = focusTrapRegistry.dispatchBack(
+                        destination = controller.destination.value,
+                        isOnboardingActive = controller.onboardingUi.value.active,
+                        fallbackNavigateBack = { controller.navigateBack() },
+                    )
+                    if (!handled) {
+                        finish()
+                    }
+                }
+
+                CouchPlayApp(
+                    controller = controller,
+                    isMacDesktop = false,
+                    platformConfig = platformConfig,
+                    focusTrapRegistry = focusTrapRegistry,
+                    companionUrl = companionUrl,
+                    onStartCompanion = { companionUrl = companionServer.start() },
+                    onStopCompanion = {
+                        companionServer.stop()
+                        companionUrl = null
+                    },
+                    trailerContent = { dest ->
+                        AndroidTrailerPlayer(
+                            youtubeId = dest.youtubeId,
+                            title = dest.title,
+                            onExit = { controller.navigateBack() },
+                        )
+                    },
+                    playerContent = { dest ->
+                        AndroidMedia3Player(
+                            item = dest.item,
+                            detail = dest.detail,
+                            stream = dest.stream,
+                            allStreams = dest.allStreams,
+                            externalSubtitles = dest.externalSubtitles,
+                            season = dest.season,
+                            episode = dest.episode,
+                            episodeTitle = dest.episodeTitle,
+                            startPositionMs = dest.startPositionMs,
+                            playerSettings = profileState.playerSettings,
+                            simklConfig = profileState.simkl,
+                            onUpdateSettings = { controller.updatePlayerSettings(it) },
+                            onSaveProgress = { pos, dur, url ->
+                                controller.saveWatchProgress(
+                                    item = dest.item,
+                                    season = dest.season,
+                                    episode = dest.episode,
+                                    episodeTitle = dest.episodeTitle,
+                                    positionMs = pos,
+                                    durationMs = dur,
+                                    streamUrl = url,
+                                )
+                            },
+                            onSwitchStream = { newStream, pos ->
+                                controller.startPlaybackWithStream(
+                                    item = dest.item,
+                                    detail = dest.detail,
+                                    stream = newStream,
+                                    allStreams = dest.allStreams,
+                                    season = dest.season,
+                                    episode = dest.episode,
+                                    episodeTitle = dest.episodeTitle,
+                                    startPositionMs = pos,
+                                )
+                            },
+                            onPlayEpisode = { ep ->
+                                dest.detail?.let { controller.playEpisode(it, ep) }
+                            },
+                            onResolveSimklCandidate = { mItem, s, e, epTitle ->
+                                controller.resolveSimklForPrompt(mItem, s, e, epTitle)
+                            },
+                            onConfirmSimklMark = { cand ->
+                                val res = controller.markSimklWatched(cand)
+                                (res.status == SimklMarkStatus.OK) to res.message
+                            },
+                            onFirstFrameRendered = { controller.onPlaybackFirstFrameRendered() },
+                            onExit = { controller.navigateBack() },
+                        )
+                    },
+                )
+            }
+        }
+        // Solid black window background ensures SurfaceView video hole-punching renders cleanly on Android TV
+        window.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::controller.isInitialized && ::androidUpdater.isInitialized) {
+            val st = controller.updateUi.value
+            if (st.modalVisible &&
+                st.phase == UpdateInstallPhase.NEEDS_PERMISSION &&
+                androidUpdater.canInstallPackagesDirectly()
+            ) {
+                controller.resumeUpdateInstallAfterPermission()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        ApkInstallResultReceiver.setCallback(null)
+        if (::companionServer.isInitialized) companionServer.stop()
+        if (::controller.isInitialized) controller.dispose()
+    }
+}

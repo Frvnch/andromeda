@@ -1,0 +1,20 @@
+{
+  "name": "andromeda-cloud",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 execute andromeda-cloud-db --local --file=./schema.sql",
+    "db:migrate:remote": "wrangler d1 execute andromeda-cloud-db --remote --file=./schema.sql"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.0.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.1",
+    "wrangler": "^4.10.0"
+  }
+}

@@ -1,0 +1,2368 @@
+package dev.couchplay.shared.data.sources
+
+import dev.couchplay.shared.data.cloud.CloudAccountClient
+import dev.couchplay.shared.data.storage.LocalProfileStore
+import dev.couchplay.shared.model.CatalogRow
+import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.WatchedIndex
+import dev.couchplay.shared.platform.createPlatformHttpClient
+import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.platform.localDateIsoToday
+import dev.couchplay.shared.platform.urlEncode
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlin.math.abs
+
+enum class DiscoverMediaFilter {
+    ALL,
+    MOVIES,
+    TV_SHOWS,
+    NETWORKS_STUDIOS,
+}
+
+enum class DiscoverSortOption(val movieParam: String, val tvParam: String) {
+    MOST_POPULAR("popularity.desc", "popularity.desc"),
+    TOP_RATED("vote_average.desc", "vote_average.desc"),
+    TRENDING("popularity.desc", "popularity.desc"),
+    NEWEST("primary_release_date.desc", "first_air_date.desc"),
+    TITLE_AZ("title.asc", "name.asc"),
+}
+
+enum class BrandKind {
+    NETWORK,
+    STUDIO,
+}
+
+enum class BrandMediaFilter {
+    ALL,
+    MOVIES,
+    TV_SHOWS,
+}
+
+data class BrandEntity(
+    val id: String,
+    val name: String,
+    val kind: BrandKind,
+    val tmdbNetworkId: Int? = null,
+    val extraTmdbNetworkIds: List<Int> = emptyList(),
+    val tmdbWatchProviderId: Int? = null,
+    val extraTmdbWatchProviderIds: List<Int> = emptyList(),
+    val tmdbCompanyId: Int? = null,
+    val extraTmdbCompanyIds: List<Int> = emptyList(),
+    val tvQuery: Map<String, String> = emptyMap(),
+    val movieQuery: Map<String, String> = emptyMap(),
+    val streamingCatalogSlug: String? = null,
+    val justWatchPackages: List<String> = emptyList(),
+    val wikidataQid: String? = null,
+    val accentHex: Long,
+    val monogram: String,
+    val tintLogoWhite: Boolean = true,
+) {
+    val effectiveTvQuery: Map<String, String>
+        get() {
+            if (tvQuery.isNotEmpty()) return tvQuery
+            return when {
+                kind == BrandKind.NETWORK && tmdbNetworkId != null -> {
+                    val ids = (listOf(tmdbNetworkId) + extraTmdbNetworkIds).distinct()
+                    mapOf("with_networks" to ids.joinToString("|"))
+                }
+                tmdbWatchProviderId != null -> {
+                    val ids = (listOf(tmdbWatchProviderId) + extraTmdbWatchProviderIds).distinct()
+                    mapOf(
+                        "with_watch_providers" to ids.joinToString("|"),
+                        "watch_region" to "US",
+                        "with_watch_monetization_types" to "flatrate",
+                    )
+                }
+                tmdbCompanyId != null -> {
+                    val ids = (listOf(tmdbCompanyId) + extraTmdbCompanyIds).distinct()
+                    mapOf("with_companies" to ids.joinToString("|"))
+                }
+                else -> emptyMap()
+            }
+        }
+
+    val effectiveMovieQuery: Map<String, String>
+        get() {
+            if (movieQuery.isNotEmpty()) return movieQuery
+            // Never send with_networks to /discover/movie!
+            return when {
+                kind == BrandKind.STUDIO && tmdbCompanyId != null -> {
+                    val ids = (listOf(tmdbCompanyId) + extraTmdbCompanyIds).distinct()
+                    mapOf("with_companies" to ids.joinToString("|"))
+                }
+                tmdbWatchProviderId != null -> {
+                    val ids = (listOf(tmdbWatchProviderId) + extraTmdbWatchProviderIds).distinct()
+                    mapOf(
+                        "with_watch_providers" to ids.joinToString("|"),
+                        "watch_region" to "US",
+                        "with_watch_monetization_types" to "flatrate",
+                    )
+                }
+                tmdbCompanyId != null -> {
+                    val ids = (listOf(tmdbCompanyId) + extraTmdbCompanyIds).distinct()
+                    mapOf("with_companies" to ids.joinToString("|"))
+                }
+                else -> emptyMap()
+            }
+        }
+
+    val supportsMovies: Boolean get() = effectiveMovieQuery.isNotEmpty()
+    val supportsTv: Boolean get() = effectiveTvQuery.isNotEmpty()
+
+    val supportsMoviesAndTv: Boolean
+        get() = supportsMovies && supportsTv
+
+    val defaultMediaFilter: BrandMediaFilter
+        get() = when {
+            kind == BrandKind.STUDIO && supportsMovies -> BrandMediaFilter.MOVIES
+            supportsMovies && supportsTv -> BrandMediaFilter.ALL
+            supportsTv -> BrandMediaFilter.TV_SHOWS
+            else -> BrandMediaFilter.MOVIES
+        }
+}
+
+data class TmdbGenreChip(
+    val id: Int,
+    val nameEn: String,
+    val nameFr: String,
+    val elfhostedName: String,
+)
+
+/**
+ * Live TMDB Catalog engine powering:
+ * - Home "Trending Today" Hero Carousel + Home thematic rows
+ * - Movies (8 rows), TV Series (7 rows), Documentaries (6 rows) with 12-24h page-depth rotation (pages 1..5)
+ * - Discover Live TMDB Catalog (24 genres, All/Movies/TV Shows/Networks & Studios, sorting, infinite pagination)
+ * - Automatic IMDb daily dataset rating overlay via Andromeda Cloud (`/v1/ratings/imdb`)
+ *
+ * Uses Andromeda Cloud's authenticated `/v1/tmdb/...` v3 proxy when configured, with seamless
+ * fallback to `tmdb.elfhosted.com` so browsing works with zero manual key setup.
+ */
+class TmdbCatalogProvider(
+    private val http: HttpClient = createPlatformHttpClient(),
+    private val cloudClient: CloudAccountClient = CloudAccountClient(),
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val fallbackAddon = StremioAddonProvider(
+        id = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+        name = "TMDB",
+        rawBaseUrl = LocalProfileStore.BUILTIN_TMDB_URL,
+        http = http,
+    )
+    private val cinemetaAddon = StremioAddonProvider(
+        id = "cinemeta_doc_verified",
+        name = "Cinemeta",
+        rawBaseUrl = "https://v3-cinemeta.strem.io",
+        http = http,
+    )
+
+    // Cache resolved TMDB /3/search/keyword IDs so numeric IDs are NEVER guessed or hardcoded
+    private val keywordCacheMutex = Mutex()
+    private val resolvedKeywordIdCache = HashMap<String, Int?>()
+    private val docPoolCacheMutex = Mutex()
+    private var cachedCinemetaDocPool: Pair<Long, List<MediaItem>>? = null
+    private val brandLogoCacheMutex = Mutex()
+    private val brandLogoUrlCache = HashMap<String, String>()
+    private val brandFallbackCacheMutex = Mutex()
+    private val brandFallbackCatalogCache = HashMap<String, Pair<Long, List<MediaItem>>>()
+
+    data class CategoryRowDef(
+        val id: String,
+        val titleEn: String,
+        val titleFr: String,
+        val mediaType: MediaType,
+        val tmdbPath: String,
+        val tmdbQuery: Map<String, String> = emptyMap(),
+        val fallbackGenre: String? = null,
+        val requiresAnimation: Boolean = false,
+        val isDocumentary: Boolean = false,
+        val maxRotationPages: Int = 5,
+        val tmdbKeywordNames: List<String> = emptyList(),
+        val secondaryTmdbGenreAnd: String? = null,
+        val excludeTmdbGenres: List<String> = emptyList(),
+    )
+
+    val movieRowDefs: List<CategoryRowDef> = listOf(
+        CategoryRowDef("mov_trending", "Trending Now", "Tendances du moment", MediaType.MOVIE, "/trending/movie/week", maxRotationPages = 3),
+        CategoryRowDef("mov_top_rated", "Top Rated", "Les mieux notés", MediaType.MOVIE, "/discover/movie", mapOf("sort_by" to "vote_average.desc", "vote_count.gte" to "500"), maxRotationPages = 5),
+        CategoryRowDef("mov_action_thriller", "Action & Thriller", "Action & Thriller", MediaType.MOVIE, "/discover/movie", mapOf("with_genres" to "28,53", "vote_count.gte" to "200"), fallbackGenre = "Action"),
+        CategoryRowDef("mov_scifi_fantasy", "Sci-Fi & Fantasy", "Science-Fiction & Fantastique", MediaType.MOVIE, "/discover/movie", mapOf("with_genres" to "878,14", "vote_count.gte" to "200"), fallbackGenre = "Science Fiction"),
+        CategoryRowDef("mov_comedy", "Comedy", "Comédie", MediaType.MOVIE, "/discover/movie", mapOf("with_genres" to "35", "vote_count.gte" to "200"), fallbackGenre = "Comedy"),
+        CategoryRowDef("mov_family_animation", "Family & Animation", "Famille & Animation", MediaType.MOVIE, "/discover/movie", mapOf("with_genres" to "10751,16", "vote_count.gte" to "150"), fallbackGenre = "Animation", requiresAnimation = true),
+        CategoryRowDef("mov_horror_mystery", "Horror & Mystery", "Horreur & Mystère", MediaType.MOVIE, "/discover/movie", mapOf("with_genres" to "27,9648", "vote_count.gte" to "150"), fallbackGenre = "Horror"),
+        CategoryRowDef("mov_critically_acclaimed", "Critically Acclaimed", "Acclamés par la critique", MediaType.MOVIE, "/discover/movie", mapOf("sort_by" to "vote_average.desc", "vote_count.gte" to "1500", "vote_average.gte" to "7.6"), fallbackGenre = "Drama"),
+    )
+
+    val tvRowDefs: List<CategoryRowDef> = listOf(
+        CategoryRowDef("tv_trending", "Trending Series", "Séries tendances", MediaType.SERIES, "/trending/tv/week", maxRotationPages = 3),
+        CategoryRowDef("tv_top_dramas", "Top Rated Dramas", "Drames les mieux notés", MediaType.SERIES, "/discover/tv", mapOf("with_genres" to "18", "sort_by" to "vote_average.desc", "vote_count.gte" to "250"), fallbackGenre = "Drama"),
+        CategoryRowDef("tv_scifi_fantasy", "Sci-Fi & Fantasy", "Science-Fiction & Fantastique", MediaType.SERIES, "/discover/tv", mapOf("with_genres" to "10765", "vote_count.gte" to "150"), fallbackGenre = "Sci-Fi & Fantasy"),
+        CategoryRowDef("tv_crime_mystery", "Crime & Mystery", "Crime & Mystère", MediaType.SERIES, "/discover/tv", mapOf("with_genres" to "80,9648", "vote_count.gte" to "150"), fallbackGenre = "Crime"),
+        CategoryRowDef("tv_comedy_sitcoms", "Comedy & Sitcoms", "Comédies & Sitcoms", MediaType.SERIES, "/discover/tv", mapOf("with_genres" to "35", "vote_count.gte" to "150"), fallbackGenre = "Comedy"),
+        CategoryRowDef("tv_miniseries", "Miniseries / Limited Series", "Mini-séries", MediaType.SERIES, "/discover/tv", mapOf("with_type" to "2", "sort_by" to "vote_average.desc", "vote_count.gte" to "100"), fallbackGenre = "Drama"),
+    )
+
+    /**
+     * Strictly filtered Documentary sub-categories (SPEC §6 + Bug 3 fix):
+     * - Always enforces Documentary genre `99` via `,` (AND) logic — NEVER `|` (OR) in `with_genres`.
+     * - Resolves real TMDB keyword IDs dynamically via `/3/search/keyword` (cached; never hardcoded/guessed).
+     * - Never maps Science & Tech to Sci-Fi (`878`) — explicitly excludes `878`.
+     * - Never falls back to unfiltered generic `with_genres=99` for topic rows.
+     */
+    val documentaryRowDefs: List<CategoryRowDef> = listOf(
+        CategoryRowDef(
+            id = "doc_trending",
+            titleEn = "Trending Documentaries",
+            titleFr = "Documentaires tendances",
+            mediaType = MediaType.MOVIE,
+            tmdbPath = "/discover/movie",
+            tmdbQuery = mapOf("with_genres" to "99", "sort_by" to "popularity.desc", "vote_count.gte" to "40"),
+            isDocumentary = true,
+            maxRotationPages = 3,
+        ),
+        CategoryRowDef(
+            id = "doc_true_crime",
+            titleEn = "True Crime",
+            titleFr = "Affaires criminelles",
+            mediaType = MediaType.SERIES,
+            tmdbPath = "/discover/tv",
+            tmdbQuery = mapOf("with_genres" to "99,80", "sort_by" to "popularity.desc"),
+            isDocumentary = true,
+            maxRotationPages = 3,
+            tmdbKeywordNames = listOf("true crime", "serial killer", "murder", "crime"),
+            secondaryTmdbGenreAnd = "99,80",
+        ),
+        CategoryRowDef(
+            id = "doc_nature_wildlife",
+            titleEn = "Nature & Wildlife",
+            titleFr = "Nature & Faune",
+            mediaType = MediaType.MOVIE,
+            tmdbPath = "/discover/movie",
+            tmdbQuery = mapOf("with_genres" to "99", "sort_by" to "popularity.desc"),
+            isDocumentary = true,
+            maxRotationPages = 3,
+            tmdbKeywordNames = listOf("nature", "wildlife", "animals", "ocean", "earth"),
+            excludeTmdbGenres = listOf("80"),
+        ),
+        CategoryRowDef(
+            id = "doc_history_bio",
+            titleEn = "History & Biographies",
+            titleFr = "Histoire & Biographies",
+            mediaType = MediaType.MOVIE,
+            tmdbPath = "/discover/movie",
+            tmdbQuery = mapOf("with_genres" to "99,36", "sort_by" to "popularity.desc"),
+            isDocumentary = true,
+            maxRotationPages = 3,
+            tmdbKeywordNames = listOf("biography", "history", "historical", "world war"),
+            secondaryTmdbGenreAnd = "99,36",
+            excludeTmdbGenres = listOf("80"),
+        ),
+        CategoryRowDef(
+            id = "doc_science_tech",
+            titleEn = "Science & Tech",
+            titleFr = "Science & Technologie",
+            mediaType = MediaType.MOVIE,
+            tmdbPath = "/discover/movie",
+            tmdbQuery = mapOf("with_genres" to "99", "sort_by" to "popularity.desc"),
+            isDocumentary = true,
+            maxRotationPages = 3,
+            tmdbKeywordNames = listOf("science", "technology", "space", "astronomy", "physics", "artificial intelligence"),
+            excludeTmdbGenres = listOf("878", "80"),
+        ),
+        CategoryRowDef(
+            id = "doc_sports",
+            titleEn = "Sports",
+            titleFr = "Sports",
+            mediaType = MediaType.MOVIE,
+            tmdbPath = "/discover/movie",
+            tmdbQuery = mapOf("with_genres" to "99", "sort_by" to "popularity.desc"),
+            isDocumentary = true,
+            maxRotationPages = 3,
+            tmdbKeywordNames = listOf("sports", "athlete", "football", "basketball", "hockey", "formula 1", "olympics"),
+            excludeTmdbGenres = listOf("80"),
+        ),
+    )
+
+    fun rotatedPageFor(rowId: String, maxPages: Int, shuffleNonce: Int = 0): Int {
+        val bucket12h = (currentTimeMillis() / (12L * 60L * 60L * 1000L)).toInt()
+        val hash = (rowId.hashCode() * 31) xor (bucket12h * 19) xor (shuffleNonce * 13)
+        val safeHash = if (hash == Int.MIN_VALUE) 0 else abs(hash)
+        return (safeHash % maxPages.coerceAtLeast(1)) + 1
+    }
+
+    suspend fun loadTrendingTodayHero(
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+    ): List<MediaItem> = withContext(Dispatchers.Default) {
+        val v3 = fetchTmdbV3List(
+            cloudBaseUrl = cloudBaseUrl,
+            path = "/trending/all/day",
+            params = mapOf("language" to prefs.tmdbLanguageTag(), "page" to "1"),
+            defaultType = null,
+        )
+        val raw = if (v3.isNotEmpty()) {
+            v3
+        } else {
+            val mov = runCatching { fallbackAddon.getCatalogPage("tmdb.top", MediaType.MOVIE, null, 0) }.getOrDefault(emptyList())
+            val tv = runCatching { fallbackAddon.getCatalogPage("tmdb.top", MediaType.SERIES, null, 0) }.getOrDefault(emptyList())
+            interleaveLists(mov, tv)
+        }
+        val filtered = filterByPreferences(raw, prefs)
+            .filter { !it.backdropUrl.isNullOrBlank() || !it.posterUrl.isNullOrBlank() }
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            .take(8)
+        overlayImdbRatings(cloudBaseUrl, filtered)
+    }
+
+    suspend fun loadCategoryRows(
+        category: ContentCategory,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        shuffleNonce: Int = 0,
+    ): List<CatalogRow> = coroutineScope {
+        if (category == ContentCategory.DOCUMENTARY) {
+            return@coroutineScope loadDocumentaryRows(cloudBaseUrl, prefs, shuffleNonce)
+        }
+        val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
+        val defs = when (category) {
+            ContentCategory.MOVIES -> movieRowDefs.filter {
+                !it.requiresAnimation || prefs.isCategoryEnabled(ContentCategory.ANIMATION)
+            }
+            ContentCategory.TV_SERIES -> tvRowDefs
+            else -> emptyList()
+        }
+
+        val rows = defs.map { def ->
+            async {
+                val page = rotatedPageFor(def.id, def.maxRotationPages, shuffleNonce)
+                val items = loadCategoryRowPage(def, page, cloudBaseUrl, prefs)
+                if (items.isEmpty()) null else CatalogRow(
+                    id = def.id,
+                    title = if (isFrench) def.titleFr else def.titleEn,
+                    sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                    items = items,
+                    mediaType = def.mediaType,
+                )
+            }
+        }.awaitAll().filterNotNull()
+
+        rows
+    }
+
+    /**
+     * Loads all 6 Documentary rows with strict category isolation and cross-row deduplication:
+     * 1) When TMDB v3 proxy (`/v1/tmdb/...`) is live & configured: dynamically resolves & caches
+     *    real TMDB keyword IDs via `/3/search/keyword` and queries `/discover/movie` + `/discover/tv`
+     *    with strict `with_genres=99` (`,` AND logic). Never pads topic rows with generic docs.
+     * 2) When TMDB v3 proxy is unconfigured: classifies IMDb-genre-verified Documentaries from
+     *    Cinemeta strictly by sub-genre + non-ambiguous topic patterns (zero generic padding).
+     * 3) Deduplicates titles across all 6 rows so the same title never repeats across categories.
+     */
+    suspend fun loadDocumentaryRows(
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        shuffleNonce: Int = 0,
+    ): List<CatalogRow> = withContext(Dispatchers.Default) {
+        val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
+        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION)
+
+        // Probe TMDB v3 availability with Trending Documentaries first (avoids 6x 503 if unconfigured)
+        val trendingDef = documentaryRowDefs.first()
+        val trendingPage = rotatedPageFor(trendingDef.id, trendingDef.maxRotationPages, shuffleNonce)
+        val tmdbTrending = fetchDocumentaryTmdbRow(trendingDef, trendingPage, cloudBaseUrl, prefs)
+
+        val rawByRowId: Map<String, List<MediaItem>> = if (tmdbTrending.isNotEmpty()) {
+            coroutineScope {
+                val others = documentaryRowDefs.drop(1).map { def ->
+                    async {
+                        val page = rotatedPageFor(def.id, def.maxRotationPages, shuffleNonce)
+                        def.id to fetchDocumentaryTmdbRow(def, page, cloudBaseUrl, prefs)
+                    }
+                }.awaitAll().toMap()
+                buildMap {
+                    put(trendingDef.id, tmdbTrending)
+                    putAll(others)
+                }
+            }
+        } else {
+            // Strict zero-key fallback: never dump unfiltered generic documentaries into topic rows
+            val pool = loadVerifiedDocumentaryPool(excludeAnim)
+            val bucket = (currentTimeMillis() / (12L * 60L * 60L * 1000L)).toInt()
+            val rotOffset = abs((bucket * 7) xor (shuffleNonce * 13))
+            classifyDocumentaryPoolByRow(pool, rotationOffset = rotOffset, perRowLimit = 20)
+        }
+
+        // Cross-row deduplication: allocate specific topic rows FIRST so Trending never steals
+        // flagship True Crime / Sports / Nature / Science / History titles, then preserve display order.
+        val allocationOrder = listOf(
+            "doc_true_crime",
+            "doc_sports",
+            "doc_science_tech",
+            "doc_nature_wildlife",
+            "doc_history_bio",
+            "doc_trending",
+        )
+        val seenAcrossRows = HashSet<String>()
+        val dedupedByRowId = HashMap<String, List<MediaItem>>()
+        for (rowId in allocationOrder) {
+            val candidates = rawByRowId[rowId].orEmpty()
+                .let { list -> if (excludeAnim) list.filterNot { it.isAnimationGenre() } else list }
+            val unique = ArrayList<MediaItem>(candidates.size)
+            for (item in candidates) {
+                val key = "${item.type}:${item.canonicalKey()}"
+                if (seenAcrossRows.add(key)) {
+                    unique.add(item.copy(isDocumentary = true))
+                }
+            }
+            dedupedByRowId[rowId] = overlayImdbRatings(cloudBaseUrl, unique)
+        }
+
+        documentaryRowDefs.mapNotNull { def ->
+            val items = dedupedByRowId[def.id].orEmpty()
+            if (items.isEmpty()) null else CatalogRow(
+                id = def.id,
+                title = if (isFrench) def.titleFr else def.titleEn,
+                sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                items = items,
+                mediaType = def.mediaType,
+            )
+        }
+    }
+
+    suspend fun loadDocumentaryRowMorePage(
+        rowId: String,
+        page: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        existingKeys: Set<String>,
+        sortOverride: DiscoverSortOption? = null,
+    ): List<MediaItem> = withContext(Dispatchers.Default) {
+        val def = documentaryRowDefs.firstOrNull { it.id == rowId } ?: return@withContext emptyList()
+        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION)
+        val tmdbItems = fetchDocumentaryTmdbRow(def, page.coerceAtLeast(1), cloudBaseUrl, prefs, sortOverride)
+        val candidates = if (tmdbItems.isNotEmpty()) {
+            tmdbItems
+        } else {
+            val pool = loadVerifiedDocumentaryPool(excludeAnim, extraSkipOffset = (page - 1).coerceAtLeast(0) * 50)
+            val classified = classifyDocumentaryPoolByRow(pool, rotationOffset = 0, perRowLimit = 40)[rowId].orEmpty()
+            if (sortOverride != null) sortItemsLocally(classified, sortOverride) else classified
+        }
+        val filtered = candidates
+            .let { list -> if (excludeAnim) list.filterNot { it.isAnimationGenre() } else list }
+            .filter { "${it.type}:${it.canonicalKey()}" !in existingKeys }
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            .map { it.copy(isDocumentary = true) }
+        val rated = overlayImdbRatings(cloudBaseUrl, filtered)
+        if (sortOverride != null && sortOverride != DiscoverSortOption.MOST_POPULAR && sortOverride != DiscoverSortOption.TRENDING) {
+            sortItemsLocally(rated, sortOverride)
+        } else {
+            rated
+        }
+    }
+
+    /**
+     * Queries TMDB `/discover/movie` and `/discover/tv` for a Documentary row using strict
+     * `with_genres=99` (`,` AND logic) and dynamically resolved `/3/search/keyword` IDs.
+     * NEVER pads topic rows with unfiltered generic documentaries.
+     */
+    private suspend fun fetchDocumentaryTmdbRow(
+        def: CategoryRowDef,
+        page: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        sortOverride: DiscoverSortOption? = null,
+    ): List<MediaItem> = coroutineScope {
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl)
+        if (base.isBlank()) return@coroutineScope emptyList()
+
+        val lang = prefs.tmdbLanguageTag()
+        val p = page.coerceAtLeast(1).toString()
+        val withoutGenres = buildList {
+            addAll(def.excludeTmdbGenres)
+            if (!prefs.isCategoryEnabled(ContentCategory.ANIMATION) && !def.requiresAnimation) add("16")
+        }.distinct().joinToString(",")
+
+        fun applyDocSort(params: LinkedHashMap<String, String>, type: MediaType) {
+            if (sortOverride != null) {
+                applyDiscoverSortParams(params, type, sortOverride, isScoped = true)
+            } else {
+                params["sort_by"] = "popularity.desc"
+            }
+        }
+
+        if (def.id == "doc_trending") {
+            val movieParams = LinkedHashMap<String, String>().apply {
+                put("with_genres", "99")
+                put("vote_count.gte", "40")
+                put("language", lang)
+                put("page", p)
+                if (withoutGenres.isNotBlank()) put("without_genres", withoutGenres)
+                applyDocSort(this, MediaType.MOVIE)
+            }
+            val tvParams = LinkedHashMap<String, String>().apply {
+                put("with_genres", "99")
+                put("vote_count.gte", "25")
+                put("language", lang)
+                put("page", p)
+                if (withoutGenres.isNotBlank()) put("without_genres", withoutGenres)
+                applyDocSort(this, MediaType.SERIES)
+            }
+            val mDef = async { fetchTmdbV3List(cloudBaseUrl, "/discover/movie", movieParams, MediaType.MOVIE) }
+            val tDef = async { fetchTmdbV3List(cloudBaseUrl, "/discover/tv", tvParams, MediaType.SERIES) }
+            return@coroutineScope interleaveLists(mDef.await(), tDef.await())
+                .distinctBy { "${it.type}:${it.canonicalKey()}" }
+                .map { it.copy(isDocumentary = true) }
+        }
+
+        // Resolve real TMDB keyword IDs via /3/search/keyword (cached; never hardcoded)
+        val resolvedKeywordIds = if (def.tmdbKeywordNames.isNotEmpty()) {
+            resolveTmdbKeywordIds(cloudBaseUrl, def.tmdbKeywordNames)
+        } else {
+            emptyList()
+        }
+
+        val deferreds = ArrayList<kotlinx.coroutines.Deferred<List<MediaItem>>>()
+
+        // 1) Strict Documentary AND secondary genre (e.g., 99,80 for True Crime; 99,36 for History)
+        if (!def.secondaryTmdbGenreAnd.isNullOrBlank()) {
+            val genreAnd = def.secondaryTmdbGenreAnd
+            val tvGenreParams = LinkedHashMap<String, String>().apply {
+                put("with_genres", genreAnd)
+                put("language", lang)
+                put("page", p)
+                if (withoutGenres.isNotBlank()) put("without_genres", withoutGenres)
+                applyDocSort(this, MediaType.SERIES)
+            }
+            val movGenreParams = LinkedHashMap<String, String>().apply {
+                put("with_genres", genreAnd)
+                put("language", lang)
+                put("page", p)
+                if (withoutGenres.isNotBlank()) put("without_genres", withoutGenres)
+                applyDocSort(this, MediaType.MOVIE)
+            }
+            if (def.mediaType == MediaType.SERIES) {
+                deferreds.add(async { fetchTmdbV3List(cloudBaseUrl, "/discover/tv", tvGenreParams, MediaType.SERIES) })
+                deferreds.add(async { fetchTmdbV3List(cloudBaseUrl, "/discover/movie", movGenreParams, MediaType.MOVIE) })
+            } else {
+                deferreds.add(async { fetchTmdbV3List(cloudBaseUrl, "/discover/movie", movGenreParams, MediaType.MOVIE) })
+                deferreds.add(async { fetchTmdbV3List(cloudBaseUrl, "/discover/tv", tvGenreParams, MediaType.SERIES) })
+            }
+        }
+
+        // 2) Strict Documentary (`with_genres=99`) + verified TMDB keyword IDs (`with_keywords=id1|id2|...`)
+        if (resolvedKeywordIds.isNotEmpty()) {
+            val kwParam = resolvedKeywordIds.joinToString("|")
+            val movKwParams = LinkedHashMap<String, String>().apply {
+                put("with_genres", "99")
+                put("with_keywords", kwParam)
+                put("language", lang)
+                put("page", p)
+                if (withoutGenres.isNotBlank()) put("without_genres", withoutGenres)
+                applyDocSort(this, MediaType.MOVIE)
+            }
+            val tvKwParams = LinkedHashMap<String, String>().apply {
+                put("with_genres", "99")
+                put("with_keywords", kwParam)
+                put("language", lang)
+                put("page", p)
+                if (withoutGenres.isNotBlank()) put("without_genres", withoutGenres)
+                applyDocSort(this, MediaType.SERIES)
+            }
+            if (def.mediaType == MediaType.SERIES) {
+                deferreds.add(async { fetchTmdbV3List(cloudBaseUrl, "/discover/tv", tvKwParams, MediaType.SERIES) })
+                deferreds.add(async { fetchTmdbV3List(cloudBaseUrl, "/discover/movie", movKwParams, MediaType.MOVIE) })
+            } else {
+                deferreds.add(async { fetchTmdbV3List(cloudBaseUrl, "/discover/movie", movKwParams, MediaType.MOVIE) })
+                deferreds.add(async { fetchTmdbV3List(cloudBaseUrl, "/discover/tv", tvKwParams, MediaType.SERIES) })
+            }
+        }
+
+        val lists = deferreds.awaitAll().filter { it.isNotEmpty() }
+        if (lists.isEmpty()) return@coroutineScope emptyList()
+        var merged = lists.first()
+        for (i in 1 until lists.size) {
+            merged = interleaveLists(merged, lists[i])
+        }
+        merged
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            .map { it.copy(isDocumentary = true) }
+    }
+
+    /**
+     * Resolves real TMDB keyword IDs via `/3/search/keyword` (proxied through `/v1/tmdb/search/keyword`)
+     * and caches every lookup so numeric keyword IDs are NEVER guessed or hardcoded.
+     */
+    suspend fun resolveTmdbKeywordIds(
+        cloudBaseUrl: String,
+        keywordNames: List<String>,
+    ): List<Int> = coroutineScope {
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl)
+        if (base.isBlank()) return@coroutineScope emptyList()
+
+        keywordNames.map { rawName ->
+            async {
+                val clean = rawName.trim().lowercase()
+                if (clean.isEmpty()) return@async null
+                val cacheKey = "$base::$clean"
+                keywordCacheMutex.withLock {
+                    if (resolvedKeywordIdCache.containsKey(cacheKey)) {
+                        return@async resolvedKeywordIdCache[cacheKey]
+                    }
+                }
+                val id = runCatching {
+                    val url = "$base/v1/tmdb/search/keyword?query=${urlEncode(clean)}&page=1"
+                    val resp = http.get(url) { header("Accept", "application/json") }
+                    if (!resp.status.isSuccess()) null else parseTmdbKeywordSearchId(resp.bodyAsText(), clean)
+                }.getOrNull()
+                keywordCacheMutex.withLock {
+                    resolvedKeywordIdCache[cacheKey] = id
+                }
+                id
+            }
+        }.awaitAll().filterNotNull().distinct()
+    }
+
+    internal fun parseTmdbKeywordSearchId(body: String, targetKeyword: String): Int? = try {
+        val root = json.parseToJsonElement(body).jsonObject
+        val results = root["results"]?.jsonArray ?: return null
+        val normTarget = targetKeyword.trim().lowercase()
+        var exactId: Int? = null
+        var fallbackId: Int? = null
+        for (el in results) {
+            val obj = el.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.intOrNull ?: continue
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() ?: continue
+            if (name == normTarget) {
+                exactId = id
+                break
+            }
+            if (fallbackId == null && (name.contains(normTarget) || normTarget.contains(name))) {
+                fallbackId = id
+            }
+        }
+        exactId ?: fallbackId
+    } catch (_: Throwable) {
+        null
+    }
+
+    private suspend fun loadVerifiedDocumentaryPool(
+        excludeAnim: Boolean,
+        extraSkipOffset: Int = 0,
+    ): List<MediaItem> = coroutineScope {
+        val now = currentTimeMillis()
+        if (extraSkipOffset == 0) {
+            docPoolCacheMutex.withLock {
+                cachedCinemetaDocPool?.takeIf { now - it.first < DOC_POOL_CACHE_TTL_MS && it.second.isNotEmpty() }
+                    ?.let { cached ->
+                        return@coroutineScope if (excludeAnim) cached.second.filterNot { it.isAnimationGenre() } else cached.second
+                    }
+            }
+        }
+
+        val skips = if (extraSkipOffset == 0) listOf(0, 50, 100, 150, 200) else listOf(extraSkipOffset, extraSkipOffset + 50)
+        val movieDefs = skips.map { skip ->
+            async { runCatching { cinemetaAddon.getCatalogPage("top", MediaType.MOVIE, "Documentary", skip) }.getOrDefault(emptyList()) }
+        }
+        val seriesDefs = skips.map { skip ->
+            async { runCatching { cinemetaAddon.getCatalogPage("top", MediaType.SERIES, "Documentary", skip) }.getOrDefault(emptyList()) }
+        }
+        val movies = movieDefs.awaitAll().flatten()
+        val series = seriesDefs.awaitAll().flatten()
+
+        // Strictly require "Documentary" in genres so non-documentaries never slip in
+        val verified = interleaveLists(movies, series)
+            .filter { item -> item.genres.any { it.equals("Documentary", ignoreCase = true) } }
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            .map { it.copy(isDocumentary = true) }
+
+        if (extraSkipOffset == 0 && verified.isNotEmpty()) {
+            docPoolCacheMutex.withLock {
+                cachedCinemetaDocPool = currentTimeMillis() to verified
+            }
+        }
+        if (excludeAnim) verified.filterNot { it.isAnimationGenre() } else verified
+    }
+
+    /**
+     * Strictly classifies IMDb-genre-verified documentaries into the 6 Documentary sub-categories.
+     * - Never pads topic rows with unrelated generic documentaries.
+     * - Deduplicates across all 6 rows so no title appears in two categories.
+     */
+    internal fun classifyDocumentaryPoolByRow(
+        pool: List<MediaItem>,
+        rotationOffset: Int = 0,
+        perRowLimit: Int = 20,
+    ): Map<String, List<MediaItem>> {
+        if (pool.isEmpty()) return emptyMap()
+        val rotatedPool = if (rotationOffset > 0 && pool.size > 12) {
+            val shift = (rotationOffset % 4) * 3
+            pool.drop(shift) + pool.take(shift)
+        } else {
+            pool
+        }
+
+        fun MediaItem.hasGenre(g: String): Boolean = genres.any { it.equals(g, ignoreCase = true) }
+        fun MediaItem.searchBlob(): String = "$title $overview"
+
+        val used = HashSet<String>()
+        fun takeMatches(tier1: (MediaItem) -> Boolean, tier2: ((MediaItem) -> Boolean)? = null): List<MediaItem> {
+            val out = ArrayList<MediaItem>(perRowLimit)
+            for (pred in listOfNotNull(tier1, tier2)) {
+                for (item in rotatedPool) {
+                    val key = "${item.type}:${item.canonicalKey()}"
+                    if (key in used) continue
+                    if (pred(item)) {
+                        used.add(key)
+                        out.add(item)
+                        if (out.size >= perRowLimit) return out
+                    }
+                }
+            }
+            return out
+        }
+
+        val trueCrime = takeMatches(
+            tier1 = { it.hasGenre("Crime") },
+            tier2 = { !it.hasGenre("Sport") && !it.hasGenre("War") && DOC_RX_TRUE_CRIME.containsMatchIn(it.searchBlob()) },
+        )
+        val sports = takeMatches(
+            tier1 = { it.hasGenre("Sport") || DOC_RX_SPORTS.containsMatchIn(it.searchBlob()) },
+        )
+        val science = takeMatches(
+            tier1 = {
+                !it.hasGenre("Crime") && !it.hasGenre("Sport") && !it.hasGenre("War") &&
+                    !it.hasGenre("Comedy") && !it.hasGenre("Music") &&
+                    !DOC_RX_NATURE_EXCLUDE_FROM_SCIENCE.containsMatchIn(it.searchBlob()) &&
+                    DOC_RX_SCIENCE_TECH.containsMatchIn(it.searchBlob())
+            },
+        )
+        val nature = takeMatches(
+            tier1 = {
+                !it.hasGenre("Crime") && !it.hasGenre("Sport") && !it.hasGenre("War") && (
+                    DOC_RX_NATURE_STRONG.containsMatchIn(it.searchBlob()) ||
+                        DOC_RX_NATURE_ANIMAL.containsMatchIn(it.title) ||
+                        (
+                            !DOC_RX_NATURE_FALSE_POSITIVE.containsMatchIn(it.searchBlob()) &&
+                                DOC_RX_NATURE_ANIMAL.findAll(it.searchBlob()).map { m -> m.value.lowercase() }.distinct().count() >= 2
+                            )
+                    )
+            },
+        )
+        val history = takeMatches(
+            tier1 = { !it.hasGenre("Crime") && !it.hasGenre("Sport") && (it.hasGenre("History") || it.hasGenre("Biography")) },
+            tier2 = { !it.hasGenre("Crime") && !it.hasGenre("Sport") && DOC_RX_HISTORY_BIO.containsMatchIn(it.searchBlob()) },
+        )
+        val trending = takeMatches(
+            tier1 = { true },
+        )
+
+        return mapOf(
+            "doc_trending" to trending,
+            "doc_true_crime" to trueCrime,
+            "doc_nature_wildlife" to nature,
+            "doc_history_bio" to history,
+            "doc_science_tech" to science,
+            "doc_sports" to sports,
+        )
+    }
+
+    suspend fun loadCategoryRowPage(
+        def: CategoryRowDef,
+        page: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        sortOverride: DiscoverSortOption? = null,
+    ): List<MediaItem> = withContext(Dispatchers.Default) {
+        if (def.isDocumentary) {
+            return@withContext loadDocumentaryRowMorePage(def.id, page, cloudBaseUrl, prefs, emptySet(), sortOverride)
+        }
+        val params = LinkedHashMap<String, String>()
+        params.putAll(def.tmdbQuery)
+        params["language"] = prefs.tmdbLanguageTag()
+        params["page"] = page.coerceAtLeast(1).toString()
+
+        val effectivePath = when {
+            sortOverride == DiscoverSortOption.TRENDING && def.tmdbQuery["with_genres"] == null && def.tmdbQuery["with_type"] == null ->
+                if (def.mediaType == MediaType.SERIES) "/trending/tv/week" else "/trending/movie/week"
+            sortOverride != null && def.tmdbPath.startsWith("/trending/") && sortOverride != DiscoverSortOption.TRENDING ->
+                if (def.mediaType == MediaType.SERIES) "/discover/tv" else "/discover/movie"
+            else -> def.tmdbPath
+        }
+
+        if (effectivePath.startsWith("/discover/")) {
+            if (sortOverride != null) {
+                applyDiscoverSortParams(params, def.mediaType, sortOverride, isScoped = def.tmdbQuery.isNotEmpty())
+            }
+            if (!prefs.isCategoryEnabled(ContentCategory.ANIMATION) && !def.requiresAnimation) {
+                params["without_genres"] = "16"
+            }
+        }
+
+        val v3Items = fetchTmdbV3List(cloudBaseUrl, effectivePath, params, def.mediaType)
+
+        val raw = if (v3Items.isNotEmpty()) {
+            v3Items
+        } else {
+            val skip = ((page - 1).coerceAtLeast(0)) * 20
+            val fallback = runCatching {
+                fallbackAddon.getCatalogPage("tmdb.top", def.mediaType, def.fallbackGenre, skip)
+            }.getOrDefault(emptyList())
+            val baseFallback = if (fallback.isEmpty() && skip > 0) {
+                runCatching { fallbackAddon.getCatalogPage("tmdb.top", def.mediaType, def.fallbackGenre, 0) }.getOrDefault(emptyList())
+            } else {
+                fallback
+            }
+            if (sortOverride != null) sortItemsLocally(baseFallback, sortOverride) else baseFallback
+        }
+
+        val filtered = if (!prefs.isCategoryEnabled(ContentCategory.ANIMATION) && !def.requiresAnimation) {
+            raw.filterNot { it.isAnimationGenre() }
+        } else {
+            raw
+        }.distinctBy { "${it.type}:${it.canonicalKey()}" }
+
+        overlayImdbRatings(cloudBaseUrl, filtered)
+    }
+
+    /**
+     * Paginates Home catalog rows (Popular, Top Rated, Recently Released) with real TMDB v3 queries
+     * and Stremio skip fallback so clicking "More" on Home carousels loads pages 2, 3, 4+ of the exact row.
+     */
+    suspend fun loadHomeCatalogRowPage(
+        rowId: String,
+        mediaType: MediaType,
+        page: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        sortOverride: DiscoverSortOption? = null,
+    ): List<MediaItem> = withContext(Dispatchers.Default) {
+        val defaultSort = when {
+            rowId == "discovery_recent_movies" || rowId == "discovery_recent_shows" -> DiscoverSortOption.NEWEST
+            rowId.endsWith("_imdbRating") -> DiscoverSortOption.TOP_RATED
+            else -> DiscoverSortOption.MOST_POPULAR
+        }
+        val effectiveSort = sortOverride ?: defaultSort
+        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION)
+        val lang = prefs.tmdbLanguageTag()
+        val p = page.coerceAtLeast(1).toString()
+
+        val items = fetchDiscoverSingleType(
+            cloudBaseUrl = cloudBaseUrl,
+            type = mediaType,
+            sortOption = effectiveSort,
+            genreChip = null,
+            page = p,
+            lang = lang,
+            excludeAnim = excludeAnim,
+            fallbackCatalogId = when {
+                rowId == "discovery_recent_movies" || rowId == "discovery_recent_shows" -> "tmdb.latest"
+                else -> "tmdb.top"
+            },
+        )
+        val cleaned = (if (excludeAnim) items.filterNot { it.isAnimationGenre() } else items)
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+        overlayImdbRatings(cloudBaseUrl, cleaned)
+    }
+
+    /**
+     * Fetches and caches crisp official TMDB logo URLs via `/network/{id}` and `/company/{id}`
+     * for every brand in [STREAMING_NETWORKS] and [FILM_STUDIOS].
+     */
+    suspend fun loadBrandLogos(cloudBaseUrl: String): Map<String, String> = withContext(Dispatchers.Default) {
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl)
+        if (base.isBlank()) return@withContext emptyMap()
+        val allBrands = STREAMING_NETWORKS + FILM_STUDIOS
+        val cachedSnapshot = brandLogoCacheMutex.withLock { HashMap(brandLogoUrlCache) }
+        val missing = allBrands.filter { it.id !in cachedSnapshot }
+        if (missing.isEmpty()) return@withContext cachedSnapshot
+
+        coroutineScope {
+            val fetched = missing.map { brand ->
+                async {
+                    val path = when {
+                        brand.kind == BrandKind.NETWORK && brand.tmdbNetworkId != null -> "/network/${brand.tmdbNetworkId}"
+                        brand.tmdbCompanyId != null -> "/company/${brand.tmdbCompanyId}"
+                        else -> null
+                    } ?: return@async null
+                    val logoUrl = runCatching {
+                        val resp = http.get("$base/v1/tmdb$path") { header("Accept", "application/json") }
+                        if (!resp.status.isSuccess()) return@runCatching null
+                        parseTmdbLogoUrl(resp.bodyAsText())
+                    }.getOrNull()
+                    if (logoUrl != null) brand.id to logoUrl else null
+                }
+            }.awaitAll().filterNotNull()
+
+            brandLogoCacheMutex.withLock {
+                fetched.forEach { (id, url) -> brandLogoUrlCache[id] = url }
+                HashMap(brandLogoUrlCache)
+            }
+        }
+    }
+
+    internal fun parseTmdbLogoUrl(body: String): String? = try {
+        val obj = json.parseToJsonElement(body).jsonObject
+        val logoPath = obj["logo_path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("/") }
+            ?: return null
+        "https://image.tmdb.org/t/p/w500$logoPath"
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * Builds TMDB v3 query parameters for a brand and media type, strictly enforcing:
+     * - Separate `tvQuery` vs `movieQuery` (never combining `with_networks`, `with_companies`, and `with_watch_providers`)
+     * - Pipe (`|`) OR separators for multi-IDs (never comma `,` AND)
+     * - Never sending `with_networks` to `/discover/movie`
+     * - Always passing `watch_region=US` whenever `with_watch_providers` is present
+     */
+    internal fun buildBrandDiscoverParams(
+        brand: BrandEntity,
+        mediaType: MediaType,
+        sortOption: DiscoverSortOption,
+        page: Int,
+        lang: String,
+        excludeAnim: Boolean,
+    ): LinkedHashMap<String, String>? {
+        val baseQuery = if (mediaType == MediaType.SERIES) brand.effectiveTvQuery else brand.effectiveMovieQuery
+        if (baseQuery.isEmpty()) return null
+        return LinkedHashMap<String, String>().apply {
+            put("language", lang)
+            put("page", page.coerceAtLeast(1).toString())
+            baseQuery.forEach { (k, v) ->
+                if (mediaType == MediaType.MOVIE && k == "with_networks") return@forEach
+                put(k, v)
+            }
+            if (containsKey("with_watch_providers") && !containsKey("watch_region")) {
+                put("watch_region", "US")
+            }
+            if (excludeAnim) put("without_genres", "16")
+            applyDiscoverSortParams(this, mediaType, sortOption, isScoped = true)
+        }
+    }
+
+    /**
+     * Loads a dedicated Network or Studio catalog page from TMDB (`tvQuery` / `movieQuery`)
+     * with real sorting, relaxed-filter retries, and live zero-key fallbacks (Streaming Catalogs,
+     * JustWatch GraphQL, and Wikidata SPARQL) so every single brand reliably returns titles.
+     */
+    suspend fun loadBrandCatalog(
+        brand: BrandEntity,
+        mediaFilter: BrandMediaFilter,
+        sortOption: DiscoverSortOption,
+        page: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+    ): List<MediaItem> = withContext(Dispatchers.Default) {
+        val lang = prefs.tmdbLanguageTag()
+        val safePage = page.coerceAtLeast(1)
+        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION)
+
+        // Automatically snap unsupported media filters to the brand's supported media type
+        val effectiveFilter = when (mediaFilter) {
+            BrandMediaFilter.MOVIES -> if (brand.supportsMovies) BrandMediaFilter.MOVIES else brand.defaultMediaFilter
+            BrandMediaFilter.TV_SHOWS -> if (brand.supportsTv) BrandMediaFilter.TV_SHOWS else brand.defaultMediaFilter
+            BrandMediaFilter.ALL -> when {
+                brand.supportsMoviesAndTv -> BrandMediaFilter.ALL
+                brand.supportsTv -> BrandMediaFilter.TV_SHOWS
+                else -> BrandMediaFilter.MOVIES
+            }
+        }
+
+        suspend fun fetchBrandTmdbSingle(type: MediaType): List<MediaItem> {
+            val params = buildBrandDiscoverParams(brand, type, sortOption, safePage, lang, excludeAnim)
+                ?: return emptyList()
+            val path = if (type == MediaType.SERIES) "/discover/tv" else "/discover/movie"
+            var res = fetchTmdbV3List(cloudBaseUrl, path, params, type)
+
+            // Retry 1: relax date/monetization constraints if a strict filter returned 0 results
+            if (res.isEmpty() && (params.containsKey("air_date.gte") || params.containsKey("primary_release_date.gte") || params.containsKey("with_watch_monetization_types"))) {
+                val relaxed = LinkedHashMap(params).apply {
+                    remove("air_date.gte")
+                    remove("primary_release_date.gte")
+                    remove("with_watch_monetization_types")
+                }
+                res = fetchTmdbV3List(cloudBaseUrl, path, relaxed, type)
+            }
+            // Retry 2: relax vote_count floor for smaller networks/studios in Top Rated / A-Z / Newest
+            if (res.isEmpty() && params.containsKey("vote_count.gte")) {
+                val relaxed = LinkedHashMap(params).apply {
+                    remove("air_date.gte")
+                    remove("primary_release_date.gte")
+                    remove("with_watch_monetization_types")
+                    remove("vote_count.gte")
+                }
+                res = fetchTmdbV3List(cloudBaseUrl, path, relaxed, type)
+            }
+            // Retry 3: if a streaming network's TV query used with_networks and returned 0, try its watch_provider query
+            if (res.isEmpty() && type == MediaType.SERIES && brand.tmdbWatchProviderId != null && params.containsKey("with_networks")) {
+                val provIds = (listOf(brand.tmdbWatchProviderId) + brand.extraTmdbWatchProviderIds).distinct().joinToString("|")
+                val provParams = LinkedHashMap<String, String>().apply {
+                    put("language", lang)
+                    put("page", safePage.toString())
+                    put("with_watch_providers", provIds)
+                    put("watch_region", "US")
+                    if (excludeAnim) put("without_genres", "16")
+                    applyDiscoverSortParams(this, MediaType.SERIES, sortOption, isScoped = true)
+                    remove("air_date.gte")
+                    remove("vote_count.gte")
+                }
+                res = fetchTmdbV3List(cloudBaseUrl, "/discover/tv", provParams, MediaType.SERIES)
+            }
+            return res
+        }
+
+        suspend fun fetchBrandSingleWithFallback(type: MediaType): List<MediaItem> {
+            val tmdbItems = fetchBrandTmdbSingle(type)
+            if (tmdbItems.isNotEmpty()) return tmdbItems
+            return fetchBrandFallbackCatalog(brand, type, sortOption, safePage)
+        }
+
+        val raw = when (effectiveFilter) {
+            BrandMediaFilter.MOVIES -> fetchBrandSingleWithFallback(MediaType.MOVIE)
+            BrandMediaFilter.TV_SHOWS -> fetchBrandSingleWithFallback(MediaType.SERIES)
+            BrandMediaFilter.ALL -> coroutineScope {
+                val tvDef = async { fetchBrandSingleWithFallback(MediaType.SERIES) }
+                val movDef = async { fetchBrandSingleWithFallback(MediaType.MOVIE) }
+                val tv = tvDef.await()
+                val mov = movDef.await()
+                val merged = if (brand.kind == BrandKind.NETWORK) interleaveLists(tv, mov) else interleaveLists(mov, tv)
+                if (sortOption == DiscoverSortOption.TOP_RATED ||
+                    sortOption == DiscoverSortOption.NEWEST ||
+                    sortOption == DiscoverSortOption.TITLE_AZ
+                ) {
+                    sortItemsLocally(merged, sortOption)
+                } else {
+                    merged
+                }
+            }
+        }
+
+        val cleaned = (if (excludeAnim) raw.filterNot { it.isAnimationGenre() } else raw)
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+        val rated = overlayImdbRatings(cloudBaseUrl, cleaned)
+        if (sortOption == DiscoverSortOption.TOP_RATED) {
+            sortItemsLocally(rated, sortOption)
+        } else {
+            rated
+        }
+    }
+
+    /**
+     * Zero-key live fallback catalog for Networks & Studios when TMDB v3 proxy is unconfigured:
+     * 1) Streaming Networks -> Streaming Catalogs Stremio addon (`nfx`, `hbm`, `atp`, `dnp`, `amp`, `hlu`, `pmp`, `pcp`, `sst`)
+     *    + JustWatch public US GraphQL (`fxn`, `acp`, `amc`, `mxx`, etc.)
+     * 2) Film Studios -> Wikidata SPARQL (`P272` production company / `P750` distributor) with IMDb IDs & Metahub artwork
+     */
+    private suspend fun fetchBrandFallbackCatalog(
+        brand: BrandEntity,
+        type: MediaType,
+        sortOption: DiscoverSortOption,
+        page: Int,
+    ): List<MediaItem> {
+        val cacheKey = "${brand.id}::${type.name}"
+        val now = currentTimeMillis()
+        val cachedPool = brandFallbackCacheMutex.withLock {
+            brandFallbackCatalogCache[cacheKey]?.takeIf { now - it.first < DOC_POOL_CACHE_TTL_MS && it.second.isNotEmpty() }?.second
+        }
+
+        val fullPool = cachedPool ?: run {
+            val loaded = when (brand.kind) {
+                BrandKind.NETWORK -> {
+                    val fromAddon = brand.streamingCatalogSlug?.let { slug ->
+                        fetchStreamingCatalogAddon(slug, type)
+                    }.orEmpty()
+                    if (fromAddon.isNotEmpty()) {
+                        fromAddon
+                    } else if (brand.justWatchPackages.isNotEmpty()) {
+                        fetchJustWatchNetworkCatalog(brand.justWatchPackages, type)
+                    } else {
+                        emptyList()
+                    }
+                }
+                BrandKind.STUDIO -> {
+                    brand.wikidataQid?.let { qid ->
+                        fetchWikidataStudioCatalog(qid, type)
+                    }.orEmpty()
+                }
+            }.distinctBy { "${it.type}:${it.canonicalKey()}" }
+
+            if (loaded.isNotEmpty()) {
+                brandFallbackCacheMutex.withLock {
+                    brandFallbackCatalogCache[cacheKey] = currentTimeMillis() to loaded
+                }
+            }
+            loaded
+        }
+
+        if (fullPool.isEmpty()) return emptyList()
+        val sorted = sortItemsLocally(fullPool, sortOption)
+        val pageSize = 20
+        val startIdx = (page - 1).coerceAtLeast(0) * pageSize
+        if (startIdx >= sorted.size) return emptyList()
+        return sorted.subList(startIdx, minOf(startIdx + pageSize, sorted.size))
+    }
+
+    private suspend fun fetchStreamingCatalogAddon(slug: String, type: MediaType): List<MediaItem> = runCatching {
+        val seg = if (type == MediaType.SERIES) "series" else "movie"
+        val url = "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/$slug/catalog/$seg/$slug.json"
+        val resp = http.get(url) { header("Accept", "application/json") }
+        if (!resp.status.isSuccess()) return@runCatching emptyList()
+        val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+        val metas = root["metas"]?.jsonArray ?: return@runCatching emptyList()
+        metas.mapNotNull { el ->
+            val m = el as? JsonObject ?: return@mapNotNull null
+            val rawId = m["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val title = m["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val imdbId = m["imdb_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+                ?: rawId.takeIf { it.startsWith("tt") }
+            val poster = StremioAddonProvider.upgradePosterUrl(m["poster"]?.jsonPrimitive?.contentOrNull)
+                ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" }
+                ?: return@mapNotNull null
+            val backdrop = StremioAddonProvider.cleanImageUrl(m["background"]?.jsonPrimitive?.contentOrNull)
+                ?: imdbId?.let { "https://images.metahub.space/background/medium/$it/img" }
+                ?: poster
+            val logo = StremioAddonProvider.cleanImageUrl(m["logo"]?.jsonPrimitive?.contentOrNull)
+                ?: imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" }
+            val yearStr = m["releaseInfo"]?.jsonPrimitive?.contentOrNull ?: m["year"]?.jsonPrimitive?.contentOrNull
+            val year = Regex("\\d{4}").find(yearStr.orEmpty())?.value?.toIntOrNull()
+            val rating = m["imdbRating"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val genres = ((m["genres"] as? JsonArray) ?: (m["genre"] as? JsonArray))
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+            MediaItem(
+                id = imdbId ?: rawId,
+                sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                type = type,
+                title = title,
+                year = year,
+                rating = rating,
+                posterUrl = poster,
+                backdropUrl = backdrop,
+                logoUrl = logo,
+                overview = m["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                genres = genres,
+                imdbId = imdbId,
+                isDocumentary = genres.any { it.equals("Documentary", ignoreCase = true) },
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    private suspend fun fetchJustWatchNetworkCatalog(packages: List<String>, type: MediaType): List<MediaItem> = runCatching {
+        val objType = if (type == MediaType.SERIES) "SHOW" else "MOVIE"
+        val queryStr = """query GetPopular(${'$'}country: Country!, ${'$'}filter: TitleFilter) {
+            popularTitles(country: ${'$'}country, first: 60, filter: ${'$'}filter) {
+                edges {
+                    node {
+                        id
+                        objectType
+                        content(country: ${'$'}country, language: "en") {
+                            title
+                            shortDescription
+                            originalReleaseYear
+                            posterUrl
+                            externalIds { imdbId tmdbId }
+                            scoring { imdbScore }
+                            genres { shortName }
+                        }
+                    }
+                }
+            }
+        }"""
+        val body = buildJsonObject {
+            put("query", queryStr)
+            put(
+                "variables",
+                buildJsonObject {
+                    put("country", "US")
+                    put(
+                        "filter",
+                        buildJsonObject {
+                            put("packages", buildJsonArray { packages.forEach { add(JsonPrimitive(it)) } })
+                            put("objectTypes", buildJsonArray { add(JsonPrimitive(objType)) })
+                        },
+                    )
+                },
+            )
+        }.toString()
+        val resp = http.post("https://apis.justwatch.com/graphql") {
+            contentType(ContentType.Application.Json)
+            header("Accept", "application/json")
+            setBody(body)
+        }
+        if (!resp.status.isSuccess()) return@runCatching emptyList()
+        val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+        val edges = root["data"]?.jsonObject?.get("popularTitles")?.jsonObject?.get("edges")?.jsonArray
+            ?: return@runCatching emptyList()
+        edges.mapNotNull { el ->
+            val node = (el as? JsonObject)?.get("node") as? JsonObject ?: return@mapNotNull null
+            val content = node["content"] as? JsonObject ?: return@mapNotNull null
+            val title = content["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val extIds = content["externalIds"] as? JsonObject
+            val imdbId = extIds?.get("imdbId")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+            val tmdbId = extIds?.get("tmdbId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            if (imdbId == null && tmdbId == null) return@mapNotNull null
+            val jwPoster = content["posterUrl"]?.jsonPrimitive?.contentOrNull?.let { path ->
+                "https://images.justwatch.com" + path.replace("{profile}", "s592").replace("{format}", "jpg")
+            }
+            val poster = imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" } ?: jwPoster ?: return@mapNotNull null
+            val backdrop = imdbId?.let { "https://images.metahub.space/background/medium/$it/img" } ?: poster
+            val logo = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" }
+            val year = content["originalReleaseYear"]?.jsonPrimitive?.intOrNull
+            val rating = (content["scoring"] as? JsonObject)?.get("imdbScore")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            val rawGenres = (content["genres"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonObject)?.get("shortName")?.jsonPrimitive?.contentOrNull }
+                .orEmpty()
+            val mappedGenres = rawGenres.mapNotNull { JUSTWATCH_GENRE_MAP[it.lowercase()] }
+            MediaItem(
+                id = imdbId ?: "tmdb:$tmdbId",
+                sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                type = type,
+                title = title,
+                year = year,
+                rating = rating,
+                posterUrl = poster,
+                backdropUrl = backdrop,
+                logoUrl = logo,
+                overview = content["shortDescription"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                genres = mappedGenres,
+                imdbId = imdbId,
+                tmdbId = tmdbId,
+                isDocumentary = mappedGenres.any { it.equals("Documentary", ignoreCase = true) },
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    private suspend fun fetchWikidataStudioCatalog(qid: String, type: MediaType): List<MediaItem> = runCatching {
+        val searchQueries = if (type == MediaType.SERIES) {
+            listOf(
+                "haswbstatement:P272=$qid haswbstatement:P31=Q5398426",
+                "haswbstatement:P750=$qid haswbstatement:P31=Q5398426",
+            )
+        } else {
+            buildList {
+                add("haswbstatement:P272=$qid haswbstatement:P31=Q11424")
+                add("haswbstatement:P750=$qid haswbstatement:P31=Q11424")
+                if (qid == "Q127552") { // Pixar animated feature films
+                    add("haswbstatement:P272=$qid haswbstatement:P31=Q202866")
+                }
+            }
+        }
+
+        val qids = coroutineScope {
+            searchQueries.map { q ->
+                async {
+                    runCatching {
+                        val url = "https://www.wikidata.org/w/api.php?action=query&list=search&srlimit=35&format=json&srsearch=${urlEncode(q)}"
+                        val resp = http.get(url) {
+                            header("Accept", "application/json")
+                            header("User-Agent", "AndromedaApp/1.0 (https://andromeda.app)")
+                        }
+                        if (!resp.status.isSuccess()) return@runCatching emptyList()
+                        val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+                        val arr = root["query"]?.jsonObject?.get("search")?.jsonArray ?: return@runCatching emptyList()
+                        arr.mapNotNull { it.jsonObject["title"]?.jsonPrimitive?.contentOrNull?.takeIf { id -> id.startsWith("Q") } }
+                    }.getOrDefault(emptyList())
+                }
+            }.awaitAll().flatten().distinct().take(50)
+        }
+        if (qids.isEmpty()) return@runCatching emptyList()
+
+        val entitiesUrl = "https://www.wikidata.org/w/api.php?action=wbgetentities&props=labels|claims&languages=en&format=json&ids=${urlEncode(qids.joinToString("|"))}"
+        val entResp = http.get(entitiesUrl) {
+            header("Accept", "application/json")
+            header("User-Agent", "AndromedaApp/1.0 (https://andromeda.app)")
+        }
+        if (!entResp.status.isSuccess()) return@runCatching emptyList()
+        val entRoot = json.parseToJsonElement(entResp.bodyAsText()).jsonObject
+        val entities = entRoot["entities"] as? JsonObject ?: return@runCatching emptyList()
+
+        qids.mapNotNull { entityQid ->
+            val ent = entities[entityQid] as? JsonObject ?: return@mapNotNull null
+            val labels = ent["labels"] as? JsonObject
+            val title = (labels?.get("en") as? JsonObject)?.get("value")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val claims = ent["claims"] as? JsonObject ?: return@mapNotNull null
+            val p345 = claims["P345"] as? JsonArray ?: return@mapNotNull null
+            val imdbId = p345.firstOrNull()?.let { claimEl ->
+                (claimEl as? JsonObject)
+                    ?.get("mainsnak")?.let { it as? JsonObject }
+                    ?.get("datavalue")?.let { it as? JsonObject }
+                    ?.get("value")?.jsonPrimitive?.contentOrNull
+            }?.takeIf { it.startsWith("tt") } ?: return@mapNotNull null
+            val p577 = claims["P577"] as? JsonArray
+            val year = p577?.firstOrNull()?.let { claimEl ->
+                (claimEl as? JsonObject)
+                    ?.get("mainsnak")?.let { it as? JsonObject }
+                    ?.get("datavalue")?.let { it as? JsonObject }
+                    ?.get("value")?.let { it as? JsonObject }
+                    ?.get("time")?.jsonPrimitive?.contentOrNull
+                    ?.trimStart('+')
+                    ?.take(4)
+                    ?.toIntOrNull()
+            }
+            MediaItem(
+                id = imdbId,
+                sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                type = type,
+                title = title,
+                year = year,
+                posterUrl = "https://images.metahub.space/poster/medium/$imdbId/img",
+                backdropUrl = "https://images.metahub.space/background/medium/$imdbId/img",
+                logoUrl = "https://images.metahub.space/logo/medium/$imdbId/img",
+                imdbId = imdbId,
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    suspend fun loadDiscoverCatalog(
+        mediaFilter: DiscoverMediaFilter,
+        sortOption: DiscoverSortOption,
+        genreId: Int?,
+        page: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+    ): List<MediaItem> = withContext(Dispatchers.Default) {
+        val lang = prefs.tmdbLanguageTag()
+        val p = page.coerceAtLeast(1).toString()
+        val genreChip = genreId?.let { id -> DISCOVER_GENRES.firstOrNull { it.id == id } }
+        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION) && genreId != 16
+
+        val items = when (mediaFilter) {
+            DiscoverMediaFilter.MOVIES -> fetchDiscoverSingleType(
+                cloudBaseUrl = cloudBaseUrl,
+                type = MediaType.MOVIE,
+                sortOption = sortOption,
+                genreChip = genreChip,
+                page = p,
+                lang = lang,
+                excludeAnim = excludeAnim,
+            )
+            DiscoverMediaFilter.TV_SHOWS -> fetchDiscoverSingleType(
+                cloudBaseUrl = cloudBaseUrl,
+                type = MediaType.SERIES,
+                sortOption = sortOption,
+                genreChip = genreChip,
+                page = p,
+                lang = lang,
+                excludeAnim = excludeAnim,
+            )
+            DiscoverMediaFilter.NETWORKS_STUDIOS -> emptyList()
+            DiscoverMediaFilter.ALL -> coroutineScope {
+                val mDef = async {
+                    fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, sortOption, genreChip, p, lang, excludeAnim)
+                }
+                val tDef = async {
+                    fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, sortOption, genreChip, p, lang, excludeAnim)
+                }
+                val merged = interleaveLists(tDef.await(), mDef.await())
+                if (sortOption == DiscoverSortOption.TOP_RATED ||
+                    sortOption == DiscoverSortOption.NEWEST ||
+                    sortOption == DiscoverSortOption.TITLE_AZ
+                ) {
+                    sortItemsLocally(merged, sortOption)
+                } else {
+                    merged
+                }
+            }
+        }
+
+        val cleaned = (if (excludeAnim) items.filterNot { it.isAnimationGenre() } else items)
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+        val rated = overlayImdbRatings(cloudBaseUrl, cleaned)
+        if (sortOption == DiscoverSortOption.TOP_RATED && mediaFilter == DiscoverMediaFilter.ALL) {
+            sortItemsLocally(rated, sortOption)
+        } else {
+            rated
+        }
+    }
+
+    /**
+     * Multi-page over-sampled pre-search trending pool (no artificial `.take(8)` cap).
+     * Fetches pages 1–2 of Movies and TV Shows before applying preference and artwork filtering.
+     */
+    suspend fun loadPreSearchTrending(
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        targetCount: Int = 40,
+    ): List<MediaItem> = withContext(Dispatchers.Default) {
+        val lang = prefs.tmdbLanguageTag()
+        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION)
+        val moviesEnabled = prefs.isCategoryEnabled(ContentCategory.MOVIES)
+        val showsEnabled = prefs.isCategoryEnabled(ContentCategory.TV_SERIES)
+
+        val collected = ArrayList<MediaItem>(targetCount + 12)
+        val seen = HashSet<String>()
+        for (page in 1..3) {
+            if (collected.size >= targetCount) break
+            val (mov, tv) = coroutineScope {
+                val mDef = async {
+                    if (moviesEnabled) {
+                        fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.TRENDING, null, page.toString(), lang, excludeAnim)
+                    } else {
+                        emptyList()
+                    }
+                }
+                val tDef = async {
+                    if (showsEnabled) {
+                        fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.TRENDING, null, page.toString(), lang, excludeAnim)
+                    } else {
+                        emptyList()
+                    }
+                }
+                mDef.await() to tDef.await()
+            }
+            val batch = filterByPreferences(interleaveLists(mov, tv), prefs)
+                .filter { !it.posterUrl.isNullOrBlank() || !it.backdropUrl.isNullOrBlank() }
+            for (item in batch) {
+                if (seen.add("${item.type}:${item.canonicalKey()}")) {
+                    collected.add(item)
+                }
+            }
+        }
+        overlayImdbRatings(cloudBaseUrl, collected)
+    }
+
+    /**
+     * Builds full-density recommended carousels for the Search tab:
+     * - Over-samples multiple pages (pages 1..3) BEFORE filtering (watched exclusion, Animation toggle,
+     *   enabled categories, valid artwork) and automatically backfills whenever duplicates or filters shrink a row.
+     * - Targets 20 unique cards per carousel (minimum 18–20+) with smart cross-row deduplication that never
+     *   starves lower rows.
+     * - Hides any row cleanly only if it genuinely has 0 valid items after backfilling.
+     */
+    suspend fun loadSearchRecommendedRows(
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        simklConnected: Boolean,
+        simklRecMovies: List<MediaItem>,
+        simklRecShows: List<MediaItem>,
+        watchedIndex: WatchedIndex = WatchedIndex.EMPTY,
+        filterType: MediaType? = null,
+        targetPerRow: Int = 20,
+    ): List<CatalogRow> = withContext(Dispatchers.Default) {
+        val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
+        val lang = prefs.tmdbLanguageTag()
+        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION)
+        val allowMovies = prefs.isCategoryEnabled(ContentCategory.MOVIES) && (filterType == null || filterType == MediaType.MOVIE)
+        val allowShows = prefs.isCategoryEnabled(ContentCategory.TV_SERIES) && (filterType == null || filterType == MediaType.SERIES)
+
+        fun MediaItem.hasValidArtwork(): Boolean =
+            !posterUrl.isNullOrBlank() || !backdropUrl.isNullOrBlank()
+
+        fun isValidCandidate(item: MediaItem, excludeWatched: Boolean): Boolean {
+            if (!item.hasValidArtwork()) return false
+            if (filterType != null && item.type != filterType) return false
+            if (excludeWatched && watchedIndex.isWatched(item)) return false
+            return true
+        }
+
+        val usedKeys = HashSet<String>()
+
+        suspend fun fillRow(
+            initialSeeds: List<MediaItem>,
+            excludeWatched: Boolean,
+            fetchPage: suspend (Int) -> List<MediaItem>,
+        ): List<MediaItem> {
+            val out = ArrayList<MediaItem>(targetPerRow)
+            fun ingest(items: List<MediaItem>) {
+                val filtered = filterByPreferences(items, prefs)
+                for (item in filtered) {
+                    if (!isValidCandidate(item, excludeWatched)) continue
+                    val key = "${item.type}:${item.canonicalKey()}"
+                    if (usedKeys.add(key)) {
+                        out.add(item)
+                        if (out.size >= targetPerRow) return
+                    }
+                }
+            }
+
+            ingest(initialSeeds)
+            var page = 1
+            while (out.size < targetPerRow && page <= 4) {
+                val batch = fetchPage(page)
+                if (batch.isEmpty()) break
+                ingest(batch)
+                page++
+            }
+            // If watched exclusion was very aggressive (heavy Simkl user), backfill remaining slots with unwatched-preferred popular items
+            if (out.size < targetPerRow && excludeWatched) {
+                var fbPage = 1
+                while (out.size < targetPerRow && fbPage <= 3) {
+                    val batch = filterByPreferences(fetchPage(fbPage), prefs)
+                    if (batch.isEmpty()) break
+                    for (item in batch) {
+                        if (!item.hasValidArtwork()) continue
+                        if (filterType != null && item.type != filterType) continue
+                        val key = "${item.type}:${item.canonicalKey()}"
+                        if (usedKeys.add(key)) {
+                            out.add(item)
+                            if (out.size >= targetPerRow) break
+                        }
+                    }
+                    fbPage++
+                }
+            }
+            return overlayImdbRatings(cloudBaseUrl, out)
+        }
+
+        // Pre-fetch page 1 pools concurrently so Search loads fast while still over-sampling on demand
+        val pools = coroutineScope {
+            val tm = async { if (allowMovies) fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.TRENDING, null, "1", lang, excludeAnim) else emptyList() }
+            val tt = async { if (allowShows) fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.TRENDING, null, "1", lang, excludeAnim) else emptyList() }
+            val pm = async { if (allowMovies) fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.MOST_POPULAR, null, "1", lang, excludeAnim) else emptyList() }
+            val pt = async { if (allowShows) fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.MOST_POPULAR, null, "1", lang, excludeAnim) else emptyList() }
+            val rm = async { if (allowMovies) fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.TOP_RATED, null, "1", lang, excludeAnim) else emptyList() }
+            val rt = async { if (allowShows) fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.TOP_RATED, null, "1", lang, excludeAnim) else emptyList() }
+            listOf(tm.await(), tt.await(), pm.await(), pt.await(), rm.await(), rt.await())
+        }
+        val p1TrendMov = pools[0]
+        val p1TrendTv = pools[1]
+        val p1PopMov = pools[2]
+        val p1PopTv = pools[3]
+        val p1TopMov = pools[4]
+        val p1TopTv = pools[5]
+
+        val rows = ArrayList<CatalogRow>(4)
+
+        // Row 1: Recommended For You (Simkl personalized blended + unwatched backfill) OR Trending Now
+        val recSeeds = when (filterType) {
+            MediaType.MOVIE -> simklRecMovies
+            MediaType.SERIES -> simklRecShows
+            null -> interleaveLists(simklRecMovies, simklRecShows)
+        }
+        val row1Items = fillRow(
+            initialSeeds = recSeeds,
+            excludeWatched = simklConnected,
+        ) { page ->
+            if (page == 1) {
+                interleaveLists(p1TrendMov, p1TrendTv)
+            } else {
+                coroutineScope {
+                    val m = async { if (allowMovies) fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.TRENDING, null, page.toString(), lang, excludeAnim) else emptyList() }
+                    val t = async { if (allowShows) fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.TRENDING, null, page.toString(), lang, excludeAnim) else emptyList() }
+                    interleaveLists(m.await(), t.await())
+                }
+            }
+        }
+        if (row1Items.isNotEmpty()) {
+            rows.add(
+                CatalogRow(
+                    id = "search_recommended",
+                    title = if (simklConnected) {
+                        if (isFrench) "Recommandé pour vous" else "Recommended For You"
+                    } else {
+                        if (isFrench) "Tendances du moment" else "Trending Now"
+                    },
+                    sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                    items = row1Items,
+                    mediaType = filterType ?: MediaType.MOVIE,
+                ),
+            )
+        }
+
+        // Row 2: Popular Movies (if Movies allowed)
+        if (allowMovies) {
+            val movieItems = fillRow(
+                initialSeeds = p1PopMov,
+                excludeWatched = false,
+            ) { page ->
+                fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.MOST_POPULAR, null, (page + 1).toString(), lang, excludeAnim)
+            }
+            if (movieItems.isNotEmpty()) {
+                rows.add(
+                    CatalogRow(
+                        id = "search_popular_movies",
+                        title = if (isFrench) "Films populaires" else "Popular Movies",
+                        sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                        items = movieItems,
+                        mediaType = MediaType.MOVIE,
+                    ),
+                )
+            }
+        }
+
+        // Row 3: Popular TV Shows (if Shows allowed)
+        if (allowShows) {
+            val showItems = fillRow(
+                initialSeeds = p1PopTv,
+                excludeWatched = false,
+            ) { page ->
+                fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.MOST_POPULAR, null, (page + 1).toString(), lang, excludeAnim)
+            }
+            if (showItems.isNotEmpty()) {
+                rows.add(
+                    CatalogRow(
+                        id = "search_popular_shows",
+                        title = if (isFrench) "Séries TV populaires" else "Popular TV Shows",
+                        sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                        items = showItems,
+                        mediaType = MediaType.SERIES,
+                    ),
+                )
+            }
+        }
+
+        // Row 4: Top Rated Picks (blended or filtered by type, deduped cleanly against rows 1..3)
+        val topRatedItems = fillRow(
+            initialSeeds = interleaveLists(p1TopMov, p1TopTv),
+            excludeWatched = false,
+        ) { page ->
+            coroutineScope {
+                val m = async { if (allowMovies) fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.TOP_RATED, null, (page + 1).toString(), lang, excludeAnim) else emptyList() }
+                val t = async { if (allowShows) fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.TOP_RATED, null, (page + 1).toString(), lang, excludeAnim) else emptyList() }
+                interleaveLists(m.await(), t.await())
+            }
+        }
+        if (topRatedItems.isNotEmpty()) {
+            rows.add(
+                CatalogRow(
+                    id = "search_top_rated",
+                    title = if (isFrench) "Les mieux notés" else "Top Rated Picks",
+                    sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                    items = topRatedItems,
+                    mediaType = filterType ?: MediaType.MOVIE,
+                ),
+            )
+        }
+
+        rows
+    }
+
+    suspend fun loadMoreSearchRowPage(
+        rowId: String,
+        page: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        existingKeys: Set<String>,
+        filterType: MediaType? = null,
+    ): List<MediaItem> = withContext(Dispatchers.Default) {
+        val lang = prefs.tmdbLanguageTag()
+        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION)
+        val allowMovies = prefs.isCategoryEnabled(ContentCategory.MOVIES) && (filterType == null || filterType == MediaType.MOVIE)
+        val allowShows = prefs.isCategoryEnabled(ContentCategory.TV_SERIES) && (filterType == null || filterType == MediaType.SERIES)
+        val p = page.coerceAtLeast(1).toString()
+
+        val raw = when (rowId) {
+            "search_popular_movies" -> if (allowMovies) {
+                fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.MOST_POPULAR, null, p, lang, excludeAnim)
+            } else {
+                emptyList()
+            }
+            "search_popular_shows" -> if (allowShows) {
+                fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.MOST_POPULAR, null, p, lang, excludeAnim)
+            } else {
+                emptyList()
+            }
+            "search_top_rated" -> coroutineScope {
+                val m = async { if (allowMovies) fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.TOP_RATED, null, p, lang, excludeAnim) else emptyList() }
+                val t = async { if (allowShows) fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.TOP_RATED, null, p, lang, excludeAnim) else emptyList() }
+                interleaveLists(m.await(), t.await())
+            }
+            else -> coroutineScope {
+                val m = async { if (allowMovies) fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, DiscoverSortOption.TRENDING, null, p, lang, excludeAnim) else emptyList() }
+                val t = async { if (allowShows) fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, DiscoverSortOption.TRENDING, null, p, lang, excludeAnim) else emptyList() }
+                interleaveLists(m.await(), t.await())
+            }
+        }
+
+        val cleaned = filterByPreferences(raw, prefs)
+            .filter { (!it.posterUrl.isNullOrBlank() || !it.backdropUrl.isNullOrBlank()) && (filterType == null || it.type == filterType) }
+            .filter { "${it.type}:${it.canonicalKey()}" !in existingKeys }
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+        overlayImdbRatings(cloudBaseUrl, cleaned)
+    }
+
+    suspend fun overlayImdbRatings(cloudBaseUrl: String, items: List<MediaItem>): List<MediaItem> {
+        if (cloudBaseUrl.isBlank() || items.isEmpty()) return items
+        val ids = items.mapNotNull { it.imdbId?.takeIf { id -> id.startsWith("tt") } }.distinct()
+        if (ids.isEmpty()) return items
+        val ratings = runCatching { cloudClient.lookupImdbRatings(cloudBaseUrl, ids) }.getOrDefault(emptyMap())
+        if (ratings.isEmpty()) return items
+        return items.map { item ->
+            val hit = item.imdbId?.let { ratings[it] }
+            if (hit != null && hit.rating > 0.0) item.copy(rating = hit.rating) else item
+        }
+    }
+
+    private suspend fun fetchDiscoverSingleType(
+        cloudBaseUrl: String,
+        type: MediaType,
+        sortOption: DiscoverSortOption,
+        genreChip: TmdbGenreChip?,
+        page: String,
+        lang: String,
+        excludeAnim: Boolean,
+        fallbackCatalogId: String = "tmdb.top",
+    ): List<MediaItem> {
+        val path = when {
+            sortOption == DiscoverSortOption.TRENDING && genreChip == null ->
+                if (type == MediaType.SERIES) "/trending/tv/week" else "/trending/movie/week"
+            type == MediaType.SERIES -> "/discover/tv"
+            else -> "/discover/movie"
+        }
+        val params = LinkedHashMap<String, String>().apply {
+            put("language", lang)
+            put("page", page)
+            if (path.startsWith("/discover/")) {
+                applyDiscoverSortParams(this, type, sortOption, isScoped = genreChip != null)
+                if (genreChip != null) put("with_genres", genreChip.id.toString())
+                if (excludeAnim) put("without_genres", "16")
+            }
+        }
+        var v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
+        if (v3.isEmpty() && sortOption == DiscoverSortOption.TRENDING && path.startsWith("/discover/")) {
+            params.remove("primary_release_date.gte")
+            params.remove("air_date.gte")
+            v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
+        }
+        return if (v3.isNotEmpty()) {
+            v3
+        } else {
+            fetchFallbackDiscover(type, genreChip, page.toIntOrNull() ?: 1, sortOption, fallbackCatalogId)
+        }
+    }
+
+    internal fun applyDiscoverSortParams(
+        params: MutableMap<String, String>,
+        type: MediaType,
+        sortOption: DiscoverSortOption,
+        isScoped: Boolean = false,
+        todayIso: String = localDateIsoToday(),
+    ) {
+        val isTv = type == MediaType.SERIES
+        params["sort_by"] = if (isTv) sortOption.tvParam else sortOption.movieParam
+        when (sortOption) {
+            DiscoverSortOption.MOST_POPULAR -> {
+                // Pure popularity.desc with no restrictive date window
+            }
+            DiscoverSortOption.TOP_RATED -> {
+                // Vote floor prevents obscure 1-vote titles from polluting Top Rated
+                val floor = if (isTv) "100" else "200"
+                val existing = params["vote_count.gte"]?.toIntOrNull() ?: 0
+                if (existing < floor.toInt()) {
+                    params["vote_count.gte"] = floor
+                }
+            }
+            DiscoverSortOption.TRENDING -> {
+                // For scoped /discover queries where /trending isn't available, window to recent buzz
+                val recentIso = subtractDaysIso(todayIso, 180)
+                if (isTv) {
+                    params["air_date.gte"] = recentIso
+                } else {
+                    params["primary_release_date.gte"] = recentIso
+                }
+                if (isScoped && !params.containsKey("vote_count.gte")) {
+                    params["vote_count.gte"] = "20"
+                }
+            }
+            DiscoverSortOption.NEWEST -> {
+                if (isTv) {
+                    params["first_air_date.lte"] = todayIso
+                    params["vote_count.gte"] = "10"
+                } else {
+                    params["primary_release_date.lte"] = todayIso
+                    params["vote_count.gte"] = "15"
+                }
+            }
+            DiscoverSortOption.TITLE_AZ -> {
+                params["vote_count.gte"] = if (isTv) "30" else "50"
+            }
+        }
+    }
+
+    private suspend fun fetchFallbackDiscover(
+        type: MediaType,
+        genreChip: TmdbGenreChip?,
+        page: Int,
+        sortOption: DiscoverSortOption = DiscoverSortOption.MOST_POPULAR,
+        defaultCatalogId: String = "tmdb.top",
+    ): List<MediaItem> {
+        val skip = ((page - 1).coerceAtLeast(0)) * 20
+        val catalogId = when (sortOption) {
+            DiscoverSortOption.TRENDING -> "tmdb.trending"
+            DiscoverSortOption.NEWEST -> "tmdb.latest"
+            else -> defaultCatalogId
+        }
+        var raw = runCatching {
+            fallbackAddon.getCatalogPage(catalogId, type, genreChip?.elfhostedName, skip)
+        }.getOrDefault(emptyList())
+        if (raw.isEmpty() && catalogId != "tmdb.top") {
+            raw = runCatching {
+                fallbackAddon.getCatalogPage("tmdb.top", type, genreChip?.elfhostedName, skip)
+            }.getOrDefault(emptyList())
+        }
+        if (raw.isEmpty() && skip > 0) {
+            raw = runCatching {
+                fallbackAddon.getCatalogPage("tmdb.top", type, genreChip?.elfhostedName, 0)
+            }.getOrDefault(emptyList())
+        }
+        return sortItemsLocally(raw, sortOption)
+    }
+
+    private suspend fun fetchTmdbV3List(
+        cloudBaseUrl: String,
+        path: String,
+        params: Map<String, String>,
+        defaultType: MediaType?,
+    ): List<MediaItem> {
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl)
+        if (base.isBlank()) return emptyList()
+        return try {
+            val qs = params.entries.joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
+            val url = "$base/v1/tmdb$path" + if (qs.isNotBlank()) "?$qs" else ""
+            val resp = http.get(url) {
+                header("Accept", "application/json")
+            }
+            if (!resp.status.isSuccess()) return emptyList()
+            parseTmdbV3Results(resp.bodyAsText(), defaultType)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    internal fun parseTmdbV3Results(body: String, defaultType: MediaType?): List<MediaItem> = try {
+        val root = json.parseToJsonElement(body).jsonObject
+        val arr = root["results"]?.jsonArray ?: return emptyList()
+        arr.mapNotNull { el -> parseTmdbV3Item(el.jsonObject, defaultType) }
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    private fun parseTmdbV3Item(obj: JsonObject, defaultType: MediaType?): MediaItem? {
+        val tmdbIdNum = obj["id"]?.jsonPrimitive?.intOrNull ?: return null
+        val mediaTypeStr = obj["media_type"]?.jsonPrimitive?.contentOrNull
+        if (mediaTypeStr.equals("person", ignoreCase = true)) return null
+        val type = when {
+            mediaTypeStr.equals("tv", ignoreCase = true) -> MediaType.SERIES
+            mediaTypeStr.equals("movie", ignoreCase = true) -> MediaType.MOVIE
+            defaultType != null -> defaultType
+            obj["first_air_date"] != null -> MediaType.SERIES
+            else -> MediaType.MOVIE
+        }
+        val title = (if (type == MediaType.SERIES) obj["name"] else obj["title"])?.jsonPrimitive?.contentOrNull
+            ?: obj["title"]?.jsonPrimitive?.contentOrNull
+            ?: obj["name"]?.jsonPrimitive?.contentOrNull
+            ?: return null
+        val releaseDate = (if (type == MediaType.SERIES) obj["first_air_date"] else obj["release_date"])
+            ?.jsonPrimitive?.contentOrNull?.takeIf { it.length >= 4 }
+        val year = releaseDate?.take(4)?.toIntOrNull()
+        val voteAvg = obj["vote_average"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("/") }
+        val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("/") }
+        val overview = obj["overview"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val origLang = obj["original_language"]?.jsonPrimitive?.contentOrNull
+        val genreIds = obj["genre_ids"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
+        val genres = genreIds.mapNotNull { GENRE_ID_TO_NAME[it] }
+        val isDoc = 99 in genreIds
+        val isAnime = (16 in genreIds) && origLang.equals("ja", ignoreCase = true)
+
+        return MediaItem(
+            id = "tmdb:$tmdbIdNum",
+            sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+            type = type,
+            title = title,
+            year = year,
+            rating = voteAvg,
+            posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
+            backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
+            overview = overview,
+            genres = genres,
+            tmdbId = tmdbIdNum.toString(),
+            releaseDate = releaseDate?.takeIf { it.length == 10 },
+            isDocumentary = isDoc,
+            isAnime = isAnime,
+            originalLanguage = origLang,
+        )
+    }
+
+    companion object {
+        private const val DOC_POOL_CACHE_TTL_MS = 15L * 60L * 1000L
+
+        private val DOC_RX_TRUE_CRIME = Regex(
+            """\b(true crime|serial killer|murder|homicide|killer|killers|cartel|mafia|mobster|heist|kidnap|abduct|cult leader|fraud|scam|scammer|conman|prison|inmate|murder trial|forensic|cold case|unsolved|disappearance|gangster|drug lord|convicted)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DOC_RX_NATURE_STRONG = Regex(
+            """\b(wildlife|planet earth|our planet|blue planet|frozen planet|green planet|living planet|natural world|natural history|mother nature|nature documentary|coral reef|rainforest|savanna|national park|ecosystem|marine life|safari|wilderness|antarctica|arctic|david attenborough|my octopus|free willy|march of the penguins|grizzly man|blackfish|seascape|life on earth|earth at night|tiny world|prehistoric planet|life in color|dynasties|wilderness)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DOC_RX_NATURE_ANIMAL = Regex(
+            """\b(ocean|oceans|animal|animals|jungle|whale|whales|shark|sharks|birds|lion|lions|tiger|tigers|elephant|elephants|polar bear|grizzly|wolves|species|dinosaur|dinosaurs|mammals|predators|chimpanzee|gorilla|penguin|penguins|dolphin|dolphins|octopus|forest|glacier|volcano)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DOC_RX_NATURE_FALSE_POSITIVE = Regex(
+            """\b(trainer|festival|circus|renaissance|kettle-corn)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DOC_RX_NATURE_EXCLUDE_FROM_SCIENCE = Regex(
+            """\b(planet earth|our planet|blue planet|attenborough|wildlife)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DOC_RX_SCIENCE_TECH = Regex(
+            """\b(science|scientific|technology|astronomy|cosmos|universe|astrophysics|physics|quantum|biology|genetics|dna|evolution|artificial intelligence|robotics|robot|silicon valley|algorithm|astronaut|mars|telescope|black hole|neuroscience|human brain|engineering|mathematics|spacecraft|rocket|solar system|galaxy|nasa|apollo|spacetime|microchip|biotech|deepmind|alphago|cern|collider|nova|horizon|climate science|computer science|pirate bay|tech billionaire|tesla|spacex)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DOC_RX_SPORTS = Regex(
+            """\b(formula 1|f1|nfl|nba|nhl|mlb|ufc|boxing|boxer|heavyweight|soccer|football|basketball|hockey|olympics|olympic|athlete|athletes|championship|world cup|marathon|tennis|golf|baseball|motorsport|grand prix|wrestling|wwe|skateboard|surfing|surfer|cycling|tour de france|quarterback|premier league|champions league|free solo|mountaineer|rock climbing|super bowl|nba finals|wimbledon|mike tyson|michael jordan|muhammad ali|ayrton senna|maradona|pele|messi|ronaldo|roger federer|rafael nadal|serena williams|the last dance)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DOC_RX_HISTORY_BIO = Regex(
+            """\b(world war|wwii|ww2|ww1|empire|ancient|dynasty|president|revolution|civil war|historical|history|holocaust|vietnam war|cold war|medieval|roman empire|pharaoh|nazi|hitler|kennedy|lincoln|titanic|chernobyl|biography|biographical|memoir)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val JUSTWATCH_GENRE_MAP = mapOf(
+            "act" to "Action",
+            "ani" to "Animation",
+            "cmy" to "Comedy",
+            "crm" to "Crime",
+            "doc" to "Documentary",
+            "drm" to "Drama",
+            "fnt" to "Fantasy",
+            "hst" to "History",
+            "hrr" to "Horror",
+            "fml" to "Family",
+            "msc" to "Music",
+            "trl" to "Thriller",
+            "rma" to "Romance",
+            "scf" to "Science Fiction",
+            "spt" to "Sport",
+            "war" to "War",
+            "wsn" to "Western",
+            "rly" to "Reality",
+        )
+
+        val STREAMING_NETWORKS: List<BrandEntity> = listOf(
+            BrandEntity(
+                id = "net_netflix",
+                name = "Netflix",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 213,
+                tmdbWatchProviderId = 8,
+                tvQuery = mapOf("with_networks" to "213"),
+                movieQuery = mapOf("with_watch_providers" to "8", "watch_region" to "US", "with_watch_monetization_types" to "flatrate"),
+                streamingCatalogSlug = "nfx",
+                justWatchPackages = listOf("nfx"),
+                accentHex = 0xFFE50914,
+                monogram = "N",
+                tintLogoWhite = false,
+            ),
+            BrandEntity(
+                id = "net_apple_tv",
+                name = "Apple TV+",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 2552,
+                tmdbWatchProviderId = 350,
+                tvQuery = mapOf("with_networks" to "2552"),
+                movieQuery = mapOf("with_watch_providers" to "350", "watch_region" to "US", "with_watch_monetization_types" to "flatrate"),
+                streamingCatalogSlug = "atp",
+                justWatchPackages = listOf("atp"),
+                accentHex = 0xFFE2E8F0,
+                monogram = "tv+",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "net_hbo_max",
+                name = "HBO / Max",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 49,
+                extraTmdbNetworkIds = listOf(3186),
+                tmdbWatchProviderId = 1899,
+                extraTmdbWatchProviderIds = listOf(384),
+                tvQuery = mapOf("with_networks" to "49|3186"),
+                movieQuery = mapOf("with_watch_providers" to "1899|384", "watch_region" to "US", "with_watch_monetization_types" to "flatrate"),
+                streamingCatalogSlug = "hbm",
+                justWatchPackages = listOf("mxx"),
+                accentHex = 0xFF8B5CF6,
+                monogram = "HBO",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "net_disney_plus",
+                name = "Disney+",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 2739,
+                tmdbWatchProviderId = 337,
+                tvQuery = mapOf("with_networks" to "2739"),
+                movieQuery = mapOf("with_watch_providers" to "337", "watch_region" to "US", "with_watch_monetization_types" to "flatrate"),
+                streamingCatalogSlug = "dnp",
+                justWatchPackages = listOf("dnp"),
+                accentHex = 0xFF2563EB,
+                monogram = "D+",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "net_prime_video",
+                name = "Prime Video",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 1024,
+                tmdbWatchProviderId = 9,
+                tvQuery = mapOf("with_networks" to "1024"),
+                movieQuery = mapOf("with_watch_providers" to "9", "watch_region" to "US", "with_watch_monetization_types" to "flatrate"),
+                streamingCatalogSlug = "amp",
+                justWatchPackages = listOf("amp"),
+                accentHex = 0xFF00A8E1,
+                monogram = "prime",
+                tintLogoWhite = false,
+            ),
+            BrandEntity(
+                id = "net_hulu",
+                name = "Hulu",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 453,
+                tmdbWatchProviderId = 15,
+                tvQuery = mapOf("with_networks" to "453"),
+                movieQuery = mapOf("with_watch_providers" to "15", "watch_region" to "US", "with_watch_monetization_types" to "flatrate"),
+                streamingCatalogSlug = "hlu",
+                justWatchPackages = listOf("hlu"),
+                accentHex = 0xFF1CE783,
+                monogram = "hulu",
+                tintLogoWhite = false,
+            ),
+            BrandEntity(
+                id = "net_paramount_plus",
+                name = "Paramount+",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 4330,
+                tmdbWatchProviderId = 531,
+                tvQuery = mapOf("with_networks" to "4330"),
+                movieQuery = mapOf("with_watch_providers" to "531", "watch_region" to "US", "with_watch_monetization_types" to "flatrate"),
+                streamingCatalogSlug = "pmp",
+                justWatchPackages = listOf("ppp", "ppe"),
+                accentHex = 0xFF0064FF,
+                monogram = "P+",
+                tintLogoWhite = false,
+            ),
+            BrandEntity(
+                id = "net_peacock",
+                name = "Peacock",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 3353,
+                tmdbWatchProviderId = 386,
+                extraTmdbWatchProviderIds = listOf(387),
+                tvQuery = mapOf("with_networks" to "3353"),
+                movieQuery = mapOf("with_watch_providers" to "386|387", "watch_region" to "US", "with_watch_monetization_types" to "flatrate"),
+                streamingCatalogSlug = "pcp",
+                justWatchPackages = listOf("pct", "pcp"),
+                accentHex = 0xFFF59E0B,
+                monogram = "peacock",
+                tintLogoWhite = false,
+            ),
+            BrandEntity(
+                id = "net_fx",
+                name = "FX",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 88,
+                tvQuery = mapOf("with_networks" to "88"),
+                movieQuery = emptyMap(),
+                justWatchPackages = listOf("fxn"),
+                accentHex = 0xFFE5E7EB,
+                monogram = "FX",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "net_amc",
+                name = "AMC",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 174,
+                tvQuery = mapOf("with_networks" to "174"),
+                movieQuery = emptyMap(),
+                justWatchPackages = listOf("acp", "amc"),
+                accentHex = 0xFF38BDF8,
+                monogram = "AMC",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "net_showtime",
+                name = "Showtime",
+                kind = BrandKind.NETWORK,
+                tmdbNetworkId = 67,
+                tvQuery = mapOf("with_networks" to "67"),
+                movieQuery = emptyMap(),
+                streamingCatalogSlug = "sst",
+                justWatchPackages = listOf("ppp"),
+                accentHex = 0xFFE50914,
+                monogram = "SHO",
+                tintLogoWhite = false,
+            ),
+        )
+
+        val FILM_STUDIOS: List<BrandEntity> = listOf(
+            BrandEntity(
+                id = "studio_a24",
+                name = "A24",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 41077,
+                tvQuery = mapOf("with_companies" to "41077"),
+                movieQuery = mapOf("with_companies" to "41077"),
+                wikidataQid = "Q16248298",
+                accentHex = 0xFFE5E7EB,
+                monogram = "A24",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "studio_marvel",
+                name = "Marvel Studios",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 420,
+                tvQuery = mapOf("with_companies" to "420"),
+                movieQuery = mapOf("with_companies" to "420"),
+                wikidataQid = "Q367466",
+                accentHex = 0xFFED1D24,
+                monogram = "MARVEL",
+                tintLogoWhite = false,
+            ),
+            BrandEntity(
+                id = "studio_warner",
+                name = "Warner Bros.",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 174,
+                tvQuery = mapOf("with_companies" to "174"),
+                movieQuery = mapOf("with_companies" to "174"),
+                wikidataQid = "Q126399",
+                accentHex = 0xFF3B82F6,
+                monogram = "WB",
+                tintLogoWhite = false,
+            ),
+            BrandEntity(
+                id = "studio_universal",
+                name = "Universal Pictures",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 33,
+                tvQuery = mapOf("with_companies" to "33"),
+                movieQuery = mapOf("with_companies" to "33"),
+                wikidataQid = "Q168383",
+                accentHex = 0xFF60A5FA,
+                monogram = "UNI",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "studio_paramount",
+                name = "Paramount Pictures",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 4,
+                tvQuery = mapOf("with_companies" to "4"),
+                movieQuery = mapOf("with_companies" to "4"),
+                wikidataQid = "Q159846",
+                accentHex = 0xFF2563EB,
+                monogram = "PAR",
+                tintLogoWhite = false,
+            ),
+            BrandEntity(
+                id = "studio_sony",
+                name = "Sony / Columbia",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 5,
+                extraTmdbCompanyIds = listOf(34),
+                tvQuery = mapOf("with_companies" to "5|34"),
+                movieQuery = mapOf("with_companies" to "5|34"),
+                wikidataQid = "Q186941",
+                accentHex = 0xFF94A3B8,
+                monogram = "SONY",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "studio_pixar",
+                name = "Pixar",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 3,
+                tvQuery = mapOf("with_companies" to "3"),
+                movieQuery = mapOf("with_companies" to "3"),
+                wikidataQid = "Q127552",
+                accentHex = 0xFF38BDF8,
+                monogram = "PIXAR",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "studio_lucasfilm",
+                name = "Lucasfilm",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 1,
+                tvQuery = mapOf("with_companies" to "1"),
+                movieQuery = mapOf("with_companies" to "1"),
+                wikidataQid = "Q242446",
+                accentHex = 0xFFF5C518,
+                monogram = "LF",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "studio_lionsgate",
+                name = "Lionsgate",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 1632,
+                extraTmdbCompanyIds = listOf(35),
+                tvQuery = mapOf("with_companies" to "1632|35"),
+                movieQuery = mapOf("with_companies" to "1632|35"),
+                wikidataQid = "Q515869",
+                accentHex = 0xFFF97316,
+                monogram = "LG",
+                tintLogoWhite = true,
+            ),
+            BrandEntity(
+                id = "studio_blumhouse",
+                name = "Blumhouse",
+                kind = BrandKind.STUDIO,
+                tmdbCompanyId = 3172,
+                tvQuery = mapOf("with_companies" to "3172"),
+                movieQuery = mapOf("with_companies" to "3172"),
+                wikidataQid = "Q16984664",
+                accentHex = 0xFFDC2626,
+                monogram = "BH",
+                tintLogoWhite = true,
+            ),
+        )
+
+        fun sortItemsLocally(items: List<MediaItem>, sortOption: DiscoverSortOption): List<MediaItem> = when (sortOption) {
+            DiscoverSortOption.MOST_POPULAR, DiscoverSortOption.TRENDING -> items.toList()
+            DiscoverSortOption.TOP_RATED -> items.sortedWith(
+                compareByDescending<MediaItem> { it.rating ?: -1.0 }
+                    .thenByDescending { it.year ?: 0 }
+                    .thenBy { it.title.lowercase() },
+            )
+            DiscoverSortOption.NEWEST -> items.sortedWith(
+                compareByDescending<MediaItem> {
+                    it.releaseDate?.takeIf { d -> d.length >= 4 } ?: it.year?.let { y -> "$y-01-01" } ?: ""
+                }
+                    .thenByDescending { it.rating ?: 0.0 }
+                    .thenBy { it.title.lowercase() },
+            )
+            DiscoverSortOption.TITLE_AZ -> items.sortedWith(
+                compareBy<MediaItem> { it.title.lowercase() }
+                    .thenByDescending { it.year ?: 0 },
+            )
+        }
+
+        internal fun subtractDaysIso(todayIso: String, days: Int): String {
+            val parts = todayIso.split("-")
+            var y = parts.getOrNull(0)?.toIntOrNull() ?: return "2025-01-01"
+            var m = parts.getOrNull(1)?.toIntOrNull() ?: return "2025-01-01"
+            var d = parts.getOrNull(2)?.toIntOrNull() ?: return "2025-01-01"
+            var remaining = days.coerceAtLeast(0)
+            while (remaining > 0) {
+                if (d > remaining) {
+                    d -= remaining
+                    remaining = 0
+                } else {
+                    remaining -= d
+                    m -= 1
+                    if (m < 1) {
+                        m = 12
+                        y -= 1
+                    }
+                    d = when (m) {
+                        1, 3, 5, 7, 8, 10, 12 -> 31
+                        4, 6, 9, 11 -> 30
+                        2 -> if ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)) 29 else 28
+                        else -> 30
+                    }
+                }
+            }
+            val mm = m.toString().padStart(2, '0')
+            val dd = d.toString().padStart(2, '0')
+            return "$y-$mm-$dd"
+        }
+
+        val DISCOVER_GENRES: List<TmdbGenreChip> = listOf(
+            TmdbGenreChip(10759, "Action & Adventure", "Action & Aventure", "Action & Adventure"),
+            TmdbGenreChip(28, "Action", "Action", "Action"),
+            TmdbGenreChip(12, "Adventure", "Aventure", "Adventure"),
+            TmdbGenreChip(16, "Animation", "Animation", "Animation"),
+            TmdbGenreChip(35, "Comedy", "Comédie", "Comedy"),
+            TmdbGenreChip(80, "Crime", "Crime", "Crime"),
+            TmdbGenreChip(99, "Documentary", "Documentaire", "Documentary"),
+            TmdbGenreChip(18, "Drama", "Drame", "Drama"),
+            TmdbGenreChip(10751, "Family", "Famille", "Family"),
+            TmdbGenreChip(14, "Fantasy", "Fantastique", "Fantasy"),
+            TmdbGenreChip(36, "History", "Histoire", "History"),
+            TmdbGenreChip(27, "Horror", "Horreur", "Horror"),
+            TmdbGenreChip(10762, "Kids", "Enfants", "Kids"),
+            TmdbGenreChip(10402, "Music", "Musique", "Music"),
+            TmdbGenreChip(9648, "Mystery", "Mystère", "Mystery"),
+            TmdbGenreChip(10763, "News", "Actualités", "News"),
+            TmdbGenreChip(10764, "Reality", "Télé-réalité", "Reality"),
+            TmdbGenreChip(10749, "Romance", "Romance", "Romance"),
+            TmdbGenreChip(878, "Science Fiction", "Science-Fiction", "Science Fiction"),
+            TmdbGenreChip(10765, "Sci-Fi & Fantasy", "Sci-Fi & Fantastique", "Sci-Fi & Fantasy"),
+            TmdbGenreChip(10766, "Soap", "Feuilleton", "Soap"),
+            TmdbGenreChip(10767, "Talk", "Talk-show", "Talk"),
+            TmdbGenreChip(53, "Thriller", "Thriller", "Thriller"),
+            TmdbGenreChip(10752, "War & Western", "Guerre & Western", "War"),
+        )
+
+        private val GENRE_ID_TO_NAME: Map<Int, String> = DISCOVER_GENRES.associate { it.id to it.nameEn } + mapOf(
+            37 to "Western",
+            10768 to "War & Politics",
+            10770 to "TV Movie",
+        )
+
+        /**
+         * Enforces SPEC §3 strict visibility rules across Home, recommendations, carousels,
+         * Movies, and TV Series (never applied to explicit Search results!).
+         */
+        fun filterByPreferences(items: List<MediaItem>, prefs: UserPreferences): List<MediaItem> =
+            items.filter { item ->
+                if (!prefs.isCategoryEnabled(ContentCategory.ANIMATION) && item.isAnimationGenre()) {
+                    return@filter false
+                }
+                if (item.isLiveEvent && !prefs.isCategoryEnabled(ContentCategory.LIVE_SPORTS)) {
+                    return@filter false
+                }
+                if (item.isAnime && !prefs.isCategoryEnabled(ContentCategory.ANIME)) {
+                    return@filter false
+                }
+                if (item.isDocumentary && !prefs.isCategoryEnabled(ContentCategory.DOCUMENTARY)) {
+                    return@filter false
+                }
+                if (!item.isLiveEvent && !item.isAnime && !item.isDocumentary) {
+                    if (item.type == MediaType.MOVIE && !prefs.isCategoryEnabled(ContentCategory.MOVIES)) {
+                        return@filter false
+                    }
+                    if (item.type == MediaType.SERIES && !prefs.isCategoryEnabled(ContentCategory.TV_SERIES)) {
+                        return@filter false
+                    }
+                }
+                true
+            }
+
+        private fun interleaveLists(a: List<MediaItem>, b: List<MediaItem>): List<MediaItem> {
+            val out = ArrayList<MediaItem>(a.size + b.size)
+            val max = maxOf(a.size, b.size)
+            for (i in 0 until max) {
+                if (i < a.size) out.add(a[i])
+                if (i < b.size) out.add(b[i])
+            }
+            return out
+        }
+    }
+}

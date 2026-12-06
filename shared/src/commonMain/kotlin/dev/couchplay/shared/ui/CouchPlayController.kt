@@ -1,0 +1,3524 @@
+package dev.couchplay.shared.ui
+
+import dev.couchplay.shared.data.cloud.AdminUiState
+import dev.couchplay.shared.data.cloud.CloudAccountClient
+import dev.couchplay.shared.data.cloud.CloudProfileSnapshot
+import dev.couchplay.shared.data.cloud.CloudSimklSecrets
+import dev.couchplay.shared.data.cloud.SportsAddonDto
+import dev.couchplay.shared.data.simkl.SimklAuthUiState
+import dev.couchplay.shared.data.simkl.SimklCandidate
+import dev.couchplay.shared.data.simkl.SimklClient
+import dev.couchplay.shared.data.simkl.SimklLibraryBundle
+import dev.couchplay.shared.data.simkl.SimklManager
+import dev.couchplay.shared.data.simkl.SimklMarkResult
+import dev.couchplay.shared.data.simkl.SimklMarkStatus
+import dev.couchplay.shared.data.simkl.SimklPlanToWatch
+import dev.couchplay.shared.data.simkl.SimklRecommendations
+import dev.couchplay.shared.data.simkl.SimklReleaseNotification
+import dev.couchplay.shared.data.simkl.SimklSyncStatus
+import dev.couchplay.shared.data.simkl.SimklUserStats
+import dev.couchplay.shared.data.simkl.SimklWatchingShow
+import dev.couchplay.shared.data.sources.AniListProvider
+import dev.couchplay.shared.data.sources.BrandEntity
+import dev.couchplay.shared.data.sources.BrandMediaFilter
+import dev.couchplay.shared.data.sources.DiscoverMediaFilter
+import dev.couchplay.shared.data.sources.DiscoverSortOption
+import dev.couchplay.shared.data.sources.JellyfinProvider
+import dev.couchplay.shared.data.sources.LiveSportsProvider
+import dev.couchplay.shared.data.sources.SourceManager
+import dev.couchplay.shared.data.sources.StreamMetadataParser
+import dev.couchplay.shared.data.sources.StremioAddonProvider
+import dev.couchplay.shared.data.sources.TmdbCatalogProvider
+import dev.couchplay.shared.data.sources.TorBoxProvider
+import dev.couchplay.shared.data.storage.LocalProfileStore
+import dev.couchplay.shared.data.storage.SyncRepository
+import dev.couchplay.shared.data.update.AppUpdateClient
+import dev.couchplay.shared.data.update.AppUpdateUiState
+import dev.couchplay.shared.data.update.ManifestFetchResult
+import dev.couchplay.shared.data.update.NoOpPlatformAppUpdater
+import dev.couchplay.shared.data.update.PlatformAppUpdater
+import dev.couchplay.shared.data.update.UpdateInstallOutcome
+import dev.couchplay.shared.data.update.UpdateInstallPhase
+import dev.couchplay.shared.model.CatalogRow
+import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.Episode
+import dev.couchplay.shared.model.MediaDetail
+import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaSourceConfig
+import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.ProfileDataState
+import dev.couchplay.shared.model.SourceType
+import dev.couchplay.shared.model.StreamSource
+import dev.couchplay.shared.model.SubtitleLanguageFilter
+import dev.couchplay.shared.model.SubtitleTrackOption
+import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.UserProfile
+import dev.couchplay.shared.model.WatchProgress
+import dev.couchplay.shared.model.WatchedIndex
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import dev.couchplay.shared.platform.KeyValueSecretStore
+import dev.couchplay.shared.platform.TextFileStore
+import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.platform.pickLocalProfileImage
+import dev.couchplay.shared.platform.platformDeviceLabel
+import dev.couchplay.shared.platform.randomShortId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+enum class NavTab {
+    HOME,
+    DISCOVER,
+    MOVIES,
+    SHOWS,
+    ANIME,
+    DOCUMENTARY,
+    LIVE_SPORTS,
+    SIMKL,
+    SEARCH,
+    SETTINGS,
+}
+
+enum class OnboardingMode {
+    NEW_VIEWER,
+    RETURNING_VIEWER,
+    ADMIN_LOGIN,
+}
+
+data class OnboardingUiState(
+    val active: Boolean = false,
+    val mode: OnboardingMode = OnboardingMode.NEW_VIEWER,
+    val step: Int = 1,
+    val isFirstLaunch: Boolean = false,
+    val loggedOut: Boolean = false,
+    val verifying: Boolean = false,
+    val errorMessage: String = "",
+    val requestSheetOpen: Boolean = false,
+    val requestSubmitting: Boolean = false,
+    val requestErrorMessage: String = "",
+    val requestSuccessMessage: String = "",
+    val activatedProfileName: String = "",
+    val streamingActivated: Boolean = false,
+    val isReturningRestore: Boolean = false,
+    val restoredSimklConnected: Boolean = false,
+    val restoredSimklUsername: String = "",
+    val restoredProgressCount: Int = 0,
+)
+
+enum class PlaybackLaunchStage {
+    FINDING_STREAMS,
+    SELECTING_QUALITY,
+    BUFFERING_VIDEO,
+    ERROR,
+}
+
+data class PlaybackLaunchState(
+    val requestId: Long,
+    val item: MediaItem,
+    val title: String,
+    val backdropUrl: String?,
+    val season: Int = 0,
+    val episode: Int = 0,
+    val episodeTitle: String = "",
+    val stage: PlaybackLaunchStage = PlaybackLaunchStage.FINDING_STREAMS,
+    val qualityLabel: String? = null,
+    val errorMessage: String? = null,
+    val isErrorNoStreams: Boolean = false,
+    val canRetry: Boolean = true,
+) {
+    val episodeSubtitle: String?
+        get() = if (season > 0 && episode > 0) {
+            buildString {
+                append("S$season · E${episode.toString().padStart(2, '0')}")
+                if (episodeTitle.isNotBlank()) append(" · $episodeTitle")
+            }
+        } else {
+            null
+        }
+}
+
+enum class LibraryStatusFilter {
+    WATCHLIST,
+    WATCHED,
+    FAVORITES,
+    UPCOMING,
+}
+
+enum class LibraryTypeFilter {
+    MOVIES,
+    TV_SHOWS,
+    ANIME,
+    DOCUMENTARIES,
+}
+
+enum class LibrarySortMode {
+    DEFAULT,
+    RATING,
+    NEWEST,
+    TITLE_AZ,
+}
+
+data class LibraryUiState(
+    val statusFilter: LibraryStatusFilter = LibraryStatusFilter.WATCHLIST,
+    val typeFilter: LibraryTypeFilter = LibraryTypeFilter.MOVIES,
+    val searchText: String = "",
+    val sortMode: LibrarySortMode = LibrarySortMode.DEFAULT,
+)
+
+data class DiscoverUiState(
+    val mediaFilter: DiscoverMediaFilter = DiscoverMediaFilter.ALL,
+    val sortOption: DiscoverSortOption = DiscoverSortOption.MOST_POPULAR,
+    val selectedGenreId: Int? = null,
+)
+
+enum class CategoryGridSource {
+    TMDB_ROW,
+    TMDB_DOCUMENTARY,
+    ANILIST_ROW,
+    HOME_CATALOG_ROW,
+    FIXED_LIST,
+}
+
+data class CategoryGridSpec(
+    val id: String,
+    val title: String,
+    val eyebrow: String = "",
+    val subtitle: String? = null,
+    val source: CategoryGridSource,
+    val rowId: String,
+    val mediaType: MediaType = MediaType.MOVIE,
+    val sourceId: String = "",
+    val supportsPagination: Boolean = true,
+    val supportsSorting: Boolean = true,
+    val defaultSort: DiscoverSortOption = DiscoverSortOption.MOST_POPULAR,
+    val initialItems: List<MediaItem> = emptyList(),
+)
+
+data class CategoryGridUiState(
+    val spec: CategoryGridSpec? = null,
+    val sortOption: DiscoverSortOption = DiscoverSortOption.MOST_POPULAR,
+    val userSelectedSort: Boolean = false,
+    val items: List<MediaItem> = emptyList(),
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val hasMore: Boolean = true,
+    val currentPage: Int = 1,
+)
+
+data class BrandCatalogUiState(
+    val brand: BrandEntity? = null,
+    val mediaFilter: BrandMediaFilter = BrandMediaFilter.ALL,
+    val sortOption: DiscoverSortOption = DiscoverSortOption.MOST_POPULAR,
+    val items: List<MediaItem> = emptyList(),
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val hasMore: Boolean = true,
+    val currentPage: Int = 1,
+)
+
+sealed interface AppDestination {
+    data object Browse : AppDestination
+    data class CategoryGrid(val spec: CategoryGridSpec) : AppDestination
+    data class BrandCatalog(val brand: BrandEntity) : AppDestination
+    data class Detail(val item: MediaItem) : AppDestination
+    data class Trailer(
+        val item: MediaItem,
+        val youtubeId: String,
+        val title: String,
+        val returnToDetail: Boolean,
+    ) : AppDestination
+    data class Player(
+        val item: MediaItem,
+        val detail: MediaDetail?,
+        val stream: StreamSource,
+        val allStreams: List<StreamSource>,
+        val externalSubtitles: List<SubtitleTrackOption>,
+        val season: Int,
+        val episode: Int,
+        val episodeTitle: String,
+        val startPositionMs: Long,
+    ) : AppDestination
+}
+
+class CouchPlayController(
+    stateFileStore: TextFileStore,
+    val secretStore: KeyValueSecretStore,
+    simklCacheStore: TextFileStore,
+    private val deviceMaxVideoQuality: String? = null,
+    private val deviceSupportsDolbyVision: Boolean = true,
+    private val platformUpdater: PlatformAppUpdater = NoOpPlatformAppUpdater,
+    private val updateClient: AppUpdateClient = AppUpdateClient(),
+    private val autoCheckUpdatesOnStartup: Boolean = true,
+) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val store: SyncRepository = LocalProfileStore(stateFileStore, secretStore)
+    private val sourceManager = SourceManager(secretStore)
+    val cloudClient = CloudAccountClient()
+    val tmdbCatalog = TmdbCatalogProvider(cloudClient = cloudClient)
+    val aniListProvider = AniListProvider()
+    val liveSportsProvider = LiveSportsProvider()
+    val simklManager = SimklManager(store, secretStore, simklCacheStore)
+
+    val activeProfileState: StateFlow<ProfileDataState> = store.activeProfileState
+    val allProfiles: StateFlow<List<UserProfile>> = store.allProfiles
+    val cloudBaseUrl: StateFlow<String> = store.cloudBaseUrl
+    val simklAuthUi: StateFlow<SimklAuthUiState> = simklManager.authUi
+    val simklWatchingShows: StateFlow<List<SimklWatchingShow>> = simklManager.watchingShows
+    val simklPlanToWatch: StateFlow<SimklPlanToWatch> = simklManager.planToWatch
+    val simklReleaseNotifications: StateFlow<List<SimklReleaseNotification>> = simklManager.releaseNotifications
+    val readNotificationIds: StateFlow<Set<String>> = simklManager.readNotificationIds
+    val simklCompletedIndex: StateFlow<WatchedIndex> = simklManager.completedWatchedIndex
+    val simklUserStats: StateFlow<SimklUserStats> = simklManager.userStats
+    val simklLibraryBundle: StateFlow<SimklLibraryBundle> = simklManager.libraryBundle
+    val simklRecommendations: StateFlow<SimklRecommendations> = simklManager.recommendations
+    val simklSyncStatus: StateFlow<SimklSyncStatus> = simklManager.syncStatus
+    val simklSyncErrorMessage: StateFlow<String?> = simklManager.syncErrorMessage
+
+    val browseViewState = BrowseViewStateStore()
+
+    private val _heroSlides = MutableStateFlow<List<MediaItem>>(emptyList())
+    val heroSlides: StateFlow<List<MediaItem>> = _heroSlides.asStateFlow()
+
+    private val _categoryRows = MutableStateFlow<List<CatalogRow>>(emptyList())
+    val categoryRows: StateFlow<List<CatalogRow>> = _categoryRows.asStateFlow()
+
+    private val _categoryRowsByCategory = MutableStateFlow<Map<ContentCategory, List<CatalogRow>>>(emptyMap())
+    val categoryRowsByCategory: StateFlow<Map<ContentCategory, List<CatalogRow>>> = _categoryRowsByCategory.asStateFlow()
+
+    private val _categoryLoading = MutableStateFlow(false)
+    val categoryLoading: StateFlow<Boolean> = _categoryLoading.asStateFlow()
+
+    private val _discoverUiState = MutableStateFlow(DiscoverUiState())
+    val discoverUiState: StateFlow<DiscoverUiState> = _discoverUiState.asStateFlow()
+
+    private val _discoverItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    val discoverItems: StateFlow<List<MediaItem>> = _discoverItems.asStateFlow()
+
+    private val _discoverLoading = MutableStateFlow(false)
+    val discoverLoading: StateFlow<Boolean> = _discoverLoading.asStateFlow()
+
+    private val _brandLogos = MutableStateFlow<Map<String, String>>(emptyMap())
+    val brandLogos: StateFlow<Map<String, String>> = _brandLogos.asStateFlow()
+
+    private val _brandCatalogUi = MutableStateFlow(BrandCatalogUiState())
+    val brandCatalogUi: StateFlow<BrandCatalogUiState> = _brandCatalogUi.asStateFlow()
+
+    private val _categoryGridUi = MutableStateFlow(CategoryGridUiState())
+    val categoryGridUi: StateFlow<CategoryGridUiState> = _categoryGridUi.asStateFlow()
+
+    private val _libraryUiState = MutableStateFlow(LibraryUiState())
+    val libraryUiState: StateFlow<LibraryUiState> = _libraryUiState.asStateFlow()
+
+    private val _searchFilterType = MutableStateFlow<MediaType?>(null)
+    val searchFilterType: StateFlow<MediaType?> = _searchFilterType.asStateFlow()
+
+    private val _liveSportsSelectedSportId = MutableStateFlow<String?>(null)
+    val liveSportsSelectedSportId: StateFlow<String?> = _liveSportsSelectedSportId.asStateFlow()
+
+    private val _liveSportsSnapshot = MutableStateFlow(LiveSportsProvider.LiveSportsSnapshot())
+    val liveSportsSnapshot: StateFlow<LiveSportsProvider.LiveSportsSnapshot> = _liveSportsSnapshot.asStateFlow()
+
+    private val _liveSportsLoading = MutableStateFlow(false)
+    val liveSportsLoading: StateFlow<Boolean> = _liveSportsLoading.asStateFlow()
+
+    private val _preSearchItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    val preSearchItems: StateFlow<List<MediaItem>> = _preSearchItems.asStateFlow()
+
+    private val _preSearchRows = MutableStateFlow<List<CatalogRow>>(emptyList())
+    val preSearchRows: StateFlow<List<CatalogRow>> = _preSearchRows.asStateFlow()
+
+    private val _preSearchLoading = MutableStateFlow(false)
+    val preSearchLoading: StateFlow<Boolean> = _preSearchLoading.asStateFlow()
+
+    private val preSearchRowPages = HashMap<String, Int>()
+    private val loadingMorePreSearchRows = HashSet<String>()
+    private var preSearchJob: Job? = null
+
+    private val _streamRoutingMode = MutableStateFlow("direct")
+    val streamRoutingMode: StateFlow<String> = _streamRoutingMode.asStateFlow()
+
+    private val _runtimeSportsAddons = MutableStateFlow<List<SportsAddonDto>>(emptyList())
+    val runtimeSportsAddons: StateFlow<List<SportsAddonDto>> = _runtimeSportsAddons.asStateFlow()
+
+    private val _detailTorBoxChecked = MutableStateFlow(false)
+    val detailTorBoxChecked: StateFlow<Boolean> = _detailTorBoxChecked.asStateFlow()
+
+    private val _playbackLaunch = MutableStateFlow<PlaybackLaunchState?>(null)
+    val playbackLaunch: StateFlow<PlaybackLaunchState?> = _playbackLaunch.asStateFlow()
+    private var playbackLaunchJob: Job? = null
+    private var playbackLaunchSeq: Long = 0L
+    private var preLaunchDestination: AppDestination? = null
+    private var pendingPlaybackRetry: (() -> Unit)? = null
+
+    private val _detailTorBoxUnavailable = MutableStateFlow(false)
+    val detailTorBoxUnavailable: StateFlow<Boolean> = _detailTorBoxUnavailable.asStateFlow()
+
+    private val categoryPageCounters = HashMap<String, Int>()
+    private var activeDiscoverPage = 1
+    private val destinationBackStack = ArrayDeque<AppDestination>()
+
+    private val _selectedTab = MutableStateFlow(NavTab.HOME)
+    val selectedTab: StateFlow<NavTab> = _selectedTab.asStateFlow()
+
+    private val _settingsInitialSection = MutableStateFlow<String?>(null)
+    val settingsInitialSection: StateFlow<String?> = _settingsInitialSection.asStateFlow()
+
+    private val _destination = MutableStateFlow<AppDestination>(AppDestination.Browse)
+    val destination: StateFlow<AppDestination> = _destination.asStateFlow()
+
+    private val _homeRows = MutableStateFlow<List<CatalogRow>>(emptyList())
+    val homeRows: StateFlow<List<CatalogRow>> = _homeRows.asStateFlow()
+
+    private val _homeLoading = MutableStateFlow(false)
+    val homeLoading: StateFlow<Boolean> = _homeLoading.asStateFlow()
+
+    private val _catalogItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    val catalogItems: StateFlow<List<MediaItem>> = _catalogItems.asStateFlow()
+
+    private val _catalogLoading = MutableStateFlow(false)
+    val catalogLoading: StateFlow<Boolean> = _catalogLoading.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchResults = MutableStateFlow<List<MediaItem>>(emptyList())
+    val searchResults: StateFlow<List<MediaItem>> = _searchResults.asStateFlow()
+
+    private val _searchLoading = MutableStateFlow(false)
+    val searchLoading: StateFlow<Boolean> = _searchLoading.asStateFlow()
+
+    private val _detailState = MutableStateFlow<MediaDetail?>(null)
+    val detailState: StateFlow<MediaDetail?> = _detailState.asStateFlow()
+
+    private val _detailLoading = MutableStateFlow(false)
+    val detailLoading: StateFlow<Boolean> = _detailLoading.asStateFlow()
+
+    private val _streamsLoading = MutableStateFlow(false)
+    val streamsLoading: StateFlow<Boolean> = _streamsLoading.asStateFlow()
+
+    private val _loadedStreams = MutableStateFlow<List<StreamSource>>(emptyList())
+    val loadedStreams: StateFlow<List<StreamSource>> = _loadedStreams.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _onboardingUi = MutableStateFlow(
+        OnboardingUiState(
+            active = !store.onboardingCompleted.value,
+            mode = OnboardingMode.NEW_VIEWER,
+            step = 1,
+            isFirstLaunch = !store.onboardingCompleted.value,
+        ),
+    )
+    val onboardingUi: StateFlow<OnboardingUiState> = _onboardingUi.asStateFlow()
+
+    private val _adminUi = MutableStateFlow(
+        AdminUiState(
+            signedIn = secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() && store.cloudBaseUrl.value.isNotBlank(),
+            cloudBaseUrl = store.cloudBaseUrl.value,
+        ),
+    )
+    val adminUi: StateFlow<AdminUiState> = _adminUi.asStateFlow()
+
+    private val _updateUi = MutableStateFlow(
+        AppUpdateUiState(
+            installedVersionName = platformUpdater.installedVersionName,
+            installedVersionCode = platformUpdater.installedVersionCode,
+            lastCheckedMs = store.getUpdateCheckPersistence().lastAutoCheckMs,
+        ),
+    )
+    val updateUi: StateFlow<AppUpdateUiState> = _updateUi.asStateFlow()
+
+    private var searchJob: Job? = null
+    private var cloudSyncJob: Job? = null
+    private var categoryLoadJob: Job? = null
+    private var discoverJob: Job? = null
+    private var brandCatalogJob: Job? = null
+    private var categoryGridJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateInstallJob: Job? = null
+    private val loadingMoreCategoryRows = HashSet<String>()
+
+    init {
+        simklManager.onStateChanged = { scheduleCloudBackup() }
+        refreshHome()
+        if (secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() && store.cloudBaseUrl.value.isNotBlank()) {
+            refreshAdminOverview(silent = true)
+        }
+        if (autoCheckUpdatesOnStartup) {
+            scope.launch {
+                delay(2_500L)
+                checkForUpdates(manual = false)
+            }
+        }
+    }
+
+    fun pageKeyForDestination(dest: AppDestination = _destination.value): String = when (dest) {
+        AppDestination.Browse -> "tab_${_selectedTab.value.name}"
+        is AppDestination.CategoryGrid -> "cat_grid_${dest.spec.id}"
+        is AppDestination.BrandCatalog -> "brand_${dest.brand.id}"
+        is AppDestination.Detail -> "detail_${dest.item.canonicalKey()}"
+        is AppDestination.Trailer -> "trailer_${dest.youtubeId}"
+        is AppDestination.Player -> "player_${dest.item.canonicalKey()}"
+    }
+
+    fun selectTab(tab: NavTab) {
+        if (tab != NavTab.SETTINGS) _settingsInitialSection.value = null
+        destinationBackStack.clear()
+        _selectedTab.value = tab
+        _destination.value = AppDestination.Browse
+        when (tab) {
+            NavTab.HOME -> {
+                if (_homeRows.value.isEmpty()) refreshHome()
+                else if (activeProfileState.value.simkl.connected &&
+                    simklPlanToWatch.value.isEmpty &&
+                    simklWatchingShows.value.isEmpty()
+                ) {
+                    scope.launch { simklManager.syncWatchingNow() }
+                }
+            }
+            NavTab.DISCOVER -> {
+                val ui = _discoverUiState.value
+                if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
+                    ensureBrandLogosLoaded()
+                } else if (_discoverItems.value.isEmpty()) {
+                    loadDiscover(ui.mediaFilter, ui.sortOption, ui.selectedGenreId, page = 1, append = false)
+                }
+            }
+            NavTab.MOVIES -> loadCategoryTab(ContentCategory.MOVIES)
+            NavTab.SHOWS -> loadCategoryTab(ContentCategory.TV_SERIES)
+            NavTab.ANIME -> loadCategoryTab(ContentCategory.ANIME)
+            NavTab.DOCUMENTARY -> loadCategoryTab(ContentCategory.DOCUMENTARY)
+            NavTab.LIVE_SPORTS -> if (_liveSportsSnapshot.value.allEvents.isEmpty()) refreshLiveSports()
+            NavTab.SIMKL -> if (activeProfileState.value.simkl.connected &&
+                simklLibraryBundle.value.watchlist.isEmpty() &&
+                simklLibraryBundle.value.watched.isEmpty() &&
+                simklManager.syncStatus.value != SimklSyncStatus.SYNCING &&
+                simklManager.syncStatus.value != SimklSyncStatus.RATE_LIMITED &&
+                simklManager.syncStatus.value != SimklSyncStatus.AUTH_EXPIRED
+            ) {
+                scope.launch { simklManager.syncWatchingNow() }
+            }
+            NavTab.SEARCH -> {
+                if (_preSearchRows.value.isEmpty() && !_preSearchLoading.value) refreshPreSearch()
+            }
+            NavTab.SETTINGS -> Unit
+        }
+    }
+
+    fun updateLibraryUiState(transform: (LibraryUiState) -> LibraryUiState) {
+        val prev = _libraryUiState.value
+        val next = transform(prev)
+        if (next != prev) {
+            _libraryUiState.value = next
+            if (next.statusFilter != prev.statusFilter ||
+                next.typeFilter != prev.typeFilter ||
+                next.sortMode != prev.sortMode ||
+                next.searchText != prev.searchText
+            ) {
+                browseViewState.resetScrollPosition("tab_${NavTab.SIMKL.name}")
+            }
+        }
+    }
+
+    fun setLiveSportsSelectedSportId(sportId: String) {
+        _liveSportsSelectedSportId.value = sportId
+    }
+
+    fun ensureBrandLogosLoaded() {
+        if (_brandLogos.value.size >= (TmdbCatalogProvider.STREAMING_NETWORKS.size + TmdbCatalogProvider.FILM_STUDIOS.size)) return
+        val baseUrl = store.cloudBaseUrl.value
+        if (baseUrl.isBlank()) return
+        scope.launch {
+            val loaded = runCatching { tmdbCatalog.loadBrandLogos(baseUrl) }.getOrDefault(emptyMap())
+            if (loaded.isNotEmpty()) {
+                _brandLogos.value = _brandLogos.value + loaded
+            }
+        }
+    }
+
+    fun openBrandCatalog(brand: BrandEntity) {
+        ensureBrandLogosLoaded()
+        val cur = _destination.value
+        if (cur !is AppDestination.BrandCatalog || cur.brand.id != brand.id) {
+            destinationBackStack.addLast(cur)
+        }
+        val initialFilter = brand.defaultMediaFilter
+        val initialSort = DiscoverSortOption.MOST_POPULAR
+        val pageKey = "brand_${brand.id}"
+        browseViewState.clearPage(pageKey)
+        _brandCatalogUi.value = BrandCatalogUiState(
+            brand = brand,
+            mediaFilter = initialFilter,
+            sortOption = initialSort,
+            items = emptyList(),
+            loading = true,
+            loadingMore = false,
+            hasMore = true,
+            currentPage = 1,
+        )
+        _destination.value = AppDestination.BrandCatalog(brand)
+        fetchBrandCatalogPage(brand, initialFilter, initialSort, page = 1, append = false)
+    }
+
+    fun updateBrandCatalogFilter(
+        mediaFilter: BrandMediaFilter = _brandCatalogUi.value.mediaFilter,
+        sortOption: DiscoverSortOption = _brandCatalogUi.value.sortOption,
+    ) {
+        val brand = _brandCatalogUi.value.brand ?: return
+        browseViewState.resetScrollPosition("brand_${brand.id}")
+        _brandCatalogUi.value = _brandCatalogUi.value.copy(
+            mediaFilter = mediaFilter,
+            sortOption = sortOption,
+            items = emptyList(),
+            loading = true,
+            loadingMore = false,
+            hasMore = true,
+            currentPage = 1,
+        )
+        fetchBrandCatalogPage(brand, mediaFilter, sortOption, page = 1, append = false)
+    }
+
+    fun loadNextBrandCatalogPage() {
+        val cur = _brandCatalogUi.value
+        val brand = cur.brand ?: return
+        if (cur.loading || cur.loadingMore || !cur.hasMore) return
+        fetchBrandCatalogPage(brand, cur.mediaFilter, cur.sortOption, page = cur.currentPage + 1, append = true)
+    }
+
+    private fun fetchBrandCatalogPage(
+        brand: BrandEntity,
+        mediaFilter: BrandMediaFilter,
+        sortOption: DiscoverSortOption,
+        page: Int,
+        append: Boolean,
+    ) {
+        brandCatalogJob?.cancel()
+        brandCatalogJob = scope.launch {
+            _brandCatalogUi.value = _brandCatalogUi.value.copy(
+                loading = !append,
+                loadingMore = append,
+            )
+            val prefs = activeProfileState.value.preferences
+            val baseUrl = store.cloudBaseUrl.value
+            val fetched = runCatching {
+                tmdbCatalog.loadBrandCatalog(
+                    brand = brand,
+                    mediaFilter = mediaFilter,
+                    sortOption = sortOption,
+                    page = page,
+                    cloudBaseUrl = baseUrl,
+                    prefs = prefs,
+                )
+            }.getOrDefault(emptyList())
+            val prev = if (append) _brandCatalogUi.value.items else emptyList()
+            val merged = (prev + fetched).distinctBy { "${it.type}:${it.canonicalKey()}" }
+            val addedCount = merged.size - prev.size
+            _brandCatalogUi.value = _brandCatalogUi.value.copy(
+                items = merged,
+                loading = false,
+                loadingMore = false,
+                currentPage = page,
+                hasMore = fetched.isNotEmpty() && (!append || addedCount > 0),
+            )
+        }
+    }
+
+    fun openCategoryGrid(spec: CategoryGridSpec) {
+        val cur = _destination.value
+        if (cur !is AppDestination.CategoryGrid || cur.spec.id != spec.id) {
+            destinationBackStack.addLast(cur)
+        }
+        val pageKey = "cat_grid_${spec.id}"
+        browseViewState.clearPage(pageKey)
+        val startPage = categoryPageCounters[spec.rowId] ?: 1
+        _categoryGridUi.value = CategoryGridUiState(
+            spec = spec,
+            sortOption = spec.defaultSort,
+            userSelectedSort = false,
+            items = spec.initialItems.distinctBy { "${it.type}:${it.canonicalKey()}" },
+            loading = spec.initialItems.isEmpty() && spec.supportsPagination,
+            loadingMore = false,
+            hasMore = spec.supportsPagination,
+            currentPage = startPage,
+        )
+        _destination.value = AppDestination.CategoryGrid(spec)
+        // Immediately top-up paginated rows so the full grid has plenty of items without losing initial order
+        if (spec.supportsPagination && spec.initialItems.size < 36) {
+            fetchCategoryGridPage(
+                spec = spec,
+                sortOption = spec.defaultSort,
+                useSortOverride = false,
+                page = if (spec.initialItems.isEmpty()) 1 else startPage + 1,
+                append = spec.initialItems.isNotEmpty(),
+            )
+        }
+    }
+
+    fun updateCategoryGridSort(sortOption: DiscoverSortOption) {
+        val cur = _categoryGridUi.value
+        val spec = cur.spec ?: return
+        browseViewState.resetScrollPosition("cat_grid_${spec.id}")
+        if (spec.source == CategoryGridSource.FIXED_LIST) {
+            val sorted = if (sortOption == spec.defaultSort) {
+                spec.initialItems.distinctBy { "${it.type}:${it.canonicalKey()}" }
+            } else {
+                TmdbCatalogProvider.sortItemsLocally(spec.initialItems, sortOption)
+            }
+            _categoryGridUi.value = cur.copy(
+                sortOption = sortOption,
+                userSelectedSort = true,
+                items = sorted,
+                loading = false,
+                loadingMore = false,
+                hasMore = false,
+            )
+            return
+        }
+        _categoryGridUi.value = cur.copy(
+            sortOption = sortOption,
+            userSelectedSort = true,
+            items = emptyList(),
+            loading = true,
+            loadingMore = false,
+            hasMore = spec.supportsPagination,
+            currentPage = 1,
+        )
+        fetchCategoryGridPage(
+            spec = spec,
+            sortOption = sortOption,
+            useSortOverride = true,
+            page = 1,
+            append = false,
+        )
+    }
+
+    fun loadNextCategoryGridPage() {
+        val cur = _categoryGridUi.value
+        val spec = cur.spec ?: return
+        if (!spec.supportsPagination || cur.loading || cur.loadingMore || !cur.hasMore) return
+        fetchCategoryGridPage(
+            spec = spec,
+            sortOption = cur.sortOption,
+            useSortOverride = cur.userSelectedSort,
+            page = cur.currentPage + 1,
+            append = true,
+        )
+    }
+
+    private fun fetchCategoryGridPage(
+        spec: CategoryGridSpec,
+        sortOption: DiscoverSortOption,
+        useSortOverride: Boolean,
+        page: Int,
+        append: Boolean,
+    ) {
+        categoryGridJob?.cancel()
+        categoryGridJob = scope.launch {
+            _categoryGridUi.value = _categoryGridUi.value.copy(
+                loading = !append,
+                loadingMore = append,
+            )
+            val prefs = activeProfileState.value.preferences
+            val baseUrl = store.cloudBaseUrl.value
+            val effectiveSort = if (useSortOverride) sortOption else null
+            val existingKeys = if (append) {
+                _categoryGridUi.value.items.map { "${it.type}:${it.canonicalKey()}" }.toSet()
+            } else {
+                emptySet()
+            }
+            val fetched: List<MediaItem> = runCatching {
+                when (spec.source) {
+                    CategoryGridSource.ANILIST_ROW ->
+                        aniListProvider.loadAnimeRowPage(
+                            rowId = spec.rowId,
+                            page = page,
+                            perPage = 24,
+                            sortOverride = effectiveSort,
+                        )
+                    CategoryGridSource.TMDB_DOCUMENTARY ->
+                        tmdbCatalog.loadDocumentaryRowMorePage(
+                            rowId = spec.rowId,
+                            page = page,
+                            cloudBaseUrl = baseUrl,
+                            prefs = prefs,
+                            existingKeys = existingKeys,
+                            sortOverride = effectiveSort,
+                        )
+                    CategoryGridSource.TMDB_ROW -> {
+                        val def = (tmdbCatalog.movieRowDefs + tmdbCatalog.tvRowDefs)
+                            .firstOrNull { it.id == spec.rowId }
+                        if (def != null) {
+                            tmdbCatalog.loadCategoryRowPage(def, page, baseUrl, prefs, sortOverride = effectiveSort)
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    CategoryGridSource.HOME_CATALOG_ROW ->
+                        tmdbCatalog.loadHomeCatalogRowPage(
+                            rowId = spec.rowId,
+                            mediaType = spec.mediaType,
+                            page = page,
+                            cloudBaseUrl = baseUrl,
+                            prefs = prefs,
+                            sortOverride = effectiveSort,
+                        )
+                    CategoryGridSource.FIXED_LIST -> emptyList()
+                }
+            }.getOrDefault(emptyList())
+
+            val prev = if (append) _categoryGridUi.value.items else emptyList()
+            val merged = (prev + fetched).distinctBy { "${it.type}:${it.canonicalKey()}" }
+            val addedCount = merged.size - prev.size
+            _categoryGridUi.value = _categoryGridUi.value.copy(
+                items = merged,
+                loading = false,
+                loadingMore = false,
+                currentPage = page,
+                hasMore = spec.supportsPagination && fetched.isNotEmpty() && (!append || addedCount > 0),
+            )
+        }
+    }
+
+    fun openSettingsSection(sectionKey: String) {
+        destinationBackStack.clear()
+        _settingsInitialSection.value = sectionKey
+        _selectedTab.value = NavTab.SETTINGS
+        _destination.value = AppDestination.Browse
+    }
+
+    fun refreshHome() {
+        scope.launch {
+            _homeLoading.value = true
+            pullActiveCloudStateSilent()
+            refreshRuntimeConfigSilent()
+
+            val prefs = activeProfileState.value.preferences
+            val baseUrl = store.cloudBaseUrl.value
+            val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
+
+            val simklJob = launch { simklManager.syncWatchingNow() }
+            val heroJob = launch {
+                _heroSlides.value = runCatching {
+                    tmdbCatalog.loadTrendingTodayHero(baseUrl, prefs)
+                }.getOrDefault(emptyList())
+            }
+            val sportsJob = launch {
+                if (prefs.isCategoryEnabled(ContentCategory.LIVE_SPORTS) && _runtimeSportsAddons.value.isNotEmpty()) {
+                    _liveSportsSnapshot.value = runCatching {
+                        liveSportsProvider.loadSportsSnapshot(_runtimeSportsAddons.value)
+                    }.getOrDefault(LiveSportsProvider.LiveSportsSnapshot(configured = true))
+                } else {
+                    _liveSportsSnapshot.value = LiveSportsProvider.LiveSportsSnapshot(
+                        configured = _runtimeSportsAddons.value.isNotEmpty(),
+                    )
+                }
+            }
+
+            val rawRows = sourceManager.loadHomeCatalogRows(activeProfileState.value.sources, baseUrl, prefs)
+            val animeRow = if (prefs.isCategoryEnabled(ContentCategory.ANIME)) {
+                runCatching { aniListProvider.loadHomeAnimeRow(isFrench) }.getOrNull()
+            } else {
+                null
+            }
+            val filteredRows = (rawRows + listOfNotNull(animeRow)).mapNotNull { row ->
+                val cleanItems = TmdbCatalogProvider.filterByPreferences(row.items, prefs)
+                if (cleanItems.isEmpty()) null else row.copy(items = cleanItems)
+            }
+            _homeRows.value = filteredRows
+
+            simklJob.join()
+            heroJob.join()
+            sportsJob.join()
+            refreshPreSearch()
+            _homeLoading.value = false
+        }
+    }
+
+    fun loadCategoryTab(category: ContentCategory, forceRefresh: Boolean = false) {
+        val cached = _categoryRowsByCategory.value[category]
+        if (!forceRefresh && !cached.isNullOrEmpty()) {
+            _categoryRows.value = cached
+            _categoryLoading.value = false
+            return
+        }
+        categoryLoadJob?.cancel()
+        loadingMoreCategoryRows.clear()
+        categoryLoadJob = scope.launch {
+            _categoryLoading.value = true
+            _categoryRows.value = emptyList()
+            val prefs = activeProfileState.value.preferences
+            val baseUrl = store.cloudBaseUrl.value
+            val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
+
+            val rows = when (category) {
+                ContentCategory.ANIME -> aniListProvider.loadAnimeCategoryRows(isFrench = isFrench)
+                ContentCategory.TV_SERIES -> {
+                    val tmdbRows = tmdbCatalog.loadCategoryRows(ContentCategory.TV_SERIES, baseUrl, prefs)
+                    val airingItems = if (activeProfileState.value.simkl.connected) {
+                        simklWatchingShows.value
+                            .filter { it.hasUnwatchedEpisodes }
+                            .map { it.toMediaItem() }
+                            .let { TmdbCatalogProvider.filterByPreferences(it, prefs) }
+                    } else {
+                        emptyList()
+                    }
+                    val airingRow = airingItems.takeIf { it.isNotEmpty() }?.let {
+                        CatalogRow(
+                            id = "tv_airing_next",
+                            title = if (isFrench) "Prochains épisodes" else "Airing Next",
+                            sourceId = "simkl",
+                            items = it,
+                            mediaType = MediaType.SERIES,
+                        )
+                    }
+                    listOfNotNull(airingRow) + tmdbRows
+                }
+                else -> tmdbCatalog.loadCategoryRows(category, baseUrl, prefs)
+            }
+            rows.forEach { row ->
+                val startPage = if (category == ContentCategory.ANIME) {
+                    val maxP = aniListProvider.rowSpecs.firstOrNull { it.id == row.id }?.maxRotationPages ?: 5
+                    aniListProvider.rotatedPageFor(row.id, maxP)
+                } else {
+                    val maxP = (tmdbCatalog.movieRowDefs + tmdbCatalog.tvRowDefs + tmdbCatalog.documentaryRowDefs)
+                        .firstOrNull { it.id == row.id }?.maxRotationPages ?: 5
+                    tmdbCatalog.rotatedPageFor(row.id, maxP)
+                }
+                categoryPageCounters[row.id] = startPage
+            }
+            val nonEmpty = rows.filter { it.items.isNotEmpty() }
+            _categoryRows.value = nonEmpty
+            _categoryRowsByCategory.value = _categoryRowsByCategory.value + (category to nonEmpty)
+            _categoryLoading.value = false
+        }
+    }
+
+    fun loadMoreForCategoryRow(category: ContentCategory, rowId: String) {
+        if (!loadingMoreCategoryRows.add(rowId)) return
+        val nextPage = (categoryPageCounters[rowId] ?: 1) + 1
+        categoryPageCounters[rowId] = nextPage
+        val prefs = activeProfileState.value.preferences
+        val baseUrl = store.cloudBaseUrl.value
+        scope.launch {
+            try {
+                val extra: List<MediaItem> = when (category) {
+                    ContentCategory.ANIME -> aniListProvider.loadAnimeRowPage(rowId, nextPage)
+                    ContentCategory.DOCUMENTARY -> {
+                        val existingKeys = (_categoryRowsByCategory.value[category] ?: _categoryRows.value)
+                            .flatMap { it.items }
+                            .map { "${it.type}:${it.canonicalKey()}" }
+                            .toSet()
+                        tmdbCatalog.loadDocumentaryRowMorePage(rowId, nextPage, baseUrl, prefs, existingKeys)
+                    }
+                    else -> {
+                        val def = (tmdbCatalog.movieRowDefs + tmdbCatalog.tvRowDefs)
+                            .firstOrNull { it.id == rowId } ?: return@launch
+                        tmdbCatalog.loadCategoryRowPage(def, nextPage, baseUrl, prefs)
+                    }
+                }
+                if (extra.isEmpty()) return@launch
+                val baseList = _categoryRowsByCategory.value[category] ?: _categoryRows.value
+                val updated = baseList.map { row ->
+                    if (row.id != rowId) row
+                    else row.copy(items = (row.items + extra).distinctBy { "${it.type}:${it.canonicalKey()}" })
+                }
+                _categoryRowsByCategory.value = _categoryRowsByCategory.value + (category to updated)
+                if (_selectedTab.value == tabForCategory(category)) {
+                    _categoryRows.value = updated
+                }
+            } finally {
+                loadingMoreCategoryRows.remove(rowId)
+            }
+        }
+    }
+
+    private fun tabForCategory(category: ContentCategory): NavTab = when (category) {
+        ContentCategory.MOVIES -> NavTab.MOVIES
+        ContentCategory.TV_SERIES -> NavTab.SHOWS
+        ContentCategory.ANIME -> NavTab.ANIME
+        ContentCategory.DOCUMENTARY -> NavTab.DOCUMENTARY
+        ContentCategory.LIVE_SPORTS -> NavTab.LIVE_SPORTS
+        ContentCategory.ANIMATION -> NavTab.HOME
+    }
+
+    fun loadDiscover(
+        mediaFilter: DiscoverMediaFilter,
+        sortOption: DiscoverSortOption,
+        genreId: Int?,
+        page: Int = 1,
+        append: Boolean = false,
+    ) {
+        val prevUi = _discoverUiState.value
+        val filterChanged = prevUi.mediaFilter != mediaFilter ||
+            prevUi.sortOption != sortOption ||
+            prevUi.selectedGenreId != genreId
+
+        _discoverUiState.value = DiscoverUiState(
+            mediaFilter = mediaFilter,
+            sortOption = sortOption,
+            selectedGenreId = genreId,
+        )
+        if (!append) {
+            activeDiscoverPage = 1
+            if (filterChanged) {
+                browseViewState.resetScrollPosition("tab_${NavTab.DISCOVER.name}")
+            }
+        } else {
+            activeDiscoverPage = page
+        }
+
+        if (mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
+            discoverJob?.cancel()
+            _discoverLoading.value = false
+            ensureBrandLogosLoaded()
+            return
+        }
+
+        discoverJob?.cancel()
+        discoverJob = scope.launch {
+            if (!append) {
+                _discoverLoading.value = true
+                if (filterChanged) _discoverItems.value = emptyList()
+            }
+            val prefs = activeProfileState.value.preferences
+            val baseUrl = store.cloudBaseUrl.value
+            val fetched = runCatching {
+                tmdbCatalog.loadDiscoverCatalog(
+                    mediaFilter = mediaFilter,
+                    sortOption = sortOption,
+                    genreId = genreId,
+                    page = page,
+                    cloudBaseUrl = baseUrl,
+                    prefs = prefs,
+                )
+            }.getOrDefault(emptyList())
+            _discoverItems.value = if (append) {
+                (_discoverItems.value + fetched).distinctBy { "${it.type}:${it.canonicalKey()}" }
+            } else {
+                fetched
+            }
+            _discoverLoading.value = false
+        }
+    }
+
+    fun loadNextDiscoverPage() {
+        val ui = _discoverUiState.value
+        if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS || _discoverLoading.value) return
+        loadDiscover(
+            mediaFilter = ui.mediaFilter,
+            sortOption = ui.sortOption,
+            genreId = ui.selectedGenreId,
+            page = activeDiscoverPage + 1,
+            append = true,
+        )
+    }
+
+    fun refreshLiveSports() {
+        scope.launch {
+            _liveSportsLoading.value = true
+            refreshRuntimeConfigSilent()
+            _liveSportsSnapshot.value = runCatching {
+                liveSportsProvider.loadSportsSnapshot(_runtimeSportsAddons.value)
+            }.getOrDefault(LiveSportsProvider.LiveSportsSnapshot(configured = _runtimeSportsAddons.value.isNotEmpty()))
+            _liveSportsLoading.value = false
+        }
+    }
+
+    suspend fun fetchLiveEventStreams(event: MediaItem): List<StreamSource> =
+        runCatching { liveSportsProvider.loadStreamsForEvent(event) }.getOrDefault(emptyList())
+
+    fun refreshPreSearch(filterTypeOverride: MediaType? = _searchFilterType.value) {
+        preSearchJob?.cancel()
+        preSearchJob = scope.launch {
+            _preSearchLoading.value = true
+            val prefs = activeProfileState.value.preferences
+            val watched = simklCompletedIndex.value
+            val recs = simklRecommendations.value
+            val rows = runCatching {
+                tmdbCatalog.loadSearchRecommendedRows(
+                    cloudBaseUrl = store.cloudBaseUrl.value,
+                    prefs = prefs,
+                    simklConnected = activeProfileState.value.simkl.connected,
+                    simklRecMovies = recs.movies,
+                    simklRecShows = recs.shows,
+                    watchedIndex = watched,
+                    filterType = filterTypeOverride,
+                    targetPerRow = 20,
+                )
+            }.getOrDefault(emptyList())
+            preSearchRowPages.clear()
+            rows.forEach { preSearchRowPages[it.id] = 3 }
+            _preSearchRows.value = rows
+            _preSearchItems.value = rows.flatMap { it.items }.distinctBy { "${it.type}:${it.canonicalKey()}" }
+            _preSearchLoading.value = false
+        }
+    }
+
+    fun loadMorePreSearchRow(rowId: String) {
+        if (!loadingMorePreSearchRows.add(rowId)) return
+        val nextPage = (preSearchRowPages[rowId] ?: 3) + 1
+        if (nextPage > 10) {
+            loadingMorePreSearchRows.remove(rowId)
+            return
+        }
+        scope.launch {
+            try {
+                val prefs = activeProfileState.value.preferences
+                val currentRows = _preSearchRows.value
+                val existingKeys = currentRows.flatMap { it.items }.map { "${it.type}:${it.canonicalKey()}" }.toSet()
+                val added = runCatching {
+                    tmdbCatalog.loadMoreSearchRowPage(
+                        rowId = rowId,
+                        page = nextPage,
+                        cloudBaseUrl = store.cloudBaseUrl.value,
+                        prefs = prefs,
+                        existingKeys = existingKeys,
+                        filterType = _searchFilterType.value,
+                    )
+                }.getOrDefault(emptyList())
+                if (added.isNotEmpty()) {
+                    preSearchRowPages[rowId] = nextPage
+                    val updatedRows = _preSearchRows.value.map { r ->
+                        if (r.id == rowId) {
+                            r.copy(items = (r.items + added).distinctBy { "${it.type}:${it.canonicalKey()}" })
+                        } else {
+                            r
+                        }
+                    }
+                    _preSearchRows.value = updatedRows
+                    _preSearchItems.value = updatedRows.flatMap { it.items }.distinctBy { "${it.type}:${it.canonicalKey()}" }
+                }
+            } finally {
+                loadingMorePreSearchRows.remove(rowId)
+            }
+        }
+    }
+
+    fun reshuffleSimklRecommendations() {
+        simklManager.reshuffleRecommendations()
+    }
+
+    fun updateUserPreferences(prefs: UserPreferences) {
+        scope.launch {
+            store.updateUserPreferences(prefs)
+            val curTab = _selectedTab.value
+            val hidden = (curTab == NavTab.MOVIES && !prefs.isCategoryEnabled(ContentCategory.MOVIES)) ||
+                (curTab == NavTab.SHOWS && !prefs.isCategoryEnabled(ContentCategory.TV_SERIES)) ||
+                (curTab == NavTab.ANIME && !prefs.isCategoryEnabled(ContentCategory.ANIME)) ||
+                (curTab == NavTab.DOCUMENTARY && !prefs.isCategoryEnabled(ContentCategory.DOCUMENTARY)) ||
+                (curTab == NavTab.LIVE_SPORTS && !prefs.isCategoryEnabled(ContentCategory.LIVE_SPORTS))
+            if (hidden) _selectedTab.value = NavTab.HOME
+            _categoryRowsByCategory.value = emptyMap()
+            _discoverItems.value = emptyList()
+            _preSearchRows.value = emptyList()
+            _preSearchItems.value = emptyList()
+            val lib = _libraryUiState.value
+            if ((lib.typeFilter == LibraryTypeFilter.ANIME && !prefs.isCategoryEnabled(ContentCategory.ANIME)) ||
+                (lib.typeFilter == LibraryTypeFilter.DOCUMENTARIES && !prefs.isCategoryEnabled(ContentCategory.DOCUMENTARY))
+            ) {
+                _libraryUiState.value = lib.copy(typeFilter = LibraryTypeFilter.MOVIES)
+            }
+            scheduleCloudBackup()
+            refreshHome()
+        }
+    }
+
+    fun resetAllSettings() {
+        scope.launch {
+            store.resetAllSettings()
+            _categoryRowsByCategory.value = emptyMap()
+            _discoverItems.value = emptyList()
+            _preSearchRows.value = emptyList()
+            _preSearchItems.value = emptyList()
+            scheduleCloudBackup()
+            _statusBanner.value = "All settings restored to defaults"
+            refreshHome()
+        }
+    }
+
+    fun advanceOnboardingToSimklStep() {
+        _onboardingUi.value = _onboardingUi.value.copy(step = 3)
+    }
+
+    private suspend fun refreshRuntimeConfigSilent() {
+        val baseUrl = store.cloudBaseUrl.value
+        val token = activeCloudSessionToken()
+        if (baseUrl.isBlank() || token.isBlank()) return
+        val cfg = cloudClient.fetchRuntimeConfig(baseUrl, token)
+        if (cfg.success) {
+            _streamRoutingMode.value = cfg.streamRoutingMode
+            _runtimeSportsAddons.value = cfg.sportsAddons
+        }
+    }
+
+    private fun activeCloudSessionToken(): String {
+        val pid = activeProfileState.value.profile.id
+        return secretStore.getSecret(cloudSessionKey(pid)).ifBlank {
+            secretStore.getSecret(KEY_ADMIN_TOKEN)
+        }
+    }
+
+    private suspend fun maybeProxyStream(stream: StreamSource): StreamSource {
+        if (_streamRoutingMode.value != "proxied") return stream
+        val baseUrl = store.cloudBaseUrl.value
+        val token = activeCloudSessionToken()
+        if (baseUrl.isBlank() || token.isBlank()) return stream
+        val kind = if (stream.isLive) "sports" else "torbox"
+        val signed = cloudClient.signProxiedStreamUrl(
+            rawBaseUrl = baseUrl,
+            sessionToken = token,
+            streamUrl = stream.url,
+            kind = kind,
+            headers = stream.headers,
+        )
+        return if (signed.success && signed.proxiedUrl.isNotBlank()) {
+            stream.copy(url = signed.proxiedUrl, headers = emptyMap())
+        } else {
+            stream
+        }
+    }
+
+    suspend fun enrichHeroItem(item: MediaItem): MediaItem =
+        sourceManager.enrichItem(activeProfileState.value.sources, item)
+
+    fun loadCatalog(mediaType: MediaType, genre: String? = null) {
+        scope.launch {
+            _catalogLoading.value = true
+            _catalogItems.value = sourceManager.loadCatalogItems(
+                configs = activeProfileState.value.sources,
+                mediaType = mediaType,
+                genre = genre,
+            )
+            _catalogLoading.value = false
+        }
+    }
+
+    fun updateSearchQuery(query: String, mediaType: MediaType? = null) {
+        val prevFilter = _searchFilterType.value
+        _searchQuery.value = query
+        _searchFilterType.value = mediaType
+        searchJob?.cancel()
+        if (query.trim().length < 2) {
+            _searchResults.value = emptyList()
+            _searchLoading.value = false
+            if (prevFilter != mediaType || _preSearchRows.value.isEmpty()) {
+                refreshPreSearch(filterTypeOverride = mediaType)
+            }
+            return
+        }
+        searchJob = scope.launch {
+            _searchLoading.value = true
+            val q = query.trim()
+            val merged = coroutineScope {
+                val coreDef = async {
+                    runCatching {
+                        sourceManager.searchAll(
+                            configs = activeProfileState.value.sources,
+                            query = q,
+                            mediaType = mediaType,
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                val animeDef = async {
+                    runCatching { aniListProvider.searchAnime(q, limit = 14) }.getOrDefault(emptyList())
+                }
+                val sportsDef = async {
+                    runCatching {
+                        liveSportsProvider.searchEvents(_runtimeSportsAddons.value, q)
+                    }.getOrDefault(emptyList())
+                }
+                val core = coreDef.await()
+                val anime = animeDef.await().filter { mediaType == null || it.type == mediaType }
+                val sports = if (mediaType == null) sportsDef.await() else emptyList()
+                (sports + core + anime).distinctBy { "${it.type}:${it.canonicalKey()}" }
+            }
+            _searchResults.value = merged
+            _searchLoading.value = false
+        }
+    }
+
+    fun openDetail(item: MediaItem) {
+        if (item.isLiveEvent) {
+            scope.launch {
+                val streams = fetchLiveEventStreams(item)
+                if (streams.isNotEmpty()) {
+                    startPlaybackWithStream(item, null, streams.first(), streams, 0, 0, "")
+                } else {
+                    _statusBanner.value = "No live streams returned for ${item.title}"
+                }
+            }
+            return
+        }
+        val cur = _destination.value
+        if (cur !is AppDestination.Detail) {
+            destinationBackStack.addLast(cur)
+        }
+        _detailState.value = MediaDetail(item = item)
+        _loadedStreams.value = emptyList()
+        _detailTorBoxChecked.value = false
+        _detailTorBoxUnavailable.value = false
+        _destination.value = AppDestination.Detail(item)
+        scope.launch {
+            _detailLoading.value = true
+            val loaded = sourceManager.loadDetail(activeProfileState.value.sources, item)
+            _detailState.value = loaded
+            _detailLoading.value = false
+
+            if (hasActiveTorBox()) {
+                _streamsLoading.value = true
+                val firstEp = loaded.seasons.firstOrNull { it.episodes.isNotEmpty() }?.episodes?.firstOrNull()
+                val s = if (loaded.item.type == MediaType.SERIES) (firstEp?.season ?: 1) else 0
+                val e = if (loaded.item.type == MediaType.SERIES) (firstEp?.episode ?: 1) else 0
+                val streams = runCatching {
+                    sourceManager.loadStreams(activeProfileState.value.sources, loaded.item, s, e)
+                }.getOrDefault(emptyList())
+                if (_detailState.value?.item?.canonicalKey() == loaded.item.canonicalKey()) {
+                    _loadedStreams.value = streams
+                    _detailTorBoxChecked.value = true
+                    _detailTorBoxUnavailable.value = streams.none { it.isDirectPlayable }
+                }
+                _streamsLoading.value = false
+            }
+        }
+    }
+
+    private fun isPlaybackLaunchInFlight(): Boolean {
+        val cur = _playbackLaunch.value
+        return cur != null && cur.stage != PlaybackLaunchStage.ERROR
+    }
+
+    private fun isLaunchStillCurrent(reqId: Long): Boolean =
+        playbackLaunchSeq == reqId && _playbackLaunch.value?.requestId == reqId
+
+    private fun beginPlaybackLaunch(
+        item: MediaItem,
+        season: Int,
+        episode: Int,
+        episodeTitle: String,
+        initialStage: PlaybackLaunchStage,
+        qualityLabel: String? = null,
+        onRetry: () -> Unit,
+    ): Long {
+        playbackLaunchJob?.cancel()
+        playbackLaunchJob = null
+        if (preLaunchDestination == null) {
+            preLaunchDestination = _destination.value.takeUnless { it is AppDestination.Player }
+                ?: AppDestination.Detail(item)
+        }
+        val reqId = ++playbackLaunchSeq
+        pendingPlaybackRetry = onRetry
+        _playbackLaunch.value = PlaybackLaunchState(
+            requestId = reqId,
+            item = item,
+            title = item.title,
+            backdropUrl = item.backdropUrl ?: item.posterUrl,
+            season = season,
+            episode = episode,
+            episodeTitle = episodeTitle,
+            stage = initialStage,
+            qualityLabel = qualityLabel,
+        )
+        return reqId
+    }
+
+    private fun updatePlaybackLaunch(
+        reqId: Long,
+        transform: (PlaybackLaunchState) -> PlaybackLaunchState,
+    ): Boolean {
+        val cur = _playbackLaunch.value
+        if (playbackLaunchSeq != reqId || cur == null || cur.requestId != reqId) return false
+        _playbackLaunch.value = transform(cur)
+        return true
+    }
+
+    fun cancelPlaybackLaunch() {
+        playbackLaunchSeq++
+        playbackLaunchJob?.cancel()
+        playbackLaunchJob = null
+        _streamsLoading.value = false
+        pendingPlaybackRetry = null
+        val prevDest = preLaunchDestination
+        preLaunchDestination = null
+        _playbackLaunch.value = null
+        if (_destination.value is AppDestination.Player) {
+            _destination.value = prevDest ?: AppDestination.Browse
+        }
+    }
+
+    fun retryPlaybackLaunch() {
+        val retry = pendingPlaybackRetry ?: return
+        retry()
+    }
+
+    fun onPlaybackFirstFrameRendered() {
+        val cur = _playbackLaunch.value ?: return
+        if (cur.stage == PlaybackLaunchStage.BUFFERING_VIDEO) {
+            _playbackLaunch.value = null
+            preLaunchDestination = null
+            pendingPlaybackRetry = null
+        }
+    }
+
+    fun resumeFromProgress(wp: WatchProgress) {
+        if (isPlaybackLaunchInFlight()) return
+        val item = MediaItem(
+            id = wp.canonicalId,
+            sourceId = wp.sourceId.ifBlank { LocalProfileStore.BUILTIN_TMDB_SOURCE_ID },
+            type = wp.mediaType,
+            title = wp.title,
+            posterUrl = wp.posterUrl,
+            backdropUrl = wp.backdropUrl,
+            imdbId = wp.canonicalId.takeIf { it.startsWith("tt") } ?: wp.imdbId,
+            tmdbId = wp.tmdbId,
+        )
+        val reqId = beginPlaybackLaunch(
+            item = item,
+            season = wp.season,
+            episode = wp.episode,
+            episodeTitle = wp.episodeTitle,
+            initialStage = PlaybackLaunchStage.FINDING_STREAMS,
+            onRetry = { resumeFromProgress(wp) },
+        )
+        playbackLaunchJob = scope.launch {
+            try {
+                val detail = runCatching {
+                    sourceManager.loadDetail(activeProfileState.value.sources, item)
+                }.getOrNull()
+                if (!isLaunchStillCurrent(reqId)) return@launch
+                if (detail != null) {
+                    _detailState.value = detail
+                    updatePlaybackLaunch(reqId) { st ->
+                        st.copy(
+                            item = detail.item,
+                            title = detail.item.title.ifBlank { st.title },
+                            backdropUrl = detail.item.backdropUrl ?: detail.item.posterUrl ?: st.backdropUrl,
+                        )
+                    }
+                }
+                resolveAndLaunchPlayback(
+                    reqId = reqId,
+                    item = detail?.item ?: item,
+                    detail = detail,
+                    season = wp.season,
+                    episode = wp.episode,
+                    episodeTitle = wp.episodeTitle,
+                    startPositionMs = wp.positionMs,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _streamsLoading.value = false
+                updatePlaybackLaunch(reqId) { st ->
+                    st.copy(
+                        stage = PlaybackLaunchStage.ERROR,
+                        isErrorNoStreams = false,
+                        errorMessage = t.message?.takeIf { it.isNotBlank() },
+                        canRetry = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun fetchStreamsFor(item: MediaItem, season: Int, episode: Int) {
+        scope.launch {
+            _streamsLoading.value = true
+            _loadedStreams.value = sourceManager.loadStreams(
+                configs = activeProfileState.value.sources,
+                item = item,
+                season = season,
+                episode = episode,
+            )
+            _streamsLoading.value = false
+        }
+    }
+
+    fun playItemWithBestOrPicker(
+        item: MediaItem,
+        detail: MediaDetail?,
+        season: Int,
+        episode: Int,
+        episodeTitle: String,
+        startPositionMs: Long = 0L,
+    ) {
+        if (isPlaybackLaunchInFlight()) return
+        val reqId = beginPlaybackLaunch(
+            item = item,
+            season = season,
+            episode = episode,
+            episodeTitle = episodeTitle,
+            initialStage = PlaybackLaunchStage.FINDING_STREAMS,
+            onRetry = {
+                playItemWithBestOrPicker(item, detail, season, episode, episodeTitle, startPositionMs)
+            },
+        )
+        playbackLaunchJob = scope.launch {
+            try {
+                resolveAndLaunchPlayback(
+                    reqId = reqId,
+                    item = item,
+                    detail = detail,
+                    season = season,
+                    episode = episode,
+                    episodeTitle = episodeTitle,
+                    startPositionMs = startPositionMs,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _streamsLoading.value = false
+                updatePlaybackLaunch(reqId) { st ->
+                    st.copy(
+                        stage = PlaybackLaunchStage.ERROR,
+                        isErrorNoStreams = false,
+                        errorMessage = t.message?.takeIf { it.isNotBlank() },
+                        canRetry = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveAndLaunchPlayback(
+        reqId: Long,
+        item: MediaItem,
+        detail: MediaDetail?,
+        season: Int,
+        episode: Int,
+        episodeTitle: String,
+        startPositionMs: Long,
+    ) {
+        _streamsLoading.value = true
+        val sources = activeProfileState.value.sources
+
+        // Always ensure TV series have full episode metadata loaded so the in-player Episodes menu works
+        val resolvedDetail = if (item.type == MediaType.SERIES && (detail == null || detail.seasons.isEmpty())) {
+            val cachedMatch = _detailState.value?.takeIf {
+                it.item.canonicalKey() == item.canonicalKey() && it.seasons.isNotEmpty()
+            }
+            val loaded = cachedMatch ?: runCatching { sourceManager.loadDetail(sources, item) }.getOrNull()
+            if (!isLaunchStillCurrent(reqId)) {
+                _streamsLoading.value = false
+                return
+            }
+            if (loaded != null) _detailState.value = loaded
+            loaded ?: detail
+        } else {
+            detail
+        }
+
+        val resolvedItem = resolvedDetail?.item ?: item
+        val firstEp = resolvedDetail?.seasons?.firstOrNull { it.episodes.isNotEmpty() }?.episodes?.firstOrNull()
+        val resolvedSeason = when {
+            resolvedItem.type != MediaType.SERIES -> 0
+            season > 0 -> season
+            firstEp != null -> firstEp.season
+            else -> 1
+        }
+        val resolvedEpisode = when {
+            resolvedItem.type != MediaType.SERIES -> 0
+            episode > 0 -> episode
+            firstEp != null -> firstEp.episode
+            else -> 1
+        }
+        val resolvedEpTitle = episodeTitle.ifBlank {
+            resolvedDetail?.seasons
+                ?.firstOrNull { it.number == resolvedSeason }
+                ?.episodes
+                ?.firstOrNull { it.episode == resolvedEpisode }
+                ?.title
+                ?: ""
+        }
+
+        updatePlaybackLaunch(reqId) { st ->
+            st.copy(
+                item = resolvedItem,
+                title = resolvedItem.title.ifBlank { st.title },
+                backdropUrl = resolvedItem.backdropUrl ?: resolvedItem.posterUrl ?: st.backdropUrl,
+                season = resolvedSeason,
+                episode = resolvedEpisode,
+                episodeTitle = resolvedEpTitle,
+            )
+        }
+
+        val streams = sourceManager.loadStreams(sources, resolvedItem, resolvedSeason, resolvedEpisode)
+        if (!isLaunchStillCurrent(reqId)) {
+            _streamsLoading.value = false
+            return
+        }
+        _loadedStreams.value = streams
+        _streamsLoading.value = false
+
+        val playableStreams = streams.filter { it.isDirectPlayable }
+        if (playableStreams.isEmpty()) {
+            _detailTorBoxChecked.value = true
+            _detailTorBoxUnavailable.value = true
+            updatePlaybackLaunch(reqId) { st ->
+                st.copy(
+                    stage = PlaybackLaunchStage.ERROR,
+                    isErrorNoStreams = true,
+                    errorMessage = null,
+                    canRetry = true,
+                )
+            }
+            return
+        }
+
+        // Stage 2: Selecting best quality
+        if (!updatePlaybackLaunch(reqId) { st ->
+                st.copy(stage = PlaybackLaunchStage.SELECTING_QUALITY, qualityLabel = null)
+            }
+        ) return
+
+        val preferredQ = activeProfileState.value.playerSettings.preferredQuality
+        val effectivePreferredQ = if (deviceMaxVideoQuality == "1080p" && (
+                preferredQ.isBlank() ||
+                    preferredQ.equals("Auto", ignoreCase = true) ||
+                    preferredQ.startsWith("Auto", ignoreCase = true) ||
+                    StreamMetadataParser.normalizeQuality(preferredQ) == "4K"
+                )
+        ) {
+            "1080p"
+        } else {
+            preferredQ
+        }
+        val candidateStreams = if (!deviceSupportsDolbyVision) {
+            playableStreams.filterNot { s ->
+                val hdr = s.hdrTag.uppercase()
+                (hdr == "DV" || hdr == "DOLBY VISION") && !hdr.contains("HDR")
+            }.ifEmpty { playableStreams }
+        } else {
+            playableStreams
+        }
+        var rawBest = StreamMetadataParser.pickBestStreamForPreferredQuality(
+            candidateStreams,
+            effectivePreferredQ,
+        )
+        // Optional TorBox 4K -> 1080p/720p transcode fallback ONLY when a title genuinely returns ONLY 4K streams
+        // and the user or 1080p hardware device (e.g. Chromecast HD) requested 1080p or 720p.
+        val normPrefQ = StreamMetadataParser.normalizeQuality(effectivePreferredQ)
+        if (rawBest != null && (normPrefQ == "1080p" || normPrefQ == "720p")) {
+            val hasNativeLower = candidateStreams.any {
+                val q = StreamMetadataParser.normalizeQuality(it.qualityTag)
+                q == normPrefQ || (normPrefQ == "1080p" && q == "720p")
+            }
+            if (!hasNativeLower && StreamMetadataParser.normalizeQuality(rawBest.qualityTag) == "4K") {
+                val tbKey = getActiveTorBoxApiKey()
+                val transcodeCand = candidateStreams.firstOrNull { it.torboxContainerId > 0L && it.torboxFileId > 0L }
+                if (tbKey.isNotBlank() && transcodeCand != null) {
+                    val tr = TorBoxProvider.requestTranscodedStream(
+                        apiKey = tbKey,
+                        cloudKind = transcodeCand.torboxCloudKind,
+                        containerId = transcodeCand.torboxContainerId,
+                        fileId = transcodeCand.torboxFileId,
+                        targetQuality = normPrefQ,
+                    )
+                    if (!isLaunchStillCurrent(reqId)) return
+                    if (!tr.url.isNullOrBlank()) {
+                        rawBest = transcodeCand.copy(
+                            id = "${transcodeCand.id}_transcode_$normPrefQ",
+                            url = tr.url,
+                            qualityTag = normPrefQ,
+                            isHls = tr.url.contains(".m3u8", ignoreCase = true),
+                            title = "TorBox · $normPrefQ",
+                        )
+                    } else {
+                        // Graceful fallback to lowest-bitrate direct stream
+                        rawBest = candidateStreams.minByOrNull {
+                            TorBoxProvider.parseSizeGb(it.sizeTag) ?: Double.MAX_VALUE
+                        } ?: rawBest
+                    }
+                }
+            }
+        }
+        if (rawBest == null) {
+            _detailTorBoxChecked.value = true
+            _detailTorBoxUnavailable.value = true
+            updatePlaybackLaunch(reqId) { st ->
+                st.copy(
+                    stage = PlaybackLaunchStage.ERROR,
+                    isErrorNoStreams = true,
+                    errorMessage = null,
+                    canRetry = true,
+                )
+            }
+            return
+        }
+
+        val chosenQuality = StreamMetadataParser.normalizeQuality(rawBest.qualityTag)
+            .ifBlank { rawBest.qualityTag.ifBlank { null } }
+        if (!updatePlaybackLaunch(reqId) { st ->
+                st.copy(stage = PlaybackLaunchStage.SELECTING_QUALITY, qualityLabel = chosenQuality)
+            }
+        ) return
+
+        val firstPlayable = maybeProxyStream(rawBest)
+
+        val fetchedSubs = runCatching {
+            sourceManager.loadExternalSubtitles(sources, resolvedItem, resolvedSeason, resolvedEpisode)
+        }.getOrDefault(emptyList())
+        if (!isLaunchStillCurrent(reqId)) return
+        val subs = SubtitleLanguageFilter.filterAndSortExternalSubtitles(firstPlayable.externalSubtitles + fetchedSubs)
+
+        val savedPos = if (startPositionMs > 0L) {
+            startPositionMs
+        } else {
+            store.getProgressFor(resolvedItem.canonicalKey(), resolvedSeason, resolvedEpisode)?.let {
+                if (!it.completed && it.positionMs > 5_000L) it.positionMs else 0L
+            } ?: 0L
+        }
+
+        // Stage 3: Buffering video (overlay remains visible until native player renders its first frame)
+        if (!updatePlaybackLaunch(reqId) { st ->
+                st.copy(stage = PlaybackLaunchStage.BUFFERING_VIDEO, qualityLabel = chosenQuality)
+            }
+        ) return
+
+        _destination.value = AppDestination.Player(
+            item = resolvedItem,
+            detail = resolvedDetail,
+            stream = firstPlayable,
+            allStreams = streams,
+            externalSubtitles = subs,
+            season = resolvedSeason,
+            episode = resolvedEpisode,
+            episodeTitle = resolvedEpTitle,
+            startPositionMs = savedPos,
+        )
+    }
+
+    fun startPlaybackWithStream(
+        item: MediaItem,
+        detail: MediaDetail?,
+        stream: StreamSource,
+        allStreams: List<StreamSource>,
+        season: Int,
+        episode: Int,
+        episodeTitle: String,
+        startPositionMs: Long? = null,
+    ) {
+        if (!stream.isDirectPlayable) {
+            _statusBanner.value = "Magnet/torrent streams require a Debrid HTTP addon."
+            return
+        }
+        val alreadyInPlayer = _destination.value is AppDestination.Player
+        if (!alreadyInPlayer && isPlaybackLaunchInFlight()) return
+
+        val chosenQuality = StreamMetadataParser.normalizeQuality(stream.qualityTag)
+            .ifBlank { stream.qualityTag.ifBlank { null } }
+        val reqId: Long? = if (!alreadyInPlayer) {
+            beginPlaybackLaunch(
+                item = item,
+                season = season,
+                episode = episode,
+                episodeTitle = episodeTitle,
+                initialStage = PlaybackLaunchStage.SELECTING_QUALITY,
+                qualityLabel = chosenQuality,
+                onRetry = {
+                    startPlaybackWithStream(
+                        item, detail, stream, allStreams, season, episode, episodeTitle, startPositionMs,
+                    )
+                },
+            )
+        } else {
+            null
+        }
+
+        val job = scope.launch {
+            try {
+                val sources = activeProfileState.value.sources
+                val resolvedDetail = if (item.type == MediaType.SERIES && (detail == null || detail.seasons.isEmpty())) {
+                    _detailState.value?.takeIf {
+                        it.item.canonicalKey() == item.canonicalKey() && it.seasons.isNotEmpty()
+                    } ?: runCatching { sourceManager.loadDetail(sources, item) }.getOrNull() ?: detail
+                } else {
+                    detail
+                }
+                if (reqId != null && !isLaunchStillCurrent(reqId)) return@launch
+                val subs = if (stream.isLive) {
+                    SubtitleLanguageFilter.filterAndSortExternalSubtitles(stream.externalSubtitles)
+                } else {
+                    val external = runCatching {
+                        sourceManager.loadExternalSubtitles(sources, item, season, episode)
+                    }.getOrDefault(emptyList())
+                    SubtitleLanguageFilter.filterAndSortExternalSubtitles(stream.externalSubtitles + external)
+                }
+                if (reqId != null && !isLaunchStillCurrent(reqId)) return@launch
+                val effectiveStream = maybeProxyStream(stream)
+                val pos = if (stream.isLive) 0L else {
+                    startPositionMs ?: store.getProgressFor(item.canonicalKey(), season, episode)?.let {
+                        if (!it.completed && it.positionMs > 5_000L) it.positionMs else 0L
+                    } ?: 0L
+                }
+                if (reqId != null) {
+                    if (!updatePlaybackLaunch(reqId) { st ->
+                            st.copy(stage = PlaybackLaunchStage.BUFFERING_VIDEO, qualityLabel = chosenQuality)
+                        }
+                    ) return@launch
+                }
+                _destination.value = AppDestination.Player(
+                    item = item,
+                    detail = resolvedDetail,
+                    stream = effectiveStream,
+                    allStreams = allStreams,
+                    externalSubtitles = subs,
+                    season = season,
+                    episode = episode,
+                    episodeTitle = episodeTitle,
+                    startPositionMs = pos,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (reqId != null) {
+                    updatePlaybackLaunch(reqId) { st ->
+                        st.copy(
+                            stage = PlaybackLaunchStage.ERROR,
+                            isErrorNoStreams = false,
+                            errorMessage = t.message?.takeIf { it.isNotBlank() },
+                            canRetry = true,
+                        )
+                    }
+                }
+            }
+        }
+        if (reqId != null) {
+            playbackLaunchJob = job
+        }
+    }
+
+    fun playEpisode(detail: MediaDetail, ep: Episode) {
+        playItemWithBestOrPicker(
+            item = detail.item,
+            detail = detail,
+            season = ep.season,
+            episode = ep.episode,
+            episodeTitle = ep.title,
+            startPositionMs = 0L,
+        )
+    }
+
+    fun openTrailer(item: MediaItem, youtubeId: String, title: String = "${item.title} — Trailer") {
+        val fromDetail = _destination.value is AppDestination.Detail
+        _destination.value = AppDestination.Trailer(
+            item = item,
+            youtubeId = youtubeId,
+            title = title,
+            returnToDetail = fromDetail,
+        )
+    }
+
+    fun navigateBack(): Boolean {
+        if (_playbackLaunch.value != null) {
+            cancelPlaybackLaunch()
+            return true
+        }
+        if (_onboardingUi.value.active) {
+            if (!_onboardingUi.value.isFirstLaunch && !_onboardingUi.value.loggedOut) {
+                cancelOnboarding()
+            }
+            return true
+        }
+        return when (val cur = _destination.value) {
+            is AppDestination.Player -> {
+                _destination.value = AppDestination.Detail(cur.item)
+                true
+            }
+            is AppDestination.Trailer -> {
+                if (cur.returnToDetail) {
+                    _destination.value = AppDestination.Detail(cur.item)
+                } else {
+                    val prev = destinationBackStack.removeLastOrNull() ?: AppDestination.Browse
+                    _destination.value = prev
+                    browseViewState.triggerFocusRestoreFor(pageKeyForDestination(prev))
+                }
+                true
+            }
+            is AppDestination.Detail -> {
+                val prev = destinationBackStack.removeLastOrNull() ?: AppDestination.Browse
+                _destination.value = prev
+                browseViewState.triggerFocusRestoreFor(pageKeyForDestination(prev))
+                true
+            }
+            is AppDestination.CategoryGrid -> {
+                categoryGridJob?.cancel()
+                val prev = destinationBackStack.removeLastOrNull() ?: AppDestination.Browse
+                _destination.value = prev
+                browseViewState.triggerFocusRestoreFor(pageKeyForDestination(prev))
+                true
+            }
+            is AppDestination.BrandCatalog -> {
+                brandCatalogJob?.cancel()
+                val prev = destinationBackStack.removeLastOrNull() ?: AppDestination.Browse
+                _destination.value = prev
+                browseViewState.triggerFocusRestoreFor(pageKeyForDestination(prev))
+                true
+            }
+            AppDestination.Browse -> {
+                if (_selectedTab.value != NavTab.HOME) {
+                    _selectedTab.value = NavTab.HOME
+                    browseViewState.triggerFocusRestoreFor(pageKeyForDestination(AppDestination.Browse))
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fun saveWatchProgress(
+        item: MediaItem,
+        season: Int,
+        episode: Int,
+        episodeTitle: String,
+        positionMs: Long,
+        durationMs: Long,
+        streamUrl: String,
+    ) {
+        if (durationMs <= 0L) return
+        val pct = positionMs.toFloat() / durationMs.toFloat()
+        val completed = pct >= 0.90f || (durationMs > 120_000L && (durationMs - positionMs) <= 45_000L)
+        scope.launch {
+            store.upsertProgress(
+                WatchProgress(
+                    canonicalId = item.canonicalKey(),
+                    mediaType = item.type,
+                    title = item.title,
+                    episodeTitle = episodeTitle,
+                    season = season,
+                    episode = episode,
+                    posterUrl = item.posterUrl,
+                    backdropUrl = item.backdropUrl,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    completed = completed,
+                    sourceId = item.sourceId,
+                    streamUrlHint = streamUrl,
+                    imdbId = item.imdbId,
+                    tmdbId = item.tmdbId,
+                ),
+            )
+            scheduleCloudBackup()
+        }
+    }
+
+    fun getContinueWatching(): List<WatchProgress> = store.getContinueWatching()
+    fun getProgressFor(canonicalId: String, season: Int = 0, episode: Int = 0): WatchProgress? =
+        store.getProgressFor(canonicalId, season, episode)
+
+    fun removeLocalFromCurrentlyWatching(wp: WatchProgress) {
+        scope.launch {
+            store.removeProgress(wp.canonicalId)
+            scheduleCloudBackup()
+            _statusBanner.value = "Removed \"${wp.title}\" from Currently Watching"
+        }
+    }
+
+    fun removeSimklFromCurrentlyWatching(show: SimklWatchingShow) {
+        scope.launch {
+            val matchingLocal = store.getContinueWatching().filter { wp ->
+                (!show.imdbId.isNullOrBlank() && (wp.imdbId == show.imdbId || wp.canonicalId == show.imdbId)) ||
+                    wp.canonicalId == "simkl_${show.simklId}" ||
+                    (!show.tmdbId.isNullOrBlank() && (wp.tmdbId == show.tmdbId || wp.canonicalId == "tmdb:${show.tmdbId}")) ||
+                    SimklClient.normalizeTitle(wp.title) == show.normalizedTitle
+            }
+            matchingLocal.forEach { wp -> store.removeProgress(wp.canonicalId) }
+            val synced = simklManager.removeFromCurrentlyWatching(show)
+            _statusBanner.value = if (synced) {
+                "Removed \"${show.title}\" from Currently Watching"
+            } else {
+                "Removed \"${show.title}\" locally (Simkl offline)"
+            }
+        }
+    }
+
+    fun switchProfile(profileId: String) {
+        val target = allProfiles.value.firstOrNull { it.id == profileId } ?: return
+        performProfileSwitch(target.id)
+    }
+
+    private fun performProfileSwitch(profileId: String) {
+        scope.launch {
+            store.switchProfile(profileId)
+            browseViewState.clearAll()
+            destinationBackStack.clear()
+            _libraryUiState.value = LibraryUiState()
+            _discoverUiState.value = DiscoverUiState()
+            _categoryRowsByCategory.value = emptyMap()
+            _discoverItems.value = emptyList()
+            _preSearchRows.value = emptyList()
+            _preSearchItems.value = emptyList()
+            _destination.value = AppDestination.Browse
+            if (!isCurrentProfileAdminCapable() && _settingsInitialSection.value.equals("ADMIN", ignoreCase = true)) {
+                _settingsInitialSection.value = null
+            }
+            if (isCurrentProfileAdminCapable() &&
+                secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() &&
+                store.cloudBaseUrl.value.isNotBlank()
+            ) {
+                refreshAdminOverview(silent = true)
+            }
+            simklManager.onActiveProfileChanged()
+            refreshHome()
+        }
+    }
+
+    fun getSelectableSavedProfiles(): List<UserProfile> =
+        allProfiles.value.filter { prof ->
+            prof.cloudUserId == null || secretStore.getSecret(cloudSessionKey(prof.id)).isNotBlank()
+        }
+
+    fun selectSavedProfileFromOnboarding(profileId: String) {
+        val target = allProfiles.value.firstOrNull { it.id == profileId } ?: return
+        simklManager.cancelDeviceSignIn()
+        scope.launch {
+            store.switchProfile(target.id)
+            store.markOnboardingCompleted()
+            if (!isCurrentProfileAdminCapable() && _settingsInitialSection.value.equals("ADMIN", ignoreCase = true)) {
+                _settingsInitialSection.value = null
+            }
+            _onboardingUi.value = OnboardingUiState(active = false)
+            _selectedTab.value = NavTab.HOME
+            _destination.value = AppDestination.Browse
+            if (isCurrentProfileAdminCapable() &&
+                secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() &&
+                store.cloudBaseUrl.value.isNotBlank()
+            ) {
+                refreshAdminOverview(silent = true)
+            }
+            simklManager.onActiveProfileChanged()
+            refreshHome()
+        }
+    }
+
+    fun logOut() {
+        cloudSyncJob?.cancel()
+        searchJob?.cancel()
+        preSearchJob?.cancel()
+        categoryLoadJob?.cancel()
+        discoverJob?.cancel()
+        brandCatalogJob?.cancel()
+        categoryGridJob?.cancel()
+        simklManager.cancelDeviceSignIn()
+
+        // Snapshot active state & credentials BEFORE clearing local secrets so we can flush any pending
+        // settings/Simkl edits to Andromeda Cloud right before signing out on this device.
+        val activeState = activeProfileState.value
+        val active = activeState.profile
+        val baseUrl = store.cloudBaseUrl.value
+        val sessionToken = resolveCloudTokenForProfile(active.id)
+        val simklSecrets = simklManager.exportSecretsForProfile(active.id)
+
+        // Clear ONLY this signed-out profile's session, cached library, and Simkl token on this device.
+        // Never erase global server/Admin configs (TorBox API keys, Stremio add-ons, cloud URL) or backend accounts.
+        if (active.isAdmin || active.isOwner) {
+            secretStore.removeSecret(KEY_ADMIN_TOKEN)
+            _adminUi.value = AdminUiState(
+                signedIn = false,
+                cloudBaseUrl = baseUrl,
+            )
+        }
+        simklManager.clearCacheForProfile(active.id)
+
+        browseViewState.clearAll()
+        destinationBackStack.clear()
+        _libraryUiState.value = LibraryUiState()
+        _discoverUiState.value = DiscoverUiState()
+        _brandCatalogUi.value = BrandCatalogUiState()
+        _categoryGridUi.value = CategoryGridUiState()
+        _searchFilterType.value = null
+        _liveSportsSelectedSportId.value = null
+        _settingsInitialSection.value = null
+        _selectedTab.value = NavTab.HOME
+        _destination.value = AppDestination.Browse
+        _detailState.value = null
+        _loadedStreams.value = emptyList()
+        _searchQuery.value = ""
+        _searchResults.value = emptyList()
+        _preSearchItems.value = emptyList()
+        _preSearchRows.value = emptyList()
+        _homeRows.value = emptyList()
+        _heroSlides.value = emptyList()
+        _categoryRows.value = emptyList()
+        _categoryRowsByCategory.value = emptyMap()
+        _discoverItems.value = emptyList()
+
+        scope.launch {
+            if (active.id != "signed_out_guest" && baseUrl.isNotBlank() && sessionToken.isNotBlank()) {
+                withTimeoutOrNull(2_500L) {
+                    runCatching {
+                        pushProfileStateSnapshot(
+                            state = activeState,
+                            baseUrl = baseUrl,
+                            sessionToken = sessionToken,
+                            simklSecrets = simklSecrets,
+                            recordLastSyncLocally = false,
+                        )
+                    }
+                }
+            }
+            val remaining = store.signOutAndRemoveProfile(active.id)
+            simklManager.onActiveProfileChanged()
+            _onboardingUi.value = OnboardingUiState(
+                active = true,
+                mode = OnboardingMode.NEW_VIEWER,
+                step = 1,
+                isFirstLaunch = remaining.isEmpty(),
+                loggedOut = true,
+            )
+        }
+    }
+
+    fun createProfile(name: String, colorHex: String) {
+        scope.launch {
+            store.createProfile(name, colorHex)
+            simklManager.onActiveProfileChanged()
+            refreshHome()
+        }
+    }
+
+    fun deleteProfile(profileId: String) {
+        scope.launch {
+            val wasActive = activeProfileState.value.profile.id == profileId
+            store.deleteProfile(profileId)
+            if (wasActive) {
+                simklManager.onActiveProfileChanged()
+                refreshHome()
+            }
+        }
+    }
+
+    fun openInviteOnboarding(initialMode: OnboardingMode = OnboardingMode.NEW_VIEWER) {
+        simklManager.cancelDeviceSignIn()
+        _onboardingUi.value = OnboardingUiState(
+            active = true,
+            mode = initialMode,
+            step = 1,
+            isFirstLaunch = false,
+        )
+    }
+
+    fun setOnboardingMode(mode: OnboardingMode) {
+        _onboardingUi.value = _onboardingUi.value.copy(
+            mode = mode,
+            errorMessage = "",
+            requestSheetOpen = false,
+            requestErrorMessage = "",
+            requestSuccessMessage = "",
+        )
+    }
+
+    fun setCodeRequestSheetOpen(open: Boolean) {
+        _onboardingUi.value = _onboardingUi.value.copy(
+            requestSheetOpen = open,
+            requestErrorMessage = "",
+            requestSuccessMessage = "",
+        )
+    }
+
+    fun submitCodeRequest(
+        realName: String,
+        mode: OnboardingMode,
+        note: String,
+        serverUrlOverride: String = "",
+    ) {
+        val cleanName = realName.trim()
+        if (cleanName.length < 2) {
+            _onboardingUi.value = _onboardingUi.value.copy(
+                requestErrorMessage = "Please enter your real name (at least 2 characters).",
+            )
+            return
+        }
+        val effectiveBaseUrl = CloudAccountClient.normalizeBaseUrl(
+            serverUrlOverride.ifBlank { store.cloudBaseUrl.value },
+        )
+        if (effectiveBaseUrl.isBlank()) {
+            _onboardingUi.value = _onboardingUi.value.copy(
+                requestErrorMessage = "Andromeda Cloud Server URL is not configured.",
+            )
+            return
+        }
+        _onboardingUi.value = _onboardingUi.value.copy(
+            requestSubmitting = true,
+            requestErrorMessage = "",
+            requestSuccessMessage = "",
+        )
+        scope.launch {
+            if (effectiveBaseUrl != store.cloudBaseUrl.value) {
+                store.setCloudBaseUrl(effectiveBaseUrl)
+            }
+            val typeStr = if (mode == OnboardingMode.RETURNING_VIEWER) "returning" else "new"
+            val res = cloudClient.submitCodeRequest(
+                rawBaseUrl = effectiveBaseUrl,
+                realName = cleanName,
+                requestType = typeStr,
+                note = note,
+                deviceName = platformDeviceLabel,
+            )
+            if (!res.success) {
+                _onboardingUi.value = _onboardingUi.value.copy(
+                    requestSubmitting = false,
+                    requestErrorMessage = res.error.ifBlank { "Could not submit code request." },
+                )
+                return@launch
+            }
+            _onboardingUi.value = _onboardingUi.value.copy(
+                requestSubmitting = false,
+                requestErrorMessage = "",
+                requestSuccessMessage = res.message,
+            )
+        }
+    }
+
+    fun cancelOnboarding() {
+        if ((_onboardingUi.value.isFirstLaunch || _onboardingUi.value.loggedOut) && !store.onboardingCompleted.value) return
+        simklManager.cancelDeviceSignIn()
+        _onboardingUi.value = OnboardingUiState(active = false)
+    }
+
+    fun finishOnboarding() {
+        simklManager.cancelDeviceSignIn()
+        scope.launch {
+            store.markOnboardingCompleted()
+            _onboardingUi.value = OnboardingUiState(active = false)
+            _selectedTab.value = NavTab.HOME
+            _destination.value = AppDestination.Browse
+            refreshHome()
+        }
+    }
+
+    fun redeemOneTimeAccessCode(
+        rawCode: String,
+        mode: OnboardingMode,
+        serverUrlOverride: String = "",
+    ) {
+        val cleanCode = rawCode.trim()
+        if (cleanCode.isEmpty()) {
+            _onboardingUi.value = _onboardingUi.value.copy(
+                errorMessage = "Please enter your one-time access code from your Admin.",
+            )
+            return
+        }
+        val effectiveBaseUrl = CloudAccountClient.normalizeBaseUrl(
+            serverUrlOverride.ifBlank { store.cloudBaseUrl.value },
+        )
+        if (effectiveBaseUrl.isBlank()) {
+            _onboardingUi.value = _onboardingUi.value.copy(
+                errorMessage = "Enter the Andromeda Cloud Server URL provided by your Admin.",
+            )
+            return
+        }
+
+        val isFirst = _onboardingUi.value.isFirstLaunch
+        _onboardingUi.value = _onboardingUi.value.copy(verifying = true, errorMessage = "")
+        scope.launch {
+            if (effectiveBaseUrl != store.cloudBaseUrl.value) {
+                store.setCloudBaseUrl(effectiveBaseUrl)
+            }
+            val modeParam = if (mode == OnboardingMode.RETURNING_VIEWER) "returning" else "new"
+            val res = cloudClient.redeemOneTimeCode(
+                rawBaseUrl = effectiveBaseUrl,
+                code = cleanCode,
+                mode = modeParam,
+                deviceName = platformDeviceLabel,
+            )
+            if (!res.success || res.user == null) {
+                _onboardingUi.value = _onboardingUi.value.copy(
+                    verifying = false,
+                    errorMessage = res.error.ifBlank { "Invalid or already-used access code." },
+                )
+                return@launch
+            }
+
+            val profile = store.upsertCloudViewerProfile(
+                cloudUserId = res.user.id,
+                username = res.user.username,
+                avatarColorHex = res.user.avatarColorHex,
+                avatarImageUrl = res.user.avatarImageUrl,
+                snapshot = res.profileState,
+                replaceInitialProfile = isFirst,
+            )
+            if (res.sessionToken.isNotBlank()) {
+                secretStore.putSecret(cloudSessionKey(profile.id), res.sessionToken)
+            }
+
+            // Silently provision TorBox streaming access from the encrypted Admin cloud vault
+            var streamingReady = false
+            if (res.torboxApiKey.isNotBlank()) {
+                provisionSilentTorBoxForActiveProfile(res.torboxApiKey)
+                streamingReady = true
+            }
+
+            // Reset & restore this viewer's personal Simkl credentials (for Returning Viewers!)
+            simklManager.onActiveProfileChanged()
+            if (res.simklSecrets.hasAny) {
+                simklManager.importSecretsForProfile(profile.id, res.simklSecrets)
+            }
+
+            refreshHome()
+
+            val isReturning = mode == OnboardingMode.RETURNING_VIEWER ||
+                (res.isReturningUser && res.profileState.simkl.connected)
+
+            _onboardingUi.value = OnboardingUiState(
+                active = true,
+                mode = if (isReturning) OnboardingMode.RETURNING_VIEWER else OnboardingMode.NEW_VIEWER,
+                step = 2,
+                isFirstLaunch = isFirst,
+                verifying = false,
+                activatedProfileName = profile.name,
+                streamingActivated = streamingReady,
+                isReturningRestore = isReturning,
+                restoredSimklConnected = res.profileState.simkl.connected,
+                restoredSimklUsername = res.profileState.simkl.username,
+                restoredProgressCount = res.profileState.progress.size,
+            )
+        }
+    }
+
+    fun adminLogin(
+        rawBaseUrl: String,
+        passcode: String,
+        fromOnboarding: Boolean = false,
+    ) {
+        val baseUrl = CloudAccountClient.normalizeBaseUrl(rawBaseUrl.ifBlank { store.cloudBaseUrl.value })
+        if (baseUrl.isBlank()) {
+            val msg = "Enter your Andromeda Cloud Worker URL (e.g. https://andromeda-cloud.yourname.workers.dev)."
+            if (fromOnboarding) _onboardingUi.value = _onboardingUi.value.copy(errorMessage = msg)
+            _adminUi.value = _adminUi.value.copy(errorMessage = msg)
+            return
+        }
+        if (passcode.isBlank()) {
+            val msg = "Enter your Admin passcode."
+            if (fromOnboarding) _onboardingUi.value = _onboardingUi.value.copy(errorMessage = msg)
+            _adminUi.value = _adminUi.value.copy(errorMessage = msg)
+            return
+        }
+
+        if (fromOnboarding) {
+            _onboardingUi.value = _onboardingUi.value.copy(verifying = true, errorMessage = "")
+        }
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "", statusMessage = "")
+
+        scope.launch {
+            val res = cloudClient.adminLogin(baseUrl, passcode, platformDeviceLabel)
+            if (!res.success || res.adminToken.isBlank()) {
+                if (fromOnboarding) {
+                    _onboardingUi.value = _onboardingUi.value.copy(verifying = false, errorMessage = res.error)
+                }
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+
+            store.setCloudBaseUrl(baseUrl)
+            secretStore.putSecret(KEY_ADMIN_TOKEN, res.adminToken)
+            val existingAdmin = allProfiles.value.firstOrNull { it.cloudUserId == null && (it.isAdmin || it.isOwner) }
+            val createdNewAdmin: Boolean
+            val isUntouchedSeed: Boolean
+            if (existingAdmin != null) {
+                store.switchProfile(existingAdmin.id)
+                val preMarkState = activeProfileState.value
+                isUntouchedSeed = existingAdmin.lastCloudSyncMs == 0L &&
+                    !existingAdmin.isAdmin &&
+                    !preMarkState.simkl.connected &&
+                    preMarkState.progress.isEmpty()
+                store.markActiveProfileAsAdmin(true)
+                createdNewAdmin = false
+            } else if (
+                allProfiles.value.isEmpty() ||
+                activeProfileState.value.profile.id == "signed_out_guest" ||
+                activeProfileState.value.profile.cloudUserId != null
+            ) {
+                val created = store.createProfile("Admin", "#8AB4F8")
+                store.switchProfile(created.id)
+                store.markActiveProfileAsAdmin(true)
+                createdNewAdmin = true
+                isUntouchedSeed = false
+            } else {
+                store.markActiveProfileAsAdmin(true)
+                createdNewAdmin = false
+                isUntouchedSeed = false
+            }
+
+            // If Admin already connected TorBox locally and the cloud vault is empty, sync it automatically!
+            var hasVaultKey = res.hasTorboxKey
+            var vaultUpdatedAt = res.torboxUpdatedAt
+            if (!hasVaultKey) {
+                val localTbKey = getActiveTorBoxApiKey()
+                if (localTbKey.isNotBlank()) {
+                    val syncRes = cloudClient.saveVaultTorBoxKey(baseUrl, res.adminToken, localTbKey)
+                    if (syncRes.success) {
+                        hasVaultKey = true
+                        vaultUpdatedAt = syncRes.timestampMs
+                    }
+                }
+            }
+
+            // Restore Admin's cloud profile (name, avatar, TorBox key, Simkl, settings, progress) if saved,
+            // or immediately back up this device's Admin profile to the cloud if none exists yet!
+            val forceCloudRestore = createdNewAdmin || fromOnboarding || isUntouchedSeed
+            val restoredAdminProfile = pullActiveCloudStateSilent(forceOverwrite = forceCloudRestore)
+            if (restoredAdminProfile) {
+                simklManager.onActiveProfileChanged()
+            } else {
+                scheduleCloudBackup()
+            }
+
+            _adminUi.value = _adminUi.value.copy(
+                signedIn = true,
+                loading = false,
+                cloudBaseUrl = baseUrl,
+                hasTorboxKey = hasVaultKey,
+                torboxUpdatedAt = vaultUpdatedAt,
+                errorMessage = "",
+                statusMessage = if (restoredAdminProfile) "Signed in & Admin profile restored" else "Signed in as Admin",
+            )
+            refreshAdminOverview(silent = true)
+
+            if (fromOnboarding) {
+                store.markOnboardingCompleted()
+                _onboardingUi.value = OnboardingUiState(active = false)
+                if (restoredAdminProfile) {
+                    selectTab(NavTab.HOME)
+                } else {
+                    openSettingsSection("ADMIN")
+                }
+                refreshHome()
+            } else {
+                _statusBanner.value = if (restoredAdminProfile) {
+                    "Admin profile synced from Andromeda Cloud"
+                } else {
+                    "Admin account connected & backed up to Andromeda Cloud"
+                }
+            }
+        }
+    }
+
+    fun adminSignOut() {
+        secretStore.removeSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = AdminUiState(
+            signedIn = false,
+            cloudBaseUrl = store.cloudBaseUrl.value,
+        )
+        _statusBanner.value = "Signed out of Admin session"
+    }
+
+    fun refreshAdminOverview(silent: Boolean = false) {
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        if (baseUrl.isBlank() || adminToken.isBlank()) {
+            _adminUi.value = _adminUi.value.copy(signedIn = false, loading = false, cloudBaseUrl = baseUrl)
+            return
+        }
+        if (!silent) {
+            _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "")
+        }
+        scope.launch {
+            val res = cloudClient.fetchAdminOverview(baseUrl, adminToken)
+            if (!res.success) {
+                if (res.unauthorized) {
+                    secretStore.removeSecret(KEY_ADMIN_TOKEN)
+                    _adminUi.value = AdminUiState(
+                        signedIn = false,
+                        cloudBaseUrl = baseUrl,
+                        errorMessage = if (silent) "" else res.error,
+                    )
+                } else {
+                    _adminUi.value = _adminUi.value.copy(
+                        loading = false,
+                        errorMessage = if (silent) "" else res.error,
+                    )
+                }
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                signedIn = true,
+                loading = false,
+                cloudBaseUrl = baseUrl,
+                hasTorboxKey = res.hasTorboxKey,
+                torboxUpdatedAt = res.torboxUpdatedAt,
+                hasTmdbKey = res.hasTmdbKey,
+                streamRoutingMode = res.streamRoutingMode,
+                sportsAddons = res.sportsAddons,
+                imdbRatingsLastSync = res.imdbRatingsLastSync,
+                notifications = res.notifications,
+                pendingRequests = res.pendingRequests,
+                users = res.users,
+                errorMessage = "",
+            )
+            _streamRoutingMode.value = res.streamRoutingMode
+            _runtimeSportsAddons.value = res.sportsAddons.filter { it.enabled }
+        }
+    }
+
+    fun adminVerifySportsAddon(manifestUrl: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(sportsAddonVerifying = true, errorMessage = "", statusMessage = "")
+        scope.launch {
+            val res = cloudClient.verifySportsAddon(baseUrl, adminToken, manifestUrl)
+            if (!res.success || res.manifest == null) {
+                _adminUi.value = _adminUi.value.copy(
+                    sportsAddonVerifying = false,
+                    sportsAddonPreview = null,
+                    errorMessage = res.error,
+                )
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                sportsAddonVerifying = false,
+                sportsAddonPreview = res.manifest,
+                statusMessage = "Verified ${res.manifest.name} v${res.manifest.version}",
+            )
+        }
+    }
+
+    fun adminAddSportsAddon(manifestUrl: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(sportsAddonVerifying = true, errorMessage = "", statusMessage = "")
+        scope.launch {
+            val res = cloudClient.addSportsAddon(baseUrl, adminToken, manifestUrl)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(sportsAddonVerifying = false, errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                sportsAddonVerifying = false,
+                sportsAddonPreview = res.manifest,
+                sportsAddons = res.sportsAddons,
+                statusMessage = "Installed Live Sports add-on: ${res.manifest?.name ?: "OK"}",
+            )
+            _runtimeSportsAddons.value = res.sportsAddons.filter { it.enabled }
+            _statusBanner.value = "Live Sports add-on added for all users"
+            refreshLiveSports()
+        }
+    }
+
+    fun adminToggleSportsAddon(addonId: String, enabled: Boolean) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        scope.launch {
+            val res = cloudClient.updateSportsAddon(baseUrl, adminToken, addonId, enabled = enabled)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(sportsAddons = res.sportsAddons, errorMessage = "")
+            _runtimeSportsAddons.value = res.sportsAddons.filter { it.enabled }
+            refreshLiveSports()
+        }
+    }
+
+    fun adminRefreshSportsAddon(addonId: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        scope.launch {
+            val res = cloudClient.updateSportsAddon(baseUrl, adminToken, addonId, refresh = true)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                sportsAddons = res.sportsAddons,
+                statusMessage = "Add-on refreshed.",
+                errorMessage = "",
+            )
+            _runtimeSportsAddons.value = res.sportsAddons.filter { it.enabled }
+            refreshLiveSports()
+        }
+    }
+
+    fun adminDeleteSportsAddon(addonId: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        scope.launch {
+            val res = cloudClient.deleteSportsAddon(baseUrl, adminToken, addonId)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                sportsAddons = res.sportsAddons,
+                statusMessage = "Removed Live Sports add-on",
+                errorMessage = "",
+            )
+            _runtimeSportsAddons.value = res.sportsAddons.filter { it.enabled }
+            refreshLiveSports()
+        }
+    }
+
+    fun adminSetStreamRoutingMode(mode: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        scope.launch {
+            val res = cloudClient.setStreamRoutingMode(baseUrl, adminToken, mode)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                streamRoutingMode = mode,
+                statusMessage = if (mode == "proxied") {
+                    "Proxy stream routing enabled."
+                } else {
+                    "Direct stream routing enabled."
+                },
+                errorMessage = "",
+            )
+            _streamRoutingMode.value = mode
+        }
+    }
+
+    fun adminSaveTmdbKey(apiKey: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val clean = apiKey.trim()
+        if (clean.isBlank() || clean.all { it == '*' || it == '•' }) {
+            _adminUi.value = _adminUi.value.copy(
+                statusMessage = if (_adminUi.value.hasTmdbKey) "Existing TMDB key preserved." else "",
+                errorMessage = if (_adminUi.value.hasTmdbKey) "" else "Paste a valid TMDB API v3 key.",
+            )
+            return
+        }
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        scope.launch {
+            val res = cloudClient.saveVaultTmdbKey(baseUrl, adminToken, clean)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                hasTmdbKey = true,
+                statusMessage = "TMDB API key saved.",
+                errorMessage = "",
+            )
+            refreshHome()
+        }
+    }
+
+    fun adminSyncTorBoxKeyToCloud(explicitKey: String = "") {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        val sanitizedExplicit = explicitKey.trim().takeUnless { it.isNotEmpty() && it.all { ch -> ch == '*' || ch == '•' } }.orEmpty()
+        val keyToSync = sanitizedExplicit.ifBlank { getActiveTorBoxApiKey() }
+        if (keyToSync.isBlank()) {
+            _adminUi.value = _adminUi.value.copy(
+                errorMessage = "Connect TorBox in Media Sources first or paste your TorBox API key.",
+            )
+            return
+        }
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "", statusMessage = "")
+        scope.launch {
+            val res = cloudClient.saveVaultTorBoxKey(baseUrl, adminToken, keyToSync)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                hasTorboxKey = true,
+                torboxUpdatedAt = res.timestampMs,
+                statusMessage = "TorBox API key saved.",
+            )
+            _statusBanner.value = "TorBox API key saved."
+        }
+    }
+
+    fun adminCreateManagedUser(username: String, avatarColorHex: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val clean = username.trim()
+        if (clean.length < 2) {
+            _adminUi.value = _adminUi.value.copy(errorMessage = "Username must be at least 2 characters.")
+            return
+        }
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "", statusMessage = "")
+        scope.launch {
+            val res = cloudClient.createManagedUser(baseUrl, adminToken, clean, avatarColorHex)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            val updatedUsers = res.user?.let { listOf(it) + _adminUi.value.users.filterNot { u -> u.id == it.id } }
+                ?: _adminUi.value.users
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                users = updatedUsers,
+                latestGeneratedCode = res.code,
+                latestGeneratedForUsername = clean,
+                statusMessage = "Created account for $clean with one-time code ${res.code}",
+            )
+            _statusBanner.value = "One-time code created for $clean"
+        }
+    }
+
+    fun adminGenerateNewCodeForUser(userId: String, username: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "", statusMessage = "")
+        scope.launch {
+            val res = cloudClient.generateNewUserCode(baseUrl, adminToken, userId)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            val updatedUsers = res.user?.let { u ->
+                _adminUi.value.users.map { if (it.id == u.id) u else it }
+            } ?: _adminUi.value.users
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                users = updatedUsers,
+                latestGeneratedCode = res.code,
+                latestGeneratedForUsername = username,
+                statusMessage = "New one-time code generated for $username",
+            )
+            _statusBanner.value = "New one-time code generated for $username"
+        }
+    }
+
+    fun adminSetUserRevoked(userId: String, revoked: Boolean) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "")
+        scope.launch {
+            val res = cloudClient.setUserRevoked(baseUrl, adminToken, userId, revoked)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            refreshAdminOverview(silent = false)
+            _statusBanner.value = if (revoked) "Viewer access revoked" else "Viewer access restored"
+        }
+    }
+
+    fun adminDeleteManagedUser(userId: String, username: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "")
+        scope.launch {
+            val res = cloudClient.deleteManagedUser(baseUrl, adminToken, userId)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                users = _adminUi.value.users.filterNot { it.id == userId },
+                statusMessage = "Deleted account \"$username\"",
+            )
+            _statusBanner.value = "Deleted \"$username\""
+        }
+    }
+
+    fun adminApproveCodeRequest(requestId: String, requesterName: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "", statusMessage = "")
+        scope.launch {
+            val res = cloudClient.approveCodeRequest(baseUrl, adminToken, requestId)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            val updatedUsers = res.user?.let { approvedUser ->
+                listOf(approvedUser) + _adminUi.value.users.filterNot { it.id == approvedUser.id }
+            } ?: _adminUi.value.users
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                pendingRequests = _adminUi.value.pendingRequests.filterNot { it.id == requestId },
+                users = updatedUsers,
+                latestGeneratedCode = res.code,
+                latestGeneratedForUsername = res.user?.username ?: requesterName,
+                statusMessage = "Approved $requesterName — one-time code ${res.code} ready to text",
+            )
+            _statusBanner.value = "Approved $requesterName · code ${res.code}"
+        }
+    }
+
+    fun adminDeclineCodeRequest(requestId: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "")
+        scope.launch {
+            val res = cloudClient.declineCodeRequest(baseUrl, adminToken, requestId)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                pendingRequests = _adminUi.value.pendingRequests.filterNot { it.id == requestId },
+            )
+            _statusBanner.value = "Request declined"
+        }
+    }
+
+    fun adminEnablePhoneNotifications(customTopic: String = "") {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "")
+        scope.launch {
+            val res = cloudClient.setupPhoneNotifications(
+                rawBaseUrl = baseUrl,
+                adminToken = adminToken,
+                enabled = true,
+                ntfyTopic = customTopic,
+            )
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                notifications = res.notifications,
+                statusMessage = "Free phone notifications enabled",
+            )
+            _statusBanner.value = "Phone notifications enabled"
+        }
+    }
+
+    fun adminDisablePhoneNotifications() {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "")
+        scope.launch {
+            val res = cloudClient.setupPhoneNotifications(
+                rawBaseUrl = baseUrl,
+                adminToken = adminToken,
+                enabled = false,
+            )
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                notifications = res.notifications,
+            )
+            _statusBanner.value = "Phone notifications disabled"
+        }
+    }
+
+    fun adminSendTestPhoneNotification() {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "")
+        scope.launch {
+            val res = cloudClient.sendTestPhoneNotification(baseUrl, adminToken)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                statusMessage = "Test notification sent to your phone!",
+            )
+            _statusBanner.value = "Test alert sent to your phone!"
+        }
+    }
+
+    private suspend fun provisionSilentTorBoxForActiveProfile(apiKey: String) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return
+        val existingTb = activeProfileState.value.sources.firstOrNull { it.type == SourceType.TORBOX }
+        val srcId = existingTb?.id ?: "src_tb_${randomShortId(6)}"
+        val tokenKey = existingTb?.torboxTokenKey?.ifBlank { "tb_tok_$srcId" } ?: "tb_tok_$srcId"
+        secretStore.putSecret(tokenKey, cleanKey)
+        store.upsertSource(
+            MediaSourceConfig(
+                id = srcId,
+                type = SourceType.TORBOX,
+                name = existingTb?.name?.ifBlank { "TorBox Streaming" } ?: "TorBox Streaming",
+                baseUrl = "https://api.torbox.app/v1/api",
+                enabled = true,
+                priority = 20,
+                torboxTokenKey = tokenKey,
+                torboxUserEmail = existingTb?.torboxUserEmail ?: "",
+            ),
+        )
+    }
+
+    private fun getActiveTorBoxApiKey(): String {
+        val tb = activeProfileState.value.sources.firstOrNull {
+            it.type == SourceType.TORBOX && it.enabled && it.torboxTokenKey.isNotBlank()
+        } ?: return ""
+        return secretStore.getSecret(tb.torboxTokenKey).trim()
+    }
+
+    fun hasActiveTorBox(): Boolean = getActiveTorBoxApiKey().isNotBlank()
+
+    fun isCurrentProfileAdminCapable(): Boolean {
+        val p = activeProfileState.value.profile
+        return p.cloudUserId == null && (p.isAdmin || p.isOwner)
+    }
+
+    private fun resolveCloudTokenForProfile(profileId: String): String {
+        val viewerToken = secretStore.getSecret(cloudSessionKey(profileId))
+        if (viewerToken.isNotBlank()) return viewerToken
+        if (isCurrentProfileAdminCapable()) {
+            return secretStore.getSecret(KEY_ADMIN_TOKEN)
+        }
+        return ""
+    }
+
+    private suspend fun pushProfileStateSnapshot(
+        state: ProfileDataState,
+        baseUrl: String,
+        sessionToken: String,
+        simklSecrets: CloudSimklSecrets,
+        recordLastSyncLocally: Boolean = true,
+    ) {
+        val customSources = state.sources.filterNot {
+            LocalProfileStore.isBuiltInCatalogSource(it) ||
+                it.type == SourceType.TORBOX ||
+                it.type == SourceType.DEMO
+        }
+        val snapshot = CloudProfileSnapshot(
+            playerSettings = state.playerSettings,
+            preferences = state.preferences,
+            progress = state.progress.take(100),
+            simkl = state.simkl,
+            customSources = customSources,
+        )
+        val res = cloudClient.pushProfileState(
+            rawBaseUrl = baseUrl,
+            sessionToken = sessionToken,
+            avatarColorHex = state.profile.avatarColorHex,
+            avatarImageUrl = state.profile.avatarImagePath,
+            snapshot = snapshot,
+            simklSecrets = simklSecrets,
+            username = state.profile.name,
+        )
+        if (recordLastSyncLocally && res.success && res.timestampMs != null) {
+            store.updateProfileLastSync(state.profile.id, res.timestampMs)
+        }
+    }
+
+    fun scheduleCloudBackup() {
+        val state = activeProfileState.value
+        val pid = state.profile.id
+        val baseUrl = store.cloudBaseUrl.value
+        val sessionToken = resolveCloudTokenForProfile(pid)
+        if (baseUrl.isBlank() || sessionToken.isBlank()) return
+
+        cloudSyncJob?.cancel()
+        cloudSyncJob = scope.launch {
+            delay(1200L)
+            val latest = activeProfileState.value
+            if (latest.profile.id != pid) return@launch
+            val simklSecrets = simklManager.exportSecretsForProfile(pid)
+            pushProfileStateSnapshot(
+                state = latest,
+                baseUrl = baseUrl,
+                sessionToken = sessionToken,
+                simklSecrets = simklSecrets,
+                recordLastSyncLocally = true,
+            )
+        }
+    }
+
+    private suspend fun pullActiveCloudStateSilent(forceOverwrite: Boolean = false): Boolean {
+        val state = activeProfileState.value
+        val pid = state.profile.id
+        val baseUrl = store.cloudBaseUrl.value
+        val isAdminSync = secretStore.getSecret(cloudSessionKey(pid)).isBlank() && isCurrentProfileAdminCapable()
+        val sessionToken = resolveCloudTokenForProfile(pid)
+        if (baseUrl.isBlank() || sessionToken.isBlank()) return false
+
+        val res = cloudClient.pullProfileState(baseUrl, sessionToken)
+        if (res.sessionRevoked) {
+            if (isAdminSync) {
+                secretStore.removeSecret(KEY_ADMIN_TOKEN)
+            } else {
+                secretStore.removeSecret(cloudSessionKey(pid))
+                state.sources.filter { it.type == SourceType.TORBOX }.forEach { tb ->
+                    store.removeSource(tb.id)
+                }
+                _statusBanner.value = "Session expired or revoked. Ask your Admin for a new one-time code."
+            }
+            return false
+        }
+        if (!res.success) return false
+
+        if (res.torboxApiKey.isNotBlank()) {
+            provisionSilentTorBoxForActiveProfile(res.torboxApiKey)
+        }
+        if (res.user == null) {
+            // Admin vault key was provisioned, but no Admin profile has been backed up yet
+            return false
+        }
+        if (res.simklSecrets.hasAny && (forceOverwrite || simklManager.getClientId(pid).isBlank() || !simklManager.hasAccessToken(pid))) {
+            simklManager.importSecretsForProfile(pid, res.simklSecrets)
+        }
+        store.applyCloudStateToProfile(
+            profileId = pid,
+            username = res.user.username,
+            avatarColorHex = res.user.avatarColorHex,
+            avatarImageUrl = res.user.avatarImageUrl,
+            snapshot = res.profileState,
+            lastSyncedAtMs = res.user.lastSyncedAt ?: 0L,
+            forceOverwrite = forceOverwrite,
+        )
+        return true
+    }
+
+    fun onCompanionStateChanged() {
+        val cur = _onboardingUi.value
+        if (cur.active && cur.step == 1 && store.onboardingCompleted.value) {
+            val state = activeProfileState.value
+            val hasTb = state.sources.any { it.type == SourceType.TORBOX && it.enabled }
+            _onboardingUi.value = cur.copy(
+                step = 2,
+                verifying = false,
+                errorMessage = "",
+                activatedProfileName = state.profile.name,
+                streamingActivated = hasTb,
+                isReturningRestore = state.simkl.connected || state.progress.isNotEmpty(),
+                restoredSimklConnected = state.simkl.connected,
+                restoredSimklUsername = state.simkl.username,
+                restoredProgressCount = state.progress.size,
+            )
+        }
+        refreshHome()
+    }
+
+    fun showStatusMessage(message: String) {
+        _statusBanner.value = message
+    }
+
+    private fun cloudSessionKey(profileId: String) = "cloud_session_$profileId"
+
+    companion object {
+        private const val KEY_ADMIN_TOKEN = "cloud_admin_token"
+    }
+
+    fun updateProfileAvatarColor(profileId: String, colorHex: String) {
+        scope.launch {
+            store.updateProfileAvatar(profileId = profileId, avatarColorHex = colorHex)
+            scheduleCloudBackup()
+        }
+    }
+
+    fun updateProfileAvatarImage(profileId: String, rawPathOrUrl: String) {
+        val clean = rawPathOrUrl.trim()
+        if (clean.isEmpty()) return
+        scope.launch {
+            store.updateProfileAvatar(profileId = profileId, avatarImagePath = clean)
+            scheduleCloudBackup()
+            _statusBanner.value = "Updated profile picture"
+        }
+    }
+
+    fun clearProfileAvatarImage(profileId: String) {
+        scope.launch {
+            store.updateProfileAvatar(profileId = profileId, clearImage = true)
+            scheduleCloudBackup()
+            _statusBanner.value = "Removed profile picture"
+        }
+    }
+
+    fun pickProfileAvatarFromDevice(profileId: String) {
+        scope.launch {
+            val pickedUri = pickLocalProfileImage(profileId)
+            if (!pickedUri.isNullOrBlank()) {
+                store.updateProfileAvatar(profileId = profileId, avatarImagePath = pickedUri)
+                scheduleCloudBackup()
+                _statusBanner.value = "Updated profile picture"
+            }
+        }
+    }
+
+    fun updatePlayerSettings(settings: PlayerSettings) {
+        scope.launch {
+            store.updatePlayerSettings(settings)
+            scheduleCloudBackup()
+        }
+    }
+
+    fun toggleSource(sourceId: String, enabled: Boolean) {
+        scope.launch {
+            store.toggleSource(sourceId, enabled)
+            scheduleCloudBackup()
+            refreshHome()
+        }
+    }
+
+    fun removeSource(sourceId: String) {
+        scope.launch {
+            store.removeSource(sourceId)
+            scheduleCloudBackup()
+            refreshHome()
+        }
+    }
+
+    fun addStremioAddon(rawUrl: String, customName: String = "") {
+        scope.launch {
+            val base = StremioAddonProvider.normalizeAddonBaseUrl(rawUrl)
+            if (base.isBlank()) {
+                _statusBanner.value = "Enter a valid Stremio addon URL"
+                return@launch
+            }
+            val probe = StremioAddonProvider("tmp", customName.ifBlank { "Stremio Addon" }, base)
+            val manifest = probe.fetchManifest(forceRefresh = true)
+            val finalName = customName.ifBlank { manifest?.addonName ?: "Stremio Addon" }
+            store.upsertSource(
+                MediaSourceConfig(
+                    id = "src_stremio_${randomShortId(6)}",
+                    type = SourceType.STREMIO_ADDON,
+                    name = finalName,
+                    baseUrl = "$base/manifest.json",
+                    enabled = true,
+                ),
+            )
+            scheduleCloudBackup()
+            _statusBanner.value = "Added $finalName"
+            refreshHome()
+        }
+    }
+
+    fun addJellyfinServer(url: String, name: String, username: String, password: String) {
+        scope.launch {
+            val res = JellyfinProvider.authenticate(url, username, password)
+            if (!res.success) {
+                _statusBanner.value = "Jellyfin login failed: ${res.error}"
+                return@launch
+            }
+            val srcId = "src_jf_${randomShortId(6)}"
+            val tokenKey = "jf_tok_$srcId"
+            secretStore.putSecret(tokenKey, res.accessToken)
+            store.upsertSource(
+                MediaSourceConfig(
+                    id = srcId,
+                    type = SourceType.JELLYFIN,
+                    name = name.ifBlank { "Jellyfin" },
+                    baseUrl = url.trim().trimEnd('/'),
+                    enabled = true,
+                    jellyfinUserId = res.userId,
+                    jellyfinTokenKey = tokenKey,
+                ),
+            )
+            _statusBanner.value = "Connected Jellyfin: ${name.ifBlank { "Jellyfin" }}"
+            refreshHome()
+        }
+    }
+
+    fun connectTorBox(apiKey: String, displayName: String = "TorBox") {
+        scope.launch {
+            val cleanKey = apiKey.trim()
+            val user = TorBoxProvider.verifyApiKey(cleanKey)
+            if (!user.success) {
+                _statusBanner.value = "TorBox check failed: ${user.error}"
+                return@launch
+            }
+            val srcId = "src_tb_${randomShortId(6)}"
+            val tokenKey = "tb_tok_$srcId"
+            secretStore.putSecret(tokenKey, cleanKey)
+            val label = displayName.trim().ifBlank { "TorBox (${user.planName})" }
+            store.upsertSource(
+                MediaSourceConfig(
+                    id = srcId,
+                    type = SourceType.TORBOX,
+                    name = label,
+                    baseUrl = "https://api.torbox.app/v1/api",
+                    enabled = true,
+                    priority = 20,
+                    torboxTokenKey = tokenKey,
+                    torboxUserEmail = user.email,
+                ),
+            )
+            _statusBanner.value = "Connected $label${if (user.email.isNotBlank()) " · ${user.email}" else ""}"
+            refreshHome()
+        }
+    }
+
+    fun setSimklEnabled(enabled: Boolean) {
+        scope.launch { simklManager.setSimklEnabled(enabled) }
+    }
+
+    fun saveSimklClientId(clientId: String) {
+        scope.launch {
+            simklManager.saveClientId(clientId)
+            _statusBanner.value = "Simkl API key saved"
+        }
+    }
+
+    fun saveClientIdAndStartSimklSignIn(clientId: String) {
+        scope.launch {
+            val clean = clientId.trim()
+            if (clean.isNotEmpty()) {
+                simklManager.saveClientId(clean)
+            }
+            simklManager.startDeviceSignIn()
+        }
+    }
+
+    fun getSimklClientId(): String = simklManager.getClientId()
+
+    fun updateSimklPrefs(autoMark: Boolean, thresholdPct: Int, autoDismissSec: Int) {
+        scope.launch { simklManager.updateSimklPrefs(autoMark, thresholdPct, autoDismissSec) }
+    }
+
+    fun startSimklSignIn() = simklManager.startDeviceSignIn()
+    fun cancelSimklSignIn() = simklManager.cancelDeviceSignIn()
+    fun disconnectSimkl() {
+        scope.launch { simklManager.disconnect() }
+    }
+
+    fun syncSimklWatching() {
+        scope.launch {
+            val count = simklManager.syncWatchingNow(forceRefreshUpcoming = true)
+            _statusBanner.value = "Synced Simkl ($count watching · ${simklReleaseNotifications.value.size} release alerts)"
+        }
+    }
+
+    fun markNotificationRead(id: String) = simklManager.markNotificationRead(id)
+    fun markAllNotificationsRead() = simklManager.markAllNotificationsRead()
+
+    suspend fun resolveSimklForPrompt(
+        item: MediaItem,
+        season: Int,
+        episode: Int,
+        episodeTitle: String,
+    ): SimklCandidate? = simklManager.resolveForPrompt(item, season, episode, episodeTitle)
+
+    suspend fun markSimklWatched(candidate: SimklCandidate): SimklMarkResult =
+        simklManager.markWatched(candidate)
+
+    /**
+     * 1-click manual "Mark Watched / Unmark Watched" toggle from DetailScreen:
+     * updates local WatchProgress immediately (lighting up the ✓ WATCHED badge across all shelves),
+     * backs up to Andromeda Cloud, and syncs to Simkl if connected.
+     */
+    fun toggleItemWatched(
+        item: MediaItem,
+        markWatched: Boolean,
+        season: Int = 0,
+        episode: Int = 0,
+        episodeTitle: String = "",
+    ) {
+        scope.launch {
+            if (markWatched) {
+                store.upsertProgress(
+                    WatchProgress(
+                        canonicalId = item.canonicalKey(),
+                        mediaType = item.type,
+                        title = item.title,
+                        posterUrl = item.posterUrl,
+                        backdropUrl = item.backdropUrl,
+                        season = season,
+                        episode = episode,
+                        episodeTitle = episodeTitle,
+                        positionMs = 1_000L,
+                        durationMs = 1_000L,
+                        completed = true,
+                    ),
+                )
+                scheduleCloudBackup()
+                val simklConnected = activeProfileState.value.simkl.connected
+                if (simklConnected) {
+                    val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle)
+                    if (candidate != null) {
+                        val res = simklManager.markWatched(candidate)
+                        if (res.status == SimklMarkStatus.OK || res.status == SimklMarkStatus.QUEUED_OFFLINE) {
+                            simklManager.syncWatchingNow()
+                            _statusBanner.value = "Marked \"${item.title}\" as watched (synced to Simkl)"
+                            return@launch
+                        }
+                    }
+                }
+                _statusBanner.value = "Marked \"${item.title}\" as watched"
+            } else {
+                store.removeProgress(item.canonicalKey())
+                scheduleCloudBackup()
+                _statusBanner.value = "Removed \"${item.title}\" from local watched history"
+            }
+        }
+    }
+
+    // ── Cloud Version Check & In-App Update Lifecycle ────────────────────────
+
+    fun checkForUpdates(manual: Boolean = false) {
+        val current = _updateUi.value
+        if (current.checking || current.isBusy) return
+
+        val now = currentTimeMillis()
+        val persisted = store.getUpdateCheckPersistence()
+        if (!manual && !AppUpdateClient.shouldRunAutoCheck(persisted, now)) {
+            return
+        }
+
+        val isFr = activeProfileState.value.preferences.uiLanguage.equals("fr", ignoreCase = true)
+        updateCheckJob?.cancel()
+        updateCheckJob = scope.launch {
+            if (manual) {
+                _updateUi.value = _updateUi.value.copy(
+                    checking = true,
+                    lastCheckMessage = null,
+                    lastCheckIsError = false,
+                )
+            }
+
+            val manifestUrl = updateClient.resolveManifestUrl(
+                cloudBaseUrl = store.cloudBaseUrl.value,
+                overrideUrl = platformUpdater.manifestUrlOverride,
+            )
+            when (val res = updateClient.fetchLatestManifest(manifestUrl)) {
+                is ManifestFetchResult.Failure -> {
+                    if (manual) {
+                        val msg = if (res.offlineOrNetwork) {
+                            if (isFr) {
+                                "Impossible de joindre le serveur de mises à jour. Vérifiez votre connexion."
+                            } else {
+                                "Could not reach the update server. Check your connection."
+                            }
+                        } else {
+                            res.reason
+                        }
+                        _updateUi.value = _updateUi.value.copy(
+                            checking = false,
+                            lastCheckMessage = msg,
+                            lastCheckIsError = true,
+                        )
+                    }
+                    // Silent auto-checks fail completely silently when offline (do not advance 24h throttle)
+                }
+
+                is ManifestFetchResult.Success -> {
+                    val manifest = res.manifest
+                    val updatedPersist = persisted.copy(lastAutoCheckMs = now)
+                    store.saveUpdateCheckPersistence(updatedPersist)
+
+                    val artifact = AppUpdateClient.resolveInstallableUpdate(
+                        manifest = manifest,
+                        installedVersionCode = platformUpdater.installedVersionCode,
+                        platform = platformUpdater.platform,
+                    )
+                    if (artifact == null) {
+                        val upToDateMsg = if (isFr) "Andromeda est à jour." else "You're up to date."
+                        _updateUi.value = _updateUi.value.copy(
+                            checking = false,
+                            lastCheckedMs = now,
+                            lastCheckMessage = if (manual) upToDateMsg else _updateUi.value.lastCheckMessage,
+                            lastCheckIsError = false,
+                        )
+                        if (manual) {
+                            _statusBanner.value = "$upToDateMsg (v${platformUpdater.installedVersionName})"
+                        }
+                        return@launch
+                    }
+
+                    if (!manual && AppUpdateClient.isSnoozed(updatedPersist, manifest.versionCode, now)) {
+                        _updateUi.value = _updateUi.value.copy(
+                            checking = false,
+                            lastCheckedMs = now,
+                            availableManifest = manifest,
+                            targetArtifact = artifact,
+                        )
+                        return@launch
+                    }
+
+                    _updateUi.value = _updateUi.value.copy(
+                        checking = false,
+                        lastCheckedMs = now,
+                        lastCheckMessage = null,
+                        lastCheckIsError = false,
+                        modalVisible = true,
+                        availableManifest = manifest,
+                        targetArtifact = artifact,
+                        phase = UpdateInstallPhase.AVAILABLE,
+                        bytesDownloaded = 0L,
+                        totalBytes = artifact.sizeBytes,
+                        statusDetail = "",
+                        errorMessage = null,
+                        guidedInstallMessage = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun snoozeAvailableUpdate() {
+        val current = _updateUi.value
+        if (current.isBusy) return
+        val versionCode = current.availableManifest?.versionCode ?: 0
+        _updateUi.value = current.copy(
+            modalVisible = false,
+            errorMessage = null,
+        )
+        if (versionCode > 0) {
+            scope.launch {
+                val existing = store.getUpdateCheckPersistence()
+                store.saveUpdateCheckPersistence(
+                    existing.copy(
+                        snoozedVersionCode = versionCode,
+                        snoozedUntilMs = currentTimeMillis() + AppUpdateClient.SNOOZE_DURATION_MS,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun dismissUpdateModal() {
+        if (_updateUi.value.isBusy) {
+            cancelUpdateDownload()
+            return
+        }
+        _updateUi.value = _updateUi.value.copy(
+            modalVisible = false,
+            errorMessage = null,
+        )
+    }
+
+    fun startUpdateInstall() {
+        val current = _updateUi.value
+        val manifest = current.availableManifest ?: return
+        val artifact = current.targetArtifact ?: return
+        if (current.isBusy) return
+
+        updateInstallJob?.cancel()
+        updateInstallJob = scope.launch {
+            _updateUi.value = _updateUi.value.copy(
+                phase = UpdateInstallPhase.DOWNLOADING,
+                bytesDownloaded = 0L,
+                totalBytes = artifact.sizeBytes,
+                errorMessage = null,
+                guidedInstallMessage = null,
+            )
+            val outcome = try {
+                platformUpdater.downloadAndInstall(
+                    manifest = manifest,
+                    artifact = artifact,
+                    onProgress = { ev ->
+                        _updateUi.value = _updateUi.value.copy(
+                            phase = ev.phase,
+                            bytesDownloaded = ev.bytesDownloaded,
+                            totalBytes = if (ev.totalBytes > 0L) ev.totalBytes else _updateUi.value.totalBytes,
+                            statusDetail = ev.detail,
+                        )
+                    },
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                UpdateInstallOutcome.Error(t.message ?: "Update failed.")
+            }
+            applyUpdateOutcome(outcome)
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        platformUpdater.openUnknownSourcesPermissionSettings()
+    }
+
+    fun resumeUpdateInstallAfterPermission() {
+        if (_updateUi.value.isBusy) return
+        if (!platformUpdater.canInstallPackagesDirectly()) {
+            val isFr = activeProfileState.value.preferences.uiLanguage.equals("fr", ignoreCase = true)
+            _updateUi.value = _updateUi.value.copy(
+                phase = UpdateInstallPhase.NEEDS_PERMISSION,
+                errorMessage = if (isFr) {
+                    "L'autorisation n'est pas encore activée. Activez Andromeda dans les paramètres Android TV."
+                } else {
+                    "Permission is still off. Enable Andromeda in Android TV Settings first."
+                },
+            )
+            return
+        }
+        updateInstallJob?.cancel()
+        updateInstallJob = scope.launch {
+            _updateUi.value = _updateUi.value.copy(
+                phase = UpdateInstallPhase.INSTALLING,
+                errorMessage = null,
+            )
+            val outcome = try {
+                platformUpdater.resumeInstallAfterPermission { ev ->
+                    _updateUi.value = _updateUi.value.copy(
+                        phase = ev.phase,
+                        bytesDownloaded = ev.bytesDownloaded,
+                        totalBytes = if (ev.totalBytes > 0L) ev.totalBytes else _updateUi.value.totalBytes,
+                        statusDetail = ev.detail,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                UpdateInstallOutcome.Error(t.message ?: "Installation failed.")
+            }
+            applyUpdateOutcome(outcome)
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateInstallJob?.cancel()
+        updateInstallJob = null
+        _updateUi.value = _updateUi.value.copy(
+            phase = UpdateInstallPhase.AVAILABLE,
+            bytesDownloaded = 0L,
+            statusDetail = "",
+            errorMessage = null,
+        )
+    }
+
+    private fun applyUpdateOutcome(outcome: UpdateInstallOutcome) {
+        when (outcome) {
+            is UpdateInstallOutcome.InstalledOrLaunched -> {
+                _updateUi.value = _updateUi.value.copy(
+                    phase = UpdateInstallPhase.INSTALLED_GUIDED,
+                    guidedInstallMessage = outcome.guidedMessage,
+                    errorMessage = null,
+                )
+            }
+            UpdateInstallOutcome.NeedsInstallPermission -> {
+                _updateUi.value = _updateUi.value.copy(
+                    phase = UpdateInstallPhase.NEEDS_PERMISSION,
+                    errorMessage = null,
+                )
+            }
+            is UpdateInstallOutcome.Error -> {
+                _updateUi.value = _updateUi.value.copy(
+                    phase = UpdateInstallPhase.ERROR,
+                    errorMessage = outcome.message,
+                )
+            }
+        }
+    }
+
+    fun clearStatusBanner() {
+        _statusBanner.value = null
+    }
+
+    fun dispose() {
+        updateCheckJob?.cancel()
+        updateInstallJob?.cancel()
+        scope.cancel()
+    }
+}

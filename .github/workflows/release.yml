@@ -1,0 +1,391 @@
+name: Release Andromeda (Mac, Android TV & PWA)
+
+# 100% Free Signing Pipeline:
+# - ZERO paid Apple Developer account, certificates, or notarization required.
+# - macOS app is ad-hoc signed; in-app updater ZIP is cryptographically signed with a free local Ed25519 keypair.
+# - Android TV release APK is signed with a free self-signed Java keystore stored in GitHub Secrets.
+# - Fails explicitly if the macOS .sig file or release-signed Android TV APK is missing (never publishes silently unsigned).
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build & publish (e.g. v1.0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Verify Cloudflare Worker & Full PWA (runs in parallel)
+  # ---------------------------------------------------------------------------
+  verify-pwa:
+    name: Verify PWA & Cloud Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: cloud-worker/package-lock.json
+
+      - name: Install dependencies, typecheck & run tests
+        working-directory: cloud-worker
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+
+  # ---------------------------------------------------------------------------
+  # 2. Build macOS App & Free Ed25519-Signed Updater Bundle (runs in parallel)
+  #    NO APPLE_CERTIFICATE, APPLE_ID, APPLE_TEAM_ID, or Apple notarization!
+  # ---------------------------------------------------------------------------
+  build-macos:
+    name: Build macOS (Free Ed25519 Updater Signing)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Guard — require free Ed25519 updater private key secret
+        env:
+          ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${ANDROMEDA_UPDATE_PRIVATE_KEY:-}" ]]; then
+            echo "::error::Missing required GitHub Secret: ANDROMEDA_UPDATE_PRIVATE_KEY. Generate a free Ed25519 keypair with 'node scripts/sign-update.mjs keygen' (see RELEASING.md). No paid Apple Developer account is needed."
+            exit 1
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build ad-hoc macOS .app, .dmg, .zip & sign updater with Ed25519
+        env:
+          ANDROMEDA_REQUIRE_UPDATER_SIG: "true"
+          ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
+          ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew ./scripts/build-mac-native.sh ./scripts/build-macos-app.sh
+          ./scripts/build-macos-app.sh
+
+      - name: Guard — verify macOS updater ZIP, DMG & Ed25519 .sig exist and pass cryptographic check
+        env:
+          ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
+          ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for required in dist/Andromeda-macOS.zip dist/Andromeda-macOS.zip.sig dist/Andromeda-macOS.dmg; do
+            if [[ ! -s "$required" ]]; then
+              echo "::error::Expected macOS release artifact is missing or empty: $required"
+              exit 1
+            fi
+          done
+
+          if [[ ! -f "desktopApp/build/compose/binaries/main/app/Andromeda.app/Contents/Resources/libAndromedaMacPlayer.dylib" ]]; then
+            echo "::error::Embedded libAndromedaMacPlayer.dylib missing inside Andromeda.app bundle!"
+            exit 1
+          fi
+
+          TMP_KEY="$(mktemp)"
+          trap 'rm -f "$TMP_KEY"' EXIT
+          chmod 600 "$TMP_KEY"
+          printf '%s\n' "$ANDROMEDA_UPDATE_PRIVATE_KEY" > "$TMP_KEY"
+          PUB_KEY="$(node scripts/sign-update.mjs pubkey "$TMP_KEY")"
+          VERIFY_STATUS="$(node scripts/sign-update.mjs verify dist/Andromeda-macOS.zip dist/Andromeda-macOS.zip.sig "$PUB_KEY")"
+          if [[ "$VERIFY_STATUS" != "VALID" ]]; then
+            echo "::error::macOS updater Ed25519 signature verification failed!"
+            exit 1
+          fi
+          echo "Verified macOS updater Ed25519 signature (public key: ${PUB_KEY})"
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: andromeda-macos
+          if-no-files-found: error
+          path: |
+            dist/Andromeda-macOS.zip
+            dist/Andromeda-macOS.zip.sig
+            dist/Andromeda-macOS.dmg
+
+  # ---------------------------------------------------------------------------
+  # 3. Build Android TV Signed Release APK (runs in parallel)
+  #    Uses free self-signed keystore from GitHub Secrets (never committed to git)
+  # ---------------------------------------------------------------------------
+  build-android-tv:
+    name: Build Android TV (Free Self-Signed Keystore)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Guard — require Android keystore GitHub Secrets
+        env:
+          ANDROMEDA_KEYSTORE_BASE64: ${{ secrets.ANDROMEDA_KEYSTORE_BASE64 }}
+          ANDROMEDA_STORE_PASS: ${{ secrets.ANDROMEDA_STORE_PASS }}
+          ANDROMEDA_KEY_ALIAS: ${{ secrets.ANDROMEDA_KEY_ALIAS }}
+          ANDROMEDA_KEY_PASS: ${{ secrets.ANDROMEDA_KEY_PASS }}
+        run: |
+          missing=()
+          [[ -z "${ANDROMEDA_KEYSTORE_BASE64:-}" ]] && missing+=(ANDROMEDA_KEYSTORE_BASE64)
+          [[ -z "${ANDROMEDA_STORE_PASS:-}" ]] && missing+=(ANDROMEDA_STORE_PASS)
+          [[ -z "${ANDROMEDA_KEY_ALIAS:-}" ]] && missing+=(ANDROMEDA_KEY_ALIAS)
+          [[ -z "${ANDROMEDA_KEY_PASS:-}" ]] && missing+=(ANDROMEDA_KEY_PASS)
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "::error::Missing required Android signing secrets: ${missing[*]}. See RELEASING.md for free self-signed keytool setup."
+            exit 1
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Decode Android release keystore into runner temp directory
+        env:
+          ANDROMEDA_KEYSTORE_BASE64: ${{ secrets.ANDROMEDA_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$ANDROMEDA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/andromeda-release.jks"
+          chmod 600 "${RUNNER_TEMP}/andromeda-release.jks"
+          if [[ ! -s "${RUNNER_TEMP}/andromeda-release.jks" ]]; then
+            echo "::error::Decoded Android keystore is empty!"
+            exit 1
+          fi
+
+      - name: Build & sign Android TV release APK
+        env:
+          ANDROMEDA_REQUIRE_RELEASE_SIGNING: "true"
+          ANDROMEDA_KEYSTORE_PATH: ${{ runner.temp }}/andromeda-release.jks
+          ANDROMEDA_STORE_PASS: ${{ secrets.ANDROMEDA_STORE_PASS }}
+          ANDROMEDA_KEY_ALIAS: ${{ secrets.ANDROMEDA_KEY_ALIAS }}
+          ANDROMEDA_KEY_PASS: ${{ secrets.ANDROMEDA_KEY_PASS }}
+        run: |
+          chmod +x ./gradlew ./scripts/build-android-tv.sh
+          ./scripts/build-android-tv.sh --release-only
+
+      - name: Guard — verify APK exists, is validly signed & NOT debug-signed
+        run: |
+          APK="dist/andromeda-tv-release.apk"
+          if [[ ! -s "$APK" ]]; then
+            echo "::error::Expected signed Android TV APK is missing or empty: $APK"
+            exit 1
+          fi
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          if [[ -z "$APKSIGNER" ]]; then
+            echo "::error::apksigner not found under ANDROID_HOME=${ANDROID_HOME}"
+            exit 1
+          fi
+          CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK")"
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "::error::APK was signed with the Android Debug keystore instead of the persistent release keystore!"
+            exit 1
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/andromeda-release.jks"
+
+      - name: Upload Android TV release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: andromeda-android-tv
+          if-no-files-found: error
+          path: dist/andromeda-tv-release.apk
+
+  # ---------------------------------------------------------------------------
+  # Future Platform Slot — Windows Desktop (uncomment & add to publish-release.needs)
+  # ---------------------------------------------------------------------------
+  # build-windows:
+  #   name: Build Windows (Free Ed25519 Updater Signing)
+  #   runs-on: windows-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #       with:
+  #         ref: ${{ inputs.tag || github.ref }}
+  #     - uses: actions/setup-java@v4
+  #       with:
+  #         distribution: "temurin"
+  #         java-version: "17"
+  #         cache: "gradle"
+  #     - run: ./gradlew.bat :desktopApp:packageMsi --console=plain
+  #     - uses: actions/upload-artifact@v4
+  #       with:
+  #         name: andromeda-windows
+  #         path: desktopApp/build/compose/binaries/main/msi/*.msi
+
+  # ---------------------------------------------------------------------------
+  # 4. Publish GitHub Release, SHA-256 Checksums, latest.json & Deploy PWA
+  # ---------------------------------------------------------------------------
+  publish-release:
+    name: Publish GitHub Release, latest.json & PWA
+    runs-on: ubuntu-latest
+    needs: [verify-pwa, build-macos, build-android-tv]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Download macOS & Android TV artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Guard — verify all signed binaries & tag/version parity before publishing
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          for f in \
+            release-assets/Andromeda-macOS.zip \
+            release-assets/Andromeda-macOS.zip.sig \
+            release-assets/Andromeda-macOS.dmg \
+            release-assets/andromeda-tv-release.apk
+          do
+            if [[ ! -s "$f" ]]; then
+              echo "::error::Refusing to publish release: required artifact missing or empty: $f"
+              exit 1
+            fi
+          done
+
+          TAG_VER="${RELEASE_TAG#v}"
+          GRADLE_VER="$(grep -E '^andromeda\.versionName=' gradle.properties | head -n1 | cut -d= -f2- | tr -d '[:space:]')"
+          GRADLE_CODE="$(grep -E '^andromeda\.versionCode=' gradle.properties | head -n1 | cut -d= -f2- | tr -d '[:space:]')"
+          if [[ "$TAG_VER" != "$GRADLE_VER" ]]; then
+            echo "::error::Git tag '${RELEASE_TAG}' does not match gradle.properties version '${GRADLE_VER}'. Use scripts/release.sh to keep versions synced."
+            exit 1
+          fi
+          echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${GRADLE_VER}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION_CODE=${GRADLE_CODE}" >> "$GITHUB_ENV"
+
+      - name: Generate SHA-256 checksums, categorized latest.json & GitHub Release notes
+        run: |
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+          node scripts/release-manifest.mjs build-manifest \
+            --template releases/latest.json \
+            --out release-assets/latest.json \
+            --sums-out release-assets/SHA256SUMS.txt \
+            --version "${RELEASE_VERSION}" \
+            --version-code "${RELEASE_VERSION_CODE}" \
+            --mac-zip release-assets/Andromeda-macOS.zip \
+            --mac-sig release-assets/Andromeda-macOS.zip.sig \
+            --mac-dmg release-assets/Andromeda-macOS.dmg \
+            --android-apk release-assets/andromeda-tv-release.apk \
+            --base-url "${BASE_URL}"
+
+          node scripts/release-manifest.mjs github-body \
+            --manifest release-assets/latest.json > release-assets/RELEASE_NOTES.md
+
+          echo "=== SHA256SUMS.txt ==="
+          cat release-assets/SHA256SUMS.txt
+          echo "=== latest.json ==="
+          cat release-assets/latest.json
+
+      - name: Create or update GitHub Release with binaries & latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ASSETS=(
+            release-assets/Andromeda-macOS.zip
+            release-assets/Andromeda-macOS.zip.sig
+            release-assets/Andromeda-macOS.dmg
+            release-assets/andromeda-tv-release.apk
+            release-assets/latest.json
+            release-assets/SHA256SUMS.txt
+          )
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release edit "${RELEASE_TAG}" \
+              --title "Andromeda ${RELEASE_TAG}" \
+              --notes-file release-assets/RELEASE_NOTES.md
+            gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
+              --title "Andromeda ${RELEASE_TAG}" \
+              --notes-file release-assets/RELEASE_NOTES.md
+          fi
+
+      - name: Deploy updated PWA & Cloud Worker to Cloudflare (optional secret)
+        working-directory: cloud-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "Skipping Cloudflare PWA deploy (CLOUDFLARE_API_TOKEN secret not set)."
+            exit 0
+          fi
+          npm ci --no-audit --no-fund
+          npx wrangler deploy
+
+      - name: Publish live latest.json to Andromeda Cloud Worker (optional secret)
+        env:
+          ANDROMEDA_CLOUD_URL: ${{ secrets.ANDROMEDA_CLOUD_URL || 'https://andromeda-cloud.andromeda-cinema.workers.dev' }}
+          ANDROMEDA_ADMIN_PASSWORD: ${{ secrets.ANDROMEDA_ADMIN_PASSWORD }}
+        run: |
+          if [[ -z "${ANDROMEDA_ADMIN_PASSWORD:-}" ]]; then
+            echo "Skipping live Andromeda Cloud latest.json sync (ANDROMEDA_ADMIN_PASSWORD secret not set)."
+            echo "The signed latest.json is still published on the GitHub Release assets."
+            exit 0
+          fi
+          BASE="${ANDROMEDA_CLOUD_URL%/}"
+          ADMIN_TOKEN="$(
+            curl -fsSL -X POST "${BASE}/v1/admin/login" \
+              -H "Content-Type: application/json" \
+              -d "{\"passcode\":$(node -e 'console.log(JSON.stringify(process.env.ANDROMEDA_ADMIN_PASSWORD))'),\"deviceName\":\"github-actions-release\"}" \
+              | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if(!d.adminToken) process.exit(1); console.log(d.adminToken);'
+          )"
+          curl -fsSL -X PUT "${BASE}/v1/admin/releases/latest" \
+            -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data-binary "@release-assets/latest.json" >/dev/null
+
+          LIVE_CODE="$(curl -fsSL "${BASE}/releases/latest.json" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.versionCode);')"
+          if [[ "${LIVE_CODE}" != "${RELEASE_VERSION_CODE}" ]]; then
+            echo "::error::Cloud /releases/latest.json reported versionCode=${LIVE_CODE}, expected ${RELEASE_VERSION_CODE}"
+            exit 1
+          fi
+          echo "Verified live cloud manifest at ${BASE}/releases/latest.json (versionCode=${LIVE_CODE})"

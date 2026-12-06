@@ -1,0 +1,1934 @@
+package dev.couchplay.shared.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SportsHockey
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import dev.couchplay.shared.data.cloud.AdminManagedUser
+import dev.couchplay.shared.data.cloud.AdminUiState
+import dev.couchplay.shared.data.simkl.SimklAuthUiState
+import dev.couchplay.shared.data.update.AppUpdateUiState
+import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.ProfileDataState
+import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.UserProfile
+import dev.couchplay.shared.platform.formatEpochDateTime
+import dev.couchplay.shared.ui.OnboardingMode
+import dev.couchplay.shared.ui.components.CategoryThumbnailPicker
+import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalIsTvDevice
+import dev.couchplay.shared.ui.components.ProfileAvatarView
+import dev.couchplay.shared.ui.components.RequestInitialFocusEffect
+import dev.couchplay.shared.ui.components.SegmentedPillRow
+import dev.couchplay.shared.ui.components.SimklSetupGuideCard
+import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.TvDialogWrapper
+import dev.couchplay.shared.ui.components.TvModalFocusEffect
+import dev.couchplay.shared.ui.components.groupedSurface
+import dev.couchplay.shared.ui.components.parseHexColor
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
+import dev.couchplay.shared.ui.theme.CouchColors
+
+private val AVATAR_COLORS = listOf("#8AB4F8", "#30D158", "#F5C518", "#FF6B6B", "#BF5AF2")
+private val PLAYER_ACCENT_SWATCHES = listOf(
+    "#E50914",
+    "#2563EB",
+    "#9333EA",
+    "#10B981",
+    "#F59E0B",
+    "#EC4899",
+    "#06B6D4",
+    "#FFFFFF",
+)
+
+private enum class SettingsTab(val icon: ImageVector) {
+    GENERAL(Icons.Rounded.Settings),
+    HOME_PAGE(Icons.Rounded.Home),
+    CONNECTIONS(Icons.Rounded.Sync),
+    PLAYER(Icons.Rounded.PlayCircleOutline),
+    ADMIN(Icons.Rounded.AdminPanelSettings),
+}
+
+private data class HomeRowDescriptor(
+    val id: String,
+    val titleEn: String,
+    val titleFr: String,
+    val layoutDesc: String,
+    val requiredCategory: ContentCategory? = null,
+)
+
+private val ALL_HOME_ROW_DESCRIPTORS = listOf(
+    HomeRowDescriptor(UserPreferences.ROW_CONTINUE_WATCHING, "Currently Watching", "En cours de lecture", "16:9 Landscape"),
+    HomeRowDescriptor(UserPreferences.ROW_SIMKL_RECOMMENDATIONS, "Recommended For You (Simkl)", "Recommandé pour vous (Simkl)", "16:9 Landscape"),
+    HomeRowDescriptor(UserPreferences.ROW_LIVE_SPORTS_NOW, "Live Sports Now", "Sports en direct maintenant", "Live Event Cards", ContentCategory.LIVE_SPORTS),
+    HomeRowDescriptor(UserPreferences.ROW_UPCOMING_AIRING, "Upcoming & Airing Next", "À venir & Prochains épisodes", "16:9 Landscape"),
+    HomeRowDescriptor(UserPreferences.ROW_TRENDING_MOVIES, "Trending Movies", "Films tendances", "16:9 Landscape", ContentCategory.MOVIES),
+    HomeRowDescriptor(UserPreferences.ROW_TRENDING_SERIES, "Trending TV Shows", "Séries TV tendances", "16:9 Landscape", ContentCategory.TV_SERIES),
+    HomeRowDescriptor(UserPreferences.ROW_TOP_RATED, "Top Rated Masterpieces", "Chefs-d'œuvre les mieux notés", "16:9 Landscape"),
+    HomeRowDescriptor(UserPreferences.ROW_SCI_FI, "Sci-Fi & Future Universes", "Sci-Fi & Univers futurs", "16:9 Landscape"),
+    HomeRowDescriptor(UserPreferences.ROW_ACTION, "High-Octane Action", "Action intense", "16:9 Landscape"),
+    HomeRowDescriptor(UserPreferences.ROW_ANIMATION, "Animated Worlds", "Mondes animés", "16:9 Landscape", ContentCategory.ANIMATION),
+    HomeRowDescriptor(UserPreferences.ROW_ANIME, "Popular Anime", "Anime populaires", "16:9 Landscape", ContentCategory.ANIME),
+    HomeRowDescriptor(UserPreferences.ROW_DOCUMENTARY, "Documentaries", "Documentaires", "16:9 Landscape", ContentCategory.DOCUMENTARY),
+)
+
+/**
+ * CineLite-inspired Dark Two-Column Settings Modal (SPEC §12).
+ * Strictly 5 tabs: General, Home page, Connections (Simkl-only), Player, and Admin (admin-only).
+ */
+@Composable
+fun SettingsScreen(
+    profileState: ProfileDataState,
+    allProfiles: List<UserProfile>,
+    simklAuthUi: SimklAuthUiState,
+    initialSimklClientId: String,
+    adminUi: AdminUiState = AdminUiState(),
+    updateUi: AppUpdateUiState = AppUpdateUiState(),
+    canAccessAdmin: Boolean = false,
+    hasActiveTorBox: Boolean = false,
+    initialCategoryKey: String? = null,
+    companionUrl: String? = null,
+    onCloseSettings: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onUpdatePreferences: (UserPreferences) -> Unit = {},
+    onResetAllSettings: () -> Unit = {},
+    onLogOut: () -> Unit = {},
+    onSwitchProfile: (String) -> Unit,
+    onCreateProfile: (String, String) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onPickProfilePhoto: (String) -> Unit = {},
+    onUpdateProfilePhotoUrl: (String, String) -> Unit = { _, _ -> },
+    onClearProfilePhoto: (String) -> Unit = {},
+    onUpdateProfileColor: (String, String) -> Unit = { _, _ -> },
+    onOpenOnboarding: (OnboardingMode) -> Unit = {},
+    onAdminLogin: (serverUrl: String, passcode: String) -> Unit = { _, _ -> },
+    onAdminSignOut: () -> Unit = {},
+    onAdminRefresh: () -> Unit = {},
+    onAdminSyncTorBoxKey: (overrideKey: String) -> Unit = {},
+    onAdminSaveTmdbKey: (apiKey: String) -> Unit = {},
+    onAdminVerifySportsAddon: (manifestUrl: String) -> Unit = {},
+    onAdminAddSportsAddon: (manifestUrl: String) -> Unit = {},
+    onAdminToggleSportsAddon: (addonId: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onAdminRefreshSportsAddon: (addonId: String) -> Unit = {},
+    onAdminDeleteSportsAddon: (addonId: String) -> Unit = {},
+    onAdminSetStreamRoutingMode: (mode: String) -> Unit = {},
+    onAdminCreateUser: (username: String, avatarColorHex: String) -> Unit = { _, _ -> },
+    onAdminGenerateNewCode: (userId: String, username: String) -> Unit = { _, _ -> },
+    onAdminSetUserRevoked: (userId: String, revoked: Boolean) -> Unit = { _, _ -> },
+    onAdminDeleteUser: (userId: String, username: String) -> Unit = { _, _ -> },
+    onAdminApproveRequest: (requestId: String, requesterName: String) -> Unit = { _, _ -> },
+    onAdminDeclineRequest: (requestId: String) -> Unit = {},
+    onAdminEnablePhoneAlerts: () -> Unit = {},
+    onAdminDisablePhoneAlerts: () -> Unit = {},
+    onAdminSendTestPhoneAlert: () -> Unit = {},
+    onUpdatePlayerSettings: (PlayerSettings) -> Unit,
+    onToggleSource: (String, Boolean) -> Unit,
+    onRemoveSource: (String) -> Unit,
+    onConnectTorBox: (apiKey: String, name: String) -> Unit,
+    onAddStremioAddon: (url: String, name: String) -> Unit,
+    onAddJellyfin: (url: String, name: String, user: String, pass: String) -> Unit,
+    onStartCompanion: (() -> Unit)? = null,
+    onStopCompanion: (() -> Unit)? = null,
+    onSetSimklEnabled: (Boolean) -> Unit,
+    onSaveSimklClientId: (String) -> Unit,
+    onUpdateSimklPrefs: (autoMark: Boolean, thresholdPct: Int, autoDismissSec: Int) -> Unit,
+    onStartSimklSignIn: (clientIdDraft: String) -> Unit,
+    onCancelSimklSignIn: () -> Unit,
+    onDisconnectSimkl: () -> Unit,
+    onSyncSimklNow: () -> Unit,
+    onNotifyStatus: (String) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalAppStrings.current
+    val isTv = LocalIsTvDevice.current
+    val clipboardManager = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
+
+    val visibleTabs = remember(canAccessAdmin) {
+        SettingsTab.entries.filter { it != SettingsTab.ADMIN || canAccessAdmin }
+    }
+
+    var activeTab by remember(initialCategoryKey, canAccessAdmin) {
+        val mapped = when (initialCategoryKey?.uppercase()) {
+            "SIMKL", "CONNECTIONS", "TRACKERS" -> SettingsTab.CONNECTIONS
+            "HOME", "HOME_PAGE", "HOMEPAGE" -> SettingsTab.HOME_PAGE
+            "PLAYER", "PLAYBACK" -> SettingsTab.PLAYER
+            "ADMIN" -> if (canAccessAdmin) SettingsTab.ADMIN else SettingsTab.GENERAL
+            else -> SettingsTab.GENERAL
+        }
+        mutableStateOf(mapped)
+    }
+
+    var showResetConfirm by remember { mutableStateOf(false) }
+    val resetBtnFocus = remember { FocusRequester() }
+    val activeTabSidebarFocus = remember { FocusRequester() }
+    RequestInitialFocusEffect(
+        focusRequester = activeTabSidebarFocus,
+        enabled = isTv,
+        key = initialCategoryKey,
+    )
+    var accentHexDraft by remember(profileState.playerSettings.accentColorHex) {
+        mutableStateOf(profileState.playerSettings.accentColorHex)
+    }
+    var simklClientIdInput by remember(profileState.profile.id, initialSimklClientId) {
+        mutableStateOf(initialSimklClientId)
+    }
+    var showSimklGuide by remember { mutableStateOf(initialSimklClientId.isBlank()) }
+
+    // Admin form drafts
+    var adminServerUrlDraft by remember(adminUi.cloudBaseUrl) { mutableStateOf(adminUi.cloudBaseUrl) }
+    var adminPasscodeDraft by remember { mutableStateOf("") }
+    var adminTorboxKeyDraft by remember { mutableStateOf("") }
+    var adminTmdbKeyDraft by remember { mutableStateOf("") }
+    var adminSportsUrlDraft by remember { mutableStateOf("") }
+    var adminNewUsername by remember { mutableStateOf("") }
+    var adminNewUserColor by remember { mutableStateOf(AVATAR_COLORS.first()) }
+
+    DisposableEffect(Unit) {
+        onDispose { onStopCompanion?.invoke() }
+    }
+
+    val prefs = profileState.preferences
+    val playerSettings = profileState.playerSettings
+    val simkl = profileState.simkl
+
+    Box(modifier = modifier.fillMaxSize()) {
+        CrtWarpBackground(intensity = 0.10f)
+
+        // Centered CineLite Two-Column Dark Modal Container
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = if (isTv) 36.dp else 48.dp,
+                    end = if (isTv) 36.dp else 48.dp,
+                    top = if (isTv) 70.dp else 78.dp,
+                    bottom = 24.dp,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 1120.dp)
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xF212131A))
+                    .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(22.dp)),
+            ) {
+                // Left Fixed Navigation Sidebar (Strictly 5 tabs)
+                Column(
+                    modifier = Modifier
+                        .width(236.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xFF0E0F15))
+                        .padding(horizontal = 14.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        FocusableSurface(
+                            onClick = onCloseSettings,
+                            modifier = Modifier.size(34.dp),
+                            shape = CircleShape,
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color(0x24FFFFFF),
+                            border = null,
+                            focusedBorder = BorderStroke(1.5.dp, Color.White),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close Settings",
+                                tint = CouchColors.TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Text(
+                            text = "ANDROMEDA",
+                            style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.2.sp),
+                            color = CouchColors.TextMuted,
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    visibleTabs.forEach { tab ->
+                        val selected = activeTab == tab
+                        val label = when (tab) {
+                            SettingsTab.GENERAL -> strings.settingsGeneral
+                            SettingsTab.HOME_PAGE -> strings.settingsHomePage
+                            SettingsTab.CONNECTIONS -> strings.settingsConnections
+                            SettingsTab.PLAYER -> strings.settingsPlayer
+                            SettingsTab.ADMIN -> strings.settingsAdmin
+                        }
+                        FocusableSurface(
+                            onClick = { activeTab = tab },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (selected) Modifier.focusRequester(activeTabSidebarFocus) else Modifier)
+                                .onFocusChanged { if (it.isFocused && isTv) activeTab = tab },
+                            shape = RoundedCornerShape(11.dp),
+                            containerColor = if (selected) Color(0xFF222430) else Color.Transparent,
+                            focusedContainerColor = Color(0xFF2C2F3E),
+                            border = null,
+                            focusedBorder = BorderStroke(1.5.dp, Color.White),
+                            scaleOnFocus = 1.01f,
+                        ) { focused ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = null,
+                                    tint = if (selected || focused) Color.White else CouchColors.TextSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    color = if (selected || focused) Color.White else CouchColors.TextSecondary,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontSize = 14.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+                    HorizontalDivider(
+                        color = Color(0x14FFFFFF),
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                    FocusableSurface(
+                        onClick = onLogOut,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(11.dp),
+                        containerColor = Color(0x14FF6B6B),
+                        focusedContainerColor = Color(0x38FF6B6B),
+                        border = BorderStroke(1.dp, Color(0x26FF6B6B)),
+                        focusedBorder = BorderStroke(1.5.dp, Color.White),
+                        scaleOnFocus = 1.01f,
+                    ) { focused ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = null,
+                                tint = if (focused) Color.White else CouchColors.DangerCoral,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = strings.logOutBtn,
+                                color = if (focused) Color.White else CouchColors.DangerCoral,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                            )
+                        }
+                    }
+                }
+
+                // Vertical Hairline Divider
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(Color(0x14FFFFFF)),
+                )
+
+                // Right Scrollable Settings Panel
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 36.dp),
+                    contentPadding = PaddingValues(vertical = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    when (activeTab) {
+                        SettingsTab.GENERAL -> {
+                            item {
+                                Text(
+                                    text = strings.settingsGeneral,
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
+                                    color = Color.White,
+                                )
+                            }
+                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            // Preferred Content Language & Menu Language
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.contentLanguageLabel,
+                                ) {
+                                    SegmentedPillRow(
+                                        options = listOf("en" to "English", "fr" to "Français"),
+                                        selected = prefs.contentLanguage,
+                                        onSelect = { lang ->
+                                            val iso3 = if (lang == "fr") "fre" else "eng"
+                                            onUpdatePreferences(prefs.copy(contentLanguage = lang))
+                                            onUpdatePlayerSettings(
+                                                playerSettings.copy(
+                                                    preferredAudioLang = iso3,
+                                                    preferredSubLang = iso3,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.uiLanguageLabel,
+                                ) {
+                                    SegmentedPillRow(
+                                        options = listOf("en" to "English", "fr" to "Français"),
+                                        selected = prefs.uiLanguage,
+                                        onSelect = { lang -> onUpdatePreferences(prefs.copy(uiLanguage = lang)) },
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                val normalizedDefaultQ = when {
+                                    playerSettings.preferredQuality.equals("1080p", ignoreCase = true) -> "1080p"
+                                    playerSettings.preferredQuality.equals("720p", ignoreCase = true) -> "720p"
+                                    else -> "Auto"
+                                }
+                                CineLiteSettingRow(
+                                    title = if (strings.isFrench) "Qualité de flux par défaut" else "Default Stream Quality",
+                                    subtitle = if (strings.isFrench) {
+                                        "Choisissez Auto / Meilleure, 1080p ou 720p pour éviter la mise en mémoire tampon."
+                                    } else {
+                                        "Choose Auto / Best, 1080p, or 720p for smooth playback on any internet speed."
+                                    },
+                                ) {
+                                    SegmentedPillRow(
+                                        options = listOf(
+                                            "Auto" to if (strings.isFrench) "Auto / Meilleure" else "Auto / Best",
+                                            "1080p" to "1080p",
+                                            "720p" to "720p",
+                                        ),
+                                        selected = normalizedDefaultQ,
+                                        onSelect = { q ->
+                                            onUpdatePlayerSettings(playerSettings.copy(preferredQuality = q))
+                                        },
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                val reduceAnimEnabled = prefs.effectiveReduceAnimations(isTv)
+                                CineLiteSettingRow(
+                                    title = strings.reduceAnimationsLabel,
+                                    subtitle = strings.reduceAnimationsDesc,
+                                ) {
+                                    TvToggleSwitch(
+                                        checked = reduceAnimEnabled,
+                                        onCheckedChange = { checked ->
+                                            onUpdatePreferences(prefs.copy(reduceAnimations = checked))
+                                        },
+                                        accentHex = playerSettings.accentColorHex,
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            // Visual 6-Card Content Categories Picker (identical to onboarding)
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        text = strings.whatDoYouWantToSee,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = strings.whatDoYouWantToSeeHint,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = CouchColors.TextSecondary,
+                                    )
+                                    CategoryThumbnailPicker(
+                                        enabledCategories = prefs.enabledCategories,
+                                        onToggleCategory = { cat ->
+                                            val next = if (cat in prefs.enabledCategories) {
+                                                prefs.enabledCategories - cat
+                                            } else {
+                                                prefs.enabledCategories + cat
+                                            }
+                                            onUpdatePreferences(prefs.copy(enabledCategories = next))
+                                        },
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            // App Version & Cloud Updates
+                            item {
+                                val versionSubtitle = buildString {
+                                    append("Andromeda v${updateUi.installedVersionName} (Build ${updateUi.installedVersionCode})")
+                                    val statusMsg = updateUi.lastCheckMessage
+                                    if (!statusMsg.isNullOrBlank()) {
+                                        append(" · ")
+                                        append(statusMsg)
+                                    } else if (updateUi.lastCheckedMs > 0L) {
+                                        append(" · ")
+                                        append(if (strings.isFrench) "Vérifié : " else "Checked: ")
+                                        append(formatEpochDateTime(updateUi.lastCheckedMs))
+                                    }
+                                }
+                                CineLiteSettingRow(
+                                    title = strings.appUpdatesTitle,
+                                    subtitle = versionSubtitle,
+                                ) {
+                                    TvActionButton(
+                                        label = if (updateUi.checking) strings.checkingUpdatesBtn else strings.checkForUpdatesBtn,
+                                        leadingIcon = Icons.Rounded.Sync,
+                                        compact = true,
+                                        onClick = {
+                                            if (!updateUi.checking && !updateUi.isBusy) {
+                                                onCheckForUpdates()
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            // Reset all settings
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.resetAllSettings,
+                                    subtitle = strings.resetAllSettingsDesc,
+                                ) {
+                                    TvActionButton(
+                                        label = strings.resetBtn,
+                                        compact = true,
+                                        modifier = Modifier.focusRequester(resetBtnFocus),
+                                        onClick = { showResetConfirm = true },
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsTab.HOME_PAGE -> {
+                            item {
+                                Text(
+                                    text = strings.settingsHomePage,
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
+                                    color = Color.White,
+                                )
+                            }
+                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = strings.homeOrderTitle,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White,
+                                        )
+                                        Text(
+                                            text = strings.homeOrderDesc,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = CouchColors.TextSecondary,
+                                        )
+                                    }
+                                    TvActionButton(
+                                        label = strings.resetOrder,
+                                        leadingIcon = Icons.Rounded.Restore,
+                                        compact = true,
+                                        onClick = {
+                                            onUpdatePreferences(
+                                                prefs.copy(homeRowOrder = UserPreferences.DEFAULT_HOME_ROW_ORDER),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+
+                            val activeOrder = (prefs.homeRowOrder + UserPreferences.DEFAULT_HOME_ROW_ORDER)
+                                .distinct()
+                                .mapNotNull { id -> ALL_HOME_ROW_DESCRIPTORS.firstOrNull { it.id == id } }
+                                .filter { desc ->
+                                    desc.requiredCategory == null || prefs.isCategoryEnabled(desc.requiredCategory)
+                                }
+
+                            item {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    activeOrder.forEachIndexed { idx, rowDesc ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        ) {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                color = CouchColors.TextMuted,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.width(22.dp),
+                                            )
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = if (strings.isFrench) rowDesc.titleFr else rowDesc.titleEn,
+                                                    color = Color.White,
+                                                    fontSize = 14.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                                Text(
+                                                    text = rowDesc.layoutDesc,
+                                                    color = CouchColors.TextMuted,
+                                                    fontSize = 12.sp,
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                ReorderArrowButton(
+                                                    icon = Icons.Rounded.ArrowUpward,
+                                                    enabled = idx > 0,
+                                                    onClick = {
+                                                        val mutable = activeOrder.map { it.id }.toMutableList()
+                                                        val tmp = mutable[idx - 1]
+                                                        mutable[idx - 1] = mutable[idx]
+                                                        mutable[idx] = tmp
+                                                        val missing = UserPreferences.DEFAULT_HOME_ROW_ORDER.filterNot { it in mutable }
+                                                        onUpdatePreferences(prefs.copy(homeRowOrder = mutable + missing))
+                                                    },
+                                                )
+                                                ReorderArrowButton(
+                                                    icon = Icons.Rounded.ArrowDownward,
+                                                    enabled = idx < activeOrder.lastIndex,
+                                                    onClick = {
+                                                        val mutable = activeOrder.map { it.id }.toMutableList()
+                                                        val tmp = mutable[idx + 1]
+                                                        mutable[idx + 1] = mutable[idx]
+                                                        mutable[idx] = tmp
+                                                        val missing = UserPreferences.DEFAULT_HOME_ROW_ORDER.filterNot { it in mutable }
+                                                        onUpdatePreferences(prefs.copy(homeRowOrder = mutable + missing))
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        if (idx < activeOrder.lastIndex) {
+                                            HorizontalDivider(color = Color(0x10FFFFFF))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsTab.CONNECTIONS -> {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = strings.settingsConnections,
+                                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = strings.connectionsSubtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = CouchColors.TextSecondary,
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            // Simkl-Only Connection Row (CineLite 05-settings-connections.png)
+                            item {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Simkl",
+                                                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                                                    color = Color.White,
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .background(
+                                                            if (simkl.connected) Color(0x2630D158) else Color(0x1CFFFFFF),
+                                                        )
+                                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (simkl.connected) {
+                                                            if (simkl.username.isNotBlank()) "${strings.statusConnected} · ${simkl.username}" else strings.statusConnected
+                                                        } else {
+                                                            strings.statusNotConnected
+                                                        },
+                                                        color = if (simkl.connected) CouchColors.WatchedEmerald else CouchColors.TextSecondary,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = strings.simklDesc,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = CouchColors.TextSecondary,
+                                            )
+                                        }
+
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (simkl.connected) {
+                                                TvActionButton(
+                                                    label = "Sync",
+                                                    leadingIcon = Icons.Rounded.Refresh,
+                                                    compact = true,
+                                                    onClick = onSyncSimklNow,
+                                                )
+                                                TvActionButton(
+                                                    label = strings.disconnectBtn,
+                                                    compact = true,
+                                                    onClick = onDisconnectSimkl,
+                                                )
+                                            } else if (!simklAuthUi.polling) {
+                                                TvActionButton(
+                                                    label = strings.connectBtn,
+                                                    primary = true,
+                                                    compact = true,
+                                                    onClick = { onStartSimklSignIn(simklClientIdInput) },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Personal Simkl Client ID input (keeps every user strictly on their own Simkl account)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .groupedSurface(RoundedCornerShape(14.dp), Color(0xFF171822))
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "PERSONAL SIMKL CLIENT ID",
+                                                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.9.sp),
+                                                color = CouchColors.TextMuted,
+                                            )
+                                            Text(
+                                                text = if (showSimklGuide) "Hide setup guide" else "How to get a Client ID?",
+                                                color = CouchColors.AccentNebula,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.clickable { showSimklGuide = !showSimklGuide },
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            TvTextField(
+                                                value = simklClientIdInput,
+                                                onValueChange = { simklClientIdInput = it },
+                                                placeholder = "Paste your personal Simkl Client ID",
+                                                isPassword = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TvActionButton(
+                                                label = "Save",
+                                                compact = true,
+                                                onClick = { onSaveSimklClientId(simklClientIdInput) },
+                                            )
+                                        }
+                                        if (showSimklGuide && !simkl.connected) {
+                                            SimklSetupGuideCard(compact = true)
+                                        }
+                                    }
+
+                                    // CineLite PIN Authorization Box (matches 05-settings-connections.png)
+                                    if (simklAuthUi.userCode.isNotBlank() && simklAuthUi.polling) {
+                                        val accentColor = parseHexColor(playerSettings.accentColorHex)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(Color(0xFF181922))
+                                                .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(16.dp))
+                                                .padding(22.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        ) {
+                                            Text(
+                                                text = strings.simklStep1,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = CouchColors.TextSecondary,
+                                            )
+                                            FocusableSurface(
+                                                onClick = {
+                                                    runCatching { uriHandler.openUri(simklAuthUi.verificationUri) }
+                                                    clipboardManager.setText(AnnotatedString(simklAuthUi.verificationUri))
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                containerColor = Color.Transparent,
+                                                focusedContainerColor = Color(0x1AFFFFFF),
+                                                border = null,
+                                                focusedBorder = BorderStroke(1.dp, Color.White),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = strings.simklAuthorizeLink,
+                                                        color = accentColor,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 15.sp,
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.OpenInNew,
+                                                        contentDescription = null,
+                                                        tint = accentColor,
+                                                        modifier = Modifier.size(15.dp),
+                                                    )
+                                                }
+                                            }
+
+                                            Text(
+                                                text = strings.simklStep2,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = CouchColors.TextSecondary,
+                                            )
+
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(Color(0xFF282A36))
+                                                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                                                ) {
+                                                    Text(
+                                                        text = simklAuthUi.userCode.uppercase(),
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 24.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        letterSpacing = 4.sp,
+                                                        color = Color.White,
+                                                    )
+                                                }
+                                                FocusableSurface(
+                                                    onClick = {
+                                                        clipboardManager.setText(AnnotatedString(simklAuthUi.userCode))
+                                                        onNotifyStatus("Simkl PIN copied")
+                                                    },
+                                                    modifier = Modifier.size(46.dp),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    containerColor = Color(0xFF282A36),
+                                                    focusedContainerColor = Color.White,
+                                                    border = null,
+                                                    focusedBorder = BorderStroke(1.5.dp, Color.White),
+                                                    contentAlignment = Alignment.Center,
+                                                ) { focused ->
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ContentCopy,
+                                                        contentDescription = "Copy PIN",
+                                                        tint = if (focused) CouchColors.BgVoid else Color.White,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+
+                                            HorizontalDivider(color = Color(0x14FFFFFF))
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        color = accentColor,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Text(
+                                                        text = strings.simklWaiting,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = CouchColors.TextSecondary,
+                                                    )
+                                                }
+                                                TvActionButton(
+                                                    label = strings.cancelBtn,
+                                                    compact = true,
+                                                    onClick = onCancelSimklSignIn,
+                                                )
+                                            }
+                                        }
+                                    } else if (simklAuthUi.statusMessage.isNotBlank()) {
+                                        Text(
+                                            text = simklAuthUi.statusMessage,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = CouchColors.AccentStarlight,
+                                        )
+                                    }
+
+                                    if (simkl.connected) {
+                                        HorizontalDivider(color = Color(0x12FFFFFF))
+                                        CineLiteSettingRow(
+                                            title = "Watch Completion Prompt",
+                                            subtitle = "Ask to mark movies and episodes watched near the end of playback.",
+                                        ) {
+                                            TvToggleSwitch(
+                                                checked = simkl.enabled,
+                                                onCheckedChange = onSetSimklEnabled,
+                                                accentHex = playerSettings.accentColorHex,
+                                            )
+                                        }
+                                        CineLiteSettingRow(
+                                            title = "Prompt Threshold",
+                                            subtitle = "Trigger the completion pill once playback reaches this progress.",
+                                        ) {
+                                            SegmentedPillRow(
+                                                options = listOf(80 to "80%", 85 to "85%", 90 to "90%", 95 to "95%"),
+                                                selected = simkl.thresholdPct,
+                                                onSelect = { onUpdateSimklPrefs(simkl.autoMark, it, simkl.autoDismissSec) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsTab.PLAYER -> {
+                            item {
+                                Text(
+                                    text = strings.settingsPlayer,
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
+                                    color = Color.White,
+                                )
+                            }
+                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.suggestionsWhenPaused,
+                                    subtitle = strings.suggestionsWhenPausedDesc,
+                                ) {
+                                    TvToggleSwitch(
+                                        checked = playerSettings.suggestionsWhenPaused,
+                                        onCheckedChange = {
+                                            onUpdatePlayerSettings(playerSettings.copy(suggestionsWhenPaused = it))
+                                        },
+                                        accentHex = playerSettings.accentColorHex,
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.preferredQuality,
+                                    subtitle = strings.preferredQualityDesc,
+                                ) {
+                                    SegmentedPillRow(
+                                        options = listOf(
+                                            "Auto" to "Auto",
+                                            "4K" to "4K",
+                                            "1080p" to "1080p",
+                                            "720p" to "720p",
+                                            "480p" to "480p",
+                                        ),
+                                        selected = playerSettings.preferredQuality.ifBlank { "Auto" },
+                                        onSelect = { q ->
+                                            onUpdatePlayerSettings(playerSettings.copy(preferredQuality = q))
+                                        },
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            // Accent Colour (CineLite 06-settings-player.png: 8 swatches + custom hex)
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(
+                                        text = strings.accentColour,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = strings.accentColourDesc,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = CouchColors.TextSecondary,
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        PLAYER_ACCENT_SWATCHES.forEach { hex ->
+                                            val selected = playerSettings.accentColorHex.equals(hex, ignoreCase = true)
+                                            val swatchColor = parseHexColor(hex)
+                                            FocusableSurface(
+                                                onClick = {
+                                                    accentHexDraft = hex
+                                                    onUpdatePlayerSettings(playerSettings.copy(accentColorHex = hex))
+                                                },
+                                                modifier = Modifier.size(34.dp),
+                                                shape = CircleShape,
+                                                containerColor = swatchColor,
+                                                focusedContainerColor = swatchColor,
+                                                border = if (selected) BorderStroke(2.5.dp, Color.White) else BorderStroke(1.dp, Color(0x28FFFFFF)),
+                                                focusedBorder = BorderStroke(2.5.dp, Color.White),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = if (hex.equals("#FFFFFF", true)) CouchColors.BgVoid else Color.White,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        TvTextField(
+                                            value = accentHexDraft,
+                                            onValueChange = { raw ->
+                                                accentHexDraft = raw
+                                                val clean = raw.trim()
+                                                if (Regex("^#[0-9A-Fa-f]{6}$").matches(clean)) {
+                                                    onUpdatePlayerSettings(playerSettings.copy(accentColorHex = clean.uppercase()))
+                                                }
+                                            },
+                                            placeholder = "#E50914",
+                                            modifier = Modifier.width(126.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                CineLiteSettingRow(
+                                    title = "Auto-Play Next Episode",
+                                    subtitle = "Automatically queue the next episode with a countdown near credits.",
+                                ) {
+                                    TvToggleSwitch(
+                                        checked = playerSettings.autoPlayNext,
+                                        onCheckedChange = {
+                                            onUpdatePlayerSettings(playerSettings.copy(autoPlayNext = it))
+                                        },
+                                        accentHex = playerSettings.accentColorHex,
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsTab.ADMIN -> {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = strings.settingsAdmin,
+                                            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
+                                            color = Color.White,
+                                        )
+                                        Text(
+                                            text = strings.adminSubtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = CouchColors.TextSecondary,
+                                        )
+                                    }
+                                    if (adminUi.signedIn) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TvActionButton(
+                                                label = if (adminUi.loading) strings.adminRefreshingBtn else strings.adminRefreshBtn,
+                                                leadingIcon = Icons.Rounded.Refresh,
+                                                compact = true,
+                                                onClick = onAdminRefresh,
+                                            )
+                                            TvActionButton(
+                                                label = strings.adminDisconnectBtn,
+                                                compact = true,
+                                                onClick = onAdminSignOut,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            if (!adminUi.signedIn) {
+                                item {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(strings.adminSignInTitle, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                                        TvTextField(
+                                            value = adminServerUrlDraft,
+                                            onValueChange = { adminServerUrlDraft = it },
+                                            placeholder = "https://andromeda-cloud.andromeda-cinema.workers.dev",
+                                        )
+                                        TvTextField(
+                                            value = adminPasscodeDraft,
+                                            onValueChange = { adminPasscodeDraft = it },
+                                            placeholder = strings.adminPasswordPlaceholder,
+                                            isPassword = true,
+                                        )
+                                        if (adminUi.errorMessage.isNotBlank()) {
+                                            Text(adminUi.errorMessage, color = CouchColors.DangerCoral, fontSize = 13.sp)
+                                        }
+                                        TvActionButton(
+                                            label = if (adminUi.loading) strings.adminSigningInBtn else strings.adminSignInBtn,
+                                            leadingIcon = Icons.Rounded.AdminPanelSettings,
+                                            primary = true,
+                                            onClick = {
+                                                if (!adminUi.loading) {
+                                                    onAdminLogin(adminServerUrlDraft, adminPasscodeDraft)
+                                                    adminPasscodeDraft = ""
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            } else {
+                                if (adminUi.errorMessage.isNotBlank()) {
+                                    item { Text(adminUi.errorMessage, color = CouchColors.DangerCoral, fontSize = 13.sp) }
+                                }
+                                if (adminUi.statusMessage.isNotBlank()) {
+                                    item { Text(adminUi.statusMessage, color = CouchColors.WatchedEmerald, fontSize = 13.sp) }
+                                }
+
+                                // ── 1. TorBox API Key ─────────────────────────────────────────────────
+                                item {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.Key, null, tint = CouchColors.AccentStarlight, modifier = Modifier.size(18.dp))
+                                                Text(strings.adminTorboxTitle, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
+                                            }
+                                            StatusPill(
+                                                label = if (adminUi.hasTorboxKey || hasActiveTorBox) strings.statusConnected else strings.adminNotSet,
+                                                positive = adminUi.hasTorboxKey || hasActiveTorBox,
+                                            )
+                                        }
+                                        Text(
+                                            text = strings.adminTorboxDesc,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = CouchColors.TextSecondary,
+                                        )
+                                        val torboxConfigured = adminUi.hasTorboxKey || hasActiveTorBox
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            TvTextField(
+                                                value = adminTorboxKeyDraft,
+                                                onValueChange = { adminTorboxKeyDraft = it },
+                                                placeholder = if (torboxConfigured) strings.adminTorboxPlaceholderReplace else strings.adminTorboxPlaceholderPaste,
+                                                isPassword = true,
+                                                hasSavedSecret = torboxConfigured,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TvActionButton(
+                                                label = strings.adminSaveBtn,
+                                                primary = true,
+                                                compact = true,
+                                                onClick = {
+                                                    val clean = adminTorboxKeyDraft.trim()
+                                                    val isMasked = clean.isNotEmpty() && clean.all { it == '*' || it == '•' }
+                                                    if (isMasked) {
+                                                        adminTorboxKeyDraft = ""
+                                                        onNotifyStatus(strings.adminTorboxKeptToast)
+                                                        return@TvActionButton
+                                                    }
+                                                    if (clean.isNotBlank()) {
+                                                        onConnectTorBox(clean, "TorBox")
+                                                    }
+                                                    onAdminSyncTorBoxKey(clean)
+                                                    adminTorboxKeyDraft = ""
+                                                },
+                                            )
+                                        }
+                                        HorizontalDivider(color = Color(0x10FFFFFF))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(strings.adminTmdbTitle, fontSize = 12.5.sp, color = CouchColors.TextSecondary)
+                                            StatusPill(label = if (adminUi.hasTmdbKey) strings.adminTmdbActive else strings.adminTmdbDefault, positive = adminUi.hasTmdbKey)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            TvTextField(
+                                                value = adminTmdbKeyDraft,
+                                                onValueChange = { adminTmdbKeyDraft = it },
+                                                placeholder = if (adminUi.hasTmdbKey) strings.adminTmdbPlaceholderReplace else strings.adminTmdbPlaceholderPaste,
+                                                isPassword = true,
+                                                hasSavedSecret = adminUi.hasTmdbKey,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TvActionButton(
+                                                label = strings.adminSaveBtn,
+                                                compact = true,
+                                                onClick = {
+                                                    val clean = adminTmdbKeyDraft.trim()
+                                                    val isMasked = clean.isNotEmpty() && clean.all { it == '*' || it == '•' }
+                                                    if (clean.isBlank() || isMasked) {
+                                                        adminTmdbKeyDraft = ""
+                                                        onNotifyStatus(
+                                                            if (adminUi.hasTmdbKey) strings.adminTmdbKeptToast
+                                                            else strings.adminTmdbEmptyToast,
+                                                        )
+                                                        return@TvActionButton
+                                                    }
+                                                    onAdminSaveTmdbKey(clean)
+                                                    adminTmdbKeyDraft = ""
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // ── 2. Live Sports Add-ons ────────────────────────────────────────────
+                                item {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        val activeAddonsCount = adminUi.sportsAddons.count { it.enabled }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.SportsHockey, null, tint = Color(0xFFFF4D6D), modifier = Modifier.size(18.dp))
+                                                Text(
+                                                    strings.adminSportsTitle,
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = Color.White,
+                                                )
+                                            }
+                                            StatusPill(
+                                                label = "$activeAddonsCount ${if (activeAddonsCount == 1) strings.adminActiveCountSingular else strings.adminActiveCountPlural}",
+                                                positive = activeAddonsCount > 0,
+                                            )
+                                        }
+                                        Text(
+                                            text = strings.adminSportsDesc,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = CouchColors.TextSecondary,
+                                        )
+
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            TvTextField(
+                                                value = adminSportsUrlDraft,
+                                                onValueChange = { adminSportsUrlDraft = it },
+                                                placeholder = strings.adminSportsUrlPlaceholder,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TvActionButton(
+                                                label = if (adminUi.sportsAddonVerifying) strings.adminCheckingBtn else strings.adminCheckBtn,
+                                                compact = true,
+                                                onClick = {
+                                                    if (adminSportsUrlDraft.isNotBlank()) {
+                                                        onAdminVerifySportsAddon(adminSportsUrlDraft)
+                                                    }
+                                                },
+                                            )
+                                            TvActionButton(
+                                                label = strings.adminAddBtn,
+                                                primary = true,
+                                                compact = true,
+                                                onClick = {
+                                                    if (adminSportsUrlDraft.isNotBlank()) {
+                                                        onAdminAddSportsAddon(adminSportsUrlDraft)
+                                                        adminSportsUrlDraft = ""
+                                                    }
+                                                },
+                                            )
+                                        }
+
+                                        // Add-on Validation Preview Card
+                                        adminUi.sportsAddonPreview?.let { preview ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color(0xFF10121A))
+                                                    .border(1.dp, Color(0x2830D158), RoundedCornerShape(12.dp))
+                                                    .padding(14.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (!preview.iconUrl.isNullOrBlank()) {
+                                                    AsyncImage(
+                                                        model = preview.iconUrl,
+                                                        contentDescription = preview.name,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Rounded.Extension, null, tint = CouchColors.WatchedEmerald, modifier = Modifier.size(30.dp))
+                                                }
+                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    Text(
+                                                        text = "${preview.name} ${if (preview.version.isNotBlank()) "v${preview.version}" else ""}".trim(),
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 14.sp,
+                                                    )
+                                                    if (preview.description.isNotBlank()) {
+                                                        Text(preview.description, color = CouchColors.TextSecondary, fontSize = 12.sp, maxLines = 2)
+                                                    }
+                                                    val catLabel = if (preview.catalogCount == 1) strings.adminCatalogSingular else strings.adminCatalogPlural
+                                                    Text(
+                                                        text = "${strings.adminReadyLabel} · ${preview.catalogCount} $catLabel",
+                                                        color = CouchColors.WatchedEmerald,
+                                                        fontSize = 11.5.sp,
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        // Installed Sports Add-ons List
+                                        if (adminUi.sportsAddons.isNotEmpty()) {
+                                            HorizontalDivider(color = Color(0x12FFFFFF))
+                                            adminUi.sportsAddons.forEach { addon ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(Color(0xFF10121A))
+                                                        .padding(14.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        ) {
+                                                            Text(addon.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                            if (addon.version.isNotBlank()) {
+                                                                Text("v${addon.version}", color = CouchColors.TextMuted, fontSize = 11.5.sp)
+                                                            }
+                                                        }
+                                                        Text(addon.manifestUrl, color = CouchColors.TextMuted, fontSize = 11.5.sp, maxLines = 1)
+                                                    }
+                                                    TvToggleSwitch(
+                                                        checked = addon.enabled,
+                                                        onCheckedChange = { onAdminToggleSportsAddon(addon.id, it) },
+                                                        accentHex = playerSettings.accentColorHex,
+                                                    )
+                                                    TvActionButton(
+                                                        label = strings.adminRefreshBtn,
+                                                        compact = true,
+                                                        onClick = { onAdminRefreshSportsAddon(addon.id) },
+                                                    )
+                                                    TvActionButton(
+                                                        label = strings.adminRemoveBtn,
+                                                        compact = true,
+                                                        onClick = { onAdminDeleteSportsAddon(addon.id) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // ── 3. User Accounts & Codes ──────────────────────────────────────────
+                                item {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.PersonAdd, null, tint = CouchColors.AccentNebula, modifier = Modifier.size(18.dp))
+                                            Text(strings.adminUsersTitle, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
+                                        }
+
+                                        // Pending Code Requests Inbox
+                                        if (adminUi.pendingRequests.isNotEmpty()) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(
+                                                    "${strings.adminPendingRequests} (${adminUi.pendingRequests.size})",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = CouchColors.AccentStarlight,
+                                                )
+                                                adminUi.pendingRequests.forEach { req ->
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .background(Color(0xFF10121A))
+                                                            .padding(12.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(req.requesterName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                            Text(
+                                                                "${if (req.requestType == "returning") strings.adminRequestReturning else strings.adminRequestNew} · ${formatEpochDateTime(req.createdAt)}",
+                                                                color = CouchColors.TextMuted,
+                                                                fontSize = 12.sp,
+                                                            )
+                                                        }
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            TvActionButton(
+                                                                label = strings.adminApproveBtn,
+                                                                primary = true,
+                                                                compact = true,
+                                                                onClick = { onAdminApproveRequest(req.id, req.requesterName) },
+                                                            )
+                                                            TvActionButton(
+                                                                label = strings.adminDeclineBtn,
+                                                                compact = true,
+                                                                onClick = { onAdminDeclineRequest(req.id) },
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Create New Viewer Account
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            TvTextField(
+                                                value = adminNewUsername,
+                                                onValueChange = { adminNewUsername = it },
+                                                placeholder = strings.adminNewUserPlaceholder,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TvActionButton(
+                                                label = strings.adminCreateCodeBtn,
+                                                primary = true,
+                                                compact = true,
+                                                onClick = {
+                                                    if (adminNewUsername.isNotBlank()) {
+                                                        onAdminCreateUser(adminNewUsername, adminNewUserColor)
+                                                        adminNewUsername = ""
+                                                    }
+                                                },
+                                            )
+                                        }
+
+                                        adminUi.latestGeneratedCode?.let { code ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color(0x1F30D158))
+                                                    .padding(14.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column {
+                                                    Text("${strings.adminAccessCodeFor} ${adminUi.latestGeneratedForUsername.orEmpty()}", color = CouchColors.WatchedEmerald, fontSize = 12.sp)
+                                                    Text(code, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
+                                                }
+                                                TvActionButton(
+                                                    label = strings.adminCopyBtn,
+                                                    leadingIcon = Icons.Rounded.ContentCopy,
+                                                    compact = true,
+                                                    onClick = {
+                                                        clipboardManager.setText(AnnotatedString(code))
+                                                        onNotifyStatus("${strings.adminCopiedToast} $code")
+                                                    },
+                                                )
+                                            }
+                                        }
+
+                                        // Phone Alerts Quick Strip
+                                        if (adminUi.notifications.phoneSetupUrl.isNotBlank()) {
+                                            val devCount = adminUi.notifications.subscribedCount
+                                            val devWord = if (devCount == 1) strings.adminDeviceSingular else strings.adminDevicePlural
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color(0xFF10121A))
+                                                    .padding(12.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Icon(Icons.Rounded.NotificationsActive, null, tint = CouchColors.AccentNebula, modifier = Modifier.size(16.dp))
+                                                    Text(
+                                                        text = "${strings.adminPhoneAlerts} ($devCount $devWord)",
+                                                        color = Color.White,
+                                                        fontSize = 13.sp,
+                                                    )
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    TvActionButton(
+                                                        label = strings.adminCopyLinkBtn,
+                                                        compact = true,
+                                                        onClick = {
+                                                            clipboardManager.setText(AnnotatedString(adminUi.notifications.phoneSetupUrl))
+                                                            onNotifyStatus(strings.adminPhoneLinkCopiedToast)
+                                                        },
+                                                    )
+                                                    if (adminUi.notifications.enabled) {
+                                                        TvActionButton(strings.adminTestBtn, compact = true, onClick = onAdminSendTestPhoneAlert)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Managed Users List
+                                        if (adminUi.users.isNotEmpty()) {
+                                            HorizontalDivider(color = Color(0x12FFFFFF))
+                                            adminUi.users.forEach { user ->
+                                                AdminManagedUserRow(
+                                                    user = user,
+                                                    onCopyCode = { code ->
+                                                        clipboardManager.setText(AnnotatedString(code))
+                                                        onNotifyStatus("${strings.adminCopiedToast} $code")
+                                                    },
+                                                    onGenerateNewCode = { onAdminGenerateNewCode(user.id, user.username) },
+                                                    onToggleRevoked = { onAdminSetUserRevoked(user.id, user.status == "active") },
+                                                    onDelete = { onAdminDeleteUser(user.id, user.username) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // ── 4. Stream Routing ─────────────────────────────────────────────────
+                                item {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.Security, null, tint = CouchColors.WatchedEmerald, modifier = Modifier.size(18.dp))
+                                                Text(
+                                                    strings.adminStreamRoutingTitle,
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = Color.White,
+                                                )
+                                            }
+                                            StatusPill(
+                                                label = if (adminUi.streamRoutingMode == "proxied") strings.adminRoutingProxy else strings.adminRoutingDirect,
+                                                positive = adminUi.streamRoutingMode == "proxied",
+                                            )
+                                        }
+                                        CineLiteSettingRow(
+                                            title = strings.adminStreamModeLabel,
+                                            subtitle = if (adminUi.streamRoutingMode == "proxied") {
+                                                strings.adminRoutingProxyDesc
+                                            } else {
+                                                strings.adminRoutingDirectDesc
+                                            },
+                                        ) {
+                                            SegmentedPillRow(
+                                                options = listOf(
+                                                    "direct" to strings.adminRoutingDirect,
+                                                    "proxied" to strings.adminRoutingProxy,
+                                                ),
+                                                selected = adminUi.streamRoutingMode,
+                                                onSelect = { onAdminSetStreamRoutingMode(it) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Confirmation Dialog for Reset All Settings (focus-trapped; restores focus to Reset button)
+        if (showResetConfirm) {
+            TvDialogWrapper(
+                onDismissRequest = { showResetConfirm = false },
+                overlayId = "settings_reset_confirm",
+                returnFocusRequester = resetBtnFocus,
+            ) {
+                val cancelFocus = remember { FocusRequester() }
+                TvModalFocusEffect(cancelFocus)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x9906070B))
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 460.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xFF161822))
+                            .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(20.dp))
+                            .padding(26.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(strings.resetConfirmTitle, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                        Text(strings.resetConfirmBody, style = MaterialTheme.typography.bodyMedium, color = CouchColors.TextSecondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                        ) {
+                            TvActionButton(
+                                label = strings.cancelBtn,
+                                compact = true,
+                                onClick = { showResetConfirm = false },
+                                modifier = Modifier.focusRequester(cancelFocus),
+                            )
+                            TvActionButton(
+                                label = strings.resetBtn,
+                                primary = true,
+                                compact = true,
+                                onClick = {
+                                    showResetConfirm = false
+                                    onResetAllSettings()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CineLiteSettingRow(
+    title: String,
+    subtitle: String? = null,
+    control: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
+                color = Color.White,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CouchColors.TextSecondary,
+                )
+            }
+        }
+        control()
+    }
+}
+
+@Composable
+private fun ReorderArrowButton(
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    FocusableSurface(
+        onClick = { if (enabled) onClick() },
+        enabled = enabled,
+        modifier = Modifier.size(34.dp),
+        shape = CircleShape,
+        containerColor = if (enabled) Color(0x18FFFFFF) else Color.Transparent,
+        focusedContainerColor = Color.White,
+        border = null,
+        focusedBorder = BorderStroke(1.5.dp, Color.White),
+        contentAlignment = Alignment.Center,
+    ) { focused ->
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = when {
+                !enabled -> Color(0x33FFFFFF)
+                focused -> CouchColors.BgVoid
+                else -> Color.White
+            },
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun StatusPill(label: String, positive: Boolean) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (positive) Color(0x2630D158) else Color(0x1CFFFFFF))
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (positive) CouchColors.WatchedEmerald else CouchColors.TextSecondary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun AdminManagedUserRow(
+    user: AdminManagedUser,
+    onCopyCode: (String) -> Unit,
+    onGenerateNewCode: () -> Unit,
+    onToggleRevoked: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val isActive = user.status == "active"
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF10121A))
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ProfileAvatarView(
+            profile = UserProfile(
+                id = user.id,
+                name = user.username,
+                avatarColorHex = user.avatarColorHex,
+                avatarImagePath = user.avatarImageUrl,
+            ),
+            size = 34.dp,
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(user.username, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                StatusPill(
+                    label = if (isActive) strings.adminStatusActive else strings.adminStatusRevoked,
+                    positive = isActive,
+                )
+                if (user.hasSimklConnected) {
+                    StatusPill(label = "Simkl: ${user.simklUsername.ifBlank { "OK" }}", positive = true)
+                }
+            }
+            val codeText = user.activeCode?.let { "${strings.adminUnusedCode} $it" }
+                ?: user.lastCodeGeneratedAt?.let { "${strings.adminLastCode} ${formatEpochDateTime(it)}" }
+                ?: strings.adminNoCodeYet
+            Text(codeText, color = CouchColors.TextMuted, fontSize = 11.5.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            user.activeCode?.let { code ->
+                TvActionButton(strings.adminCopyBtn, compact = true, onClick = { onCopyCode(code) })
+            }
+            TvActionButton(strings.adminNewCodeBtn, compact = true, onClick = onGenerateNewCode)
+            TvActionButton(
+                label = if (isActive) strings.adminRevokeBtn else strings.adminRestoreBtn,
+                compact = true,
+                onClick = onToggleRevoked,
+            )
+            TvActionButton(strings.adminDeleteBtn, compact = true, onClick = onDelete)
+        }
+    }
+}
+
+@Composable
+private fun TvToggleSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    accentHex: String,
+    modifier: Modifier = Modifier,
+) {
+    val isTv = LocalIsTvDevice.current
+    if (!isTv) {
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = cineLiteSwitchColors(accentHex),
+            modifier = modifier,
+        )
+        return
+    }
+    val accent = remember(accentHex) { parseHexColor(accentHex) }
+    FocusableSurface(
+        onClick = { onCheckedChange(!checked) },
+        modifier = modifier
+            .width(54.dp)
+            .height(30.dp),
+        shape = CircleShape,
+        containerColor = if (checked) accent else Color(0x33FFFFFF),
+        focusedContainerColor = if (checked) accent else Color(0x55FFFFFF),
+        border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+        focusedBorder = BorderStroke(2.5.dp, Color.White),
+        scaleOnFocus = 1.07f,
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 4.dp)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color.White),
+        )
+    }
+}
+
+@Composable
+private fun cineLiteSwitchColors(accentHex: String) = SwitchDefaults.colors(
+    checkedThumbColor = Color.White,
+    checkedTrackColor = parseHexColor(accentHex),
+    uncheckedThumbColor = Color(0xCCFFFFFF),
+    uncheckedTrackColor = Color(0x33FFFFFF),
+    uncheckedBorderColor = Color.Transparent,
+)

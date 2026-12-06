@@ -1,0 +1,47 @@
+{
+  "version": "1.0.0",
+  "versionCode": 3,
+  "pub_date": "2026-12-06T18:00:00Z",
+  "notes": "[feature] Native macOS desktop packaging sharing Andromeda's single core codebase\n[option] Check for Updates button and build version status in Settings > General\n[performance] Lightweight zero-blur TV update dialog optimized for Chromecast HD\n[ui] Categorized What's New release prompt with color-coded EN/FR badges\n[fix] Verified SHA-256 checksum & persistent Android TV release signing upgrades",
+  "changes": [
+    {
+      "category": "feature",
+      "en": "Native macOS desktop app sharing Andromeda's single core codebase with AirPlay & PiP preserved",
+      "fr": "Application native macOS partageant le cœur unique d'Andromeda avec AirPlay et PiP préservés"
+    },
+    {
+      "category": "option",
+      "en": "Manual \"Check for Updates\" button and version status inside Settings > General",
+      "fr": "Bouton « Vérifier les mises à jour » et numéro de version dans Paramètres > Général"
+    },
+    {
+      "category": "performance",
+      "en": "Lightweight zero-blur TV update modal tuned for 60 FPS Chromecast HD navigation",
+      "fr": "Fenêtre de mise à jour allégée sans flou optimisée à 60 FPS sur Chromecast HD"
+    },
+    {
+      "category": "ui",
+      "en": "Color-coded What's New badges that remain visible alongside live download progress",
+      "fr": "Pastilles colorées « Nouveautés » visibles en direct pendant le téléchargement"
+    },
+    {
+      "category": "fix",
+      "en": "SHA-256 package verification and persistent release signing for in-place updates",
+      "fr": "Vérification SHA-256 des paquets et signature persistante pour les mises à jour sur place"
+    }
+  ],
+  "platforms": {
+    "mac": {
+      "downloadUrl": "",
+      "dmgUrl": "",
+      "sha256": "",
+      "signature": "",
+      "sizeBytes": 0
+    },
+    "androidTv": {
+      "downloadUrl": "",
+      "sha256": "",
+      "sizeBytes": 0
+    }
+  }
+}

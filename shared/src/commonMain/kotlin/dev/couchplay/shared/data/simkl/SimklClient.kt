@@ -1,0 +1,2870 @@
+package dev.couchplay.shared.data.simkl
+
+import dev.couchplay.shared.data.storage.LocalProfileStore
+import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.WatchedIndex
+import dev.couchplay.shared.model.WatchedTitleRecord
+import dev.couchplay.shared.platform.createPlatformHttpClient
+import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.platform.isoUtcNow
+import dev.couchplay.shared.platform.localDateIsoToday
+import dev.couchplay.shared.platform.urlEncode
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+@Serializable
+data class SimklWatchingShow(
+    val simklId: Long,
+    val title: String,
+    val normalizedTitle: String,
+    val year: Int = 0,
+    val lastSeason: Int = 0,
+    val lastEpisode: Int = 0,
+    val nextSeason: Int = 0,
+    val nextEpisode: Int = 0,
+    val runtimeMin: Int = 0,
+    val lastWatchedAt: String = "",
+    val isActiveRewatch: Boolean = false,
+    val rewatchId: Long = 0L,
+    val imdbId: String? = null,
+    val tmdbId: String? = null,
+    val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val hasUnwatchedEpisodes: Boolean = true,
+    val watchedEpisodesCount: Int = 0,
+) {
+    fun toMediaItem(): MediaItem {
+        val canonicalId = imdbId?.takeIf { it.startsWith("tt") } ?: "simkl_$simklId"
+        val badge = when {
+            nextSeason > 0 && nextEpisode > 0 ->
+                "NEXT · S$nextSeason E${nextEpisode.toString().padStart(2, '0')}"
+            lastSeason > 0 && lastEpisode > 0 ->
+                "S$lastSeason E${lastEpisode.toString().padStart(2, '0')}"
+            else -> "WATCHING"
+        }
+        return MediaItem(
+            id = canonicalId,
+            sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+            type = MediaType.SERIES,
+            title = title,
+            year = year.takeIf { it > 1900 },
+            posterUrl = posterUrl ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" },
+            backdropUrl = backdropUrl ?: imdbId?.let { "https://images.metahub.space/background/medium/$it/img" },
+            logoUrl = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" },
+            imdbId = imdbId,
+            tmdbId = tmdbId,
+            simklId = simklId.takeIf { it > 0L },
+            runtimeMinutes = runtimeMin.takeIf { it > 0 },
+            badgeLabel = badge,
+        )
+    }
+
+    fun nextEpisodeSummary(): String = when {
+        nextSeason > 0 && nextEpisode > 0 ->
+            "Next · S$nextSeason E${nextEpisode.toString().padStart(2, '0')}"
+        lastSeason > 0 && lastEpisode > 0 ->
+            "Last watched · S$lastSeason E${lastEpisode.toString().padStart(2, '0')}"
+        else -> "Watching on Simkl"
+    }
+}
+
+@Serializable
+data class SimklCandidate(
+    val simklId: Long = 0L,
+    val isShow: Boolean = true,
+    val title: String = "",
+    val episodeTitle: String = "",
+    val year: Int = 0,
+    val season: Int = 0,
+    val episode: Int = 0,
+    val rewatchId: Long = 0L,
+    val isLikelyRewatch: Boolean = false,
+) {
+    fun dedupeKey(): String {
+        val base = if (simklId > 0L) "id:$simklId" else "t:${SimklClient.normalizeTitle(title)}"
+        return if (isShow && season > 0 && episode > 0) {
+            "tv:$base:s${season}e$episode"
+        } else {
+            (if (isShow) "tv:" else "mv:") + base
+        }
+    }
+
+    fun subtitleLabel(): String = buildString {
+        if (isShow && season > 0 && episode > 0) {
+            append("S$season · E${episode.toString().padStart(2, '0')}")
+            if (episodeTitle.isNotBlank()) append(" · $episodeTitle")
+        } else if (isShow) {
+            append("TV Show")
+        } else {
+            append("Movie")
+            if (year > 1900) append(" · $year")
+        }
+    }
+}
+
+data class SimklDeviceAuthSession(
+    val deviceCode: String = "",
+    val userCode: String = "",
+    val verificationUri: String = "https://simkl.com/pin",
+    val expiresAtMs: Long = 0L,
+    val intervalSec: Int = 5,
+    val error: String = "",
+)
+
+enum class SimklPollStatus {
+    PENDING,
+    SLOW_DOWN,
+    SUCCESS,
+    DENIED,
+    EXPIRED,
+    ERROR,
+}
+
+data class SimklPollResult(
+    val status: SimklPollStatus,
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresInSec: Long = 604800L,
+    val message: String = "",
+)
+
+enum class SimklMarkStatus {
+    OK,
+    QUEUED_OFFLINE,
+    NOT_SIGNED_IN,
+    ERROR,
+}
+
+data class SimklMarkResult(
+    val status: SimklMarkStatus,
+    val isRewatch: Boolean = false,
+    val message: String = "",
+)
+
+@Serializable
+data class SimklUserStats(
+    val moviesWatched: Int = 0,
+    val episodesWatched: Int = 0,
+    val totalHoursWatched: Int = 0,
+)
+
+data class SimklUnifiedSyncResult(
+    val success: Boolean = false,
+    val httpStatus: Int = 0,
+    val authExpired: Boolean = false,
+    val rateLimited: Boolean = false,
+    val retryAfterSec: Long = 0L,
+    val errorMessage: String = "",
+    val watchingShows: List<SimklWatchingShow> = emptyList(),
+    val planToWatch: SimklPlanToWatch = SimklPlanToWatch(),
+    val completedIndex: WatchedIndex = WatchedIndex.EMPTY,
+    val library: SimklLibraryBundle = SimklLibraryBundle(),
+)
+
+data class SimklTrackedItem(
+    val listStatus: String,
+    val mediaStatus: String = "",
+    val nextToWatchCode: String = "",
+    val nextToWatchDate: String? = null,
+    val totalEpisodes: Int = 0,
+    val notAiredEpisodes: Int = 0,
+    val watchedEpisodes: Int = 0,
+    val item: MediaItem,
+)
+
+@Serializable
+data class SimklUpcomingCacheEntry(
+    val key: String,
+    val checkedAtMs: Long,
+    val releaseDate: String? = null,
+    val season: Int = 0,
+    val episode: Int = 0,
+    val isEnded: Boolean = false,
+    val isUnreleased: Boolean = false,
+    val isNewSeason: Boolean = false,
+    val imdbId: String? = null,
+    val tmdbId: String? = null,
+    val genres: List<String> = emptyList(),
+)
+
+data class SimklLibraryBundle(
+    val watched: List<MediaItem> = emptyList(),
+    val watchlist: List<MediaItem> = emptyList(),
+    val watching: List<MediaItem> = emptyList(),
+    val upcoming: List<MediaItem> = emptyList(),
+    val favoriteMovies: List<MediaItem> = emptyList(),
+    val favoriteShows: List<MediaItem> = emptyList(),
+    val collection: List<MediaItem> = emptyList(),
+    val episodesCount: Int = 0,
+    val trackedUpcomingCandidates: List<SimklTrackedItem> = emptyList(),
+) {
+    val allFavorites: List<MediaItem> get() = favoriteMovies + favoriteShows
+}
+
+data class SimklRecommendations(
+    val movies: List<MediaItem> = emptyList(),
+    val shows: List<MediaItem> = emptyList(),
+) {
+    val combined: List<MediaItem> get() {
+        val out = ArrayList<MediaItem>(movies.size + shows.size)
+        val max = maxOf(movies.size, shows.size)
+        for (i in 0 until max) {
+            if (i < movies.size) out.add(movies[i])
+            if (i < shows.size) out.add(shows[i])
+        }
+        return out
+    }
+    val isEmpty: Boolean get() = movies.isEmpty() && shows.isEmpty()
+}
+
+data class SimklPlanToWatch(
+    val movies: List<MediaItem> = emptyList(),
+    val shows: List<MediaItem> = emptyList(),
+) {
+    val isEmpty: Boolean get() = movies.isEmpty() && shows.isEmpty()
+}
+
+data class SimklReleaseNotification(
+    val id: String,
+    val mediaItem: MediaItem,
+    val title: String,
+    val subtitle: String,
+    val airDateIso: String,
+    val airDateLabel: String,
+    val isReleased: Boolean,
+    val season: Int = 0,
+    val episode: Int = 0,
+)
+
+class SimklClient(
+    private val http: HttpClient = createPlatformHttpClient(),
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private data class CachedItemMeta(
+        val genres: List<String>,
+        val isDocumentary: Boolean,
+        val releaseDate: String? = null,
+    )
+
+    private val metaCache = HashMap<String, CachedItemMeta>()
+
+    /**
+     * Enriches Simkl library items (which omit `genres` and far-future release dates on `/sync/all-items`)
+     * with real genres (including TMDB genre ID 99 / IMDb "Documentary") and exact release dates.
+     * Uses bounded concurrency + in-memory session caching so repeated calls are instantaneous.
+     */
+    suspend fun enrichItemsMetadata(
+        items: List<MediaItem>,
+        todayIso: String = localDateIsoToday(),
+    ): List<MediaItem> = withContext(Dispatchers.Default) {
+        if (items.isEmpty()) return@withContext items
+        val sem = Semaphore(8)
+        coroutineScope {
+            items.map { item ->
+                async {
+                    val imdb = item.imdbId?.takeIf { it.startsWith("tt") } ?: return@async item
+                    val cacheKey = "${item.type}:$imdb"
+                    val cached = metaCache[cacheKey]
+                    val meta = cached ?: sem.withPermit {
+                        fetchCinemetaGenresAndDate(item.type, imdb)?.also { metaCache[cacheKey] = it }
+                    }
+                    if (meta == null) return@async item
+                    val nextGenres = if (item.genres.isNotEmpty()) item.genres else meta.genres
+                    val isDoc = item.isDocumentary || meta.isDocumentary ||
+                        nextGenres.any { it.equals("Documentary", ignoreCase = true) }
+                    val relDate = item.releaseDate ?: meta.releaseDate
+                    val futureRelease = relDate != null && relDate.length == 10 && relDate > todayIso
+                    item.copy(
+                        genres = nextGenres,
+                        isDocumentary = isDoc,
+                        releaseDate = relDate,
+                        isUnreleased = item.isUnreleased || futureRelease,
+                    )
+                }
+            }.awaitAll()
+        }
+    }
+
+    private suspend fun fetchCinemetaGenresAndDate(type: MediaType, imdbId: String): CachedItemMeta? {
+        val seg = if (type == MediaType.SERIES) "series" else "movie"
+        val resp = executeHttp("GET", "https://v3-cinemeta.strem.io/meta/$seg/$imdbId.json", null, null, null, null)
+        if (resp.ioError || resp.code !in 200..299 || resp.body.isBlank()) return null
+        return try {
+            val root = json.parseToJsonElement(resp.body) as? JsonObject ?: return null
+            val meta = root["meta"] as? JsonObject ?: return null
+            val genres = (meta["genres"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+            val isDoc = genres.any { it.equals("Documentary", ignoreCase = true) }
+            val released = meta["released"]?.jsonPrimitive?.contentOrNull?.take(10)?.takeIf { it.length == 10 }
+            CachedItemMeta(genres = genres, isDocumentary = isDoc, releaseDate = released)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private data class HttpResp(
+        val code: Int,
+        val body: String,
+        val ioError: Boolean = false,
+        val errMsg: String = "",
+        val retryAfterSec: Long = 0L,
+    )
+
+    suspend fun startDeviceAuth(clientId: String): SimklDeviceAuthSession = withContext(Dispatchers.Default) {
+        if (clientId.isBlank()) {
+            return@withContext SimklDeviceAuthSession(error = "Add your Simkl Client ID first.")
+        }
+        val form = "client_id=${urlEncode(clientId.trim())}&scope=${urlEncode(SCOPE)}"
+        val resp = postForm("$API_BASE/oauth2/device", form, clientId)
+        if (resp.ioError) {
+            return@withContext SimklDeviceAuthSession(error = "Network error: ${resp.errMsg}")
+        }
+        try {
+            val obj = json.parseToJsonElement(resp.body.ifBlank { "{}" }).jsonObject
+            val dCode = obj["device_code"]?.jsonPrimitive?.contentOrNull ?: ""
+            val uCode = obj["user_code"]?.jsonPrimitive?.contentOrNull ?: ""
+            if (resp.code in 200..299 && dCode.isNotEmpty() && uCode.isNotEmpty()) {
+                val uri = obj["verification_uri"]?.jsonPrimitive?.contentOrNull ?: "https://simkl.com/pin"
+                val expIn = obj["expires_in"]?.jsonPrimitive?.intOrNull ?: 900
+                val interval = maxOf(5, obj["interval"]?.jsonPrimitive?.intOrNull ?: 5)
+                SimklDeviceAuthSession(
+                    deviceCode = dCode,
+                    userCode = uCode,
+                    verificationUri = uri.ifBlank { "https://simkl.com/pin" },
+                    expiresAtMs = currentTimeMillis() + expIn * 1000L,
+                    intervalSec = interval,
+                )
+            } else {
+                val desc = obj["error_description"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["error"]?.jsonPrimitive?.contentOrNull
+                    ?: "HTTP ${resp.code}"
+                SimklDeviceAuthSession(error = "Simkl rejected auth (${resp.code}): $desc")
+            }
+        } catch (t: Throwable) {
+            SimklDeviceAuthSession(error = "Auth error: ${t.message}")
+        }
+    }
+
+    suspend fun pollDeviceToken(clientId: String, deviceCode: String): SimklPollResult = withContext(Dispatchers.Default) {
+        val form = "grant_type=${urlEncode("urn:ietf:params:oauth:grant-type:device_code")}" +
+            "&client_id=${urlEncode(clientId)}&device_code=${urlEncode(deviceCode)}"
+        val resp = postForm("$API_BASE/oauth2/token", form, clientId)
+        if (resp.ioError) {
+            return@withContext SimklPollResult(SimklPollStatus.PENDING, message = "Waiting (network retry)...")
+        }
+        try {
+            val obj = json.parseToJsonElement(resp.body.ifBlank { "{}" }).jsonObject
+            val at = obj["access_token"]?.jsonPrimitive?.contentOrNull ?: ""
+            if (resp.code in 200..299 && at.isNotEmpty()) {
+                return@withContext SimklPollResult(
+                    status = SimklPollStatus.SUCCESS,
+                    accessToken = at,
+                    refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: "",
+                    expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 604800L,
+                    message = "Connected to Simkl!",
+                )
+            }
+            when (obj["error"]?.jsonPrimitive?.contentOrNull ?: "") {
+                "authorization_pending" -> SimklPollResult(SimklPollStatus.PENDING, message = "Enter code at simkl.com/pin...")
+                "slow_down" -> SimklPollResult(SimklPollStatus.SLOW_DOWN, message = "Polling slower...")
+                "access_denied" -> SimklPollResult(SimklPollStatus.DENIED, message = "Authorization denied on Simkl.")
+                "expired_token" -> SimklPollResult(SimklPollStatus.EXPIRED, message = "PIN expired. Start again.")
+                else -> SimklPollResult(
+                    SimklPollStatus.ERROR,
+                    message = obj["error_description"]?.jsonPrimitive?.contentOrNull ?: "HTTP ${resp.code}",
+                )
+            }
+        } catch (_: Throwable) {
+            SimklPollResult(SimklPollStatus.PENDING, message = "Polling...")
+        }
+    }
+
+    suspend fun refreshAccessToken(clientId: String, refreshToken: String): SimklPollResult = withContext(Dispatchers.Default) {
+        val form = "grant_type=refresh_token&client_id=${urlEncode(clientId)}&refresh_token=${urlEncode(refreshToken)}"
+        val resp = postForm("$API_BASE/oauth2/token", form, clientId)
+        if (resp.ioError || resp.code !in 200..299) {
+            return@withContext SimklPollResult(SimklPollStatus.ERROR, message = "Refresh failed (${resp.code})")
+        }
+        val obj = json.parseToJsonElement(resp.body.ifBlank { "{}" }).jsonObject
+        val at = obj["access_token"]?.jsonPrimitive?.contentOrNull ?: ""
+        if (at.isEmpty()) {
+            SimklPollResult(SimklPollStatus.ERROR, message = "Empty token on refresh")
+        } else {
+            SimklPollResult(
+                status = SimklPollStatus.SUCCESS,
+                accessToken = at,
+                refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: refreshToken,
+                expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 604800L,
+            )
+        }
+    }
+
+    suspend fun revokeToken(clientId: String, token: String) = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || token.isBlank()) return@withContext
+        val form = "token=${urlEncode(token)}&client_id=${urlEncode(clientId)}"
+        runCatching { postForm("$API_BASE/oauth2/revoke", form, clientId) }
+    }
+
+    suspend fun fetchUsername(clientId: String, accessToken: String): String = withContext(Dispatchers.Default) {
+        val resp = executeHttp("GET", "$API_BASE/users/settings", null, null, clientId, accessToken)
+        if (resp.ioError || resp.code !in 200..299) return@withContext ""
+        return@withContext try {
+            val obj = json.parseToJsonElement(resp.body).jsonObject
+            obj["user"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    suspend fun fetchWatchingShows(clientId: String, accessToken: String): List<SimklWatchingShow> =
+        withContext(Dispatchers.Default) {
+            val url = "$API_BASE/sync/all-items/shows/watching?allow_rewatch=yes&extended=full&episode_watched_at=yes"
+            val resp = executeHttp("GET", url, null, null, clientId, accessToken)
+            if (resp.ioError || resp.code !in 200..299) return@withContext emptyList()
+            parseWatchingShowsJson(resp.body)
+        }
+
+    suspend fun fetchPlanToWatch(clientId: String, accessToken: String): SimklPlanToWatch =
+        withContext(Dispatchers.Default) {
+            if (clientId.isBlank() || accessToken.isBlank()) return@withContext SimklPlanToWatch()
+            coroutineScope {
+                val moviesDef = async {
+                    val resp = executeHttp(
+                        "GET",
+                        "$API_BASE/sync/all-items/movies/plantowatch?extended=full",
+                        null,
+                        null,
+                        clientId,
+                        accessToken,
+                    )
+                    if (!resp.ioError && resp.code in 200..299) parsePlanToWatchMoviesJson(resp.body) else emptyList()
+                }
+                val showsDef = async {
+                    val resp = executeHttp(
+                        "GET",
+                        "$API_BASE/sync/all-items/shows/plantowatch?extended=full",
+                        null,
+                        null,
+                        clientId,
+                        accessToken,
+                    )
+                    if (!resp.ioError && resp.code in 200..299) parsePlanToWatchShowsJson(resp.body, "shows") else emptyList()
+                }
+                val animeDef = async {
+                    val resp = executeHttp(
+                        "GET",
+                        "$API_BASE/sync/all-items/anime/plantowatch?extended=full",
+                        null,
+                        null,
+                        clientId,
+                        accessToken,
+                    )
+                    if (!resp.ioError && resp.code in 200..299) parsePlanToWatchShowsJson(resp.body, "anime") else emptyList()
+                }
+                val movies = moviesDef.await()
+                val shows = (showsDef.await() + animeDef.await())
+                    .distinctBy { it.canonicalKey() }
+                SimklPlanToWatch(movies = movies, shows = shows)
+            }
+        }
+
+    suspend fun fetchCompletedWatchedIndex(clientId: String, accessToken: String): WatchedIndex =
+        withContext(Dispatchers.Default) {
+            if (clientId.isBlank() || accessToken.isBlank()) return@withContext WatchedIndex.EMPTY
+            coroutineScope {
+                val moviesDef = async {
+                    val resp = executeHttp(
+                        "GET",
+                        "$API_BASE/sync/all-items/movies/completed?extended=full",
+                        null,
+                        null,
+                        clientId,
+                        accessToken,
+                    )
+                    if (!resp.ioError && resp.code in 200..299) {
+                        parseCompletedItemsJson(resp.body, arrayKey = "movies", entryKey = "movie", mediaType = MediaType.MOVIE)
+                    } else {
+                        emptyList()
+                    }
+                }
+                val showsDef = async {
+                    val resp = executeHttp(
+                        "GET",
+                        "$API_BASE/sync/all-items/shows/completed?extended=full",
+                        null,
+                        null,
+                        clientId,
+                        accessToken,
+                    )
+                    if (!resp.ioError && resp.code in 200..299) {
+                        parseCompletedItemsJson(resp.body, arrayKey = "shows", entryKey = "show", mediaType = MediaType.SERIES)
+                    } else {
+                        emptyList()
+                    }
+                }
+                val animeDef = async {
+                    val resp = executeHttp(
+                        "GET",
+                        "$API_BASE/sync/all-items/anime/completed?extended=full",
+                        null,
+                        null,
+                        clientId,
+                        accessToken,
+                    )
+                    if (!resp.ioError && resp.code in 200..299) {
+                        parseCompletedItemsJson(resp.body, arrayKey = "anime", entryKey = "show", mediaType = MediaType.SERIES)
+                    } else {
+                        emptyList()
+                    }
+                }
+                WatchedIndex.fromRecords(moviesDef.await() + showsDef.await() + animeDef.await())
+            }
+        }
+
+    internal fun parseCompletedItemsJson(
+        body: String,
+        arrayKey: String,
+        entryKey: String,
+        mediaType: MediaType,
+    ): List<WatchedTitleRecord> = try {
+        val root = json.parseToJsonElement(body).jsonObject
+        val arr = root[arrayKey]?.jsonArray ?: return emptyList()
+        val out = ArrayList<WatchedTitleRecord>(arr.size)
+        for (el in arr) {
+            val entry = el.jsonObject
+            val statusStr = entry["status"]?.jsonPrimitive?.contentOrNull
+            if (statusStr != null && !statusStr.equals("completed", ignoreCase = true)) continue
+            val media = entry[entryKey]?.jsonObject
+                ?: entry["movie"]?.jsonObject
+                ?: entry["show"]?.jsonObject
+                ?: continue
+            val title = media["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+            val ids = media["ids"]?.jsonObject
+            val simklId = ids?.get("simkl")?.jsonPrimitive?.longOrNull
+                ?: ids?.get("simkl_id")?.jsonPrimitive?.longOrNull
+                ?: 0L
+            val imdbId = ids?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+            val tmdbId = ids?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val year = media["year"]?.jsonPrimitive?.intOrNull?.takeIf { it > 1900 }
+            out.add(
+                WatchedTitleRecord(
+                    type = mediaType,
+                    title = title,
+                    year = year,
+                    imdbId = imdbId,
+                    tmdbId = tmdbId,
+                    simklId = simklId.takeIf { it > 0L },
+                    canonicalId = imdbId ?: if (simklId > 0L) "simkl_$simklId" else null,
+                ),
+            )
+        }
+        out
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    /**
+     * Cross-references the user's tracked Simkl shows (Watching + Plan to Watch) and movies (Plan to Watch)
+     * against Simkl's live release calendars (`data.simkl.in/calendar/...`) to surface real release alerts
+     * right in Andromeda's top header bell and dedicated Simkl tab.
+     */
+    data class CalendarSyncBundle(
+        val enrichedPlanToWatch: SimklPlanToWatch,
+        val enrichedWatchlist: List<MediaItem> = emptyList(),
+        val releaseNotifications: List<SimklReleaseNotification>,
+    )
+
+    suspend fun syncCalendarsForUserLists(
+        watchingShows: List<SimklWatchingShow>,
+        planToWatch: SimklPlanToWatch,
+        libraryWatchlist: List<MediaItem> = emptyList(),
+        todayIso: String = localDateIsoToday(),
+    ): CalendarSyncBundle = withContext(Dispatchers.Default) {
+        if (watchingShows.isEmpty() && planToWatch.isEmpty && libraryWatchlist.isEmpty()) {
+            return@withContext CalendarSyncBundle(planToWatch, libraryWatchlist, emptyList())
+        }
+        coroutineScope {
+            val tvDef = async {
+                val r = executeHttp("GET", "https://data.simkl.in/calendar/tv.json", null, null, null, null)
+                if (!r.ioError && r.code in 200..299) r.body else ""
+            }
+            val animeDef = async {
+                val r = executeHttp("GET", "https://data.simkl.in/calendar/anime.json", null, null, null, null)
+                if (!r.ioError && r.code in 200..299) r.body else ""
+            }
+            val moviesDef = async {
+                val r = executeHttp("GET", "https://data.simkl.in/calendar/movie_release.json", null, null, null, null)
+                if (!r.ioError && r.code in 200..299) r.body else ""
+            }
+            val tvJson = tvDef.await()
+            val animeJson = animeDef.await()
+            val movieJson = moviesDef.await()
+            val notifications = matchReleaseNotifications(
+                watchingShows = watchingShows,
+                planToWatch = planToWatch,
+                tvCalendarJson = tvJson,
+                animeCalendarJson = animeJson,
+                movieCalendarJson = movieJson,
+                todayIso = todayIso,
+            )
+            val enrichedPtw = annotatePlanToWatchUpcoming(
+                planToWatch = planToWatch,
+                tvCalendarJson = tvJson,
+                animeCalendarJson = animeJson,
+                movieCalendarJson = movieJson,
+                todayIso = todayIso,
+            )
+            val enrichedWl = annotateWatchlistUpcoming(
+                items = libraryWatchlist,
+                tvCalendarJson = tvJson,
+                animeCalendarJson = animeJson,
+                movieCalendarJson = movieJson,
+                todayIso = todayIso,
+            )
+            CalendarSyncBundle(
+                enrichedPlanToWatch = enrichedPtw,
+                enrichedWatchlist = enrichedWl,
+                releaseNotifications = notifications,
+            )
+        }
+    }
+
+    internal fun annotateWatchlistUpcoming(
+        items: List<MediaItem>,
+        tvCalendarJson: String,
+        animeCalendarJson: String,
+        movieCalendarJson: String,
+        todayIso: String = localDateIsoToday(),
+    ): List<MediaItem> {
+        if (items.isEmpty()) return emptyList()
+        val discovery = dev.couchplay.shared.data.sources.DiscoveryFeedProvider(http)
+        val mainIndex = discovery.buildUpcomingIndex(movieCalendarJson, tvCalendarJson, todayIso)
+        val animeIndex = if (animeCalendarJson.isNotBlank()) {
+            discovery.buildUpcomingIndex("", animeCalendarJson, todayIso)
+        } else {
+            null
+        }
+        val returningMap = buildUpcomingShowAirDateMap(tvCalendarJson, animeCalendarJson, todayIso)
+
+        return items.map { item ->
+            var tagged = discovery.annotateUpcoming(item, todayIso, mainIndex)
+            if (!tagged.isUnreleased && animeIndex != null) {
+                tagged = discovery.annotateUpcoming(tagged, todayIso, animeIndex)
+            }
+            if (tagged.type == MediaType.SERIES && !tagged.isUnreleased) {
+                val nextAir = findReturningShowAirDate(tagged, returningMap)
+                if (nextAir != null) {
+                    val isSeasonOnePremiere = nextAir.season == 1 && nextAir.episode == 1 &&
+                        (tagged.year == null || tagged.year >= (todayIso.take(4).toIntOrNull() ?: 2026))
+                    tagged = tagged.copy(
+                        releaseDate = nextAir.airDateIso,
+                        isUnreleased = isSeasonOnePremiere,
+                        isNewSeason = !isSeasonOnePremiere,
+                        imdbId = tagged.imdbId ?: nextAir.imdbId,
+                        tmdbId = tagged.tmdbId ?: nextAir.tmdbId,
+                    )
+                }
+            }
+            tagged
+        }
+    }
+
+    private data class UpcomingShowAir(
+        val airDateIso: String,
+        val season: Int,
+        val episode: Int,
+        val imdbId: String? = null,
+        val tmdbId: String? = null,
+    )
+
+    private fun buildUpcomingShowAirDateMap(
+        tvCalendarJson: String,
+        animeCalendarJson: String,
+        todayIso: String,
+    ): Map<String, UpcomingShowAir> {
+        val out = HashMap<String, UpcomingShowAir>()
+        fun scan(raw: String) {
+            if (raw.isBlank()) return
+            val arr = runCatching { json.parseToJsonElement(raw).jsonArray }.getOrNull() ?: return
+            for (el in arr) {
+                val obj = el as? JsonObject ?: continue
+                val airDate = (obj["date"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["release_date"]?.jsonPrimitive?.contentOrNull
+                    ?: "").take(10)
+                if (airDate.length != 10 || airDate <= todayIso) continue
+                val epObj = obj["episode"] as? JsonObject
+                val season = epObj?.get("season")?.jsonPrimitive?.intOrNull ?: 0
+                val episode = epObj?.get("episode")?.jsonPrimitive?.intOrNull ?: 0
+                val ids = obj["ids"] as? JsonObject
+                val imdbId = ids?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+                val tmdbId = ids?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val simklId = ids?.get("simkl_id")?.jsonPrimitive?.longOrNull
+                    ?: ids?.get("simkl")?.jsonPrimitive?.longOrNull
+                    ?: 0L
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val entry = UpcomingShowAir(airDate, season, episode, imdbId, tmdbId)
+
+                fun putIfEarlier(key: String) {
+                    val prev = out[key]
+                    if (prev == null || entry.airDateIso < prev.airDateIso) out[key] = entry
+                }
+                if (imdbId != null) putIfEarlier("imdb:$imdbId")
+                if (tmdbId != null) putIfEarlier("tmdb:$tmdbId")
+                if (simklId > 0L) putIfEarlier("simkl:$simklId")
+                val nt = normalizeTitle(title)
+                if (nt.isNotBlank()) putIfEarlier("title:$nt")
+            }
+        }
+        scan(tvCalendarJson)
+        scan(animeCalendarJson)
+        return out
+    }
+
+    private fun findReturningShowAirDate(
+        item: MediaItem,
+        map: Map<String, UpcomingShowAir>,
+    ): UpcomingShowAir? {
+        item.imdbId?.takeIf { it.startsWith("tt") }?.let { map["imdb:$it"]?.let { m -> return m } }
+        item.tmdbId?.takeIf { it.isNotBlank() }?.let { map["tmdb:$it"]?.let { m -> return m } }
+        item.simklId?.takeIf { it > 0L }?.let { map["simkl:$it"]?.let { m -> return m } }
+        val nt = normalizeTitle(item.title)
+        if (nt.isNotBlank()) map["title:$nt"]?.let { return it }
+        return null
+    }
+
+    internal fun annotatePlanToWatchUpcoming(
+        planToWatch: SimklPlanToWatch,
+        tvCalendarJson: String,
+        animeCalendarJson: String,
+        movieCalendarJson: String,
+        todayIso: String = localDateIsoToday(),
+    ): SimklPlanToWatch {
+        return SimklPlanToWatch(
+            movies = annotateWatchlistUpcoming(planToWatch.movies, tvCalendarJson, animeCalendarJson, movieCalendarJson, todayIso),
+            shows = annotateWatchlistUpcoming(planToWatch.shows, tvCalendarJson, animeCalendarJson, movieCalendarJson, todayIso),
+        )
+    }
+
+    suspend fun fetchReleaseNotifications(
+        watchingShows: List<SimklWatchingShow>,
+        planToWatch: SimklPlanToWatch,
+        todayIso: String = localDateIsoToday(),
+    ): List<SimklReleaseNotification> =
+        syncCalendarsForUserLists(watchingShows, planToWatch, todayIso = todayIso).releaseNotifications
+
+    internal fun matchReleaseNotifications(
+        watchingShows: List<SimklWatchingShow>,
+        planToWatch: SimklPlanToWatch,
+        tvCalendarJson: String,
+        animeCalendarJson: String,
+        movieCalendarJson: String,
+        todayIso: String,
+    ): List<SimklReleaseNotification> {
+        val trackedShowSimklIds = HashSet<Long>()
+        val trackedShowImdbIds = HashSet<String>()
+        val trackedShowTitles = HashSet<String>()
+
+        watchingShows.forEach { s ->
+            if (s.simklId > 0L) trackedShowSimklIds.add(s.simklId)
+            s.imdbId?.takeIf { it.startsWith("tt") }?.let { trackedShowImdbIds.add(it) }
+            if (s.normalizedTitle.isNotBlank()) trackedShowTitles.add(s.normalizedTitle)
+        }
+        planToWatch.shows.forEach { s ->
+            s.id.removePrefix("simkl_").toLongOrNull()?.let { trackedShowSimklIds.add(it) }
+            s.imdbId?.takeIf { it.startsWith("tt") }?.let { trackedShowImdbIds.add(it) }
+            val nt = normalizeTitle(s.title)
+            if (nt.isNotBlank()) trackedShowTitles.add(nt)
+        }
+
+        val trackedMovieSimklIds = HashSet<Long>()
+        val trackedMovieImdbIds = HashSet<String>()
+        val trackedMovieTitles = HashSet<String>()
+        planToWatch.movies.forEach { m ->
+            m.id.removePrefix("simkl_").toLongOrNull()?.let { trackedMovieSimklIds.add(it) }
+            m.imdbId?.takeIf { it.startsWith("tt") }?.let { trackedMovieImdbIds.add(it) }
+            val nt = normalizeTitle(m.title)
+            if (nt.isNotBlank()) trackedMovieTitles.add(nt)
+        }
+
+        val out = ArrayList<SimklReleaseNotification>()
+
+        fun scanEpisodeCalendar(raw: String) {
+            if (raw.isBlank()) return
+            val arr = runCatching { json.parseToJsonElement(raw).jsonArray }.getOrNull() ?: return
+            for (el in arr) {
+                val o = el.jsonObject
+                val title = o["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                val ids = o["ids"]?.jsonObject
+                val sid = ids?.get("simkl_id")?.jsonPrimitive?.longOrNull
+                    ?: ids?.get("simkl")?.jsonPrimitive?.longOrNull
+                    ?: 0L
+                val imdbId = ids?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+                val tmdbId = ids?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val normT = normalizeTitle(title)
+                val matches = (sid > 0L && sid in trackedShowSimklIds) ||
+                    (imdbId != null && imdbId in trackedShowImdbIds) ||
+                    (normT.isNotBlank() && normT in trackedShowTitles)
+                if (!matches) continue
+
+                val airDateIso = (o["date"]?.jsonPrimitive?.contentOrNull
+                    ?: o["release_date"]?.jsonPrimitive?.contentOrNull
+                    ?: "").take(10)
+                if (airDateIso.length != 10) continue
+
+                val epObj = o["episode"]?.jsonObject
+                val sNum = epObj?.get("season")?.jsonPrimitive?.intOrNull ?: 0
+                val eNum = epObj?.get("episode")?.jsonPrimitive?.intOrNull ?: 0
+                val isReleased = airDateIso <= todayIso
+                val label = when {
+                    airDateIso == todayIso -> "Aired Today"
+                    isReleased -> "Out ${dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(airDateIso)}"
+                    else -> "Airs ${dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(airDateIso)}"
+                }
+                val sub = if (sNum > 0 && eNum > 0) {
+                    "S$sNum · E${eNum.toString().padStart(2, '0')}"
+                } else {
+                    "New Episode"
+                }
+                val posterSlug = o["poster"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val canonicalId = imdbId ?: if (sid > 0L) "simkl_$sid" else "simkl_$normT"
+                val mediaItem = MediaItem(
+                    id = canonicalId,
+                    sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                    type = MediaType.SERIES,
+                    title = title,
+                    year = airDateIso.take(4).toIntOrNull(),
+                    posterUrl = posterSlug?.let { "https://simkl.in/posters/${it}_m.jpg" }
+                        ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" },
+                    backdropUrl = imdbId?.let { "https://images.metahub.space/background/medium/$it/img" },
+                    logoUrl = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" },
+                    imdbId = imdbId,
+                    tmdbId = tmdbId,
+                    releaseDate = airDateIso,
+                    isUnreleased = !isReleased,
+                    badgeLabel = sub,
+                )
+                out.add(
+                    SimklReleaseNotification(
+                        id = "tv_${canonicalId}_${sNum}_${eNum}_$airDateIso",
+                        mediaItem = mediaItem,
+                        title = title,
+                        subtitle = sub,
+                        airDateIso = airDateIso,
+                        airDateLabel = label,
+                        isReleased = isReleased,
+                        season = sNum,
+                        episode = eNum,
+                    ),
+                )
+            }
+        }
+
+        fun scanMovieCalendar(raw: String) {
+            if (raw.isBlank()) return
+            val arr = runCatching { json.parseToJsonElement(raw).jsonArray }.getOrNull() ?: return
+            for (el in arr) {
+                val o = el.jsonObject
+                val title = o["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                val ids = o["ids"]?.jsonObject
+                val sid = ids?.get("simkl_id")?.jsonPrimitive?.longOrNull
+                    ?: ids?.get("simkl")?.jsonPrimitive?.longOrNull
+                    ?: 0L
+                val imdbId = ids?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+                val tmdbId = ids?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val normT = normalizeTitle(title)
+                val matches = (sid > 0L && sid in trackedMovieSimklIds) ||
+                    (imdbId != null && imdbId in trackedMovieImdbIds) ||
+                    (normT.isNotBlank() && normT in trackedMovieTitles)
+                if (!matches) continue
+
+                val relDate = (o["release_date"]?.jsonPrimitive?.contentOrNull
+                    ?: o["date"]?.jsonPrimitive?.contentOrNull
+                    ?: "").take(10)
+                if (relDate.length != 10) continue
+
+                val isReleased = relDate <= todayIso
+                val label = when {
+                    relDate == todayIso -> "Out Today"
+                    isReleased -> "Released ${dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(relDate)}"
+                    else -> "Releases ${dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(relDate)}"
+                }
+                val posterSlug = o["poster"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val canonicalId = imdbId ?: if (sid > 0L) "simkl_$sid" else "simkl_$normT"
+                val mediaItem = MediaItem(
+                    id = canonicalId,
+                    sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                    type = MediaType.MOVIE,
+                    title = title,
+                    year = relDate.take(4).toIntOrNull(),
+                    posterUrl = posterSlug?.let { "https://simkl.in/posters/${it}_m.jpg" }
+                        ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" },
+                    backdropUrl = imdbId?.let { "https://images.metahub.space/background/medium/$it/img" },
+                    logoUrl = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" },
+                    imdbId = imdbId,
+                    tmdbId = tmdbId,
+                    releaseDate = relDate,
+                    isUnreleased = !isReleased,
+                )
+                out.add(
+                    SimklReleaseNotification(
+                        id = "mv_${canonicalId}_$relDate",
+                        mediaItem = mediaItem,
+                        title = title,
+                        subtitle = "Movie Release",
+                        airDateIso = relDate,
+                        airDateLabel = label,
+                        isReleased = isReleased,
+                    ),
+                )
+            }
+        }
+
+        scanEpisodeCalendar(tvCalendarJson)
+        scanEpisodeCalendar(animeCalendarJson)
+        scanMovieCalendar(movieCalendarJson)
+
+        // Collapse strictly to 1 notification/card per show or movie (never repeat the same show per episode)
+        val perTitle = out
+            .groupBy { "${it.mediaItem.type}:${it.mediaItem.canonicalKey()}" }
+            .values
+            .mapNotNull { group ->
+                val releasedGroup = group.filter { it.isReleased }
+                if (releasedGroup.isNotEmpty()) {
+                    val best = releasedGroup.maxWithOrNull(
+                        compareBy<SimklReleaseNotification> { it.airDateIso }
+                            .thenBy { it.season }
+                            .thenBy { it.episode },
+                    ) ?: return@mapNotNull null
+                    if (releasedGroup.size > 1 && best.mediaItem.type == MediaType.SERIES) {
+                        val multiSub = "${releasedGroup.size} New Episodes · ${best.subtitle}"
+                        best.copy(
+                            id = "grp_${best.mediaItem.type}_${best.mediaItem.canonicalKey()}_${best.airDateIso}",
+                            subtitle = multiSub,
+                            mediaItem = best.mediaItem.copy(badgeLabel = "${releasedGroup.size} NEW EPS"),
+                        )
+                    } else {
+                        best.copy(id = "grp_${best.mediaItem.type}_${best.mediaItem.canonicalKey()}_${best.airDateIso}")
+                    }
+                } else {
+                    val soonest = group.minWithOrNull(
+                        compareBy<SimklReleaseNotification> { it.airDateIso }
+                            .thenBy { it.season }
+                            .thenBy { it.episode },
+                    ) ?: return@mapNotNull null
+                    soonest.copy(id = "grp_${soonest.mediaItem.type}_${soonest.mediaItem.canonicalKey()}_${soonest.airDateIso}")
+                }
+            }
+
+        val released = perTitle.filter { it.isReleased }.sortedByDescending { it.airDateIso }
+        val upcoming = perTitle.filter { !it.isReleased }.sortedBy { it.airDateIso }
+        return (released + upcoming).take(30)
+    }
+
+    internal fun parsePlanToWatchMoviesJson(body: String): List<MediaItem> =
+        parsePlanToWatchArray(body, arrayKey = "movies", entryKey = "movie", mediaType = MediaType.MOVIE)
+
+    internal fun parsePlanToWatchShowsJson(body: String, arrayKey: String = "shows"): List<MediaItem> =
+        parsePlanToWatchArray(body, arrayKey = arrayKey, entryKey = "show", mediaType = MediaType.SERIES)
+
+    private fun parsePlanToWatchArray(
+        body: String,
+        arrayKey: String,
+        entryKey: String,
+        mediaType: MediaType,
+    ): List<MediaItem> {
+        return try {
+            val root = json.parseToJsonElement(body).jsonObject
+            val arr = root[arrayKey]?.jsonArray ?: return emptyList()
+            val parsed = ArrayList<Pair<String, MediaItem>>()
+            for (el in arr) {
+                val entry = el.jsonObject
+                val statusStr = entry["status"]?.jsonPrimitive?.contentOrNull
+                if (statusStr != null && !statusStr.equals("plantowatch", ignoreCase = true)) continue
+                val media = entry[entryKey]?.jsonObject
+                    ?: entry["show"]?.jsonObject
+                    ?: entry["movie"]?.jsonObject
+                    ?: continue
+                val title = media["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                val ids = media["ids"]?.jsonObject
+                val simklId = ids?.get("simkl")?.jsonPrimitive?.longOrNull
+                    ?: ids?.get("simkl_id")?.jsonPrimitive?.longOrNull
+                    ?: 0L
+                val imdbId = ids?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+                val tmdbId = ids?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val year = media["year"]?.jsonPrimitive?.intOrNull?.takeIf { it > 1900 }
+                val releasedIso = (media["released"]?.jsonPrimitive?.contentOrNull
+                    ?: media["release_date"]?.jsonPrimitive?.contentOrNull
+                    ?: media["first_aired"]?.jsonPrimitive?.contentOrNull
+                    ?: "").take(10).takeIf { it.length == 10 }
+                val mediaStatus = media["status"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val todayIso = localDateIsoToday()
+                val todayYear = todayIso.take(4).toIntOrNull() ?: 2026
+                val isUnreleased = when {
+                    releasedIso != null -> releasedIso > todayIso
+                    mediaStatus in UNRELEASED_SIMKL_STATUSES -> true
+                    year != null && year > todayYear -> true
+                    else -> false
+                }
+                val posterSlug = media["poster"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val posterUrl = posterSlug?.let { "https://simkl.in/posters/${it}_m.jpg" }
+                    ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" }
+                val backdropUrl = imdbId?.let { "https://images.metahub.space/background/medium/$it/img" }
+                val logoUrl = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" }
+                val rating = entry["user_rating"]?.jsonPrimitive?.doubleOrNull
+                    ?: media["ratings"]?.jsonObject?.get("imdb")?.jsonObject?.get("rating")?.jsonPrimitive?.doubleOrNull
+                val addedAt = entry["added_to_watchlist_at"]?.jsonPrimitive?.contentOrNull
+                    ?: entry["last_watched_at"]?.jsonPrimitive?.contentOrNull
+                    ?: ""
+                val canonicalId = imdbId ?: if (simklId > 0L) "simkl_$simklId" else "simkl_${normalizeTitle(title)}"
+
+                parsed.add(
+                    addedAt to MediaItem(
+                        id = canonicalId,
+                        sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                        type = mediaType,
+                        title = title,
+                        year = year,
+                        posterUrl = posterUrl,
+                        backdropUrl = backdropUrl,
+                        logoUrl = logoUrl,
+                        rating = if (isUnreleased) null else rating,
+                        imdbId = imdbId,
+                        tmdbId = tmdbId,
+                        simklId = simklId.takeIf { it > 0L },
+                        releaseDate = releasedIso,
+                        isUnreleased = isUnreleased,
+                        isAnime = (arrayKey == "anime"),
+                    ),
+                )
+            }
+            parsed
+                .sortedByDescending { it.first }
+                .map { it.second }
+                .distinctBy { it.canonicalKey() }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    internal fun parseWatchingShowsJson(body: String): List<SimklWatchingShow> = try {
+        val root = json.parseToJsonElement(body).jsonObject
+        val arr = root["shows"]?.jsonArray ?: return emptyList()
+        val deduped = HashMap<Long, SimklWatchingShow>()
+        for (el in arr) {
+            val item = el.jsonObject
+            val rawStatus = item["status"]?.jsonPrimitive?.contentOrNull?.lowercase()
+            if (rawStatus != null && rawStatus != "watching") continue
+            val show = item["show"]?.jsonObject ?: continue
+            val idsObj = show["ids"]?.jsonObject
+            val sid = idsObj?.get("simkl")?.jsonPrimitive?.longOrNull ?: 0L
+            if (sid <= 0L) continue
+            val title = show["title"]?.jsonPrimitive?.contentOrNull ?: continue
+            val year = show["year"]?.jsonPrimitive?.intOrNull ?: 0
+            val imdbId = idsObj?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+            val tmdbId = idsObj?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val posterSlug = show["poster"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val posterUrl = posterSlug?.let { "https://simkl.in/posters/${it}_m.jpg" }
+                ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" }
+            val backdropUrl = imdbId?.let { "https://images.metahub.space/background/medium/$it/img" }
+            val lastWatchedAt = item["last_watched_at"]?.jsonPrimitive?.contentOrNull ?: ""
+            val rewatchId = item["rewatch_id"]?.jsonPrimitive?.longOrNull ?: 0L
+            val isActiveRewatch = rewatchId > 0L ||
+                item["is_rewatch"]?.jsonPrimitive?.contentOrNull == "true" ||
+                item["rewatch_status"]?.jsonPrimitive?.contentOrNull.equals("active", true)
+            val runtimeMin = show["runtime"]?.jsonPrimitive?.intOrNull ?: 0
+
+            val (lastS0, lastE0) = parseSimklSe(item["last_watched"]?.jsonPrimitive?.contentOrNull)
+            var lastS = lastS0
+            var lastE = lastE0
+            val (maxS, maxE) = findMaxEpisodeInSeasons(item["seasons"]?.jsonArray)
+            if (maxS > 0 && (lastS <= 0 || isActiveRewatch)) {
+                lastS = maxS
+                lastE = maxE
+            }
+            val rawNextStr = item["next_to_watch"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val hasExplicitNullNext = item.containsKey("next_to_watch") && rawNextStr.isEmpty()
+            val watchedCount = item["watched_episodes_count"]?.jsonPrimitive?.intOrNull ?: 0
+            val totalCount = item["total_episodes_count"]?.jsonPrimitive?.intOrNull ?: 0
+            val notAiredCount = item["not_aired_episodes_count"]?.jsonPrimitive?.intOrNull ?: 0
+            val airedCount = (totalCount - notAiredCount).coerceAtLeast(0)
+            // Simkl sets next_to_watch=null whenever all AIRED episodes are watched (even when future
+            // seasons exist in total_episodes_count / not_aired_episodes_count).
+            val hasUnwatched = when {
+                isActiveRewatch -> true
+                rawNextStr.isNotEmpty() -> true
+                hasExplicitNullNext -> false
+                else -> airedCount > 0 && watchedCount < airedCount
+            }
+
+            var (nextS, nextE) = parseSimklSe(rawNextStr)
+            if (nextS <= 0 && hasUnwatched) {
+                if (lastS > 0 && lastE > 0) {
+                    nextS = lastS
+                    nextE = lastE + 1
+                } else if (isActiveRewatch) {
+                    nextS = 1
+                    nextE = if (watchedCount > 0) watchedCount + 1 else 1
+                }
+            }
+            val ws = SimklWatchingShow(
+                simklId = sid,
+                title = title,
+                normalizedTitle = normalizeTitle(title),
+                year = year,
+                lastSeason = lastS,
+                lastEpisode = lastE,
+                nextSeason = nextS,
+                nextEpisode = nextE,
+                runtimeMin = runtimeMin,
+                lastWatchedAt = lastWatchedAt,
+                isActiveRewatch = isActiveRewatch,
+                rewatchId = rewatchId,
+                imdbId = imdbId,
+                tmdbId = tmdbId,
+                posterUrl = posterUrl,
+                backdropUrl = backdropUrl,
+                hasUnwatchedEpisodes = hasUnwatched,
+                watchedEpisodesCount = watchedCount,
+            )
+            val existing = deduped[sid]
+            if (existing == null ||
+                (ws.isActiveRewatch && !existing.isActiveRewatch) ||
+                (ws.isActiveRewatch == existing.isActiveRewatch && ws.lastWatchedAt > existing.lastWatchedAt)
+            ) {
+                deduped[sid] = ws
+            }
+        }
+        deduped.values.sortedByDescending { it.lastWatchedAt }
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    suspend fun resolveCandidate(
+        clientId: String,
+        accessToken: String,
+        item: MediaItem,
+        season: Int,
+        episode: Int,
+        episodeTitle: String,
+        watchingCache: List<SimklWatchingShow>,
+    ): SimklCandidate? = withContext(Dispatchers.Default) {
+        val isShow = item.type == MediaType.SERIES
+        val normTitle = normalizeTitle(item.title)
+        val localMatch = watchingCache.firstOrNull {
+            it.normalizedTitle == normTitle || (item.year != null && it.year == item.year && it.normalizedTitle.contains(normTitle))
+        }
+
+        var resolvedId = localMatch?.simklId ?: 0L
+        if (resolvedId <= 0L && clientId.isNotBlank()) {
+            val idParam = when {
+                !item.imdbId.isNullOrBlank() -> "imdb=${urlEncode(item.imdbId)}"
+                !item.tmdbId.isNullOrBlank() -> "tmdb=${urlEncode(item.tmdbId)}"
+                else -> null
+            }
+            if (idParam != null) {
+                val resp = executeHttp(
+                    "GET",
+                    "$API_BASE/search/id?$idParam&client_id=${urlEncode(clientId)}",
+                    null,
+                    null,
+                    clientId,
+                    accessToken.ifBlank { null },
+                )
+                if (!resp.ioError && resp.code in 200..299) {
+                    resolvedId = parseFirstSimklIdFromArray(resp.body, isShow)
+                }
+            }
+        }
+
+        if (resolvedId <= 0L && clientId.isNotBlank()) {
+            val endpoint = if (isShow) "tv" else "movie"
+            val resp = executeHttp(
+                "GET",
+                "$API_BASE/search/$endpoint?q=${urlEncode(item.title)}&limit=5&client_id=${urlEncode(clientId)}",
+                null,
+                null,
+                clientId,
+                accessToken.ifBlank { null },
+            )
+            if (!resp.ioError && resp.code in 200..299) {
+                resolvedId = parseBestTitleMatch(resp.body, normTitle, item.year ?: 0)
+            }
+        }
+
+        if (resolvedId <= 0L) return@withContext null
+
+        val likelyRewatch = if (isShow && localMatch != null && season > 0 && episode > 0 && localMatch.lastSeason > 0) {
+            season < localMatch.lastSeason || (season == localMatch.lastSeason && episode <= localMatch.lastEpisode)
+        } else {
+            false
+        }
+
+        SimklCandidate(
+            simklId = resolvedId,
+            isShow = isShow,
+            title = item.title,
+            episodeTitle = episodeTitle,
+            year = item.year ?: 0,
+            season = if (isShow) season else 0,
+            episode = if (isShow) episode else 0,
+            rewatchId = localMatch?.rewatchId ?: 0L,
+            isLikelyRewatch = likelyRewatch,
+        )
+    }
+
+    suspend fun markWatched(
+        clientId: String,
+        accessToken: String,
+        candidate: SimklCandidate,
+    ): Pair<SimklMarkResult, String?> = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) {
+            return@withContext SimklMarkResult(SimklMarkStatus.NOT_SIGNED_IN, message = "Connect Simkl in Settings first") to null
+        }
+        val payload = buildHistoryPayloadJson(candidate, isoUtcNow())
+        val resp = executeHttp(
+            "POST",
+            "$API_BASE/sync/history?allow_rewatch=yes",
+            "application/json",
+            payload,
+            clientId,
+            accessToken,
+        )
+        if (resp.ioError || resp.code >= 500) {
+            return@withContext SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE, message = "Offline — queued for Simkl") to payload
+        }
+        if (resp.code !in 200..299) {
+            return@withContext SimklMarkResult(SimklMarkStatus.ERROR, message = "Simkl HTTP ${resp.code}") to null
+        }
+        val bodyLow = resp.body.lowercase()
+        val proBlocked = bodyLow.contains("\"pro_required\"")
+        val tooSoon = bodyLow.contains("\"too_soon\"")
+        val rewatch = !proBlocked && !tooSoon && (
+            bodyLow.contains("\"rewatch_status\":\"rewatch\"") ||
+                bodyLow.contains("\"rewatch_status\":\"active\"") ||
+                bodyLow.contains("\"rewatch_status\":\"completed\"") ||
+                (candidate.isLikelyRewatch && !bodyLow.contains("\"first_watch\""))
+            )
+        val label = if (candidate.isShow && candidate.season > 0 && candidate.episode > 0) {
+            "${candidate.title} S${candidate.season} E${candidate.episode}"
+        } else {
+            candidate.title
+        }
+        val msg = when {
+            proBlocked -> "Rewatch needs Simkl PRO ($label)"
+            tooSoon -> "Already watched <2d ago ($label)"
+            rewatch -> "Rewatch +1 · $label"
+            else -> "Marked $label watched"
+        }
+        SimklMarkResult(SimklMarkStatus.OK, isRewatch = rewatch, message = msg) to null
+    }
+
+    suspend fun removeFromWatching(
+        clientId: String,
+        accessToken: String,
+        simklId: Long,
+        imdbId: String? = null,
+    ): Boolean = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext false
+        if (simklId <= 0L && imdbId.isNullOrBlank()) return@withContext false
+        val payload = buildMoveToListPayloadJson(simklId = simklId, imdbId = imdbId, targetList = "hold")
+        val resp = executeHttp(
+            "POST",
+            "$API_BASE/sync/add-to-list",
+            "application/json",
+            payload,
+            clientId,
+            accessToken,
+        )
+        !resp.ioError && resp.code in 200..299
+    }
+
+    internal fun buildMoveToListPayloadJson(
+        simklId: Long,
+        imdbId: String? = null,
+        targetList: String = "hold",
+    ): String {
+        val root = buildJsonObject {
+            put(
+                "shows",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("to", targetList)
+                            put(
+                                "ids",
+                                buildJsonObject {
+                                    if (simklId > 0L) put("simkl", simklId)
+                                    if (!imdbId.isNullOrBlank()) put("imdb", imdbId)
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        }
+        return json.encodeToString(JsonObject.serializer(), root)
+    }
+
+    suspend fun postQueuedPayload(clientId: String, accessToken: String, payload: String): Boolean =
+        withContext(Dispatchers.Default) {
+            val resp = executeHttp(
+                "POST",
+                "$API_BASE/sync/history?allow_rewatch=yes",
+                "application/json",
+                payload,
+                clientId,
+                accessToken,
+            )
+            !resp.ioError && resp.code in 200..299
+        }
+
+    internal fun buildHistoryPayloadJson(candidate: SimklCandidate, watchedAtIso: String): String {
+        val root = buildJsonObject {
+            val ids = buildJsonObject { put("simkl", candidate.simklId) }
+            if (candidate.isShow && candidate.season > 0 && candidate.episode > 0) {
+                put(
+                    "shows",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("ids", ids)
+                                if (candidate.rewatchId > 0L) put("rewatch_id", candidate.rewatchId)
+                                put(
+                                    "seasons",
+                                    buildJsonArray {
+                                        add(
+                                            buildJsonObject {
+                                                put("number", candidate.season)
+                                                put(
+                                                    "episodes",
+                                                    buildJsonArray {
+                                                        add(
+                                                            buildJsonObject {
+                                                                put("number", candidate.episode)
+                                                                put("watched_at", watchedAtIso)
+                                                            },
+                                                        )
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            } else {
+                put(
+                    "movies",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("ids", ids)
+                                put("watched_at", watchedAtIso)
+                            },
+                        )
+                    },
+                )
+            }
+        }
+        return json.encodeToString(JsonObject.serializer(), root)
+    }
+
+    private fun parseFirstSimklIdFromArray(body: String, expectShow: Boolean): Long {
+        return try {
+            val arr = json.parseToJsonElement(body).jsonArray
+            for (el in arr) {
+                val obj = el.jsonObject
+                val type = obj["type"]?.jsonPrimitive?.contentOrNull
+                if (expectShow && type == "movie") continue
+                if (!expectShow && (type == "show" || type == "anime")) continue
+                val inner = obj["show"]?.jsonObject ?: obj["movie"]?.jsonObject ?: obj
+                val sid = inner["ids"]?.jsonObject?.get("simkl")?.jsonPrimitive?.longOrNull
+                    ?: inner["ids"]?.jsonObject?.get("simkl_id")?.jsonPrimitive?.longOrNull
+                    ?: 0L
+                if (sid > 0L) return sid
+            }
+            0L
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    private fun parseBestTitleMatch(body: String, normQuery: String, year: Int): Long = try {
+        val arr = json.parseToJsonElement(body).jsonArray
+        var bestId = 0L
+        var bestScore = Int.MIN_VALUE
+        for (i in 0 until arr.size) {
+            val obj = arr[i].jsonObject
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull ?: continue
+            val sid = obj["ids"]?.jsonObject?.get("simkl_id")?.jsonPrimitive?.longOrNull
+                ?: obj["ids"]?.jsonObject?.get("simkl")?.jsonPrimitive?.longOrNull
+                ?: 0L
+            if (sid <= 0L) continue
+            val normHit = normalizeTitle(title)
+            var score = 40 - i * 5
+            if (normHit == normQuery) score += 50
+            else if (normHit.startsWith(normQuery) || normQuery.startsWith(normHit)) score += 25
+            val hitYear = obj["year"]?.jsonPrimitive?.intOrNull ?: 0
+            if (year > 1900 && hitYear == year) score += 20
+            if (score > bestScore) {
+                bestScore = score
+                bestId = sid
+            }
+        }
+        bestId
+    } catch (_: Throwable) {
+        0L
+    }
+
+    suspend fun fetchUserId(clientId: String, accessToken: String): Long? {
+        if (clientId.isBlank() || accessToken.isBlank()) return null
+        val settingsResp = executeHttp("GET", "$API_BASE/users/settings", null, null, clientId, accessToken)
+        if (settingsResp.ioError || settingsResp.code !in 200..299) return null
+        return runCatching {
+            val root = json.parseToJsonElement(settingsResp.body).jsonObject
+            root["account"]?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull
+                ?: root["user"]?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull
+        }.getOrNull()
+    }
+
+    suspend fun fetchUserStats(
+        clientId: String,
+        accessToken: String,
+        knownUserId: Long? = null,
+    ): SimklUserStats =
+        withContext(Dispatchers.Default) {
+            val userId = knownUserId ?: fetchUserId(clientId, accessToken) ?: return@withContext SimklUserStats()
+            val statsResp = executeHttp("GET", "$API_BASE/users/$userId/stats", null, null, clientId, accessToken)
+            if (statsResp.ioError || statsResp.code !in 200..299) return@withContext SimklUserStats()
+            parseUserStatsJson(statsResp.body)
+        }
+
+    internal fun parseUserStatsJson(body: String): SimklUserStats = try {
+        val root = json.parseToJsonElement(body).jsonObject
+        val totalMins = root["total_mins"]?.jsonPrimitive?.longOrNull ?: 0L
+        val moviesObj = root["movies"]?.jsonObject
+        val tvObj = root["tv"]?.jsonObject
+        val animeObj = root["anime"]?.jsonObject
+
+        val moviesWatched = moviesObj?.get("completed")?.jsonObject?.get("count")?.jsonPrimitive?.intOrNull
+            ?: moviesObj?.get("total_mins")?.jsonPrimitive?.intOrNull?.let { 0 }
+            ?: 0
+        val tvEps = tvObj?.get("watched_episodes_count")?.jsonPrimitive?.intOrNull
+            ?: tvObj?.get("completed")?.jsonObject?.get("watched_episodes_count")?.jsonPrimitive?.intOrNull
+            ?: (
+                (tvObj?.get("watching")?.jsonObject?.get("watched_episodes_count")?.jsonPrimitive?.intOrNull ?: 0) +
+                    (tvObj?.get("completed")?.jsonObject?.get("watched_episodes_count")?.jsonPrimitive?.intOrNull ?: 0) +
+                    (tvObj?.get("hold")?.jsonObject?.get("watched_episodes_count")?.jsonPrimitive?.intOrNull ?: 0)
+                )
+        val animeEps = animeObj?.get("watched_episodes_count")?.jsonPrimitive?.intOrNull
+            ?: (
+                (animeObj?.get("watching")?.jsonObject?.get("watched_episodes_count")?.jsonPrimitive?.intOrNull ?: 0) +
+                    (animeObj?.get("completed")?.jsonObject?.get("watched_episodes_count")?.jsonPrimitive?.intOrNull ?: 0) +
+                    (animeObj?.get("hold")?.jsonObject?.get("watched_episodes_count")?.jsonPrimitive?.intOrNull ?: 0)
+                )
+        val hours = (totalMins / 60L).toInt().coerceAtLeast(0)
+        SimklUserStats(
+            moviesWatched = moviesWatched.coerceAtLeast(0),
+            episodesWatched = (tvEps + animeEps).coerceAtLeast(0),
+            totalHoursWatched = hours,
+        )
+    } catch (_: Throwable) {
+        SimklUserStats()
+    }
+
+    /**
+     * Unified single-request baseline sync (`GET /sync/all-items/?extended=full&episode_watched_at=yes&allow_rewatch=yes`)
+     * that fetches movies, shows, and anime across ALL statuses in ONE HTTP call instead of 10 redundant calls,
+     * dramatically reducing Simkl API quota usage while explicitly surfacing HTTP 401 (expired token) and
+     * HTTP 429 (rate limit / Retry-After). Never sends `date_from` when [dateFromIso] is null/blank.
+     */
+    suspend fun fetchUnifiedAllItems(
+        clientId: String,
+        accessToken: String,
+        dateFromIso: String? = null,
+    ): SimklUnifiedSyncResult = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) {
+            return@withContext SimklUnifiedSyncResult(
+                success = false,
+                authExpired = true,
+                errorMessage = "Missing Simkl credentials",
+            )
+        }
+        val baseUrl = "$API_BASE/sync/all-items/?extended=full&episode_watched_at=yes&allow_rewatch=yes&client_id=${urlEncode(clientId)}"
+        val fullUrl = if (!dateFromIso.isNullOrBlank()) {
+            "$baseUrl&date_from=${urlEncode(dateFromIso)}"
+        } else {
+            baseUrl
+        }
+        val resp = executeHttp("GET", fullUrl, null, null, clientId, accessToken)
+        if (resp.ioError) {
+            return@withContext SimklUnifiedSyncResult(
+                success = false,
+                httpStatus = 0,
+                errorMessage = resp.errMsg.ifBlank { "Network error contacting Simkl" },
+            )
+        }
+        if (resp.code == 401) {
+            return@withContext SimklUnifiedSyncResult(
+                success = false,
+                httpStatus = 401,
+                authExpired = true,
+                errorMessage = "Simkl session expired — Reconnect",
+            )
+        }
+        if (resp.code == 429) {
+            return@withContext SimklUnifiedSyncResult(
+                success = false,
+                httpStatus = 429,
+                rateLimited = true,
+                retryAfterSec = resp.retryAfterSec.coerceAtLeast(60L),
+                errorMessage = "Simkl API rate limit reached",
+            )
+        }
+        if (resp.code !in 200..299) {
+            return@withContext SimklUnifiedSyncResult(
+                success = false,
+                httpStatus = resp.code,
+                errorMessage = "Simkl returned HTTP ${resp.code}",
+            )
+        }
+        parseUnifiedAllItemsJson(resp.body)
+    }
+
+    internal fun parseUnifiedAllItemsJson(body: String): SimklUnifiedSyncResult {
+        if (body.isBlank()) return SimklUnifiedSyncResult(success = true, httpStatus = 200)
+        return try {
+            val parsedMovies = parseAllStatusItems(body, "movies", "movie", MediaType.MOVIE, isAnime = false)
+            val parsedShows = parseAllStatusItems(body, "shows", "show", MediaType.SERIES, isAnime = false)
+            val parsedAnime = parseAllStatusItems(body, "anime", "show", MediaType.SERIES, isAnime = true)
+
+            val allEntries = parsedMovies + parsedShows + parsedAnime
+            val watched = allEntries.filter { it.status == "completed" }.map { it.item }
+            val watchlist = allEntries
+                .filter { it.status == "plantowatch" || it.status == "hold" }
+                .map { it.item }
+                .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            val watchingItems = allEntries.filter { it.status == "watching" }.map { it.item }
+            val collection = allEntries.filter { it.status in setOf("watching", "completed", "hold") }.map { it.item }
+            val epCount = allEntries.sumOf { it.watchedEpisodes }
+
+            // Extract active watching shows (same rich season/episode metadata as /sync/all-items/shows/watching)
+            val watchingShows = parseWatchingShowsJson(body)
+
+            // Extract Plan-To-Watch shelves cleanly
+            val ptwMovies = parsedMovies.filter { it.status == "plantowatch" }.map { it.item }
+            val ptwShows = (parsedShows + parsedAnime)
+                .filter { it.status == "plantowatch" }
+                .map { it.item }
+                .distinctBy { it.canonicalKey() }
+            val planToWatch = SimklPlanToWatch(movies = ptwMovies, shows = ptwShows)
+
+            // Extract Completed WatchedIndex
+            val completedRecords = buildList {
+                addAll(parseCompletedItemsJson(body, "movies", "movie", MediaType.MOVIE))
+                addAll(parseCompletedItemsJson(body, "shows", "show", MediaType.SERIES))
+                addAll(parseCompletedItemsJson(body, "anime", "show", MediaType.SERIES))
+            }
+            val completedIndex = WatchedIndex.fromRecords(completedRecords)
+
+            val statusPriority = mapOf("watching" to 0, "plantowatch" to 1, "completed" to 2)
+            val trackedCandidates = allEntries
+                .filter { entry ->
+                    when (entry.item.type) {
+                        MediaType.MOVIE -> entry.status == "plantowatch"
+                        MediaType.SERIES -> entry.status in UPCOMING_SHOW_LIST_STATUSES &&
+                            entry.tracked.mediaStatus !in ENDED_SHOW_STATUSES
+                    }
+                }
+                .sortedBy { statusPriority[it.status] ?: 9 }
+                .distinctBy { "${it.item.type}:${it.item.canonicalKey()}" }
+                .map { it.tracked }
+
+            SimklUnifiedSyncResult(
+                success = true,
+                httpStatus = 200,
+                watchingShows = watchingShows,
+                planToWatch = planToWatch,
+                completedIndex = completedIndex,
+                library = SimklLibraryBundle(
+                    watched = watched,
+                    watchlist = watchlist,
+                    watching = watchingItems,
+                    collection = collection,
+                    episodesCount = epCount,
+                    trackedUpcomingCandidates = trackedCandidates,
+                ),
+            )
+        } catch (t: Throwable) {
+            SimklUnifiedSyncResult(
+                success = false,
+                httpStatus = 200,
+                errorMessage = "Failed to parse Simkl library response: ${t.message}",
+            )
+        }
+    }
+
+    suspend fun fetchLibraryBundle(clientId: String, accessToken: String): SimklLibraryBundle =
+        withContext(Dispatchers.Default) {
+            if (clientId.isBlank() || accessToken.isBlank()) return@withContext SimklLibraryBundle()
+            coroutineScope {
+                val unifiedDef = async { fetchUnifiedAllItems(clientId, accessToken) }
+                val favoritesDef = async { fetchRealFavoritesLists(clientId, accessToken) }
+                val unified = unifiedDef.await()
+                val (favMovies, favShows) = favoritesDef.await()
+                unified.library.copy(
+                    favoriteMovies = favMovies,
+                    favoriteShows = favShows,
+                )
+            }
+        }
+
+    /**
+     * Fetches the authenticated user's REAL Simkl Favorites lists ("Favorite Movies" & "Favorite TV Shows")
+     * via `GET /lists/user/{userId}` and `GET /lists/{listId}`.
+     *
+     * Never falls back to `/sync/ratings`, watchlist, history, or trending — only real items
+     * from the user's actual Simkl favorite playlists are returned in exact `user_position` order.
+     */
+    suspend fun fetchRealFavoritesLists(
+        clientId: String,
+        accessToken: String,
+        knownUserId: Long? = null,
+    ): Pair<List<MediaItem>, List<MediaItem>> = withContext(Dispatchers.Default) {
+        val userId = knownUserId ?: fetchUserId(clientId, accessToken) ?: return@withContext emptyList<MediaItem>() to emptyList()
+        val listsResp = executeHttp(
+            "GET",
+            "$API_BASE/lists/user/$userId?limit=50",
+            null,
+            null,
+            clientId,
+            accessToken,
+        )
+        if (listsResp.ioError || listsResp.code !in 200..299) {
+            return@withContext emptyList<MediaItem>() to emptyList()
+        }
+        val favDescriptors = parseFavoriteListDescriptors(listsResp.body)
+        if (favDescriptors.isEmpty()) {
+            return@withContext emptyList<MediaItem>() to emptyList()
+        }
+
+        val movieLists = favDescriptors.filter { it.mediaType == MediaType.MOVIE }
+        val showLists = favDescriptors.filter { it.mediaType == MediaType.SERIES }
+
+        coroutineScope {
+            val movieDeferreds = movieLists.map { desc ->
+                async { fetchSingleFavoriteListItems(clientId, accessToken, desc) }
+            }
+            val showDeferreds = showLists.map { desc ->
+                async { fetchSingleFavoriteListItems(clientId, accessToken, desc) }
+            }
+
+            val rawMovies = movieDeferreds.map { it.await() }.flatten()
+                .distinctBy { it.canonicalKey() }
+                .mapIndexed { idx, item -> item.copy(playlistRank = idx + 1, badgeLabel = "#${idx + 1}") }
+
+            val rawShows = showDeferreds.map { it.await() }.flatten()
+                .distinctBy { it.canonicalKey() }
+                .mapIndexed { idx, item -> item.copy(playlistRank = idx + 1, badgeLabel = "#${idx + 1}") }
+
+            rawMovies to rawShows
+        }
+    }
+
+    internal data class SimklFavoriteListDescriptor(
+        val id: Long,
+        val name: String,
+        val mediaType: MediaType,
+        val isAnime: Boolean,
+    )
+
+    internal fun parseFavoriteListDescriptors(body: String): List<SimklFavoriteListDescriptor> {
+        if (body.isBlank()) return emptyList()
+        return try {
+            val root = json.parseToJsonElement(body).jsonObject
+            if (root["error"] != null) return emptyList()
+            val arr = root["lists"]?.jsonArray ?: return emptyList()
+            arr.mapNotNull { el ->
+                val obj = el.jsonObject
+                val listType = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                if (listType != "favorite" && listType != "favorites") return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val rawMediaType = obj["media_type"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val (mediaType, isAnime) = when {
+                    rawMediaType.startsWith("movie") -> MediaType.MOVIE to false
+                    rawMediaType == "anime" -> MediaType.SERIES to true
+                    rawMediaType == "tv" || rawMediaType.startsWith("show") -> MediaType.SERIES to false
+                    name.lowercase().contains("movie") -> MediaType.MOVIE to false
+                    else -> MediaType.SERIES to name.lowercase().contains("anime")
+                }
+                SimklFavoriteListDescriptor(id = id, name = name, mediaType = mediaType, isAnime = isAnime)
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private suspend fun fetchSingleFavoriteListItems(
+        clientId: String,
+        accessToken: String,
+        desc: SimklFavoriteListDescriptor,
+    ): List<MediaItem> {
+        val all = ArrayList<Pair<Int, MediaItem>>()
+        var page = 1
+        var totalPages = 1
+        while (page <= totalPages && page <= 5) {
+            val resp = executeHttp(
+                "GET",
+                "$API_BASE/lists/${desc.id}?page=$page&limit=50",
+                null,
+                null,
+                clientId,
+                accessToken,
+            )
+            if (resp.ioError || resp.code !in 200..299) break
+            val parsed = parseFavoriteListPageJson(resp.body, desc.mediaType, desc.isAnime, startOffset = all.size)
+            if (parsed.isPremiumBlocked) break
+            all.addAll(parsed.items)
+            totalPages = parsed.totalPages.coerceAtLeast(1)
+            page++
+        }
+        return all
+            .sortedBy { it.first }
+            .map { it.second }
+            .distinctBy { it.canonicalKey() }
+            .mapIndexed { idx, item -> item.copy(playlistRank = idx + 1, badgeLabel = "#${idx + 1}") }
+    }
+
+    internal data class ParsedFavoriteListPage(
+        val items: List<Pair<Int, MediaItem>>,
+        val totalPages: Int = 1,
+        val isPremiumBlocked: Boolean = false,
+    )
+
+    internal fun parseFavoriteListPageJson(
+        body: String,
+        defaultMediaType: MediaType,
+        defaultIsAnime: Boolean = false,
+        startOffset: Int = 0,
+    ): ParsedFavoriteListPage {
+        if (body.isBlank()) return ParsedFavoriteListPage(emptyList())
+        return try {
+            val root = json.parseToJsonElement(body).jsonObject
+            if (root["error"] != null) {
+                return ParsedFavoriteListPage(emptyList(), isPremiumBlocked = true)
+            }
+            val pagination = root["pagination"]?.jsonObject
+            val totalPages = pagination?.get("total_pages")?.jsonPrimitive?.intOrNull
+                ?: pagination?.get("pages_count")?.jsonPrimitive?.intOrNull
+                ?: 1
+            val arr = root["items"]?.jsonArray ?: return ParsedFavoriteListPage(emptyList(), totalPages)
+            val out = ArrayList<Pair<Int, MediaItem>>(arr.size)
+            arr.forEachIndexed { idx, el ->
+                val obj = el.jsonObject
+                // Simkl /lists/{id} returns media fields at the top level of each item;
+                // also support nested movie/show/anime wrappers for forward compatibility.
+                val nestedMovie = obj["movie"] as? JsonObject
+                val nestedShow = obj["show"] as? JsonObject
+                val nestedAnime = obj["anime"] as? JsonObject
+                val mediaObj = nestedMovie ?: nestedShow ?: nestedAnime ?: obj
+
+                val rawType = (obj["type"] ?: mediaObj["type"])?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val itemMediaType = when {
+                    nestedMovie != null || rawType == "movie" || rawType == "movies" -> MediaType.MOVIE
+                    nestedShow != null || nestedAnime != null || rawType == "tv" || rawType == "show" || rawType == "shows" || rawType == "anime" -> MediaType.SERIES
+                    else -> defaultMediaType
+                }
+                val itemIsAnime = defaultIsAnime || nestedAnime != null || rawType == "anime"
+                val position = obj["user_position"]?.jsonPrimitive?.intOrNull
+                    ?: obj["position"]?.jsonPrimitive?.intOrNull
+                    ?: (startOffset + idx + 1)
+
+                val item = parseSimklMediaObj(mediaObj, itemMediaType, itemIsAnime) ?: return@forEachIndexed
+                out.add(position to item.copy(playlistRank = position, badgeLabel = "#$position"))
+            }
+            ParsedFavoriteListPage(items = out, totalPages = totalPages)
+        } catch (_: Throwable) {
+            ParsedFavoriteListPage(emptyList())
+        }
+    }
+
+    private data class SimklStatusEntry(
+        val status: String,
+        val userRating: Int,
+        val watchedEpisodes: Int,
+        val item: MediaItem,
+        val tracked: SimklTrackedItem,
+    )
+
+    private fun parseAllStatusItems(
+        body: String,
+        arrayKey: String,
+        entryKey: String,
+        mediaType: MediaType,
+        isAnime: Boolean,
+    ): List<SimklStatusEntry> {
+        if (body.isBlank()) return emptyList()
+        return try {
+            val root = json.parseToJsonElement(body).jsonObject
+            val arr = root[arrayKey]?.jsonArray ?: return emptyList()
+            val todayIso = localDateIsoToday()
+            val todayYear = todayIso.take(4).toIntOrNull() ?: 2026
+            arr.mapNotNull { el ->
+                val entry = el as? JsonObject ?: return@mapNotNull null
+                val status = entry["status"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val userRating = entry["user_rating"]?.jsonPrimitive?.intOrNull ?: 0
+                val watchedEps = entry["watched_episodes_count"]?.jsonPrimitive?.intOrNull ?: 0
+                val totalEps = entry["total_episodes_count"]?.jsonPrimitive?.intOrNull ?: 0
+                val notAiredEps = entry["not_aired_episodes_count"]?.jsonPrimitive?.intOrNull ?: 0
+                val nextToWatchCode = entry["next_to_watch"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val ntwInfo = entry["next_to_watch_info"] as? JsonObject
+                val nextToWatchDate = (ntwInfo?.get("date")?.jsonPrimitive?.contentOrNull
+                    ?: ntwInfo?.get("aired")?.jsonPrimitive?.contentOrNull
+                    ?: ntwInfo?.get("air_date")?.jsonPrimitive?.contentOrNull
+                    ?: "").take(10).takeIf { isValidIsoDate(it) }
+                val media = (entry[entryKey] as? JsonObject)
+                    ?: (entry["movie"] as? JsonObject)
+                    ?: (entry["show"] as? JsonObject)
+                    ?: return@mapNotNull null
+                val baseItem = parseSimklMediaObj(media, mediaType, isAnime) ?: return@mapNotNull null
+                val releasedIso = (media["released"]?.jsonPrimitive?.contentOrNull
+                    ?: media["release_date"]?.jsonPrimitive?.contentOrNull
+                    ?: media["first_aired"]?.jsonPrimitive?.contentOrNull
+                    ?: "").take(10).takeIf { isValidIsoDate(it) }
+                val mediaStatus = (media["status"]?.jsonPrimitive?.contentOrNull
+                    ?: entry["show_status"]?.jsonPrimitive?.contentOrNull
+                    ?: "").lowercase().trim()
+                val allUnairedSeries = mediaType == MediaType.SERIES && totalEps > 0 && notAiredEps >= totalEps && watchedEps == 0
+                val isUnreleased = when {
+                    releasedIso != null -> releasedIso > todayIso
+                    mediaStatus in UNRELEASED_SIMKL_STATUSES -> true
+                    allUnairedSeries -> true
+                    baseItem.year != null && baseItem.year > todayYear -> true
+                    else -> false
+                }
+                val item = baseItem.copy(
+                    releaseDate = releasedIso ?: baseItem.releaseDate,
+                    isUnreleased = isUnreleased,
+                    isNewSeason = false,
+                    rating = if (isUnreleased) null else baseItem.rating,
+                )
+                val tracked = SimklTrackedItem(
+                    listStatus = status,
+                    mediaStatus = mediaStatus,
+                    nextToWatchCode = nextToWatchCode,
+                    nextToWatchDate = nextToWatchDate,
+                    totalEpisodes = totalEps,
+                    notAiredEpisodes = notAiredEps,
+                    watchedEpisodes = watchedEps,
+                    item = item,
+                )
+                SimklStatusEntry(status, userRating, watchedEps, item, tracked)
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    internal data class SimklEpisodeAir(
+        val airDateIso: String,
+        val season: Int,
+        val episode: Int,
+        val hasAnyAiredRegularEpisode: Boolean = false,
+    )
+
+    internal data class SimklDetailUpcoming(
+        val airDateIso: String? = null,
+        val season: Int = 0,
+        val episode: Int = 0,
+        val isEnded: Boolean = false,
+        val imdbId: String? = null,
+        val tmdbId: String? = null,
+        val genres: List<String> = emptyList(),
+    )
+
+    /**
+     * Immediately applies any fresh cached upcoming resolutions so Library > Upcoming renders
+     * instantaneously on app launch while background resolution refreshes any stale or newly added titles.
+     */
+    fun applyCachedUpcomingResolutions(
+        candidates: List<SimklTrackedItem>,
+        cache: Map<String, SimklUpcomingCacheEntry>,
+        todayIso: String = localDateIsoToday(),
+        nowMs: Long = currentTimeMillis(),
+    ): List<MediaItem> {
+        if (candidates.isEmpty() || cache.isEmpty()) return emptyList()
+        val resolved = candidates.mapNotNull { cand ->
+            val key = upcomingCacheKey(cand.item)
+            val entry = cache[key] ?: return@mapNotNull null
+            if ((nowMs - entry.checkedAtMs) >= UPCOMING_CACHE_TTL_MS) return@mapNotNull null
+            if (entry.releaseDate != null && entry.releaseDate <= todayIso) return@mapNotNull null
+            buildUpcomingItemFromCacheEntry(cand, entry, todayIso)
+        }
+        return sortUpcomingChronologically(resolved, excludeMissingDates = false)
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+    }
+
+    /**
+     * Dynamically resolves upcoming movies and returning/unreleased TV shows & anime across the user's
+     * Simkl `plantowatch`, `watching`, and `completed` lists with zero hardcoded IDs and no lookahead cutoff.
+     *
+     * TV/Anime fallback chain:
+     * 1. Simkl `GET /tv/episodes/{simkl_id}` (or `/anime/episodes/{simkl_id}`) — earliest regular ep (`season >= 1`) with `date > today`
+     * 2. Simkl `next_to_watch_info.date` or `GET /tv/{simkl_id}?extended=full` (or `/anime/{simkl_id}?extended=full`)
+     * 3. TMDB fallback (`next_episode_to_air.air_date`, future `first_air_date`, or earliest future `seasons[].air_date`)
+     *
+     * Movies (`plantowatch`): Simkl release date (`all-items` / calendar / `GET /movies/{simkl_id}?extended=full`) + TMDB `release_date > today`.
+     */
+    suspend fun resolveUpcomingLibraryItems(
+        candidates: List<SimklTrackedItem>,
+        clientId: String,
+        cloudBaseUrl: String = "",
+        existingCache: Map<String, SimklUpcomingCacheEntry> = emptyMap(),
+        forceRefresh: Boolean = false,
+        todayIso: String = localDateIsoToday(),
+        nowMs: Long = currentTimeMillis(),
+    ): Pair<List<MediaItem>, Map<String, SimklUpcomingCacheEntry>> = withContext(Dispatchers.Default) {
+        if (candidates.isEmpty()) return@withContext emptyList<MediaItem>() to existingCache
+
+        val normalizedCloudBase = dev.couchplay.shared.data.cloud.CloudAccountClient.normalizeBaseUrl(cloudBaseUrl)
+        val sem = Semaphore(6)
+        val nextCache = HashMap<String, SimklUpcomingCacheEntry>(existingCache)
+
+        val resolvedPairs = coroutineScope {
+            candidates.map { cand ->
+                async {
+                    val key = upcomingCacheKey(cand.item)
+                    val cached = existingCache[key]
+                    val cacheFresh = cached != null &&
+                        (nowMs - cached.checkedAtMs) < UPCOMING_CACHE_TTL_MS &&
+                        (cached.releaseDate == null || cached.releaseDate > todayIso) &&
+                        (!forceRefresh || cached.isEnded)
+
+                    val entry = if (cacheFresh && cached != null) {
+                        cached
+                    } else {
+                        sem.withPermit {
+                            resolveSingleTrackedUpcoming(
+                                cand = cand,
+                                key = key,
+                                clientId = clientId,
+                                cloudBaseUrl = normalizedCloudBase,
+                                todayIso = todayIso,
+                                nowMs = nowMs,
+                            )
+                        }
+                    }
+                    entry to buildUpcomingItemFromCacheEntry(cand, entry, todayIso)
+                }
+            }.awaitAll()
+        }
+
+        val items = ArrayList<MediaItem>()
+        for ((entry, mediaItem) in resolvedPairs) {
+            nextCache[entry.key] = entry
+            if (mediaItem != null) items.add(mediaItem)
+        }
+
+        // Prune expired cache entries older than 7 days to keep local cache compact
+        val pruneCutoff = nowMs - (7L * 24L * 60L * 60L * 1000L)
+        nextCache.entries.removeAll { it.value.checkedAtMs < pruneCutoff }
+
+        val sorted = sortUpcomingChronologically(
+            items.distinctBy { "${it.type}:${it.canonicalKey()}" },
+            excludeMissingDates = false,
+        )
+        sorted to nextCache
+    }
+
+    private suspend fun resolveSingleTrackedUpcoming(
+        cand: SimklTrackedItem,
+        key: String,
+        clientId: String,
+        cloudBaseUrl: String,
+        todayIso: String,
+        nowMs: Long,
+    ): SimklUpcomingCacheEntry {
+        val item = cand.item
+        val todayYear = todayIso.take(4).toIntOrNull() ?: 2026
+
+        if (item.type == MediaType.MOVIE) {
+            return resolveSingleUpcomingMovie(cand, key, clientId, cloudBaseUrl, todayIso, todayYear, nowMs)
+        }
+
+        // Definitively ended or canceled shows cannot have future episodes
+        if (cand.mediaStatus in ENDED_SHOW_STATUSES) {
+            return SimklUpcomingCacheEntry(key = key, checkedAtMs = nowMs, isEnded = true)
+        }
+
+        val simklId = item.simklId?.takeIf { it > 0L }
+            ?: item.id.removePrefix("simkl_").toLongOrNull()?.takeIf { it > 0L }
+        var resolvedImdb = item.imdbId
+        var resolvedTmdb = item.tmdbId
+        var resolvedGenres = item.genres
+
+        // Step 1: Simkl per-show episodes endpoint (Cloudflare-cached by Simkl ID)
+        if (simklId != null && clientId.isNotBlank()) {
+            val seg = if (item.isAnime) "anime" else "tv"
+            val epResp = executeHttp(
+                method = "GET",
+                url = "$API_BASE/$seg/episodes/$simklId?client_id=${urlEncode(clientId)}",
+                contentTypeStr = null,
+                body = null,
+                clientId = clientId,
+                bearerToken = null,
+            )
+            if (!epResp.ioError && epResp.code in 200..299 && epResp.body.isNotBlank()) {
+                val earliest = parseEarliestUpcomingEpisode(epResp.body, isAnime = item.isAnime, todayIso = todayIso)
+                if (earliest != null) {
+                    val (isUnreleased, isNewSeason) = classifyUpcomingEpisodeBadge(
+                        season = earliest.season,
+                        episode = earliest.episode,
+                        hasAiredRegularEpisode = earliest.hasAnyAiredRegularEpisode || cand.watchedEpisodes > 0,
+                    )
+                    return SimklUpcomingCacheEntry(
+                        key = key,
+                        checkedAtMs = nowMs,
+                        releaseDate = earliest.airDateIso,
+                        season = earliest.season,
+                        episode = earliest.episode,
+                        isUnreleased = isUnreleased,
+                        isNewSeason = isNewSeason,
+                        imdbId = resolvedImdb,
+                        tmdbId = resolvedTmdb,
+                        genres = resolvedGenres,
+                    )
+                }
+            }
+        }
+
+        // Step 2a: next_to_watch_info.date if present and in the future
+        if (cand.nextToWatchDate != null && cand.nextToWatchDate > todayIso) {
+            val (ntwS, ntwE) = parseSimklSe(cand.nextToWatchCode)
+            val effS = if (ntwS >= 1) ntwS else if (cand.watchedEpisodes > 0) 2 else 1
+            val effE = if (ntwE >= 1) ntwE else 1
+            val (isUnreleased, isNewSeason) = classifyUpcomingEpisodeBadge(
+                season = effS,
+                episode = effE,
+                hasAiredRegularEpisode = cand.watchedEpisodes > 0,
+            )
+            return SimklUpcomingCacheEntry(
+                key = key,
+                checkedAtMs = nowMs,
+                releaseDate = cand.nextToWatchDate,
+                season = effS,
+                episode = effE,
+                isUnreleased = isUnreleased,
+                isNewSeason = isNewSeason,
+                imdbId = resolvedImdb,
+                tmdbId = resolvedTmdb,
+                genres = resolvedGenres,
+            )
+        }
+
+        // Step 2b: Simkl show detail endpoint GET /tv/{simkl_id} (or /anime/{simkl_id})
+        if (simklId != null && clientId.isNotBlank()) {
+            val seg = if (item.isAnime) "anime" else "tv"
+            val detailResp = executeHttp(
+                method = "GET",
+                url = "$API_BASE/$seg/$simklId?extended=full&client_id=${urlEncode(clientId)}",
+                contentTypeStr = null,
+                body = null,
+                clientId = clientId,
+                bearerToken = null,
+            )
+            if (!detailResp.ioError && detailResp.code in 200..299 && detailResp.body.isNotBlank()) {
+                val parsed = parseSimklShowDetailUpcoming(detailResp.body, todayIso)
+                if (resolvedImdb == null) resolvedImdb = parsed.imdbId
+                if (resolvedTmdb == null) resolvedTmdb = parsed.tmdbId
+                if (resolvedGenres.isEmpty() && parsed.genres.isNotEmpty()) resolvedGenres = parsed.genres
+                if (parsed.isEnded) {
+                    return SimklUpcomingCacheEntry(
+                        key = key,
+                        checkedAtMs = nowMs,
+                        isEnded = true,
+                        imdbId = resolvedImdb,
+                        tmdbId = resolvedTmdb,
+                        genres = resolvedGenres,
+                    )
+                }
+                if (parsed.airDateIso != null && parsed.airDateIso > todayIso) {
+                    val effS = parsed.season.coerceAtLeast(1)
+                    val effE = parsed.episode.coerceAtLeast(1)
+                    val (isUnreleased, isNewSeason) = classifyUpcomingEpisodeBadge(
+                        season = effS,
+                        episode = effE,
+                        hasAiredRegularEpisode = cand.watchedEpisodes > 0 && effS > 1,
+                    )
+                    return SimklUpcomingCacheEntry(
+                        key = key,
+                        checkedAtMs = nowMs,
+                        releaseDate = parsed.airDateIso,
+                        season = effS,
+                        episode = effE,
+                        isUnreleased = isUnreleased,
+                        isNewSeason = isNewSeason,
+                        imdbId = resolvedImdb,
+                        tmdbId = resolvedTmdb,
+                        genres = resolvedGenres,
+                    )
+                }
+            }
+        }
+
+        // Step 3: TMDB fallback (`next_episode_to_air.air_date`, future `first_air_date`, or earliest future `seasons[].air_date`)
+        if (cloudBaseUrl.isNotBlank() && !resolvedTmdb.isNullOrBlank()) {
+            val tmdbResp = executeHttp(
+                method = "GET",
+                url = "$cloudBaseUrl/v1/tmdb/tv/${urlEncode(resolvedTmdb)}?language=en-US",
+                contentTypeStr = null,
+                body = null,
+                clientId = null,
+                bearerToken = null,
+            )
+            if (!tmdbResp.ioError && tmdbResp.code in 200..299 && tmdbResp.body.isNotBlank()) {
+                val parsed = parseTmdbTvUpcoming(tmdbResp.body, todayIso)
+                if (resolvedGenres.isEmpty() && parsed.genres.isNotEmpty()) resolvedGenres = parsed.genres
+                if (parsed.isEnded) {
+                    return SimklUpcomingCacheEntry(
+                        key = key,
+                        checkedAtMs = nowMs,
+                        isEnded = true,
+                        imdbId = resolvedImdb,
+                        tmdbId = resolvedTmdb,
+                        genres = resolvedGenres,
+                    )
+                }
+                if (parsed.airDateIso != null && parsed.airDateIso > todayIso) {
+                    val effS = parsed.season.coerceAtLeast(1)
+                    val effE = parsed.episode.coerceAtLeast(1)
+                    val (isUnreleased, isNewSeason) = classifyUpcomingEpisodeBadge(
+                        season = effS,
+                        episode = effE,
+                        hasAiredRegularEpisode = cand.watchedEpisodes > 0 && effS > 1,
+                    )
+                    return SimklUpcomingCacheEntry(
+                        key = key,
+                        checkedAtMs = nowMs,
+                        releaseDate = parsed.airDateIso,
+                        season = effS,
+                        episode = effE,
+                        isUnreleased = isUnreleased,
+                        isNewSeason = isNewSeason,
+                        imdbId = resolvedImdb,
+                        tmdbId = resolvedTmdb,
+                        genres = resolvedGenres,
+                    )
+                }
+            }
+        }
+
+        // No confirmed future date found across all 3 tiers:
+        // Only retain genuine TBA unreleased Season 1 watchlist shows (pushed to the very end after dated items).
+        val isGenuineTbaUnreleased = cand.listStatus == "plantowatch" &&
+            cand.watchedEpisodes == 0 &&
+            (cand.mediaStatus in UNRELEASED_SIMKL_STATUSES || (item.year != null && item.year > todayYear))
+        return SimklUpcomingCacheEntry(
+            key = key,
+            checkedAtMs = nowMs,
+            releaseDate = null,
+            isUnreleased = isGenuineTbaUnreleased,
+            isNewSeason = false,
+            imdbId = resolvedImdb,
+            tmdbId = resolvedTmdb,
+            genres = resolvedGenres,
+        )
+    }
+
+    private suspend fun resolveSingleUpcomingMovie(
+        cand: SimklTrackedItem,
+        key: String,
+        clientId: String,
+        cloudBaseUrl: String,
+        todayIso: String,
+        todayYear: Int,
+        nowMs: Long,
+    ): SimklUpcomingCacheEntry {
+        val item = cand.item
+        var resolvedImdb = item.imdbId
+        var resolvedTmdb = item.tmdbId
+        var resolvedGenres = item.genres
+
+        // Fast path: already have a valid ISO release date from Simkl all-items / calendar
+        val existingDate = item.releaseDate?.takeIf { isValidIsoDate(it) }
+        if (existingDate != null) {
+            return SimklUpcomingCacheEntry(
+                key = key,
+                checkedAtMs = nowMs,
+                releaseDate = existingDate.takeIf { it > todayIso },
+                isUnreleased = existingDate > todayIso,
+                isNewSeason = false,
+                imdbId = resolvedImdb,
+                tmdbId = resolvedTmdb,
+                genres = resolvedGenres,
+            )
+        }
+
+        // Skip querying detail APIs for clearly older catalog movies on the user's watchlist
+        val plausiblyUpcoming = item.isUnreleased ||
+            cand.mediaStatus in UNRELEASED_SIMKL_STATUSES ||
+            item.year == null ||
+            item.year >= todayYear
+        if (!plausiblyUpcoming) {
+            return SimklUpcomingCacheEntry(key = key, checkedAtMs = nowMs)
+        }
+
+        val simklId = item.simklId?.takeIf { it > 0L }
+            ?: item.id.removePrefix("simkl_").toLongOrNull()?.takeIf { it > 0L }
+        var simklDate: String? = null
+
+        // Step 1: Simkl movie detail endpoint
+        if (simklId != null && clientId.isNotBlank()) {
+            val resp = executeHttp(
+                method = "GET",
+                url = "$API_BASE/movies/$simklId?extended=full&client_id=${urlEncode(clientId)}",
+                contentTypeStr = null,
+                body = null,
+                clientId = clientId,
+                bearerToken = null,
+            )
+            if (!resp.ioError && resp.code in 200..299 && resp.body.isNotBlank()) {
+                val parsed = parseSimklMovieDetailUpcoming(resp.body, todayIso)
+                if (resolvedImdb == null) resolvedImdb = parsed.imdbId
+                if (resolvedTmdb == null) resolvedTmdb = parsed.tmdbId
+                if (resolvedGenres.isEmpty() && parsed.genres.isNotEmpty()) resolvedGenres = parsed.genres
+                simklDate = parsed.airDateIso
+                if (simklDate != null && simklDate > todayIso) {
+                    return SimklUpcomingCacheEntry(
+                        key = key,
+                        checkedAtMs = nowMs,
+                        releaseDate = simklDate,
+                        isUnreleased = true,
+                        isNewSeason = false,
+                        imdbId = resolvedImdb,
+                        tmdbId = resolvedTmdb,
+                        genres = resolvedGenres,
+                    )
+                }
+            }
+        }
+
+        // Step 2: TMDB movie detail fallback (`release_date > today`)
+        if (cloudBaseUrl.isNotBlank() && !resolvedTmdb.isNullOrBlank()) {
+            val tmdbResp = executeHttp(
+                method = "GET",
+                url = "$cloudBaseUrl/v1/tmdb/movie/${urlEncode(resolvedTmdb)}?language=en-US",
+                contentTypeStr = null,
+                body = null,
+                clientId = null,
+                bearerToken = null,
+            )
+            if (!tmdbResp.ioError && tmdbResp.code in 200..299 && tmdbResp.body.isNotBlank()) {
+                val parsed = parseTmdbMovieUpcoming(tmdbResp.body, todayIso)
+                if (resolvedGenres.isEmpty() && parsed.genres.isNotEmpty()) resolvedGenres = parsed.genres
+                val tmdbDate = parsed.airDateIso
+                if (tmdbDate != null) {
+                    return SimklUpcomingCacheEntry(
+                        key = key,
+                        checkedAtMs = nowMs,
+                        releaseDate = tmdbDate.takeIf { it > todayIso },
+                        isUnreleased = tmdbDate > todayIso,
+                        isNewSeason = false,
+                        imdbId = resolvedImdb,
+                        tmdbId = resolvedTmdb,
+                        genres = resolvedGenres,
+                    )
+                }
+            }
+        }
+
+        // If Simkl already reported a past release date, it's released
+        if (simklDate != null && simklDate <= todayIso) {
+            return SimklUpcomingCacheEntry(
+                key = key,
+                checkedAtMs = nowMs,
+                imdbId = resolvedImdb,
+                tmdbId = resolvedTmdb,
+                genres = resolvedGenres,
+            )
+        }
+
+        val isGenuineTba = cand.mediaStatus in UNRELEASED_SIMKL_STATUSES || (item.year != null && item.year > todayYear)
+        return SimklUpcomingCacheEntry(
+            key = key,
+            checkedAtMs = nowMs,
+            releaseDate = null,
+            isUnreleased = isGenuineTba,
+            isNewSeason = false,
+            imdbId = resolvedImdb,
+            tmdbId = resolvedTmdb,
+            genres = resolvedGenres,
+        )
+    }
+
+    private fun buildUpcomingItemFromCacheEntry(
+        cand: SimklTrackedItem,
+        entry: SimklUpcomingCacheEntry,
+        todayIso: String,
+    ): MediaItem? {
+        if (entry.isEnded) return null
+        val validFutureDate = entry.releaseDate?.takeIf { isValidIsoDate(it) && it > todayIso }
+        if (validFutureDate == null && !entry.isUnreleased) return null
+        val nextGenres = if (cand.item.genres.isNotEmpty()) cand.item.genres else entry.genres
+        val isDoc = cand.item.isDocumentary || nextGenres.any { it.equals("Documentary", ignoreCase = true) }
+        val isNewSeason = entry.isNewSeason && !entry.isUnreleased
+        val isUnreleased = !isNewSeason
+        return cand.item.copy(
+            releaseDate = validFutureDate,
+            isUnreleased = isUnreleased,
+            isNewSeason = isNewSeason,
+            imdbId = cand.item.imdbId ?: entry.imdbId,
+            tmdbId = cand.item.tmdbId ?: entry.tmdbId,
+            genres = nextGenres,
+            isDocumentary = isDoc,
+            rating = if (isUnreleased) null else cand.item.rating,
+            playlistRank = null,
+            badgeLabel = null,
+        )
+    }
+
+    internal fun parseEarliestUpcomingEpisode(
+        body: String,
+        isAnime: Boolean,
+        todayIso: String,
+    ): SimklEpisodeAir? = try {
+        val arr = json.parseToJsonElement(body).jsonArray
+        var earliest: SimklEpisodeAir? = null
+        var hasAnyAired = false
+        for (el in arr) {
+            val obj = el as? JsonObject ?: continue
+            val epType = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+            if (epType == "special") continue
+            val season = obj["season"]?.jsonPrimitive?.intOrNull ?: if (isAnime) 1 else 0
+            if (season < 1) continue
+            val episode = obj["episode"]?.jsonPrimitive?.intOrNull ?: 1
+            val airedFlag = obj["aired"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+            val dateIso = (obj["date"]?.jsonPrimitive?.contentOrNull ?: "").take(10)
+            if (airedFlag || (isValidIsoDate(dateIso) && dateIso <= todayIso)) {
+                hasAnyAired = true
+                continue
+            }
+            if (!isValidIsoDate(dateIso) || dateIso <= todayIso) continue
+            if (earliest == null ||
+                dateIso < earliest.airDateIso ||
+                (dateIso == earliest.airDateIso && (season < earliest.season || (season == earliest.season && episode < earliest.episode)))
+            ) {
+                earliest = SimklEpisodeAir(
+                    airDateIso = dateIso,
+                    season = season,
+                    episode = episode.coerceAtLeast(1),
+                )
+            }
+        }
+        earliest?.copy(hasAnyAiredRegularEpisode = hasAnyAired)
+    } catch (_: Throwable) {
+        null
+    }
+
+    internal fun parseSimklShowDetailUpcoming(
+        body: String,
+        todayIso: String,
+    ): SimklDetailUpcoming = try {
+        val obj = json.parseToJsonElement(body).jsonObject
+        val status = obj["status"]?.jsonPrimitive?.contentOrNull?.lowercase()?.trim().orEmpty()
+        val ids = obj["ids"] as? JsonObject
+        val imdbId = ids?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+        val tmdbId = ids?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val genres = (obj["genres"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        if (status in ENDED_SHOW_STATUSES) {
+            SimklDetailUpcoming(isEnded = true, imdbId = imdbId, tmdbId = tmdbId, genres = genres)
+        } else {
+            val nextEp = obj["next_episode"] as? JsonObject
+            val nextEpDate = (nextEp?.get("date")?.jsonPrimitive?.contentOrNull ?: "").take(10)
+                .takeIf { isValidIsoDate(it) && it > todayIso }
+            if (nextEpDate != null) {
+                val s = nextEp?.get("season")?.jsonPrimitive?.intOrNull?.coerceAtLeast(1) ?: 1
+                val e = nextEp?.get("episode")?.jsonPrimitive?.intOrNull?.coerceAtLeast(1) ?: 1
+                SimklDetailUpcoming(
+                    airDateIso = nextEpDate,
+                    season = s,
+                    episode = e,
+                    imdbId = imdbId,
+                    tmdbId = tmdbId,
+                    genres = genres,
+                )
+            } else {
+                val firstAired = (obj["first_aired"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["released"]?.jsonPrimitive?.contentOrNull
+                    ?: "").take(10).takeIf { isValidIsoDate(it) && it > todayIso }
+                SimklDetailUpcoming(
+                    airDateIso = firstAired,
+                    season = if (firstAired != null) 1 else 0,
+                    episode = if (firstAired != null) 1 else 0,
+                    imdbId = imdbId,
+                    tmdbId = tmdbId,
+                    genres = genres,
+                )
+            }
+        }
+    } catch (_: Throwable) {
+        SimklDetailUpcoming()
+    }
+
+    internal fun parseSimklMovieDetailUpcoming(
+        body: String,
+        todayIso: String,
+    ): SimklDetailUpcoming = try {
+        val obj = json.parseToJsonElement(body).jsonObject
+        val ids = obj["ids"] as? JsonObject
+        val imdbId = ids?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+        val tmdbId = ids?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val genres = (obj["genres"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        val relDate = (obj["released"]?.jsonPrimitive?.contentOrNull
+            ?: obj["release_date"]?.jsonPrimitive?.contentOrNull
+            ?: "").take(10).takeIf { isValidIsoDate(it) }
+        SimklDetailUpcoming(
+            airDateIso = relDate,
+            imdbId = imdbId,
+            tmdbId = tmdbId,
+            genres = genres,
+        )
+    } catch (_: Throwable) {
+        SimklDetailUpcoming()
+    }
+
+    internal fun parseTmdbTvUpcoming(
+        body: String,
+        todayIso: String,
+    ): SimklDetailUpcoming = try {
+        val obj = json.parseToJsonElement(body).jsonObject
+        val status = obj["status"]?.jsonPrimitive?.contentOrNull?.lowercase()?.trim().orEmpty()
+        val genres = (obj["genres"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }
+            .orEmpty()
+        if (status in ENDED_SHOW_STATUSES) {
+            SimklDetailUpcoming(isEnded = true, genres = genres)
+        } else {
+            val nextEp = obj["next_episode_to_air"] as? JsonObject
+            val nextAir = (nextEp?.get("air_date")?.jsonPrimitive?.contentOrNull ?: "").take(10)
+                .takeIf { isValidIsoDate(it) && it > todayIso }
+            if (nextAir != null) {
+                val s = nextEp?.get("season_number")?.jsonPrimitive?.intOrNull?.coerceAtLeast(1) ?: 1
+                val e = nextEp?.get("episode_number")?.jsonPrimitive?.intOrNull?.coerceAtLeast(1) ?: 1
+                SimklDetailUpcoming(airDateIso = nextAir, season = s, episode = e, genres = genres)
+            } else {
+                val firstAir = (obj["first_air_date"]?.jsonPrimitive?.contentOrNull ?: "").take(10)
+                    .takeIf { isValidIsoDate(it) && it > todayIso }
+                if (firstAir != null) {
+                    SimklDetailUpcoming(airDateIso = firstAir, season = 1, episode = 1, genres = genres)
+                } else {
+                    // Fallback: scan seasons[] for earliest future regular season air_date
+                    var bestSeasonDate: String? = null
+                    var bestSeasonNum = 0
+                    val seasons = obj["seasons"] as? JsonArray
+                    seasons?.forEach { el ->
+                        val sObj = el as? JsonObject ?: return@forEach
+                        val sNum = sObj["season_number"]?.jsonPrimitive?.intOrNull ?: 0
+                        if (sNum < 1) return@forEach
+                        val sDate = (sObj["air_date"]?.jsonPrimitive?.contentOrNull ?: "").take(10)
+                        if (!isValidIsoDate(sDate) || sDate <= todayIso) return@forEach
+                        if (bestSeasonDate == null || sDate < bestSeasonDate!! || (sDate == bestSeasonDate && sNum < bestSeasonNum)) {
+                            bestSeasonDate = sDate
+                            bestSeasonNum = sNum
+                        }
+                    }
+                    SimklDetailUpcoming(
+                        airDateIso = bestSeasonDate,
+                        season = bestSeasonNum,
+                        episode = if (bestSeasonDate != null) 1 else 0,
+                        genres = genres,
+                    )
+                }
+            }
+        }
+    } catch (_: Throwable) {
+        SimklDetailUpcoming()
+    }
+
+    internal fun parseTmdbMovieUpcoming(
+        body: String,
+        todayIso: String,
+    ): SimklDetailUpcoming = try {
+        val obj = json.parseToJsonElement(body).jsonObject
+        val genres = (obj["genres"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }
+            .orEmpty()
+        val relDate = (obj["release_date"]?.jsonPrimitive?.contentOrNull ?: "").take(10)
+            .takeIf { isValidIsoDate(it) }
+        SimklDetailUpcoming(airDateIso = relDate, genres = genres)
+    } catch (_: Throwable) {
+        SimklDetailUpcoming()
+    }
+
+    internal fun classifyUpcomingEpisodeBadge(
+        season: Int,
+        episode: Int,
+        hasAiredRegularEpisode: Boolean,
+    ): Pair<Boolean, Boolean> {
+        // S01E01 (or Season 1 with no aired regular episodes yet) -> UNRELEASED
+        // S02E01+ (or returning/ongoing post-premiere episodes) -> NEW SEASON
+        return if (season <= 1 && (episode <= 1 || !hasAiredRegularEpisode)) {
+            true to false
+        } else {
+            false to true
+        }
+    }
+
+    internal fun upcomingCacheKey(item: MediaItem): String {
+        val prefix = when {
+            item.type == MediaType.MOVIE -> "movie"
+            item.isAnime -> "anime"
+            else -> "tv"
+        }
+        val idPart = item.simklId?.takeIf { it > 0L }?.toString()
+            ?: item.tmdbId?.takeIf { it.isNotBlank() }?.let { "tmdb_$it" }
+            ?: item.imdbId?.takeIf { it.startsWith("tt") }
+            ?: item.canonicalKey()
+        return "$prefix:$idPart"
+    }
+
+    /**
+     * Fetches personalized Movie & TV Show recommendations via Simkl API based on the user's
+     * watched & top-rated library (rotates across seeds every 12h or on manual reshuffle).
+     * Strictly excludes every movie and TV show the user has already watched (matching
+     * across simkl_id, tmdb_id, imdb_id, canonicalId, and title+year) and over-samples
+     * candidates before filtering so the row stays full.
+     */
+    suspend fun fetchPersonalizedRecommendations(
+        clientId: String,
+        accessToken: String,
+        watchingShows: List<SimklWatchingShow>,
+        library: SimklLibraryBundle,
+        watchedIndex: WatchedIndex = WatchedIndex.EMPTY,
+        shuffleNonce: Int = 0,
+    ): SimklRecommendations = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext SimklRecommendations()
+        val bucket12h = (currentTimeMillis() / (12L * 60L * 60L * 1000L)).toInt()
+        val seedOffset = kotlin.math.abs((bucket12h * 17) xor (shuffleNonce * 31))
+
+        val effectiveWatched = buildDefensiveWatchedIndex(watchedIndex, library, watchingShows)
+
+        val movieSeeds = (library.favoriteMovies + library.watched.filter { it.type == MediaType.MOVIE })
+            .distinctBy { it.canonicalKey() }
+        val showSeeds = (library.favoriteShows + watchingShows.map { it.toMediaItem() } + library.watched.filter { it.type == MediaType.SERIES })
+            .distinctBy { it.canonicalKey() }
+
+        // Over-sample from up to 6 movie seeds and 6 show seeds so filtering watched titles keeps the row full
+        val chosenMovies = rotateSublist(movieSeeds, seedOffset, 6)
+        val chosenShows = rotateSublist(showSeeds, seedOffset + 1, 6)
+
+        val (rawRecMovies, rawRecShows) = coroutineScope {
+            val movDefs = chosenMovies.map { seed ->
+                async { fetchSimklRelated(clientId, accessToken, seed, isShow = false) }
+            }
+            val showDefs = chosenShows.map { seed ->
+                async { fetchSimklRelated(clientId, accessToken, seed, isShow = true) }
+            }
+            val mList = movDefs.map { it.await() }.flatten().distinctBy { it.canonicalKey() }
+            val sList = showDefs.map { it.await() }.flatten().distinctBy { it.canonicalKey() }
+            mList to sList
+        }
+
+        val unwatchedMovies = filterOutWatched(rawRecMovies, effectiveWatched)
+        val unwatchedShows = filterOutWatched(rawRecShows, effectiveWatched)
+
+        // Supplement with Simkl trending (also strictly filtered against watched history) if under 20 unwatched candidates
+        val finalMovies = if (unwatchedMovies.size >= 20) {
+            rotateSublist(unwatchedMovies, seedOffset, 24)
+        } else {
+            val trendingM = filterOutWatched(fetchSimklTrending(clientId, isShow = false), effectiveWatched)
+            (unwatchedMovies + trendingM).distinctBy { it.canonicalKey() }.take(24)
+        }
+        val finalShows = if (unwatchedShows.size >= 20) {
+            rotateSublist(unwatchedShows, seedOffset + 3, 24)
+        } else {
+            val trendingS = filterOutWatched(fetchSimklTrending(clientId, isShow = true), effectiveWatched)
+            (unwatchedShows + trendingS).distinctBy { it.canonicalKey() }.take(24)
+        }
+
+        SimklRecommendations(movies = finalMovies, shows = finalShows)
+    }
+
+    internal fun buildDefensiveWatchedIndex(
+        base: WatchedIndex,
+        library: SimklLibraryBundle,
+        watchingShows: List<SimklWatchingShow>,
+    ): WatchedIndex {
+        val extra = ArrayList<WatchedTitleRecord>(library.watched.size + watchingShows.size)
+        for (item in library.watched) {
+            extra.add(
+                WatchedTitleRecord(
+                    type = item.type,
+                    title = item.title,
+                    year = item.year,
+                    imdbId = item.imdbId,
+                    tmdbId = item.tmdbId,
+                    simklId = item.simklId,
+                    canonicalId = item.id,
+                ),
+            )
+        }
+        for (show in watchingShows) {
+            if (!show.hasUnwatchedEpisodes && show.watchedEpisodesCount > 0) {
+                extra.add(
+                    WatchedTitleRecord(
+                        type = MediaType.SERIES,
+                        title = show.title,
+                        year = show.year.takeIf { it > 1900 },
+                        imdbId = show.imdbId,
+                        tmdbId = show.tmdbId,
+                        simklId = show.simklId.takeIf { it > 0L },
+                        canonicalId = show.imdbId ?: "simkl_${show.simklId}",
+                    ),
+                )
+            }
+        }
+        return base + WatchedIndex.fromRecords(extra)
+    }
+
+    internal fun filterOutWatched(items: List<MediaItem>, watchedIndex: WatchedIndex): List<MediaItem> =
+        items.filterNot { watchedIndex.isWatched(it) }
+
+    private suspend fun fetchSimklRelated(
+        clientId: String,
+        accessToken: String,
+        seed: MediaItem,
+        isShow: Boolean,
+    ): List<MediaItem> {
+        val idParam = seed.imdbId?.takeIf { it.startsWith("tt") }
+            ?: seed.id.removePrefix("simkl_").takeIf { it.all(Char::isDigit) }
+            ?: return emptyList()
+        val segment = if (isShow) "tv" else "movies"
+        val resp = executeHttp("GET", "$API_BASE/$segment/$idParam?extended=full", null, null, clientId, accessToken)
+        if (resp.ioError || resp.code !in 200..299) return emptyList()
+        return try {
+            val root = json.parseToJsonElement(resp.body).jsonObject
+            val recs = root["users_recommendations"]?.jsonArray ?: return emptyList()
+            val mediaType = if (isShow) MediaType.SERIES else MediaType.MOVIE
+            recs.mapNotNull { el -> parseSimklMediaObj(el.jsonObject, mediaType, seed.isAnime) }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private suspend fun fetchSimklTrending(clientId: String, isShow: Boolean): List<MediaItem> {
+        val segment = if (isShow) "tv" else "movies"
+        val resp = executeHttp("GET", "$API_BASE/$segment/trending/?extended=overview", null, null, clientId, null)
+        if (resp.ioError || resp.code !in 200..299) return emptyList()
+        return try {
+            val arr = json.parseToJsonElement(resp.body).jsonArray
+            val mediaType = if (isShow) MediaType.SERIES else MediaType.MOVIE
+            arr.mapNotNull { el -> parseSimklMediaObj(el.jsonObject, mediaType, false) }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun parseSimklMediaObj(media: JsonObject, mediaType: MediaType, isAnime: Boolean): MediaItem? {
+        val title = media["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val ids = media["ids"] as? JsonObject
+        val simklId = ids?.get("simkl")?.jsonPrimitive?.longOrNull
+            ?: ids?.get("simkl_id")?.jsonPrimitive?.longOrNull
+            ?: 0L
+        val imdbId = ids?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+        val tmdbId = ids?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val year = media["year"]?.jsonPrimitive?.intOrNull?.takeIf { it > 1900 }
+        val posterSlug = media["poster"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val fanartSlug = media["fanart"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val genres = (media["genres"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        val ratingsObj = media["ratings"] as? JsonObject
+        val rating = (ratingsObj?.get("imdb") as? JsonObject)?.get("rating")?.jsonPrimitive?.doubleOrNull
+            ?: (ratingsObj?.get("simkl") as? JsonObject)?.get("rating")?.jsonPrimitive?.doubleOrNull
+        val canonicalId = imdbId ?: tmdbId?.let { "tmdb:$it" } ?: if (simklId > 0L) "simkl_$simklId" else "simkl_${normalizeTitle(title)}"
+
+        val isDoc = genres.any { it.equals("Documentary", ignoreCase = true) }
+
+        return MediaItem(
+            id = canonicalId,
+            sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+            type = mediaType,
+            title = title,
+            year = year,
+            rating = rating,
+            posterUrl = posterSlug?.let { "https://simkl.in/posters/${it}_m.jpg" }
+                ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" },
+            backdropUrl = fanartSlug?.let { "https://simkl.in/fanart/${it}_medium.jpg" }
+                ?: imdbId?.let { "https://images.metahub.space/background/medium/$it/img" }
+                ?: posterSlug?.let { "https://simkl.in/posters/${it}_w.jpg" },
+            logoUrl = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" },
+            overview = media["overview"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            genres = genres,
+            imdbId = imdbId,
+            tmdbId = tmdbId,
+            simklId = simklId.takeIf { it > 0L },
+            isAnime = isAnime,
+            isDocumentary = isDoc,
+        )
+    }
+
+    private fun <T> rotateSublist(list: List<T>, offset: Int, count: Int): List<T> {
+        if (list.isEmpty()) return emptyList()
+        val n = list.size
+        val start = offset % n
+        val out = ArrayList<T>(minOf(count, n))
+        for (i in 0 until minOf(count, n)) {
+            out.add(list[(start + i) % n])
+        }
+        return out
+    }
+
+    private suspend fun postForm(url: String, formBody: String, clientId: String): HttpResp =
+        executeHttp("POST", url, "application/x-www-form-urlencoded", formBody, clientId, null)
+
+    private suspend fun executeHttp(
+        method: String,
+        url: String,
+        contentTypeStr: String?,
+        body: String?,
+        clientId: String?,
+        bearerToken: String?,
+    ): HttpResp = try {
+        val resp = if (method == "POST") {
+            http.post(url) {
+                header("User-Agent", USER_AGENT)
+                header("Accept", "application/json")
+                if (!clientId.isNullOrBlank()) header("simkl-api-key", clientId)
+                if (!bearerToken.isNullOrBlank()) header("Authorization", "Bearer $bearerToken")
+                contentType(
+                    if (contentTypeStr == "application/x-www-form-urlencoded") {
+                        ContentType.Application.FormUrlEncoded
+                    } else {
+                        ContentType.Application.Json
+                    },
+                )
+                setBody(body ?: "")
+            }
+        } else {
+            http.get(url) {
+                header("User-Agent", USER_AGENT)
+                header("Accept", "application/json")
+                if (!clientId.isNullOrBlank()) header("simkl-api-key", clientId)
+                if (!bearerToken.isNullOrBlank()) header("Authorization", "Bearer $bearerToken")
+            }
+        }
+        val retryAfter = resp.headers["Retry-After"]?.trim()?.toLongOrNull() ?: 0L
+        HttpResp(resp.status.value, resp.bodyAsText(), retryAfterSec = retryAfter)
+    } catch (t: Throwable) {
+        HttpResp(0, "", ioError = true, errMsg = t.message ?: "Network error")
+    }
+
+    companion object {
+        private const val API_BASE = "https://api.simkl.com"
+        private const val USER_AGENT = "CouchPlay/0.1.0"
+        private const val SCOPE = "media:read media:write"
+        private const val UPCOMING_CACHE_TTL_MS = 18L * 60L * 60L * 1000L
+        private val PAT_SE = Regex("(?i)S(\\d{1,2})E(\\d{1,3})")
+        private val PAT_ISO_DATE = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        private val UPCOMING_SHOW_LIST_STATUSES = setOf("plantowatch", "watching", "completed")
+        private val ENDED_SHOW_STATUSES = setOf("ended", "canceled", "cancelled")
+        private val UNRELEASED_SIMKL_STATUSES = setOf(
+            "planned", "in production", "post production", "upcoming", "rumored", "tba", "announced",
+        )
+
+        fun isValidIsoDate(s: String?): Boolean {
+            if (s == null || s.length != 10 || !PAT_ISO_DATE.matches(s)) return false
+            val m = s.substring(5, 7).toIntOrNull() ?: return false
+            val d = s.substring(8, 10).toIntOrNull() ?: return false
+            return m in 1..12 && d in 1..31
+        }
+
+        fun sortUpcomingChronologically(
+            items: List<MediaItem>,
+            excludeMissingDates: Boolean = false,
+        ): List<MediaItem> {
+            val base = if (excludeMissingDates) {
+                items.filter { isValidIsoDate(it.releaseDate) }
+            } else {
+                items
+            }
+            return base.sortedWith(
+                compareBy<MediaItem> { it.releaseDate?.takeIf { d -> isValidIsoDate(d) } ?: "9999-12-31" }
+                    .thenBy { it.year ?: Int.MAX_VALUE }
+                    .thenBy { it.title.lowercase() },
+            )
+        }
+
+        fun normalizeTitle(s: String?): String =
+            (s ?: "").lowercase().replace(Regex("[^a-z0-9]"), "")
+
+        fun parseSimklSe(s: String?): Pair<Int, Int> {
+            if (s.isNullOrBlank()) return 0 to 0
+            val m = PAT_SE.find(s) ?: return 0 to 0
+            return (m.groupValues[1].toIntOrNull() ?: 0) to (m.groupValues[2].toIntOrNull() ?: 0)
+        }
+
+        private fun findMaxEpisodeInSeasons(seasons: JsonArray?): Pair<Int, Int> {
+            if (seasons == null) return 0 to 0
+            var maxS = 0
+            var maxE = 0
+            for (sEl in seasons) {
+                val sObj = sEl.jsonObject
+                val sn = sObj["number"]?.jsonPrimitive?.intOrNull ?: 0
+                val eps = sObj["episodes"]?.jsonArray ?: continue
+                if (sn <= 0) continue
+                for (eEl in eps) {
+                    val en = eEl.jsonObject["number"]?.jsonPrimitive?.intOrNull ?: 0
+                    if (sn > maxS || (sn == maxS && en > maxE)) {
+                        maxS = sn
+                        maxE = en
+                    }
+                }
+            }
+            return maxS to maxE
+        }
+
+        fun shouldTriggerCompletionPrompt(
+            positionMs: Long,
+            durationMs: Long,
+            accumulatedPlayMs: Long,
+            thresholdPct: Int,
+        ): Boolean {
+            if (durationMs < 180_000L) return false
+            val pct = ((positionMs * 100L) / durationMs).toInt().coerceIn(0, 100)
+            val nearEndByRemaining = durationMs >= 15L * 60_000L && (durationMs - positionMs) <= 90_000L
+            val reachedPct = pct >= thresholdPct
+            if (!reachedPct && !nearEndByRemaining) return false
+            return accumulatedPlayMs >= 120_000L || positionMs >= (durationMs * 85L / 100L)
+        }
+    }
+}

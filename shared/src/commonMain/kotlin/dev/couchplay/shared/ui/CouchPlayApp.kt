@@ -1,0 +1,1090 @@
+package dev.couchplay.shared.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.MediaDetail
+import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.UserProfile
+import dev.couchplay.shared.model.WatchedIndex
+import dev.couchplay.shared.model.WatchedTitleRecord
+import dev.couchplay.shared.ui.components.AppPlatform
+import dev.couchplay.shared.ui.components.DesktopScrollAxisLock
+import dev.couchplay.shared.ui.components.FocusTrapRegistry
+import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
+import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
+import dev.couchplay.shared.ui.components.LocalIsTvDevice
+import dev.couchplay.shared.ui.components.LocalPlatformConfig
+import dev.couchplay.shared.ui.components.LocalPlaybackReturnFocus
+import dev.couchplay.shared.ui.components.LocalReduceAnimations
+import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
+import dev.couchplay.shared.ui.components.LocalWatchedIndex
+import dev.couchplay.shared.ui.components.PlatformConfig
+import dev.couchplay.shared.ui.components.PlaybackLoadingOverlay
+import dev.couchplay.shared.ui.components.PlaybackReturnFocusHolder
+import dev.couchplay.shared.ui.components.ProfileAvatarView
+import dev.couchplay.shared.ui.components.ReleaseNotificationsOverlay
+import dev.couchplay.shared.ui.components.RubberSegmentFocusController
+import dev.couchplay.shared.ui.components.TopNavBar
+import dev.couchplay.shared.ui.components.TopNavScrollState
+import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.TvBrowseNavCoordinator
+import dev.couchplay.shared.ui.components.TvDialogWrapper
+import dev.couchplay.shared.ui.components.TvModalFocusEffect
+import dev.couchplay.shared.ui.components.TvPivotBringIntoViewSpec
+import dev.couchplay.shared.ui.components.UpdatePromptModal
+import dev.couchplay.shared.ui.components.blockFocusWhen
+import dev.couchplay.shared.ui.components.desktopScrollAxisCoordinator
+import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
+import dev.couchplay.shared.ui.i18n.stringsForLanguage
+import dev.couchplay.shared.ui.screens.BrandCatalogScreen
+import dev.couchplay.shared.ui.screens.CatalogScreen
+import dev.couchplay.shared.ui.screens.CategoryGridScreen
+import dev.couchplay.shared.ui.screens.DetailScreen
+import dev.couchplay.shared.ui.screens.DiscoverScreen
+import dev.couchplay.shared.ui.screens.HomeScreen
+import dev.couchplay.shared.ui.screens.LiveSportsScreen
+import dev.couchplay.shared.ui.screens.OnboardingScreen
+import dev.couchplay.shared.ui.screens.SearchScreen
+import dev.couchplay.shared.ui.screens.SettingsScreen
+import dev.couchplay.shared.ui.screens.SimklScreen
+import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.CouchPlayTheme
+import kotlinx.coroutines.delay
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
+@Composable
+fun CouchPlayApp(
+    controller: CouchPlayController,
+    isMacDesktop: Boolean = false,
+    platformConfig: PlatformConfig = PlatformConfig(
+        platform = if (isMacDesktop) AppPlatform.DESKTOP else AppPlatform.TV,
+    ),
+    focusTrapRegistry: FocusTrapRegistry = remember { FocusTrapRegistry() },
+    companionUrl: String? = null,
+    onStartCompanion: (() -> Unit)? = null,
+    onStopCompanion: (() -> Unit)? = null,
+    trailerContent: @Composable (AppDestination.Trailer) -> Unit,
+    playerContent: @Composable (AppDestination.Player) -> Unit,
+) {
+    val topStartInset = if (isMacDesktop) 76.dp else 0.dp
+
+    CouchPlayTheme {
+        val profileState by controller.activeProfileState.collectAsState()
+        val allProfiles by controller.allProfiles.collectAsState()
+        val selectedTab by controller.selectedTab.collectAsState()
+        val destination by controller.destination.collectAsState()
+        val simklReleaseNotifications by controller.simklReleaseNotifications.collectAsState()
+        val readNotificationIds by controller.readNotificationIds.collectAsState()
+        val simklCompletedIndex by controller.simklCompletedIndex.collectAsState()
+        val statusBanner by controller.statusBanner.collectAsState()
+        val onboardingUi by controller.onboardingUi.collectAsState()
+        val cloudBaseUrl by controller.cloudBaseUrl.collectAsState()
+        val playbackLaunch by controller.playbackLaunch.collectAsState()
+        val updateUi by controller.updateUi.collectAsState()
+
+        val watchedIndex = remember(profileState.progress, simklCompletedIndex) {
+            val localCompleted = profileState.progress
+                .filter { it.completed && it.mediaType == MediaType.MOVIE }
+                .map { wp ->
+                    WatchedTitleRecord(
+                        type = MediaType.MOVIE,
+                        title = wp.title,
+                        imdbId = wp.imdbId ?: wp.canonicalId.takeIf { it.startsWith("tt") },
+                        tmdbId = wp.tmdbId,
+                        canonicalId = wp.canonicalId,
+                    )
+                }
+            simklCompletedIndex + WatchedIndex.fromRecords(localCompleted)
+        }
+
+        val unreadNotifCount = remember(simklReleaseNotifications, readNotificationIds) {
+            simklReleaseNotifications.count { it.isReleased && it.id !in readNotificationIds }
+        }
+
+        var showProfileSwitcher by remember { mutableStateOf(false) }
+        var showNotifications by remember { mutableStateOf(false) }
+
+        val profileBtnFocus = remember { FocusRequester() }
+        val notificationsBtnFocus = remember { FocusRequester() }
+
+        LaunchedEffect(statusBanner) {
+            if (statusBanner != null) {
+                delay(3600L)
+                controller.clearStatusBanner()
+            }
+        }
+
+        val isTvDevice = platformConfig.isTV
+        val isDesktopMode = platformConfig.isDesktop
+        val reduceAnimations = profileState.preferences.effectiveReduceAnimations(isTvDevice)
+        val scrollAxisLock = remember(isDesktopMode) { DesktopScrollAxisLock(enabled = isDesktopMode) }
+        val appStrings = remember(profileState.preferences.uiLanguage) {
+            stringsForLanguage(profileState.preferences.uiLanguage)
+        }
+        val canAccessAdmin = profileState.profile.cloudUserId == null &&
+            (profileState.profile.isAdmin || profileState.profile.isOwner)
+
+        val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
+        val effectiveBringIntoViewSpec = if (isTvDevice) TvPivotBringIntoViewSpec else defaultBringIntoViewSpec
+        val tvNavCoordinator = remember { TvBrowseNavCoordinator() }
+        val playbackReturnFocus = remember { PlaybackReturnFocusHolder() }
+        var pendingPlaybackCancelFocus by remember { mutableStateOf<FocusRequester?>(null) }
+
+        LaunchedEffect(destination, playbackLaunch) {
+            if (destination is AppDestination.Player && playbackLaunch == null) {
+                playbackReturnFocus.requester = null
+            }
+        }
+
+        LaunchedEffect(pendingPlaybackCancelFocus) {
+            val target = pendingPlaybackCancelFocus ?: return@LaunchedEffect
+            withFrameNanos { }
+            val ok = runCatching { target.requestFocus(); true }.getOrDefault(false)
+            if (!ok) {
+                delay(45L)
+                runCatching { target.requestFocus() }
+            }
+            pendingPlaybackCancelFocus = null
+        }
+
+        CompositionLocalProvider(
+            LocalPlatformConfig provides platformConfig,
+            LocalIsTvDevice provides isTvDevice,
+            LocalReduceAnimations provides reduceAnimations,
+            LocalFocusTrapRegistry provides focusTrapRegistry,
+            LocalDesktopScrollAxisLock provides scrollAxisLock,
+            LocalWatchedIndex provides watchedIndex,
+            LocalAppStrings provides appStrings,
+            LocalBrowseViewStateStore provides controller.browseViewState,
+            LocalBringIntoViewSpec provides effectiveBringIntoViewSpec,
+            LocalTvBrowseNavCoordinator provides tvNavCoordinator,
+            LocalPlaybackReturnFocus provides playbackReturnFocus,
+        ) {
+            val backgroundFocusBlocked = focusTrapRegistry.hasRootBlockingOverlay || onboardingUi.active
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CouchColors.BgVoid)
+                    .desktopScrollAxisCoordinator(scrollAxisLock),
+            ) {
+                // Hard-lock focus out of the background tree whenever any overlay/modal/onboarding is active.
+                if (!isTvDevice || !onboardingUi.active) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blockFocusWhen(backgroundFocusBlocked),
+                    ) {
+                        when (val dest = destination) {
+                            is AppDestination.Player -> playerContent(dest)
+
+                            is AppDestination.Trailer -> trailerContent(dest)
+
+                            is AppDestination.CategoryGrid -> {
+                                CategoryGridDestinationHost(
+                                    controller = controller,
+                                    topStartInset = topStartInset,
+                                )
+                            }
+
+                            is AppDestination.BrandCatalog -> {
+                                BrandCatalogDestinationHost(
+                                    dest = dest,
+                                    controller = controller,
+                                    topStartInset = topStartInset,
+                                )
+                            }
+
+                            is AppDestination.Detail -> {
+                                DetailDestinationHost(
+                                    dest = dest,
+                                    controller = controller,
+                                    preferredQuality = profileState.playerSettings.preferredQuality,
+                                    topStartInset = topStartInset,
+                                )
+                            }
+
+                            AppDestination.Browse -> {
+                                val focusManager = LocalFocusManager.current
+                                val contentFocusRequester = remember { FocusRequester() }
+                                val activeTabFocusRequester = remember { FocusRequester() }
+                                val navTabsFocusController = remember { RubberSegmentFocusController() }
+                                val searchBtnFocus = remember { FocusRequester() }
+                                val settingsBtnFocus = remember { FocusRequester() }
+
+                                val topNavScrollState = remember { TopNavScrollState() }
+                                var navBarHasFocus by remember { mutableStateOf(false) }
+                                var navBarHovered by remember { mutableStateOf(false) }
+                                var pendingNavBarFocus by remember { mutableStateOf(false) }
+                                val pendingRestore by controller.browseViewState.pendingFocusRestore.collectAsState()
+
+                                val topNavNestedScroll = remember(topNavScrollState, isTvDevice) {
+                                    object : NestedScrollConnection {
+                                        override fun onPostScroll(
+                                            consumed: Offset,
+                                            available: Offset,
+                                            source: NestedScrollSource,
+                                        ): Offset {
+                                            // Treat TV mode and programmatic/focus BringIntoView scrolling as D-pad
+                                            // so climbing cards upward below the fold never pops the nav bar down.
+                                            val isDpad = isTvDevice || source == NestedScrollSource.SideEffect
+                                            topNavScrollState.onVerticalScroll(
+                                                consumedY = consumed.y,
+                                                isDpadScroll = isDpad,
+                                            )
+                                            return Offset.Zero
+                                        }
+                                    }
+                                }
+
+                                val topEdgeHoverInteraction = remember { MutableInteractionSource() }
+                                val topEdgeHovered by topEdgeHoverInteraction.collectIsHoveredAsState()
+
+                                LaunchedEffect(selectedTab) {
+                                    topNavScrollState.reset()
+                                }
+
+                                // Bridge TvBrowseNavCoordinator so Up from top content & Details-back fallbacks
+                                // always reveal & focus TopNavBar and keep scroll-at-top state synchronized.
+                                DisposableEffect(tvNavCoordinator, topNavScrollState, selectedTab) {
+                                    tvNavCoordinator.requestTopNavFocus = {
+                                        topNavScrollState.revealForRemoteBack()
+                                        pendingNavBarFocus = true
+                                        true
+                                    }
+                                    tvNavCoordinator.onScrolledToTop = {
+                                        topNavScrollState.syncScrolledToTop()
+                                    }
+                                    tvNavCoordinator.onScrolledBelowTop = {
+                                        topNavScrollState.markScrolledBelowTop()
+                                    }
+                                    onDispose {
+                                        tvNavCoordinator.requestTopNavFocus = null
+                                        tvNavCoordinator.onScrolledToTop = null
+                                        tvNavCoordinator.onScrolledBelowTop = null
+                                    }
+                                }
+
+                                // Safety net when returning from Details/More: if the exact card key is no longer
+                                // mounted within 220ms, land focus cleanly on first content item or TopNavBar
+                                // so D-pad focus is NEVER stranded on nothing.
+                                LaunchedEffect(pendingRestore, isTvDevice) {
+                                    if (isTvDevice && pendingRestore != null) {
+                                        delay(220L)
+                                        if (controller.browseViewState.pendingFocusRestore.value == pendingRestore) {
+                                            if (!tvNavCoordinator.focusFirstContent()) {
+                                                tvNavCoordinator.focusTopNav()
+                                            }
+                                            controller.browseViewState.consumeFocusRestore(
+                                                pendingRestore!!.first,
+                                                pendingRestore!!.second,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Pointer / Trackpad top-edge hover intent (Mac Desktop only)
+                                LaunchedEffect(topEdgeHovered, navBarHovered, showNotifications, showProfileSwitcher, isTvDevice) {
+                                    if (!isTvDevice) {
+                                        if (showNotifications || showProfileSwitcher) {
+                                            topNavScrollState.reveal()
+                                        } else {
+                                            topNavScrollState.onTopHoverChanged(topEdgeHovered || navBarHovered)
+                                        }
+                                    }
+                                }
+
+                                // Move focus directly onto the active TopNavBar tab leaf FocusRequester
+                                // once the bar un-hides after Back or Up (never jumping to Home / slot 0).
+                                LaunchedEffect(pendingNavBarFocus, selectedTab) {
+                                    if (pendingNavBarFocus) {
+                                        withFrameNanos { }
+                                        val focusActiveNav: () -> Boolean = {
+                                            when (selectedTab) {
+                                                NavTab.SEARCH -> runCatching { searchBtnFocus.requestFocus(); true }.getOrDefault(false)
+                                                NavTab.SETTINGS -> runCatching { settingsBtnFocus.requestFocus(); true }.getOrDefault(false)
+                                                else -> navTabsFocusController.requestActiveItemFocus()
+                                            }
+                                        }
+                                        val granted = focusActiveNav()
+                                        if (!granted || !navBarHasFocus) {
+                                            delay(40L)
+                                            if (!navBarHasFocus) {
+                                                focusActiveNav()
+                                            }
+                                        }
+                                        pendingNavBarFocus = false
+                                    }
+                                }
+
+                                // Register Priority #4 Back handler:
+                                // In TV mode, pressing Back while focused anywhere inside tab content (!navBarHasFocus)
+                                // ALWAYS reveals TopNavBar & focuses the active tab immediately (never trapped down-page).
+                                DisposableEffect(focusTrapRegistry, topNavScrollState, selectedTab, navBarHasFocus, isTvDevice) {
+                                    val handler: () -> Boolean = {
+                                        val isTopLevelBrowseTab = selectedTab != NavTab.SETTINGS
+                                        val shouldSummonNav = if (isTvDevice) {
+                                            !navBarHasFocus
+                                        } else {
+                                            isTopLevelBrowseTab && !navBarHasFocus &&
+                                                (topNavScrollState.isScrolledDown || topNavScrollState.isHidden)
+                                        }
+                                        if (shouldSummonNav) {
+                                            topNavScrollState.revealForRemoteBack()
+                                            pendingNavBarFocus = true
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    focusTrapRegistry.browseBackToNavHandler = handler
+                                    onDispose {
+                                        if (focusTrapRegistry.browseBackToNavHandler === handler) {
+                                            focusTrapRegistry.browseBackToNavHandler = null
+                                        }
+                                    }
+                                }
+
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clipToBounds()
+                                            .nestedScroll(topNavNestedScroll)
+                                            .focusRequester(contentFocusRequester)
+                                            .focusGroup(),
+                                    ) {
+                                        BrowseTabHost(
+                                            tab = selectedTab,
+                                            controller = controller,
+                                            profileState = profileState,
+                                            allProfiles = allProfiles,
+                                            watchedIndex = watchedIndex,
+                                            canAccessAdmin = canAccessAdmin,
+                                            isDesktopMode = isDesktopMode,
+                                            simklReleaseNotifications = simklReleaseNotifications,
+                                            companionUrl = companionUrl,
+                                            onStartCompanion = onStartCompanion,
+                                            onStopCompanion = onStopCompanion,
+                                        )
+                                    }
+
+                                    // Mac Desktop top-edge hover reveal zone (54dp inside the 48-60px spec)
+                                    if (!isTvDevice && topNavScrollState.isHidden) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .fillMaxWidth()
+                                                .height(54.dp)
+                                                .hoverable(topEdgeHoverInteraction),
+                                        )
+                                    }
+
+                                    TopNavBar(
+                                        selectedTab = selectedTab,
+                                        activeProfile = profileState.profile,
+                                        preferences = profileState.preferences,
+                                        unreadNotificationCount = unreadNotifCount,
+                                        notificationsOpen = showNotifications,
+                                        onSelectTab = {
+                                            showNotifications = false
+                                            controller.selectTab(it)
+                                        },
+                                        onToggleNotifications = { showNotifications = !showNotifications },
+                                        onOpenProfileSwitcher = {
+                                            showNotifications = false
+                                            showProfileSwitcher = true
+                                        },
+                                        topStartInset = topStartInset,
+                                        downFocusRequester = null,
+                                        activeTabFocusRequester = activeTabFocusRequester,
+                                        navTabsFocusController = navTabsFocusController,
+                                        searchFocusRequester = searchBtnFocus,
+                                        notificationsFocusRequester = notificationsBtnFocus,
+                                        settingsFocusRequester = settingsBtnFocus,
+                                        profileFocusRequester = profileBtnFocus,
+                                        onDownPressed = {
+                                            val moved = tvNavCoordinator.focusFirstContent() ||
+                                                focusManager.moveFocus(FocusDirection.Down)
+                                            if (moved && topNavScrollState.isScrolledDown) {
+                                                topNavScrollState.hideAfterRemoteDown()
+                                            }
+                                            moved
+                                        },
+                                        onBarHoverChanged = { navBarHovered = it },
+                                        onBarFocusChanged = { hasFocus ->
+                                            navBarHasFocus = hasFocus
+                                            if (hasFocus) {
+                                                if (isTvDevice) {
+                                                    tvNavCoordinator.scrollToTop()
+                                                }
+                                                if (topNavScrollState.isHidden) {
+                                                    topNavScrollState.revealForRemoteBack()
+                                                }
+                                            }
+                                        },
+                                        hidden = topNavScrollState.isHidden && !navBarHasFocus && !showNotifications && !showProfileSwitcher,
+                                        modifier = Modifier.align(Alignment.TopCenter),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Overlays live ABOVE the focus-blocked background layer so focus is 100% trapped inside them.
+                if (showNotifications && destination == AppDestination.Browse) {
+                    ReleaseNotificationsOverlay(
+                        simklConnected = profileState.simkl.connected,
+                        notifications = simklReleaseNotifications,
+                        readIds = readNotificationIds,
+                        onSelectNotification = { notif ->
+                            controller.markNotificationRead(notif.id)
+                            showNotifications = false
+                            controller.openDetail(notif.mediaItem)
+                        },
+                        onMarkAllRead = { controller.markAllNotificationsRead() },
+                        onRefresh = { controller.syncSimklWatching() },
+                        onConnectSimkl = { controller.openSettingsSection("CONNECTIONS") },
+                        onClose = { showNotifications = false },
+                        returnFocusRequester = notificationsBtnFocus,
+                    )
+                }
+
+                if (showProfileSwitcher) {
+                    val switcherProfiles = remember(allProfiles, showProfileSwitcher) {
+                        controller.getSelectableSavedProfiles()
+                    }
+                    ProfileSwitcherModal(
+                        profiles = switcherProfiles,
+                        activeProfile = profileState.profile,
+                        onSelect = {
+                            showProfileSwitcher = false
+                            controller.switchProfile(it.id)
+                        },
+                        onJoinWithInvite = {
+                            showProfileSwitcher = false
+                            controller.openInviteOnboarding()
+                        },
+                        onClose = { showProfileSwitcher = false },
+                        returnFocusRequester = profileBtnFocus,
+                    )
+                }
+
+                if (onboardingUi.active) {
+                    val simklAuthUi by controller.simklAuthUi.collectAsState()
+                    val savedProfiles = remember(allProfiles, onboardingUi.active, onboardingUi.loggedOut) {
+                        controller.getSelectableSavedProfiles()
+                    }
+                    OnboardingScreen(
+                        uiState = onboardingUi,
+                        cloudBaseUrl = cloudBaseUrl,
+                        preferences = profileState.preferences,
+                        savedProfiles = savedProfiles,
+                        onSelectSavedProfile = { controller.selectSavedProfileFromOnboarding(it.id) },
+                        simklConfig = profileState.simkl,
+                        simklAuthUi = simklAuthUi,
+                        companionUrl = companionUrl,
+                        onStartCompanion = onStartCompanion,
+                        onStopCompanion = onStopCompanion,
+                        onSelectMode = { mode -> controller.setOnboardingMode(mode) },
+                        onSetRequestSheetOpen = { open -> controller.setCodeRequestSheetOpen(open) },
+                        onSubmitCodeRequest = { name, mode, note, url ->
+                            controller.submitCodeRequest(name, mode, note, url)
+                        },
+                        onRedeemCode = { code, mode, url ->
+                            controller.redeemOneTimeAccessCode(code, mode, url)
+                        },
+                        onAdminSignIn = { url, pass ->
+                            controller.adminLogin(url, pass, fromOnboarding = true)
+                        },
+                        onUpdatePreferences = { controller.updateUserPreferences(it) },
+                        onContinueToSimklStep = { controller.advanceOnboardingToSimklStep() },
+                        onConnectSimklWithKey = { cid ->
+                            controller.saveClientIdAndStartSimklSignIn(cid)
+                        },
+                        onCancelSimklSignIn = { controller.cancelSimklSignIn() },
+                        onFinish = { controller.finishOnboarding() },
+                        onCancel = { controller.cancelOnboarding() },
+                    )
+                }
+
+                playbackLaunch?.let { launchState ->
+                    PlaybackLoadingOverlay(
+                        state = launchState,
+                        onCancel = {
+                            val returnTarget = playbackReturnFocus.requester
+                            playbackReturnFocus.requester = null
+                            controller.cancelPlaybackLaunch()
+                            pendingPlaybackCancelFocus = returnTarget
+                        },
+                        onRetry = { controller.retryPlaybackLaunch() },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                if (updateUi.modalVisible && updateUi.availableManifest != null) {
+                    UpdatePromptModal(
+                        uiState = updateUi,
+                        onUpdateNow = { controller.startUpdateInstall() },
+                        onLater = { controller.snoozeAvailableUpdate() },
+                        onCancelDownload = { controller.cancelUpdateDownload() },
+                        onOpenPermissionSettings = { controller.openInstallPermissionSettings() },
+                        onResumeInstall = { controller.resumeUpdateInstallAfterPermission() },
+                        onDismiss = { controller.dismissUpdateModal() },
+                    )
+                }
+
+                statusBanner?.let { msg ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 26.dp)
+                            .focusProperties { canFocus = false }
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(20.dp),
+                                tint = Color(0xE012141C),
+                                elevation = 16.dp,
+                            )
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                    ) {
+                        Text(msg, style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    }
+                }
+
+                // Subtle non-focusable indicator when simulating TV mode on Mac Desktop (`--mode=tv` / `?mode=tv` / Cmd+Shift+T)
+                if (platformConfig.isSimulatedTvOnDesktop) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 18.dp, bottom = 14.dp)
+                            .focusProperties { canFocus = false }
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xCC0D1018))
+                            .border(1.dp, Color(0x40F5C518), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "TV MODE · ↑↓←→ Enter Esc · ⌘⇧T",
+                            color = CouchColors.AccentStarlight,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryGridDestinationHost(
+    controller: CouchPlayController,
+    topStartInset: androidx.compose.ui.unit.Dp,
+) {
+    val categoryGridUi by controller.categoryGridUi.collectAsState()
+    CategoryGridScreen(
+        uiState = categoryGridUi,
+        onSortChanged = { sort -> controller.updateCategoryGridSort(sort) },
+        onLoadNextPage = { controller.loadNextCategoryGridPage() },
+        onOpenDetail = { controller.openDetail(it) },
+        onBack = { controller.navigateBack() },
+        topStartInset = topStartInset,
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+@Composable
+private fun BrandCatalogDestinationHost(
+    dest: AppDestination.BrandCatalog,
+    controller: CouchPlayController,
+    topStartInset: androidx.compose.ui.unit.Dp,
+) {
+    val brandCatalogUi by controller.brandCatalogUi.collectAsState()
+    val brandLogos by controller.brandLogos.collectAsState()
+    BrandCatalogScreen(
+        uiState = brandCatalogUi,
+        logoUrl = brandLogos[dest.brand.id],
+        onFilterChanged = { filter, sort -> controller.updateBrandCatalogFilter(filter, sort) },
+        onLoadNextPage = { controller.loadNextBrandCatalogPage() },
+        onOpenDetail = { controller.openDetail(it) },
+        onBack = { controller.navigateBack() },
+        topStartInset = topStartInset,
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+@Composable
+private fun DetailDestinationHost(
+    dest: AppDestination.Detail,
+    controller: CouchPlayController,
+    preferredQuality: String,
+    topStartInset: androidx.compose.ui.unit.Dp,
+) {
+    val detailState by controller.detailState.collectAsState()
+    val detailLoading by controller.detailLoading.collectAsState()
+    val detailTorBoxUnavailable by controller.detailTorBoxUnavailable.collectAsState()
+    val loadedStreams by controller.loadedStreams.collectAsState()
+    val streamsLoading by controller.streamsLoading.collectAsState()
+
+    val activeDetail = detailState ?: MediaDetail(dest.item)
+    key(dest.item.canonicalKey()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CouchColors.BgVoid),
+            contentAlignment = Alignment.Center,
+        ) {
+            DetailScreen(
+                detail = activeDetail,
+                loading = detailLoading,
+                streams = loadedStreams,
+                streamsLoading = streamsLoading,
+                torBoxUnavailable = detailTorBoxUnavailable,
+                preferredQuality = preferredQuality,
+                getProgress = { cid, s, e -> controller.getProgressFor(cid, s, e) },
+                onPlayPrimary = { s, e, epTitle ->
+                    controller.playItemWithBestOrPicker(
+                        item = activeDetail.item,
+                        detail = activeDetail,
+                        season = s,
+                        episode = e,
+                        episodeTitle = epTitle,
+                    )
+                },
+                onPlayTrailer = { ytId, title ->
+                    controller.openTrailer(activeDetail.item, ytId, title)
+                },
+                onFetchStreams = { s, e -> controller.fetchStreamsFor(activeDetail.item, s, e) },
+                onPickStream = { st, s, e, epTitle ->
+                    controller.startPlaybackWithStream(
+                        item = activeDetail.item,
+                        detail = activeDetail,
+                        stream = st,
+                        allStreams = loadedStreams,
+                        season = s,
+                        episode = e,
+                        episodeTitle = epTitle,
+                    )
+                },
+                onToggleWatched = { markWatched, s, e, epTitle ->
+                    controller.toggleItemWatched(
+                        item = activeDetail.item,
+                        markWatched = markWatched,
+                        season = s,
+                        episode = e,
+                        episodeTitle = epTitle,
+                    )
+                },
+                onBack = { controller.navigateBack() },
+                topStartInset = topStartInset,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/**
+ * Isolated per-tab content host so collecting tab-specific StateFlows (rows, loading states,
+ * search results, live sports snapshots) NEVER triggers recomposition of [TopNavBar] or its
+ * GPU-composited sliding pill animation.
+ */
+@Composable
+private fun BrowseTabHost(
+    tab: NavTab,
+    controller: CouchPlayController,
+    profileState: dev.couchplay.shared.model.ProfileDataState,
+    allProfiles: List<UserProfile>,
+    watchedIndex: WatchedIndex,
+    canAccessAdmin: Boolean,
+    isDesktopMode: Boolean,
+    simklReleaseNotifications: List<dev.couchplay.shared.data.simkl.SimklReleaseNotification>,
+    companionUrl: String?,
+    onStartCompanion: (() -> Unit)?,
+    onStopCompanion: (() -> Unit)?,
+) {
+    val appStrings = LocalAppStrings.current
+    when (tab) {
+        NavTab.HOME -> {
+            val homeRows by controller.homeRows.collectAsState()
+            val homeLoading by controller.homeLoading.collectAsState()
+            val heroSlides by controller.heroSlides.collectAsState()
+            val simklWatchingShows by controller.simklWatchingShows.collectAsState()
+            val simklPlanToWatch by controller.simklPlanToWatch.collectAsState()
+            val simklRecommendations by controller.simklRecommendations.collectAsState()
+            val liveSportsSnapshot by controller.liveSportsSnapshot.collectAsState()
+            val filteredRecommendations = remember(simklRecommendations, watchedIndex, profileState.preferences) {
+                dev.couchplay.shared.data.sources.TmdbCatalogProvider.filterByPreferences(
+                    simklRecommendations.combined.filterNot { watchedIndex.isWatched(it) },
+                    profileState.preferences,
+                )
+            }
+            val liveSportsNow = remember(liveSportsSnapshot) {
+                liveSportsSnapshot.liveNowFor(dev.couchplay.shared.data.sources.LiveSportsProvider.ALL_SPORTS_ID)
+            }
+            HomeScreen(
+                rows = homeRows,
+                trendingHeroSlides = heroSlides,
+                continueWatching = controller.getContinueWatching(),
+                simklConnected = profileState.simkl.connected,
+                simklWatchingShows = simklWatchingShows,
+                simklPlanToWatch = simklPlanToWatch,
+                simklRecommendations = filteredRecommendations,
+                liveSportsNow = liveSportsNow,
+                preferences = profileState.preferences,
+                isDesktop = isDesktopMode,
+                loading = homeLoading,
+                onEnrichItem = { controller.enrichHeroItem(it) },
+                onOpenDetail = { controller.openDetail(it) },
+                onPlayNow = { item ->
+                    controller.playItemWithBestOrPicker(item, null, 0, 0, "")
+                },
+                onPlayTrailer = { item, ytId ->
+                    controller.openTrailer(item, ytId, "${item.title} — Official Trailer")
+                },
+                onResumeProgress = { controller.resumeFromProgress(it) },
+                onRemoveContinueWatching = { controller.removeLocalFromCurrentlyWatching(it) },
+                onReshuffleRecommendations = { controller.reshuffleSimklRecommendations() },
+                onOpenCategoryMore = { controller.openCategoryGrid(it) },
+                onOpenLiveSportsTab = { controller.selectTab(NavTab.LIVE_SPORTS) },
+                onOpenSimklSettings = { controller.openSettingsSection("CONNECTIONS") },
+            )
+        }
+
+        NavTab.DISCOVER -> {
+            val discoverUiState by controller.discoverUiState.collectAsState()
+            val discoverItems by controller.discoverItems.collectAsState()
+            val discoverLoading by controller.discoverLoading.collectAsState()
+            val brandLogos by controller.brandLogos.collectAsState()
+            DiscoverScreen(
+                uiState = discoverUiState,
+                items = discoverItems,
+                brandLogos = brandLogos,
+                loading = discoverLoading,
+                onFilterChanged = { f, s, g -> controller.loadDiscover(f, s, g, page = 1, append = false) },
+                onLoadNextPage = { controller.loadNextDiscoverPage() },
+                onOpenBrand = { controller.openBrandCatalog(it) },
+                onOpenDetail = { controller.openDetail(it) },
+            )
+        }
+
+        NavTab.MOVIES, NavTab.SHOWS, NavTab.ANIME, NavTab.DOCUMENTARY -> {
+            val categoryRowsByCategory by controller.categoryRowsByCategory.collectAsState()
+            val categoryLoading by controller.categoryLoading.collectAsState()
+            val (category, title) = when (tab) {
+                NavTab.MOVIES -> ContentCategory.MOVIES to appStrings.navMovies
+                NavTab.SHOWS -> ContentCategory.TV_SERIES to appStrings.navTvSeries
+                NavTab.ANIME -> ContentCategory.ANIME to appStrings.navAnime
+                else -> ContentCategory.DOCUMENTARY to appStrings.navDocumentary
+            }
+            CatalogScreen(
+                title = title,
+                pageKey = "tab_${tab.name}",
+                category = category,
+                rows = categoryRowsByCategory[category].orEmpty(),
+                loading = categoryLoading,
+                onLoadMoreRow = { rowId -> controller.loadMoreForCategoryRow(category, rowId) },
+                onOpenCategoryMore = { controller.openCategoryGrid(it) },
+                onOpenDetail = { controller.openDetail(it) },
+            )
+        }
+
+        NavTab.LIVE_SPORTS -> {
+            val liveSportsSelectedSportId by controller.liveSportsSelectedSportId.collectAsState()
+            val liveSportsSnapshot by controller.liveSportsSnapshot.collectAsState()
+            val liveSportsLoading by controller.liveSportsLoading.collectAsState()
+            LiveSportsScreen(
+                snapshot = liveSportsSnapshot,
+                selectedSportIdState = liveSportsSelectedSportId,
+                onSelectSportId = { controller.setLiveSportsSelectedSportId(it) },
+                loading = liveSportsLoading,
+                canAccessAdmin = canAccessAdmin,
+                onRefresh = { controller.refreshLiveSports() },
+                onOpenAdminSettings = { controller.openSettingsSection("ADMIN") },
+                onFetchEventStreams = { ev -> controller.fetchLiveEventStreams(ev) },
+                onPlayLiveStream = { ev, chosen, all ->
+                    controller.startPlaybackWithStream(ev, null, chosen, all, 0, 0, "")
+                },
+            )
+        }
+
+        NavTab.SIMKL -> {
+            val libraryUiState by controller.libraryUiState.collectAsState()
+            val simklWatchingShows by controller.simklWatchingShows.collectAsState()
+            val simklPlanToWatch by controller.simklPlanToWatch.collectAsState()
+            val simklUserStats by controller.simklUserStats.collectAsState()
+            val simklLibraryBundle by controller.simklLibraryBundle.collectAsState()
+            val simklSyncStatus by controller.simklSyncStatus.collectAsState()
+            val simklSyncErrorMessage by controller.simklSyncErrorMessage.collectAsState()
+            SimklScreen(
+                uiState = libraryUiState,
+                onUpdateUiState = { controller.updateLibraryUiState(it) },
+                simklConfig = profileState.simkl,
+                watchingShows = simklWatchingShows,
+                planToWatch = simklPlanToWatch,
+                releaseNotifications = simklReleaseNotifications,
+                userStats = simklUserStats,
+                libraryBundle = simklLibraryBundle,
+                syncStatus = simklSyncStatus,
+                syncErrorMessage = simklSyncErrorMessage,
+                preferences = profileState.preferences,
+                isDesktop = isDesktopMode,
+                onOpenDetail = { controller.openDetail(it) },
+                onSyncNow = { controller.syncSimklWatching() },
+                onOpenSimklSettings = { controller.openSettingsSection("CONNECTIONS") },
+            )
+        }
+
+        NavTab.SEARCH -> {
+            val searchFilterType by controller.searchFilterType.collectAsState()
+            val preSearchItems by controller.preSearchItems.collectAsState()
+            val preSearchRows by controller.preSearchRows.collectAsState()
+            val preSearchLoading by controller.preSearchLoading.collectAsState()
+            val searchQuery by controller.searchQuery.collectAsState()
+            val searchResults by controller.searchResults.collectAsState()
+            val searchLoading by controller.searchLoading.collectAsState()
+            SearchScreen(
+                query = searchQuery,
+                filterType = searchFilterType,
+                results = searchResults,
+                preSearchItems = preSearchItems,
+                preSearchRows = preSearchRows,
+                preSearchLoading = preSearchLoading,
+                simklConnected = profileState.simkl.connected,
+                loading = searchLoading,
+                onQueryChange = { q, t -> controller.updateSearchQuery(q, t) },
+                onLoadMorePreSearchRow = { rowId -> controller.loadMorePreSearchRow(rowId) },
+                onOpenDetail = { controller.openDetail(it) },
+            )
+        }
+
+        NavTab.SETTINGS -> {
+            val simklAuthUi by controller.simklAuthUi.collectAsState()
+            val adminUi by controller.adminUi.collectAsState()
+            val updateUi by controller.updateUi.collectAsState()
+            val settingsInitialSection by controller.settingsInitialSection.collectAsState()
+            SettingsScreen(
+                profileState = profileState,
+                allProfiles = allProfiles,
+                simklAuthUi = simklAuthUi,
+                initialSimklClientId = controller.getSimklClientId(),
+                adminUi = adminUi,
+                updateUi = updateUi,
+                canAccessAdmin = canAccessAdmin,
+                hasActiveTorBox = controller.hasActiveTorBox(),
+                initialCategoryKey = settingsInitialSection,
+                companionUrl = companionUrl,
+                onCloseSettings = { controller.selectTab(NavTab.HOME) },
+                onCheckForUpdates = { controller.checkForUpdates(manual = true) },
+                onUpdatePreferences = { controller.updateUserPreferences(it) },
+                onResetAllSettings = { controller.resetAllSettings() },
+                onLogOut = { controller.logOut() },
+                onSwitchProfile = { controller.switchProfile(it) },
+                onCreateProfile = { n, c -> controller.createProfile(n, c) },
+                onDeleteProfile = { controller.deleteProfile(it) },
+                onPickProfilePhoto = { controller.pickProfileAvatarFromDevice(it) },
+                onUpdateProfilePhotoUrl = { pid, url -> controller.updateProfileAvatarImage(pid, url) },
+                onClearProfilePhoto = { controller.clearProfileAvatarImage(it) },
+                onUpdateProfileColor = { pid, hex -> controller.updateProfileAvatarColor(pid, hex) },
+                onOpenOnboarding = { mode -> controller.openInviteOnboarding(mode) },
+                onAdminLogin = { url, pass -> controller.adminLogin(url, pass, fromOnboarding = false) },
+                onAdminSignOut = { controller.adminSignOut() },
+                onAdminRefresh = { controller.refreshAdminOverview(silent = false) },
+                onAdminSyncTorBoxKey = { key -> controller.adminSyncTorBoxKeyToCloud(key) },
+                onAdminSaveTmdbKey = { key -> controller.adminSaveTmdbKey(key) },
+                onAdminVerifySportsAddon = { url -> controller.adminVerifySportsAddon(url) },
+                onAdminAddSportsAddon = { url -> controller.adminAddSportsAddon(url) },
+                onAdminToggleSportsAddon = { id, en -> controller.adminToggleSportsAddon(id, en) },
+                onAdminRefreshSportsAddon = { id -> controller.adminRefreshSportsAddon(id) },
+                onAdminDeleteSportsAddon = { id -> controller.adminDeleteSportsAddon(id) },
+                onAdminSetStreamRoutingMode = { mode -> controller.adminSetStreamRoutingMode(mode) },
+                onAdminCreateUser = { uname, col -> controller.adminCreateManagedUser(uname, col) },
+                onAdminGenerateNewCode = { uid, uname -> controller.adminGenerateNewCodeForUser(uid, uname) },
+                onAdminSetUserRevoked = { uid, rev -> controller.adminSetUserRevoked(uid, rev) },
+                onAdminDeleteUser = { uid, uname -> controller.adminDeleteManagedUser(uid, uname) },
+                onAdminApproveRequest = { rid, name -> controller.adminApproveCodeRequest(rid, name) },
+                onAdminDeclineRequest = { rid -> controller.adminDeclineCodeRequest(rid) },
+                onAdminEnablePhoneAlerts = { controller.adminEnablePhoneNotifications() },
+                onAdminDisablePhoneAlerts = { controller.adminDisablePhoneNotifications() },
+                onAdminSendTestPhoneAlert = { controller.adminSendTestPhoneNotification() },
+                onUpdatePlayerSettings = { controller.updatePlayerSettings(it) },
+                onToggleSource = { id, en -> controller.toggleSource(id, en) },
+                onRemoveSource = { id -> controller.removeSource(id) },
+                onConnectTorBox = { key, name -> controller.connectTorBox(key, name) },
+                onAddStremioAddon = { u, n -> controller.addStremioAddon(u, n) },
+                onAddJellyfin = { u, n, usr, pwd -> controller.addJellyfinServer(u, n, usr, pwd) },
+                onStartCompanion = onStartCompanion,
+                onStopCompanion = onStopCompanion,
+                onSetSimklEnabled = { controller.setSimklEnabled(it) },
+                onSaveSimklClientId = { controller.saveSimklClientId(it) },
+                onUpdateSimklPrefs = { a, t, d -> controller.updateSimklPrefs(a, t, d) },
+                onStartSimklSignIn = { cid -> controller.saveClientIdAndStartSimklSignIn(cid) },
+                onCancelSimklSignIn = { controller.cancelSimklSignIn() },
+                onDisconnectSimkl = { controller.disconnectSimkl() },
+                onSyncSimklNow = { controller.syncSimklWatching() },
+                onNotifyStatus = { controller.showStatusMessage(it) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileSwitcherModal(
+    profiles: List<UserProfile>,
+    activeProfile: UserProfile,
+    onSelect: (UserProfile) -> Unit,
+    onJoinWithInvite: () -> Unit,
+    onClose: () -> Unit,
+    returnFocusRequester: FocusRequester? = null,
+) {
+    val initialFocus = remember { FocusRequester() }
+    val targetIndex = remember(profiles, activeProfile.id) {
+        profiles.indexOfFirst { it.id == activeProfile.id }.takeIf { it >= 0 } ?: 0
+    }
+
+    TvDialogWrapper(
+        onDismissRequest = onClose,
+        overlayId = "profile_switcher",
+        returnFocusRequester = returnFocusRequester,
+    ) {
+        TvModalFocusEffect(initialFocus)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.72f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(420.dp)
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        tint = Color(0xEA12141C),
+                        elevation = 24.dp,
+                    )
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Switch Profile", style = MaterialTheme.typography.titleLarge)
+                profiles.forEachIndexed { idx, prof ->
+                    val isSel = prof.id == activeProfile.id
+                    FocusableSurface(
+                        onClick = { onSelect(prof) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (idx == targetIndex) Modifier.focusRequester(initialFocus) else Modifier),
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = if (isSel) Color(0x22FFFFFF) else CouchColors.SurfaceDark,
+                        focusedContainerColor = CouchColors.FocusWhite,
+                        border = BorderStroke(0.75.dp, Color(0x14FFFFFF)),
+                        focusedBorder = BorderStroke(2.dp, Color.White),
+                        scaleOnFocus = 1.02f,
+                        contentAlignment = Alignment.CenterStart,
+                    ) { highlighted ->
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ProfileAvatarView(
+                                profile = prof,
+                                size = 34.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                prof.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (highlighted) CouchColors.BgVoid else Color.White,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isSel) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = if (highlighted) CouchColors.BgVoid else Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TvActionButton(
+                        label = "Join with Invite",
+                        leadingIcon = Icons.Rounded.PersonAdd,
+                        compact = true,
+                        onClick = onJoinWithInvite,
+                    )
+                    TvActionButton(
+                        label = "Close",
+                        compact = true,
+                        onClick = onClose,
+                        modifier = if (profiles.isEmpty()) Modifier.focusRequester(initialFocus) else Modifier,
+                    )
+                }
+            }
+        }
+    }
+}

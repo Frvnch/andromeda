@@ -1,0 +1,1065 @@
+package dev.couchplay.shared.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.couchplay.shared.data.simkl.SimklAuthUiState
+import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.SimklProfileConfig
+import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.UserProfile
+import dev.couchplay.shared.ui.OnboardingMode
+import dev.couchplay.shared.ui.OnboardingUiState
+import dev.couchplay.shared.ui.components.AndromedaEmblem
+import dev.couchplay.shared.ui.components.CategoryThumbnailPicker
+import dev.couchplay.shared.ui.components.CodeSlotsDisplay
+import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.FocusTrappedOverlay
+import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalIsTvDevice
+import dev.couchplay.shared.ui.components.ProfileAvatarView
+import dev.couchplay.shared.ui.components.SegmentedPillRow
+import dev.couchplay.shared.ui.components.SimklSetupGuideCard
+import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.TvDialogWrapper
+import dev.couchplay.shared.ui.components.TvModalFocusEffect
+import dev.couchplay.shared.ui.components.groupedSurface
+import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
+import dev.couchplay.shared.ui.theme.CouchColors
+import kotlinx.coroutines.delay
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun OnboardingScreen(
+    uiState: OnboardingUiState,
+    cloudBaseUrl: String,
+    preferences: UserPreferences = UserPreferences(),
+    savedProfiles: List<UserProfile> = emptyList(),
+    onSelectSavedProfile: (UserProfile) -> Unit = {},
+    simklConfig: SimklProfileConfig,
+    simklAuthUi: SimklAuthUiState,
+    companionUrl: String? = null,
+    onStartCompanion: (() -> Unit)? = null,
+    onStopCompanion: (() -> Unit)? = null,
+    onSelectMode: (OnboardingMode) -> Unit,
+    onSetRequestSheetOpen: (Boolean) -> Unit = {},
+    onSubmitCodeRequest: (realName: String, mode: OnboardingMode, note: String, serverUrl: String) -> Unit = { _, _, _, _ -> },
+    onRedeemCode: (code: String, mode: OnboardingMode, serverUrl: String) -> Unit,
+    onAdminSignIn: (serverUrl: String, passcode: String) -> Unit,
+    onUpdatePreferences: (UserPreferences) -> Unit = {},
+    onContinueToSimklStep: () -> Unit = {},
+    onConnectSimklWithKey: (clientId: String) -> Unit,
+    onCancelSimklSignIn: () -> Unit,
+    onFinish: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isTv = LocalIsTvDevice.current
+    val initialFocus = remember { FocusRequester() }
+    val roleSelectorActiveFocus = remember { FocusRequester() }
+    val firstFormFieldFocus = remember { FocusRequester() }
+    val phoneBtnFocus = remember { FocusRequester() }
+    var accessCode by remember { mutableStateOf("") }
+    var serverUrlDraft by remember(cloudBaseUrl) { mutableStateOf(cloudBaseUrl) }
+    var showServerUrlField by remember(cloudBaseUrl) { mutableStateOf(cloudBaseUrl.isBlank()) }
+    var adminPasscode by remember { mutableStateOf("") }
+    var requestRealName by remember { mutableStateOf("") }
+    var requestNote by remember { mutableStateOf("") }
+    var simklApiKey by remember { mutableStateOf("") }
+    var showCompanionModal by remember { mutableStateOf(false) }
+
+    // Guard initial focus so it runs ONCE per step mount/transition — never on uiState.mode
+    // switches, text entry, or recompositions (preventing focus from bouncing back to New Viewer).
+    var lastFocusedStep by remember { mutableStateOf<Int?>(null) }
+    var screenHasFocus by remember { mutableStateOf(false) }
+    var roleSelectorHasFocus by remember { mutableStateOf(false) }
+    var pendingFocusFormField by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.step) {
+        if (lastFocusedStep == uiState.step) return@LaunchedEffect
+        lastFocusedStep = uiState.step
+        val target = if (uiState.step == 1 && !(uiState.loggedOut && savedProfiles.isNotEmpty())) {
+            roleSelectorActiveFocus
+        } else {
+            initialFocus
+        }
+        withFrameNanos { }
+        runCatching { target.requestFocus() }
+        delay(45L)
+        if (!screenHasFocus) {
+            runCatching { target.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(pendingFocusFormField, uiState.mode) {
+        if (pendingFocusFormField) {
+            withFrameNanos { }
+            runCatching { firstFormFieldFocus.requestFocus() }
+            pendingFocusFormField = false
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onStopCompanion?.invoke() }
+    }
+
+    val canDismissOnboarding = !uiState.isFirstLaunch && !uiState.loggedOut
+
+    FocusTrappedOverlay(
+        overlayId = "onboarding_login",
+        onDismissRequest = { if (canDismissOnboarding) onCancel() },
+        dismissible = canDismissOnboarding,
+        dismissOnClickOutside = false,
+        useNativeTvDialog = false,
+        onBackPressed = {
+            when {
+                uiState.step == 1 && uiState.requestSheetOpen -> {
+                    onSetRequestSheetOpen(false)
+                    true
+                }
+                uiState.step == 1 && !roleSelectorHasFocus -> {
+                    runCatching { roleSelectorActiveFocus.requestFocus() }
+                    true
+                }
+                else -> false
+            }
+        },
+    ) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onFocusChanged { screenHasFocus = it.hasFocus },
+    ) {
+        CrtWarpBackground(intensity = 0.22f)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xA606070B))
+                .padding(horizontal = 32.dp, vertical = 28.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = if (isTv) 760.dp else 660.dp)
+                    .fillMaxWidth()
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(26.dp),
+                        tint = Color(0xE810131C),
+                        elevation = 28.dp,
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(30.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                // Branded Header + Step Indicators
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AndromedaEmblem(modifier = Modifier.size(38.dp))
+                        Column {
+                            Text(
+                                text = "Welcome to Andromeda",
+                                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 22.sp),
+                                color = Color.White,
+                            )
+                            Text(
+                                text = when {
+                                    uiState.step == 2 && uiState.isReturningRestore -> "Account Restored"
+                                    uiState.step == 2 -> "Optional Simkl Watch Tracking"
+                                    uiState.mode == OnboardingMode.RETURNING_VIEWER -> "Returning Viewer Sign-In"
+                                    uiState.mode == OnboardingMode.ADMIN_LOGIN -> "Administrator Sign-In"
+                                    else -> "Private Access Activation"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CouchColors.TextSecondary,
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StepBadge(label = "1. Access", active = uiState.step == 1, completed = uiState.step > 1)
+                        if (uiState.isReturningRestore) {
+                            StepBadge(
+                                label = "2. Ready",
+                                active = uiState.step >= 2,
+                                completed = uiState.step >= 2,
+                            )
+                        } else {
+                            StepBadge(
+                                label = "2. Preferences",
+                                active = uiState.step == 2,
+                                completed = uiState.step > 2,
+                            )
+                            StepBadge(
+                                label = "3. Simkl",
+                                active = uiState.step == 3,
+                                completed = uiState.step == 3 && simklConfig.connected,
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color(0x14FFFFFF))
+
+                if (uiState.step == 1) {
+                    val strings = LocalAppStrings.current
+                    if (savedProfiles.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (uiState.loggedOut) "PROFILE SWITCHER" else strings.savedAccountsHeading,
+                                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
+                                color = CouchColors.TextMuted,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                savedProfiles.forEachIndexed { idx, prof ->
+                                    FocusableSurface(
+                                        onClick = { onSelectSavedProfile(prof) },
+                                        modifier = if (uiState.loggedOut && idx == 0) {
+                                            Modifier.focusRequester(initialFocus)
+                                        } else {
+                                            Modifier
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        containerColor = Color(0xFF171A24),
+                                        focusedContainerColor = CouchColors.FocusWhite,
+                                        border = BorderStroke(1.dp, Color(0x20FFFFFF)),
+                                        focusedBorder = BorderStroke(2.dp, Color.White),
+                                        scaleOnFocus = 1.03f,
+                                    ) { focused ->
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            ProfileAvatarView(profile = prof, size = 30.dp)
+                                            Text(
+                                                text = prof.name,
+                                                color = if (focused) CouchColors.BgVoid else Color.White,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = Color(0x14FFFFFF))
+                    }
+
+                    // Clear Invite-Only Admin Request Message
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x1C8AB4F8))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = CouchColors.AccentStarlight,
+                            modifier = Modifier.padding(top = 1.dp).size(18.dp),
+                        )
+                        Text(
+                            text = "Andromeda is invite-only. Please contact your Admin to request your account and a one-time access code.",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                color = Color(0xFFE4ECFF),
+                                fontWeight = FontWeight.Medium,
+                            ),
+                        )
+                    }
+
+                    // Mode Switcher: New Viewer | Returning Viewer | Admin
+                    SegmentedPillRow(
+                        options = listOf(
+                            OnboardingMode.NEW_VIEWER to "New Viewer",
+                            OnboardingMode.RETURNING_VIEWER to "Returning Viewer",
+                            OnboardingMode.ADMIN_LOGIN to "Admin",
+                        ),
+                        selected = uiState.mode,
+                        onSelect = { onSelectMode(it) },
+                        modifier = Modifier.onFocusChanged { roleSelectorHasFocus = it.hasFocus },
+                        autoSelectOnFocus = isTv,
+                        blockLeftAtStart = true,
+                        blockRightAtEnd = true,
+                        activeItemFocusRequester = roleSelectorActiveFocus,
+                        downFocusRequester = firstFormFieldFocus,
+                        onItemActivated = { mode ->
+                            onSelectMode(mode)
+                            if (isTv) {
+                                pendingFocusFormField = true
+                            }
+                        },
+                    )
+
+                    when (uiState.mode) {
+                        OnboardingMode.NEW_VIEWER -> {
+                            Text(
+                                text = "Enter the single-use access code created for you by your Admin. Your username and streaming access will be configured automatically.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = CouchColors.TextSecondary,
+                            )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "ONE-TIME ACCESS CODE",
+                                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
+                                    color = CouchColors.TextMuted,
+                                )
+                                TvTextField(
+                                    value = accessCode,
+                                    onValueChange = { accessCode = it },
+                                    placeholder = "ANDR-XXXX-XXXX",
+                                    modifier = Modifier
+                                        .focusRequester(firstFormFieldFocus)
+                                        .focusProperties { up = roleSelectorActiveFocus },
+                                )
+                            }
+
+                            if (showServerUrlField) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "ANDROMEDA CLOUD SERVER URL",
+                                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
+                                        color = CouchColors.TextMuted,
+                                    )
+                                    TvTextField(
+                                        value = serverUrlDraft,
+                                        onValueChange = { serverUrlDraft = it },
+                                        placeholder = "https://andromeda-cloud.yourname.workers.dev",
+                                    )
+                                }
+                            }
+                        }
+
+                        OnboardingMode.RETURNING_VIEWER -> {
+                            Text(
+                                text = "Returning after an update, reset, or setting up a new device? Request a fresh one-time code from your Admin and enter it below — your profile, preferences, watch history, Simkl account, and streaming access will be restored automatically.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = CouchColors.TextSecondary,
+                            )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "NEW ONE-TIME ACCESS CODE FROM ADMIN",
+                                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
+                                    color = CouchColors.TextMuted,
+                                )
+                                TvTextField(
+                                    value = accessCode,
+                                    onValueChange = { accessCode = it },
+                                    placeholder = "ANDR-XXXX-XXXX",
+                                    modifier = Modifier
+                                        .focusRequester(firstFormFieldFocus)
+                                        .focusProperties { up = roleSelectorActiveFocus },
+                                )
+                            }
+
+                            if (showServerUrlField) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "ANDROMEDA CLOUD SERVER URL",
+                                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
+                                        color = CouchColors.TextMuted,
+                                    )
+                                    TvTextField(
+                                        value = serverUrlDraft,
+                                        onValueChange = { serverUrlDraft = it },
+                                        placeholder = "https://andromeda-cloud.yourname.workers.dev",
+                                    )
+                                }
+                            }
+                        }
+
+                        OnboardingMode.ADMIN_LOGIN -> {
+                            Text(
+                                text = "Sign in with your Andromeda Cloud URL and Admin passcode to create accounts, manage one-time invite codes, and sync your streaming vault.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = CouchColors.TextSecondary,
+                            )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "ANDROMEDA CLOUD SERVER URL",
+                                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
+                                    color = CouchColors.TextMuted,
+                                )
+                                TvTextField(
+                                    value = serverUrlDraft,
+                                    onValueChange = { serverUrlDraft = it },
+                                    placeholder = "https://andromeda-cloud.yourname.workers.dev",
+                                    modifier = Modifier
+                                        .focusRequester(firstFormFieldFocus)
+                                        .focusProperties { up = roleSelectorActiveFocus },
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "ADMIN PASSCODE",
+                                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
+                                    color = CouchColors.TextMuted,
+                                )
+                                TvTextField(
+                                    value = adminPasscode,
+                                    onValueChange = { adminPasscode = it },
+                                    placeholder = "Enter your Admin passcode",
+                                    isPassword = true,
+                                )
+                            }
+                        }
+                    }
+
+                    if (uiState.errorMessage.isNotBlank()) {
+                        Text(
+                            text = uiState.errorMessage,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = Color(0xFFFF6B6B),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when (uiState.mode) {
+                            OnboardingMode.NEW_VIEWER -> {
+                                TvActionButton(
+                                    label = if (uiState.verifying) "Activating..." else "Activate Account",
+                                    leadingIcon = Icons.Rounded.Key,
+                                    primary = true,
+                                    onClick = {
+                                        if (!uiState.verifying) {
+                                            onRedeemCode(accessCode, OnboardingMode.NEW_VIEWER, serverUrlDraft)
+                                        }
+                                    },
+                                )
+                            }
+
+                            OnboardingMode.RETURNING_VIEWER -> {
+                                TvActionButton(
+                                    label = if (uiState.verifying) "Restoring..." else "Restore My Account",
+                                    leadingIcon = Icons.Rounded.Restore,
+                                    primary = true,
+                                    onClick = {
+                                        if (!uiState.verifying) {
+                                            onRedeemCode(accessCode, OnboardingMode.RETURNING_VIEWER, serverUrlDraft)
+                                        }
+                                    },
+                                )
+                            }
+
+                            OnboardingMode.ADMIN_LOGIN -> {
+                                TvActionButton(
+                                    label = if (uiState.verifying) "Signing In..." else "Sign In as Admin",
+                                    leadingIcon = Icons.Rounded.AdminPanelSettings,
+                                    primary = true,
+                                    onClick = {
+                                        if (!uiState.verifying) {
+                                            onAdminSignIn(serverUrlDraft, adminPasscode)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        if (uiState.mode != OnboardingMode.ADMIN_LOGIN) {
+                            TvActionButton(
+                                label = if (uiState.requestSheetOpen) "Hide Request" else "Request Code",
+                                leadingIcon = Icons.Rounded.NotificationsActive,
+                                primary = false,
+                                compact = true,
+                                onClick = { onSetRequestSheetOpen(!uiState.requestSheetOpen) },
+                            )
+                        }
+
+                        if (onStartCompanion != null && uiState.mode != OnboardingMode.ADMIN_LOGIN) {
+                            TvActionButton(
+                                label = "Use Phone",
+                                leadingIcon = Icons.Rounded.QrCode2,
+                                primary = false,
+                                compact = true,
+                                modifier = Modifier.focusRequester(phoneBtnFocus),
+                                onClick = {
+                                    onStartCompanion()
+                                    showCompanionModal = true
+                                },
+                            )
+                        }
+
+                        if (cloudBaseUrl.isNotBlank() && uiState.mode != OnboardingMode.ADMIN_LOGIN) {
+                            TvActionButton(
+                                label = if (showServerUrlField) "Hide Server" else "Server URL",
+                                primary = false,
+                                compact = true,
+                                onClick = { showServerUrlField = !showServerUrlField },
+                            )
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        if (!uiState.isFirstLaunch && !uiState.loggedOut) {
+                            TvActionButton(
+                                label = "Cancel",
+                                primary = false,
+                                compact = true,
+                                onClick = onCancel,
+                            )
+                        }
+                    }
+
+                    if (uiState.requestSheetOpen && uiState.mode != OnboardingMode.ADMIN_LOGIN) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .groupedSurface(RoundedCornerShape(16.dp), Color(0xCC0A0D14))
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = if (uiState.mode == OnboardingMode.RETURNING_VIEWER) {
+                                    "Request a New Code from Admin"
+                                } else {
+                                    "Request an Account & Access Code"
+                                },
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "Enter your real name so your Admin knows it's you. Once approved, your Admin will text you your one-time access code.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CouchColors.TextSecondary,
+                            )
+                            TvTextField(
+                                value = requestRealName,
+                                onValueChange = { requestRealName = it },
+                                placeholder = "Your real name (e.g. Alex Tremblay)",
+                            )
+                            TvTextField(
+                                value = requestNote,
+                                onValueChange = { requestNote = it },
+                                placeholder = "Optional note (e.g. Just updated my Chromecast)",
+                            )
+                            if (uiState.requestErrorMessage.isNotBlank()) {
+                                Text(
+                                    text = uiState.requestErrorMessage,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = Color(0xFFFF6B6B),
+                                )
+                            }
+                            if (uiState.requestSuccessMessage.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0x1F30D158))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = CouchColors.WatchedEmerald,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = uiState.requestSuccessMessage,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = CouchColors.WatchedEmerald,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                TvActionButton(
+                                    label = if (uiState.requestSubmitting) "Sending..." else "Send Request to Admin",
+                                    leadingIcon = Icons.Rounded.Send,
+                                    primary = true,
+                                    compact = true,
+                                    onClick = {
+                                        if (!uiState.requestSubmitting) {
+                                            onSubmitCodeRequest(
+                                                requestRealName,
+                                                uiState.mode,
+                                                requestNote,
+                                                serverUrlDraft,
+                                            )
+                                        }
+                                    },
+                                )
+                                TvActionButton(
+                                    label = "Close",
+                                    compact = true,
+                                    onClick = { onSetRequestSheetOpen(false) },
+                                )
+                            }
+                        }
+                    }
+                } else if (uiState.isReturningRestore) {
+                    // Step 2 (Returning Viewer): Everything Restored Summary!
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x2230D158))
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudDone,
+                            contentDescription = null,
+                            tint = CouchColors.WatchedEmerald,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Welcome back, ${uiState.activatedProfileName}!",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "Your account has been fully restored from Andromeda Cloud.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CouchColors.WatchedEmerald,
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .groupedSurface(RoundedCornerShape(14.dp), Color(0x990A0C12))
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RestoreCheckRow(
+                            label = if (uiState.streamingActivated) {
+                                "Streaming access automatically activated"
+                            } else {
+                                "Account profile restored"
+                            },
+                        )
+                        RestoreCheckRow(label = "Playback & subtitle preferences restored")
+                        if (uiState.restoredProgressCount > 0) {
+                            RestoreCheckRow(
+                                label = "Watch history restored (${uiState.restoredProgressCount} saved titles)",
+                            )
+                        }
+                        if (uiState.restoredSimklConnected) {
+                            val uname = uiState.restoredSimklUsername.ifBlank { "Simkl Member" }
+                            RestoreCheckRow(label = "Simkl account reconnected automatically ($uname)")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TvActionButton(
+                            label = "Start Watching",
+                            primary = true,
+                            onClick = onFinish,
+                            modifier = Modifier.focusRequester(initialFocus),
+                        )
+                    }
+                } else if (uiState.step == 2) {
+                    // Step 2 (New Viewer): Preferred Content Language, UI Language & Visual Category Picker (SPEC §3)
+                    val strings = LocalAppStrings.current
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x1F30D158))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = CouchColors.WatchedEmerald,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (uiState.streamingActivated) {
+                                "Welcome, ${uiState.activatedProfileName}! Instant streaming is ready."
+                            } else {
+                                "Welcome, ${uiState.activatedProfileName}! Your account is active."
+                            },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = CouchColors.WatchedEmerald,
+                        )
+                    }
+
+                    Text(
+                        text = strings.onboardingPrefsSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CouchColors.TextSecondary,
+                    )
+
+                    // Language selectors
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = strings.contentLanguageLabel.uppercase(),
+                                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.8.sp),
+                                color = CouchColors.TextMuted,
+                            )
+                            SegmentedPillRow(
+                                options = listOf("en" to "English", "fr" to "Français"),
+                                selected = preferences.contentLanguage,
+                                onSelect = { lang ->
+                                    onUpdatePreferences(preferences.copy(contentLanguage = lang))
+                                },
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = strings.uiLanguageLabel.uppercase(),
+                                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.8.sp),
+                                color = CouchColors.TextMuted,
+                            )
+                            SegmentedPillRow(
+                                options = listOf("en" to "English", "fr" to "Français"),
+                                selected = preferences.uiLanguage,
+                                onSelect = { lang ->
+                                    onUpdatePreferences(preferences.copy(uiLanguage = lang))
+                                },
+                            )
+                        }
+                    }
+
+                    // Visual Content Categories Picker ("What do you want to see?")
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = strings.whatDoYouWantToSee,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                        )
+                        Text(
+                            text = strings.whatDoYouWantToSeeHint,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CouchColors.TextSecondary,
+                        )
+                        CategoryThumbnailPicker(
+                            enabledCategories = preferences.enabledCategories,
+                            onToggleCategory = { cat ->
+                                val next = if (cat in preferences.enabledCategories) {
+                                    preferences.enabledCategories - cat
+                                } else {
+                                    preferences.enabledCategories + cat
+                                }
+                                onUpdatePreferences(
+                                    preferences.copy(
+                                        enabledCategories = next,
+                                        preferencesCompleted = true,
+                                    ),
+                                )
+                            },
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TvActionButton(
+                            label = strings.continueBtn,
+                            primary = true,
+                            onClick = {
+                                onUpdatePreferences(preferences.copy(preferencesCompleted = true))
+                                onContinueToSimklStep()
+                            },
+                            modifier = Modifier.focusRequester(initialFocus),
+                        )
+                    }
+                } else {
+                    // Step 3 (New Viewer): Optional Personal Simkl Setup with Guide
+                    Text(
+                        text = "Connect your personal Simkl account to sync your watchlist, track watched episodes, and get release alerts — your setup will be backed up automatically so you never have to reconfigure it again.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = CouchColors.TextSecondary,
+                    )
+
+                    SimklSetupGuideCard(compact = true)
+
+                    if (simklConfig.connected) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0x1F30D158))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = CouchColors.WatchedEmerald,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Simkl connected as ${simklConfig.username.ifBlank { "Simkl Member" }} (saved to cloud)",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = CouchColors.WatchedEmerald,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            TvTextField(
+                                value = simklApiKey,
+                                onValueChange = { simklApiKey = it },
+                                placeholder = "Paste your Simkl Client ID (API Key)",
+                                isPassword = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (simklAuthUi.polling) {
+                                TvActionButton(
+                                    label = "Cancel PIN",
+                                    compact = true,
+                                    onClick = onCancelSimklSignIn,
+                                )
+                            } else {
+                                TvActionButton(
+                                    label = "Sign In",
+                                    leadingIcon = Icons.Rounded.AutoAwesome,
+                                    primary = true,
+                                    compact = true,
+                                    onClick = { onConnectSimklWithKey(simklApiKey) },
+                                )
+                            }
+                        }
+
+                        if (simklAuthUi.userCode.isNotBlank() && simklAuthUi.polling) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .groupedSurface(RoundedCornerShape(14.dp), Color(0xFF0A0B0F))
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "Visit ${simklAuthUi.verificationUri} and enter this PIN:",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                CodeSlotsDisplay(
+                                    code = simklAuthUi.userCode,
+                                    verified = simklConfig.connected,
+                                )
+                                Text(
+                                    text = simklAuthUi.statusMessage,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = CouchColors.TextSecondary,
+                                )
+                            }
+                        } else if (simklAuthUi.statusMessage.isNotBlank()) {
+                            Text(
+                                text = simklAuthUi.statusMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CouchColors.AccentStarlight,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TvActionButton(
+                            label = if (simklConfig.connected) "Start Watching" else "Skip for Now",
+                            primary = simklConfig.connected,
+                            onClick = onFinish,
+                            modifier = Modifier.focusRequester(initialFocus),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showCompanionModal && onStopCompanion != null) {
+            val doneFocus = remember { FocusRequester() }
+            TvDialogWrapper(
+                overlayId = "onboarding_companion",
+                returnFocusRequester = phoneBtnFocus,
+                onDismissRequest = {
+                    showCompanionModal = false
+                    onStopCompanion()
+                },
+            ) {
+                TvModalFocusEffect(doneFocus)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.78f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .width(520.dp)
+                            .liquidGlassSurface(shape = RoundedCornerShape(22.dp), tint = Color(0xEA12141C))
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("Sign In from Your Phone", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Open this address in any browser on the same Wi-Fi to enter your one-time access code from your Admin:",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .groupedSurface(RoundedCornerShape(12.dp), Color(0xFF0A0B0F))
+                                .padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = companionUrl ?: "Starting local server...",
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        TvActionButton(
+                            label = "Done",
+                            primary = true,
+                            onClick = {
+                                showCompanionModal = false
+                                onStopCompanion()
+                            },
+                            modifier = Modifier.focusRequester(doneFocus),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun RestoreCheckRow(label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.CheckCircle,
+            contentDescription = null,
+            tint = CouchColors.WatchedEmerald,
+            modifier = Modifier.size(17.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = Color.White,
+        )
+    }
+}
+
+@Composable
+private fun StepBadge(
+    label: String,
+    active: Boolean,
+    completed: Boolean,
+) {
+    val bg = when {
+        completed -> Color(0x2630D158)
+        active -> Color(0x26FFFFFF)
+        else -> Color(0x10FFFFFF)
+    }
+    val fg = when {
+        completed -> CouchColors.WatchedEmerald
+        active -> Color.White
+        else -> CouchColors.TextMuted
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}

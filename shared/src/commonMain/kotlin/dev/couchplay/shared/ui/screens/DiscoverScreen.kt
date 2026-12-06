@@ -1,0 +1,735 @@
+package dev.couchplay.shared.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import dev.couchplay.shared.data.sources.BrandEntity
+import dev.couchplay.shared.data.sources.DiscoverMediaFilter
+import dev.couchplay.shared.data.sources.DiscoverSortOption
+import dev.couchplay.shared.data.sources.TmdbCatalogProvider
+import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.platform.formatOneDecimal
+import dev.couchplay.shared.ui.DiscoverUiState
+import dev.couchplay.shared.ui.LocalBrowseViewStateStore
+import dev.couchplay.shared.ui.NavTab
+import dev.couchplay.shared.ui.components.BrandLogoImage
+import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
+import dev.couchplay.shared.ui.components.LocalIsTvDevice
+import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
+import dev.couchplay.shared.ui.components.LocalWatchedIndex
+import dev.couchplay.shared.ui.components.SegmentedPillRow
+import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
+import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
+import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
+import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
+import dev.couchplay.shared.ui.rememberPersistentLazyGridState
+import dev.couchplay.shared.ui.theme.CouchColors
+import kotlinx.coroutines.launch
+
+/**
+ * CineLite Live TMDB Catalog Discover Tab (SPEC §8, matches 02-discover-catalog.png):
+ * - Header: LIVE TMDB CATALOG eyebrow + All Movies & TV Shows + subtitle
+ * - Top-right: Media-type pill switcher (All | Movies | TV Shows | Networks & Studios) + Sort cycle
+ * - Genre filter strip: 24 TMDB genres + All Genres + left/right scroll arrow buttons
+ * - Infinite vertical poster grid with title, IMDb star rating, year, and Movie/Series label
+ */
+@Composable
+fun DiscoverScreen(
+    uiState: DiscoverUiState,
+    items: List<MediaItem>,
+    brandLogos: Map<String, String> = emptyMap(),
+    loading: Boolean,
+    onFilterChanged: (DiscoverMediaFilter, DiscoverSortOption, Int?) -> Unit,
+    onLoadNextPage: () -> Unit,
+    onOpenBrand: (BrandEntity) -> Unit,
+    onOpenDetail: (MediaItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalAppStrings.current
+    val isTv = LocalIsTvDevice.current
+    val scope = rememberCoroutineScope()
+    val viewStateStore = LocalBrowseViewStateStore.current
+    val navCoordinator = LocalTvBrowseNavCoordinator.current
+    val topFilterFocus = remember { FocusRequester() }
+
+    DisposableEffect(navCoordinator, topFilterFocus) {
+        navCoordinator.firstContentFocusRequester = topFilterFocus
+        onDispose {
+            if (navCoordinator.firstContentFocusRequester === topFilterFocus) {
+                navCoordinator.firstContentFocusRequester = null
+            }
+        }
+    }
+
+    val mediaFilter = uiState.mediaFilter
+    val sortOption = uiState.sortOption
+    val selectedGenreId = uiState.selectedGenreId
+    val isBrandsMode = mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS
+
+    val pageKey = "tab_${NavTab.DISCOVER.name}"
+    val pendingFocusKey = rememberPendingFocusKeyFor(pageKey)
+    val genreListState = rememberLazyListState()
+    val axisLock = LocalDesktopScrollAxisLock.current
+
+    fun triggerReload(
+        nextFilter: DiscoverMediaFilter = mediaFilter,
+        nextSort: DiscoverSortOption = sortOption,
+        nextGenre: Int? = selectedGenreId,
+    ) {
+        onFilterChanged(nextFilter, nextSort, nextGenre)
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        CrtWarpBackground(intensity = 0.08f)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = if (isTv) 72.dp else 80.dp),
+        ) {
+            // Header row: Left title + Right filter & sort controls
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 44.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color(0xFFE50914),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = strings.discoverEyebrow,
+                            color = Color(0xFFE50914),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.4.sp,
+                        )
+                    }
+                    Text(
+                        text = strings.discoverHeading,
+                        style = MaterialTheme.typography.displaySmall.copy(fontSize = 30.sp),
+                        color = Color.White,
+                    )
+                    Text(
+                        text = strings.discoverSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CouchColors.TextSecondary,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = if (isTv) {
+                        Modifier
+                            .onFocusChanged { state ->
+                                if (state.hasFocus) navCoordinator.scrollToTop()
+                            }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
+                                    navCoordinator.focusTopNav()
+                                } else {
+                                    false
+                                }
+                            }
+                    } else {
+                        Modifier
+                    },
+                ) {
+                    SegmentedPillRow(
+                        options = listOf(
+                            DiscoverMediaFilter.ALL to strings.discoverAll,
+                            DiscoverMediaFilter.MOVIES to strings.discoverMovies,
+                            DiscoverMediaFilter.TV_SHOWS to strings.discoverTvShows,
+                            DiscoverMediaFilter.NETWORKS_STUDIOS to strings.discoverNetworks,
+                        ),
+                        selected = mediaFilter,
+                        onSelect = { triggerReload(nextFilter = it) },
+                        activeItemFocusRequester = topFilterFocus,
+                    )
+                    if (!isBrandsMode) {
+                        TvActionButton(
+                            label = discoverSortLabel(sortOption, strings),
+                            leadingIcon = Icons.Rounded.FilterList,
+                            compact = true,
+                            onClick = {
+                                val entries = DiscoverSortOption.entries
+                                val next = entries[(entries.indexOf(sortOption) + 1) % entries.size]
+                                triggerReload(nextSort = next)
+                            },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(
+                color = Color(0x14FFFFFF),
+                modifier = Modifier.padding(horizontal = 44.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+
+            if (!isBrandsMode) {
+                // Genre Filter Strip header + left/right scroll arrows
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 44.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${strings.discoverFilterGenre} (${TmdbCatalogProvider.DISCOVER_GENRES.size} AVAILABLE)",
+                        color = CouchColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp,
+                    )
+                    if (!isTv) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GenreScrollArrow(Icons.Rounded.ChevronLeft) {
+                                scope.launch {
+                                    val target = (genreListState.firstVisibleItemIndex - 4).coerceAtLeast(0)
+                                    genreListState.animateScrollToItem(target)
+                                }
+                            }
+                            GenreScrollArrow(Icons.Rounded.ChevronRight) {
+                                scope.launch {
+                                    val target = (genreListState.firstVisibleItemIndex + 4)
+                                        .coerceAtMost(TmdbCatalogProvider.DISCOVER_GENRES.size)
+                                    genreListState.animateScrollToItem(target)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // Scrollable 24-genre pill strip
+                LazyRow(
+                    state = genreListState,
+                    userScrollEnabled = !axisLock.enabled,
+                    contentPadding = PaddingValues(
+                        start = 44.dp,
+                        end = 44.dp,
+                        top = if (isTv) 6.dp else 2.dp,
+                        bottom = if (isTv) 6.dp else 2.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fluidHorizontalWheelScroll(genreListState, axisLock),
+                ) {
+                    item(key = "genre_all") {
+                        GenreChipButton(
+                            label = strings.discoverAllGenres,
+                            selected = selectedGenreId == null,
+                            onClick = { triggerReload(nextGenre = null) },
+                        )
+                    }
+                    items(TmdbCatalogProvider.DISCOVER_GENRES, key = { it.id }) { g ->
+                        GenreChipButton(
+                            label = if (strings.isFrench) g.nameFr else g.nameEn,
+                            selected = selectedGenreId == g.id,
+                            onClick = { triggerReload(nextGenre = g.id) },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+            }
+
+            if (isBrandsMode) {
+                val brandsGridState = rememberPersistentLazyGridState(
+                    key = "${pageKey}::brands",
+                    itemCount = TmdbCatalogProvider.STREAMING_NETWORKS.size + TmdbCatalogProvider.FILM_STUDIOS.size,
+                )
+                DisposableEffect(navCoordinator, brandsGridState, isTv) {
+                    val scrollTopHandler: () -> Unit = {
+                        if (isTv && (brandsGridState.firstVisibleItemIndex != 0 || brandsGridState.firstVisibleItemScrollOffset != 0)) {
+                            scope.launch { brandsGridState.scrollToItem(0, 0) }
+                        }
+                    }
+                    navCoordinator.onScrollToTop = scrollTopHandler
+                    onDispose {
+                        if (navCoordinator.onScrollToTop === scrollTopHandler) navCoordinator.onScrollToTop = null
+                    }
+                }
+                LaunchedEffect(brandsGridState, navCoordinator) {
+                    snapshotFlow {
+                        brandsGridState.firstVisibleItemIndex == 0 && brandsGridState.firstVisibleItemScrollOffset <= 40
+                    }.collect { atTop ->
+                        if (atTop) navCoordinator.onScrolledToTop?.invoke()
+                        else navCoordinator.onScrolledBelowTop?.invoke()
+                    }
+                }
+                LazyVerticalGrid(
+                    state = brandsGridState,
+                    columns = GridCells.Adaptive(210.dp),
+                    contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 6.dp, bottom = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    item(key = "hdr_streaming_networks", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            text = strings.discoverStreamingNetworks,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+                        )
+                    }
+                    items(TmdbCatalogProvider.STREAMING_NETWORKS, key = { it.id }) { brand ->
+                        val cardKey = "brand_${brand.id}"
+                        val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
+                        BrandLogoCard(
+                            brand = brand,
+                            logoUrl = brandLogos[brand.id],
+                            focusRequester = restoreFocus,
+                            onClick = {
+                                viewStateStore.saveScrollPosition(
+                                    "${pageKey}::brands",
+                                    brandsGridState.firstVisibleItemIndex,
+                                    brandsGridState.firstVisibleItemScrollOffset,
+                                )
+                                viewStateStore.recordClickedCard(pageKey, cardKey)
+                                onOpenBrand(brand)
+                            },
+                        )
+                    }
+                    item(key = "hdr_film_studios", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            text = strings.discoverFilmStudios,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            modifier = Modifier.padding(top = 18.dp, bottom = 2.dp),
+                        )
+                    }
+                    items(TmdbCatalogProvider.FILM_STUDIOS, key = { it.id }) { brand ->
+                        val cardKey = "brand_${brand.id}"
+                        val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
+                        BrandLogoCard(
+                            brand = brand,
+                            logoUrl = brandLogos[brand.id],
+                            focusRequester = restoreFocus,
+                            onClick = {
+                                viewStateStore.saveScrollPosition(
+                                    "${pageKey}::brands",
+                                    brandsGridState.firstVisibleItemIndex,
+                                    brandsGridState.firstVisibleItemScrollOffset,
+                                )
+                                viewStateStore.recordClickedCard(pageKey, cardKey)
+                                onOpenBrand(brand)
+                            },
+                        )
+                    }
+                }
+            } else when {
+                loading && items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+                }
+                items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No titles matched this filter.", color = CouchColors.TextSecondary)
+                }
+                else -> {
+                    val gridState = rememberPersistentLazyGridState(key = pageKey, itemCount = items.size)
+                    DisposableEffect(navCoordinator, gridState, isTv) {
+                        val scrollTopHandler: () -> Unit = {
+                            if (isTv && (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)) {
+                                scope.launch { gridState.scrollToItem(0, 0) }
+                            }
+                        }
+                        navCoordinator.onScrollToTop = scrollTopHandler
+                        onDispose {
+                            if (navCoordinator.onScrollToTop === scrollTopHandler) navCoordinator.onScrollToTop = null
+                        }
+                    }
+                    LaunchedEffect(gridState, navCoordinator) {
+                        snapshotFlow {
+                            gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset <= 40
+                        }.collect { atTop ->
+                            if (atTop) navCoordinator.onScrolledToTop?.invoke()
+                            else navCoordinator.onScrolledBelowTop?.invoke()
+                        }
+                    }
+                    LaunchedEffect(mediaFilter, sortOption, selectedGenreId) {
+                        val saved = viewStateStore.getScrollPosition(pageKey)
+                        if (saved.index == 0 && saved.offset == 0 &&
+                            (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)
+                        ) {
+                            gridState.scrollToItem(0, 0)
+                        }
+                    }
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Adaptive(172.dp),
+                        contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 4.dp, bottom = 44.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(22.dp),
+                    ) {
+                        itemsIndexed(items, key = { _, m -> "${m.type}:${m.canonicalKey()}" }) { index, media ->
+                            if (index >= items.size - 6 && !loading) {
+                                LaunchedEffect(items.size) { onLoadNextPage() }
+                            }
+                            val cardKey = "card_${media.type}:${media.canonicalKey()}"
+                            val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
+                            VerticalDiscoverPosterCard(
+                                item = media,
+                                focusRequester = restoreFocus,
+                                onClick = {
+                                    viewStateStore.saveScrollPosition(
+                                        pageKey,
+                                        gridState.firstVisibleItemIndex,
+                                        gridState.firstVisibleItemScrollOffset,
+                                    )
+                                    viewStateStore.recordClickedCard(pageKey, cardKey)
+                                    onOpenDetail(media)
+                                },
+                            )
+                        }
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TvActionButton(
+                                    label = strings.loadMoreBtn,
+                                    compact = true,
+                                    onClick = onLoadNextPage,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BrandLogoCard(
+    brand: BrandEntity,
+    logoUrl: String?,
+    onClick: () -> Unit,
+    focusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    FocusableSurface(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(112.dp)
+            .semantics { contentDescription = brand.name }
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+        shape = RoundedCornerShape(16.dp),
+        containerColor = Color(0xFF141722),
+        focusedContainerColor = Color(0xFF1D2130),
+        border = BorderStroke(1.dp, Color(0x1CFFFFFF)),
+        focusedBorder = BorderStroke(2.dp, Color.White),
+        scaleOnFocus = 1.04f,
+        showGlassSheen = false,
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            BrandLogoImage(
+                brand = brand,
+                remoteLogoUrl = logoUrl,
+                maxWidth = 164.dp,
+                maxHeight = 56.dp,
+            )
+        }
+    }
+}
+
+@Composable
+fun VerticalDiscoverPosterCard(
+    item: MediaItem,
+    onClick: () -> Unit,
+    focusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    val isWatched = LocalWatchedIndex.current.isWatched(item)
+    val art = item.posterUrl ?: item.backdropUrl
+    val model = rememberOptimizedImageModel(art, tvWidthPx = 340, tvHeightPx = 510)
+    var cardFocused by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f),
+        ) {
+            FocusableSurface(
+                onClick = onClick,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+                shape = RoundedCornerShape(12.dp),
+                containerColor = Color(0xFF151722),
+                focusedContainerColor = Color(0xFF1E2130),
+                border = BorderStroke(1.dp, Color(0x14FFFFFF)),
+                focusedBorder = BorderStroke(if (LocalIsTvDevice.current) 3.dp else 2.5.dp, Color.White),
+                scaleOnFocus = 1.045f,
+                onFocusedChange = { cardFocused = it },
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (model != null) {
+                        AsyncImage(
+                            model = model,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    // Top-left badge: #1..#N playlist rank for Favorites, or unified dark/gold NEW SEASON / UNRELEASED pill
+                    when {
+                        item.playlistRank != null -> {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xE6F5C518))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = "#${item.playlistRank}",
+                                    color = Color(0xFF0A0B0F),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                        }
+                        item.isNewSeason || item.isUnreleased -> {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xD90A0B0F))
+                                    .border(0.75.dp, Color(0x99F5C518), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (item.isNewSeason) "NEW SEASON" else "UNRELEASED",
+                                    color = CouchColors.AccentStarlight,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.4.sp,
+                                    lineHeight = 11.sp,
+                                )
+                            }
+                        }
+                    }
+                    if (isWatched && !item.isUnreleased) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xD9102A18))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text("✓", color = CouchColors.WatchedEmerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = item.title,
+                color = if (cardFocused) CouchColors.FocusWhite else Color.White.copy(alpha = 0.90f),
+                fontSize = 13.sp,
+                fontWeight = if (cardFocused) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val typeLabel = if (item.type == MediaType.SERIES) "TV Show" else "Movie"
+                if (item.isUnreleased || item.isNewSeason) {
+                    val shortDt = item.releaseDate?.let {
+                        dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(it)
+                    }
+                    Text(
+                        text = if (shortDt != null) "Out $shortDt" else "Coming Soon",
+                        color = CouchColors.AccentStarlight.copy(alpha = 0.92f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    Text("·", color = CouchColors.TextMuted, fontSize = 11.sp)
+                    Text(
+                        text = typeLabel,
+                        color = CouchColors.TextMuted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    item.rating?.takeIf { it > 0.0 }?.let { r ->
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = CouchColors.AccentStarlight,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = formatOneDecimal(r),
+                            color = CouchColors.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text("/", color = CouchColors.TextMuted, fontSize = 11.sp)
+                    }
+                    item.year?.let { y ->
+                        Text(y.toString(), color = CouchColors.TextMuted, fontSize = 11.5.sp)
+                        Text("/", color = CouchColors.TextMuted, fontSize = 11.sp)
+                    }
+                    Text(
+                        text = typeLabel,
+                        color = CouchColors.TextMuted,
+                        fontSize = 11.5.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GenreChipButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    FocusableSurface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        containerColor = if (selected) Color.White else Color(0xFF171923),
+        focusedContainerColor = Color.White,
+        border = BorderStroke(1.dp, if (selected) Color.White else Color(0x1FFFFFFF)),
+        focusedBorder = BorderStroke(1.5.dp, Color.White),
+        scaleOnFocus = 1.03f,
+    ) { focused ->
+        Text(
+            text = label,
+            color = if (selected || focused) CouchColors.BgVoid else CouchColors.TextSecondary,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@Composable
+private fun GenreScrollArrow(icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    FocusableSurface(
+        onClick = onClick,
+        modifier = Modifier.size(28.dp),
+        shape = CircleShape,
+        containerColor = Color(0xFF1A1C26),
+        focusedContainerColor = Color.White,
+        border = BorderStroke(1.dp, Color(0x1EFFFFFF)),
+        focusedBorder = BorderStroke(1.5.dp, Color.White),
+        contentAlignment = Alignment.Center,
+    ) { focused ->
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (focused) CouchColors.BgVoid else Color.White,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}

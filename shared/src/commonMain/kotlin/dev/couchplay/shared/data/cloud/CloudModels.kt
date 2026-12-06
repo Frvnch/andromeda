@@ -1,0 +1,252 @@
+package dev.couchplay.shared.data.cloud
+
+import dev.couchplay.shared.model.MediaSourceConfig
+import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.SimklProfileConfig
+import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.WatchProgress
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class CloudProfileSnapshot(
+    val playerSettings: PlayerSettings = PlayerSettings(),
+    val preferences: UserPreferences = UserPreferences(),
+    val progress: List<WatchProgress> = emptyList(),
+    val simkl: SimklProfileConfig = SimklProfileConfig(),
+    val customSources: List<MediaSourceConfig> = emptyList(),
+)
+
+@Serializable
+data class SportsAddonDto(
+    val id: String,
+    val manifestUrl: String,
+    val name: String,
+    val version: String = "",
+    val iconUrl: String? = null,
+    val description: String = "",
+    val enabled: Boolean = true,
+    val resources: List<String> = emptyList(),
+    val types: List<String> = emptyList(),
+    val catalogCount: Int = 0,
+    val catalogNames: List<String> = emptyList(),
+    val supportsCatalog: Boolean = false,
+    val supportsStream: Boolean = false,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class SportsManifestPreview(
+    val manifestUrl: String,
+    val name: String,
+    val version: String = "",
+    val iconUrl: String? = null,
+    val description: String = "",
+    val resources: List<String> = emptyList(),
+    val types: List<String> = emptyList(),
+    val catalogCount: Int = 0,
+    val catalogNames: List<String> = emptyList(),
+    val supportsCatalog: Boolean = false,
+    val supportsStream: Boolean = false,
+)
+
+@Serializable
+data class ImdbRatingDto(
+    val rating: Double,
+    val votes: Int = 0,
+)
+
+data class RuntimeConfigResult(
+    val success: Boolean,
+    val streamRoutingMode: String = "direct", // "direct" | "proxied"
+    val hasTmdbKey: Boolean = false,
+    val sportsAddons: List<SportsAddonDto> = emptyList(),
+    val error: String = "",
+)
+
+data class AdminSportsAddonsResult(
+    val success: Boolean,
+    val manifest: SportsManifestPreview? = null,
+    val sportsAddons: List<SportsAddonDto> = emptyList(),
+    val error: String = "",
+)
+
+data class SignStreamResult(
+    val success: Boolean,
+    val proxiedUrl: String = "",
+    val expiresInSec: Int = 0,
+    val error: String = "",
+)
+
+@Serializable
+data class CloudSimklSecrets(
+    val clientId: String = "",
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresAt: String = "",
+) {
+    val hasAny: Boolean
+        get() = clientId.isNotBlank() || accessToken.isNotBlank() || refreshToken.isNotBlank()
+}
+
+@Serializable
+data class AdminManagedUser(
+    val id: String,
+    val username: String,
+    val avatarColorHex: String = "#8AB4F8",
+    val avatarImageUrl: String? = null,
+    val status: String = "active", // "active" | "revoked"
+    val createdAt: Long = 0L,
+    val lastCodeGeneratedAt: Long? = null,
+    val lastRedeemedAt: Long? = null,
+    val lastSyncedAt: Long? = null,
+    val hasSimklConnected: Boolean = false,
+    val simklUsername: String = "",
+    val activeCode: String? = null,
+    val latestCodeMasked: String? = null,
+    val latestCodeUsed: Boolean = false,
+    val latestCodeUsedAt: Long? = null,
+    val latestCodeRevoked: Boolean = false,
+)
+
+@Serializable
+data class CloudRedeemedUserInfo(
+    val id: String,
+    val username: String,
+    val avatarColorHex: String = "#8AB4F8",
+    val avatarImageUrl: String? = null,
+    val lastCodeGeneratedAt: Long? = null,
+    val lastSyncedAt: Long? = null,
+)
+
+data class AdminLoginResult(
+    val success: Boolean,
+    val adminToken: String = "",
+    val hasTorboxKey: Boolean = false,
+    val torboxUpdatedAt: Long? = null,
+    val error: String = "",
+)
+
+@Serializable
+data class CodeRequestItem(
+    val id: String,
+    val requesterName: String,
+    val requestType: String = "new", // "new" | "returning"
+    val note: String = "",
+    val deviceName: String = "",
+    val status: String = "pending",
+    val createdAt: Long = 0L,
+    val resolvedAt: Long? = null,
+)
+
+@Serializable
+data class NotificationConfigDto(
+    val enabled: Boolean = false,
+    val channel: String = "none", // "webpush" | "sms" | "none"
+    val subscribedCount: Int = 0,
+    val deviceLabels: List<String> = emptyList(),
+    val phoneSetupUrl: String = "",
+    val ntfyTopic: String = "",
+    val ntfyServerUrl: String = "",
+)
+
+data class AdminOverviewResult(
+    val success: Boolean,
+    val hasTorboxKey: Boolean = false,
+    val torboxUpdatedAt: Long? = null,
+    val hasTmdbKey: Boolean = false,
+    val streamRoutingMode: String = "direct",
+    val sportsAddons: List<SportsAddonDto> = emptyList(),
+    val imdbRatingsLastSync: Long? = null,
+    val notifications: NotificationConfigDto = NotificationConfigDto(),
+    val pendingRequests: List<CodeRequestItem> = emptyList(),
+    val users: List<AdminManagedUser> = emptyList(),
+    val unauthorized: Boolean = false,
+    val error: String = "",
+)
+
+data class SubmitCodeRequestResult(
+    val success: Boolean,
+    val requestId: String = "",
+    val notifiedPhone: Boolean = false,
+    val message: String = "",
+    val error: String = "",
+)
+
+data class AdminApproveRequestResult(
+    val success: Boolean,
+    val code: String = "",
+    val user: AdminManagedUser? = null,
+    val isExistingUser: Boolean = false,
+    val error: String = "",
+)
+
+data class AdminNotificationSetupResult(
+    val success: Boolean,
+    val notifications: NotificationConfigDto = NotificationConfigDto(),
+    val error: String = "",
+)
+
+data class AdminCreateUserResult(
+    val success: Boolean,
+    val code: String = "",
+    val user: AdminManagedUser? = null,
+    val error: String = "",
+)
+
+data class AdminGenerateCodeResult(
+    val success: Boolean,
+    val code: String = "",
+    val lastCodeGeneratedAt: Long? = null,
+    val user: AdminManagedUser? = null,
+    val error: String = "",
+)
+
+data class RedeemInviteResult(
+    val success: Boolean,
+    val sessionToken: String = "",
+    val isReturningUser: Boolean = false,
+    val user: CloudRedeemedUserInfo? = null,
+    val torboxApiKey: String = "",
+    val profileState: CloudProfileSnapshot = CloudProfileSnapshot(),
+    val simklSecrets: CloudSimklSecrets = CloudSimklSecrets(),
+    val errorCode: String = "",
+    val error: String = "",
+)
+
+data class PullCloudStateResult(
+    val success: Boolean,
+    val user: CloudRedeemedUserInfo? = null,
+    val torboxApiKey: String = "",
+    val profileState: CloudProfileSnapshot = CloudProfileSnapshot(),
+    val simklSecrets: CloudSimklSecrets = CloudSimklSecrets(),
+    val sessionRevoked: Boolean = false,
+    val error: String = "",
+)
+
+data class CloudActionResult(
+    val success: Boolean,
+    val timestampMs: Long? = null,
+    val error: String = "",
+)
+
+data class AdminUiState(
+    val signedIn: Boolean = false,
+    val loading: Boolean = false,
+    val cloudBaseUrl: String = "",
+    val hasTorboxKey: Boolean = false,
+    val torboxUpdatedAt: Long? = null,
+    val hasTmdbKey: Boolean = false,
+    val streamRoutingMode: String = "direct", // "direct" | "proxied"
+    val sportsAddons: List<SportsAddonDto> = emptyList(),
+    val sportsAddonPreview: SportsManifestPreview? = null,
+    val sportsAddonVerifying: Boolean = false,
+    val imdbRatingsLastSync: Long? = null,
+    val notifications: NotificationConfigDto = NotificationConfigDto(),
+    val pendingRequests: List<CodeRequestItem> = emptyList(),
+    val users: List<AdminManagedUser> = emptyList(),
+    val latestGeneratedCode: String? = null,
+    val latestGeneratedForUsername: String? = null,
+    val errorMessage: String = "",
+    val statusMessage: String = "",
+)

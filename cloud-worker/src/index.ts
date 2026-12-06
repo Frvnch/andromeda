@@ -1,0 +1,2143 @@
+import {
+  decryptSecret,
+  encryptSecret,
+  generateOneTimeInviteCode,
+  maskUsedInviteCode,
+  normalizeInviteCode,
+  randomId,
+  randomTokenHex,
+  sha256Hex,
+  timingSafeEqual,
+} from "./crypto";
+import {
+  ANDROMEDA_ICON_180_B64,
+  ANDROMEDA_ICON_192_B64,
+  ANDROMEDA_ICON_512_B64,
+  ANDROMEDA_ICON_PNG_B64,
+} from "./pwaIcon";
+import {
+  renderAdminManifestJson,
+  renderAdminPhoneAppHtml,
+  renderAdminServiceWorkerJs,
+} from "./phoneAppHtml";
+import {
+  renderWebAppHtml,
+  renderWebManifestJson,
+  renderWebServiceWorkerJs,
+} from "./webAppHtml";
+import {
+  DEFAULT_RELEASE_MANIFEST,
+  validateAndNormalizeReleaseManifest,
+} from "./releases";
+import {
+  generateVapidKeys,
+  publicKeyB64UrlFromVapidJwk,
+  sendWebPushNotification,
+  type PushSubscriptionRecord,
+  type VapidJwk,
+} from "./webpush";
+import {
+  buildProxiedStreamUrl,
+  handleProxiedStreamRequest,
+  isAllowedTorBoxHost,
+  isSsrfSafeHttpUrl,
+  sanitizeProxyHeaders,
+  signStreamToken,
+  type ProxyStreamKind,
+} from "./streamProxy";
+import { lookupImdbRatings, syncDailyImdbRatings } from "./imdbRatings";
+
+export interface Env {
+  DB: D1Database;
+  ADMIN_PASSWORD: string;
+  VAULT_ENCRYPTION_KEY: string;
+  TMDB_API_KEY?: string;
+  // Optional Twilio SMS secrets (if Admin prefers paid carrier SMS instead of free ntfy)
+  TWILIO_ACCOUNT_SID?: string;
+  TWILIO_AUTH_TOKEN?: string;
+  TWILIO_FROM_NUMBER?: string;
+  ADMIN_PHONE_NUMBER?: string;
+}
+
+interface SportsAddonRow {
+  id: string;
+  manifest_url: string;
+  name: string;
+  version: string;
+  icon_url: string | null;
+  description: string;
+  capabilities_json: string;
+  enabled: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface ParsedStremioManifest {
+  manifestUrl: string;
+  name: string;
+  version: string;
+  iconUrl: string | null;
+  description: string;
+  resources: string[];
+  types: string[];
+  catalogCount: number;
+  catalogNames: string[];
+  supportsCatalog: boolean;
+  supportsStream: boolean;
+}
+
+interface UserRow {
+  id: string;
+  username: string;
+  avatar_color: string;
+  avatar_image_url: string | null;
+  role: string;
+  status: string;
+  profile_state_json: string;
+  encrypted_secrets_json: string;
+  last_code_generated_at: number | null;
+  last_redeemed_at: number | null;
+  last_synced_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface InviteCodeRow {
+  id: string;
+  user_id: string;
+  code_hash: string;
+  code_display: string;
+  code_type: string;
+  created_at: number;
+  used_at: number | null;
+  revoked_at: number | null;
+}
+
+interface SessionRow {
+  token_hash: string;
+  user_id: string;
+  role: string;
+  device_name: string;
+  created_at: number;
+  last_seen_at: number;
+  revoked_at: number | null;
+}
+
+interface VaultRow {
+  key: string;
+  encrypted_value: string;
+  updated_at: number;
+}
+
+interface CodeRequestRow {
+  id: string;
+  requester_name: string;
+  request_type: string;
+  note: string;
+  device_name: string;
+  ip_hash: string;
+  status: string;
+  action_token_hash: string | null;
+  resolved_user_id: string | null;
+  generated_code_masked: string | null;
+  created_at: number;
+  resolved_at: number | null;
+}
+
+const AVATAR_PALETTE = ["#8AB4F8", "#30D158", "#F5C518", "#FF6B6B", "#BF5AF2"];
+const IP_COOLDOWN_MS = 15 * 60 * 1000; // 1 request per 15 min per IP
+const IP_DAILY_LIMIT = 3; // max 3 requests per 24h per IP
+const NAME_COOLDOWN_MS = 30 * 60 * 1000; // 30 min per name
+const GLOBAL_DAILY_ALERT_LIMIT = 15; // hard anti-spam ceiling per 24h
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type,Authorization,Range",
+  "Cache-Control": "no-store",
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+function htmlResponse(html: string, status = 200): Response {
+  return new Response(html, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Frame-Options": "DENY",
+    },
+  });
+}
+
+function errorResponse(message: string, status = 400, code = "error"): Response {
+  return jsonResponse({ ok: false, error: message, code }, status);
+}
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+async function readJsonBody<T>(request: Request): Promise<T | null> {
+  try {
+    return (await request.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+function extractBearer(request: Request): string {
+  const auth = request.headers.get("Authorization") ?? "";
+  if (!auth.toLowerCase().startsWith("bearer ")) return "";
+  return auth.slice(7).trim();
+}
+
+const SESSION_TOUCH_INTERVAL_MS = 60 * 60 * 1000; // Update sessions.last_seen_at at most once per hour
+
+async function requireSession(
+  request: Request,
+  env: Env,
+  requiredRole?: "admin" | "viewer"
+): Promise<{ session: SessionRow } | { response: Response }> {
+  const rawToken = extractBearer(request);
+  if (!rawToken) {
+    return { response: errorResponse("Authentication required.", 401, "unauthorized") };
+  }
+  const tokenHash = await sha256Hex(rawToken);
+  const session = await env.DB.prepare(
+    "SELECT token_hash, user_id, role, device_name, created_at, last_seen_at, revoked_at FROM sessions WHERE token_hash = ?"
+  )
+    .bind(tokenHash)
+    .first<SessionRow>();
+
+  if (!session || session.revoked_at !== null) {
+    return { response: errorResponse("Session expired or revoked.", 401, "session_revoked") };
+  }
+  if (requiredRole === "admin" && session.role !== "admin") {
+    return { response: errorResponse("Admin access required.", 403, "forbidden") };
+  }
+  const now = Date.now();
+  // Throttle last_seen_at writes (at most 1x/hour) and never fail an authenticated read
+  // if D1 writes are temporarily rate-limited (e.g. D1 free-tier daily row write quota).
+  if (now - Number(session.last_seen_at || 0) >= SESSION_TOUCH_INTERVAL_MS) {
+    try {
+      await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
+        .bind(now, tokenHash)
+        .run();
+    } catch (err) {
+      console.warn(JSON.stringify({ event: "session_touch_skipped", error: String(err) }));
+    }
+  }
+
+  return { session };
+}
+
+async function getVaultValue(env: Env, vaultKey: string): Promise<{ value: string; updatedAt: number | null }> {
+  const row = await env.DB.prepare(
+    "SELECT key, encrypted_value, updated_at FROM app_vault WHERE key = ?"
+  )
+    .bind(vaultKey)
+    .first<VaultRow>();
+  if (!row || !row.encrypted_value) {
+    return { value: "", updatedAt: null };
+  }
+  const decrypted = await decryptSecret(row.encrypted_value, env.VAULT_ENCRYPTION_KEY);
+  return { value: decrypted, updatedAt: row.updated_at };
+}
+
+async function setVaultValue(env: Env, vaultKey: string, plaintext: string, now: number): Promise<void> {
+  const encrypted = plaintext ? await encryptSecret(plaintext, env.VAULT_ENCRYPTION_KEY) : "";
+  await env.DB.prepare(
+    "INSERT INTO app_vault (key, encrypted_value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET encrypted_value = excluded.encrypted_value, updated_at = excluded.updated_at"
+  )
+    .bind(vaultKey, encrypted, now)
+    .run();
+}
+
+async function getVaultTorboxKey(env: Env): Promise<{ apiKey: string; updatedAt: number | null }> {
+  const res = await getVaultValue(env, "torbox_api_key");
+  return { apiKey: res.value, updatedAt: res.updatedAt };
+}
+
+async function getVaultTmdbKey(env: Env): Promise<{ apiKey: string; updatedAt: number | null }> {
+  const res = await getVaultValue(env, "tmdb_api_key");
+  if (res.value) return { apiKey: res.value, updatedAt: res.updatedAt };
+  const fromEnv = (env.TMDB_API_KEY ?? "").trim();
+  return { apiKey: fromEnv, updatedAt: null };
+}
+
+async function getAppSetting(env: Env, key: string): Promise<{ value: string; updatedAt: number | null }> {
+  const row = await env.DB.prepare("SELECT value, updated_at FROM app_settings WHERE key = ?")
+    .bind(key)
+    .first<{ value: string; updated_at: number }>();
+  if (!row) return { value: "", updatedAt: null };
+  return { value: row.value, updatedAt: row.updated_at };
+}
+
+async function setAppSetting(env: Env, key: string, value: string, now: number): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+  )
+    .bind(key, value, now)
+    .run();
+}
+
+async function getStreamRoutingMode(env: Env): Promise<"direct" | "proxied"> {
+  const setting = await getAppSetting(env, "stream_routing_mode");
+  return setting.value === "proxied" ? "proxied" : "direct";
+}
+
+export function normalizeStremioManifestUrl(raw: string): string {
+  let clean = raw.trim();
+  if (!clean) return "";
+  if (clean.toLowerCase().startsWith("stremio://")) {
+    clean = "https://" + clean.slice("stremio://".length);
+  }
+  if (!/^https?:\/\//i.test(clean)) {
+    clean = "https://" + clean;
+  }
+  clean = clean.replace(/\/+$/, "");
+  if (!clean.toLowerCase().endsWith("/manifest.json")) {
+    clean = `${clean}/manifest.json`;
+  }
+  return clean;
+}
+
+async function fetchAndValidateSportsManifest(rawUrl: string): Promise<
+  { ok: true; manifest: ParsedStremioManifest } | { ok: false; error: string }
+> {
+  const manifestUrl = normalizeStremioManifestUrl(rawUrl);
+  const ssrf = isSsrfSafeHttpUrl(manifestUrl);
+  if (!ssrf.ok) return { ok: false, error: ssrf.reason };
+
+  try {
+    const resp = await fetchWithTimeout(
+      manifestUrl,
+      {
+        method: "GET",
+        headers: { Accept: "application/json", "User-Agent": "Andromeda/2.0" },
+      },
+      7000
+    );
+    if (!resp.ok) {
+      return { ok: false, error: `Manifest returned HTTP ${resp.status}.` };
+    }
+    const obj = (await resp.json()) as Record<string, unknown>;
+    const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 80) : "";
+    if (!name) {
+      return { ok: false, error: "Invalid Stremio manifest: missing add-on name." };
+    }
+    const version = typeof obj.version === "string" ? obj.version.trim().slice(0, 32) : "";
+    const description = typeof obj.description === "string" ? obj.description.trim().slice(0, 280) : "";
+    const iconRaw = typeof obj.logo === "string" ? obj.logo.trim() : typeof obj.icon === "string" ? obj.icon.trim() : "";
+    const iconUrl = /^https?:\/\//i.test(iconRaw) ? iconRaw : null;
+
+    const rawResources = Array.isArray(obj.resources) ? obj.resources : [];
+    const resources: string[] = [];
+    for (const r of rawResources) {
+      if (typeof r === "string") resources.push(r);
+      else if (r && typeof r === "object" && typeof (r as { name?: unknown }).name === "string") {
+        resources.push((r as { name: string }).name);
+      }
+    }
+    const types = Array.isArray(obj.types)
+      ? obj.types.filter((t): t is string => typeof t === "string")
+      : [];
+    const catalogs = Array.isArray(obj.catalogs) ? obj.catalogs : [];
+    const catalogNames = catalogs
+      .map((c) => {
+        if (!c || typeof c !== "object") return "";
+        const rec = c as Record<string, unknown>;
+        return typeof rec.name === "string" ? rec.name : typeof rec.id === "string" ? rec.id : "";
+      })
+      .filter(Boolean)
+      .slice(0, 12);
+
+    const supportsCatalog = resources.includes("catalog") || catalogs.length > 0;
+    const supportsStream = resources.includes("stream");
+
+    return {
+      ok: true,
+      manifest: {
+        manifestUrl,
+        name,
+        version,
+        iconUrl,
+        description,
+        resources: Array.from(new Set(resources)),
+        types: Array.from(new Set(types)),
+        catalogCount: catalogs.length,
+        catalogNames,
+        supportsCatalog,
+        supportsStream,
+      },
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      error: `Could not reach manifest: ${e instanceof Error ? e.message : "network error"}`,
+    };
+  }
+}
+
+function buildSportsAddonDto(row: SportsAddonRow) {
+  let caps: {
+    resources?: string[];
+    types?: string[];
+    catalogCount?: number;
+    catalogNames?: string[];
+    supportsCatalog?: boolean;
+    supportsStream?: boolean;
+  } = {};
+  try {
+    caps = JSON.parse(row.capabilities_json || "{}");
+  } catch {
+    caps = {};
+  }
+  return {
+    id: row.id,
+    manifestUrl: row.manifest_url,
+    name: row.name,
+    version: row.version,
+    iconUrl: row.icon_url,
+    description: row.description,
+    enabled: row.enabled === 1,
+    resources: caps.resources ?? [],
+    types: caps.types ?? [],
+    catalogCount: caps.catalogCount ?? 0,
+    catalogNames: caps.catalogNames ?? [],
+    supportsCatalog: Boolean(caps.supportsCatalog),
+    supportsStream: Boolean(caps.supportsStream),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function listSportsAddons(env: Env, onlyEnabled = false) {
+  const sql = onlyEnabled
+    ? "SELECT * FROM sports_addons WHERE enabled = 1 ORDER BY created_at ASC"
+    : "SELECT * FROM sports_addons ORDER BY created_at ASC";
+  const res = await env.DB.prepare(sql).all<SportsAddonRow>();
+  return (res.results ?? []).map(buildSportsAddonDto);
+}
+
+async function getOrCreateVapidKeys(env: Env): Promise<{ jwk: VapidJwk; publicKeyB64Url: string }> {
+  const existing = await getVaultValue(env, "vapid_jwk");
+  if (existing.value) {
+    try {
+      const parsed = JSON.parse(existing.value) as VapidJwk;
+      if (parsed?.kty === "EC" && parsed?.crv === "P-256" && parsed.x && parsed.y && parsed.d) {
+        return { jwk: parsed, publicKeyB64Url: publicKeyB64UrlFromVapidJwk(parsed) };
+      }
+    } catch {
+      // Regenerate below if corrupted
+    }
+  }
+  const created = await generateVapidKeys();
+  await setVaultValue(env, "vapid_jwk", JSON.stringify(created.jwk), Date.now());
+  return created;
+}
+
+async function listPushSubscriptions(env: Env): Promise<PushSubscriptionRecord[]> {
+  const res = await env.DB.prepare(
+    "SELECT id, endpoint, p256dh, auth, device_label FROM push_subscriptions ORDER BY created_at DESC"
+  ).all<PushSubscriptionRecord>();
+  return res.results ?? [];
+}
+
+function buildNotificationsDto(
+  subs: PushSubscriptionRecord[],
+  env: Env,
+  origin: string
+) {
+  const webPushCount = subs.length;
+  const twilioEnabled = hasTwilioConfig(env);
+  return {
+    enabled: webPushCount > 0 || twilioEnabled,
+    channel: webPushCount > 0 ? "webpush" : twilioEnabled ? "sms" : "none",
+    subscribedCount: webPushCount,
+    deviceLabels: subs.map((s) => s.device_label || "Admin Phone"),
+    phoneSetupUrl: `${origin}/admin/phone`,
+    // Kept empty for backwards compatibility with older clients
+    ntfyTopic: "",
+    ntfyServerUrl: "",
+  };
+}
+
+function decodeBase64Bytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function hasTwilioConfig(env: Env): boolean {
+  return Boolean(
+    env.TWILIO_ACCOUNT_SID?.trim() &&
+      env.TWILIO_AUTH_TOKEN?.trim() &&
+      env.TWILIO_FROM_NUMBER?.trim() &&
+      env.ADMIN_PHONE_NUMBER?.trim()
+  );
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function dispatchAdminPhoneAlert(
+  env: Env,
+  title: string,
+  message: string,
+  reviewUrl?: string,
+  tag = "andromeda-code-request"
+): Promise<{ delivered: boolean; channel: string; sentCount?: number; error?: string }> {
+  // 1. Native iPhone/Android Web Push (direct Apple APNs / Google FCM — 100% free, unlimited, zero 3rd-party relays!)
+  const subs = await listPushSubscriptions(env);
+  if (subs.length > 0) {
+    const vapid = await getOrCreateVapidKeys(env);
+    const subject = "mailto:admin@andromeda-cinema.workers.dev";
+    const payload = {
+      title,
+      body: reviewUrl ? `${message}\nTap to accept or decline.` : message,
+      url: reviewUrl || "/admin/phone",
+      tag,
+    };
+
+    const results = await Promise.all(
+      subs.map(async (sub) => {
+        const res = await sendWebPushNotification(sub, payload, vapid.jwk, subject, 5000);
+        if (res.gone) {
+          // Prune expired / uninstalled phone subscriptions automatically
+          await env.DB.prepare("DELETE FROM push_subscriptions WHERE id = ?")
+            .bind(sub.id)
+            .run()
+            .catch(() => {});
+        } else if (res.ok) {
+          await env.DB.prepare("UPDATE push_subscriptions SET last_used_at = ? WHERE id = ?")
+            .bind(Date.now(), sub.id)
+            .run()
+            .catch(() => {});
+        }
+        return res;
+      })
+    );
+
+    const deliveredCount = results.filter((r) => r.ok).length;
+    if (deliveredCount > 0) {
+      return { delivered: true, channel: "webpush", sentCount: deliveredCount };
+    }
+    const firstErr = results.find((r) => r.error)?.error ?? "Could not reach phone push service.";
+    return { delivered: false, channel: "webpush", sentCount: 0, error: firstErr };
+  }
+
+  // 2. Optional carrier SMS via Twilio if secrets are configured
+  if (hasTwilioConfig(env)) {
+    try {
+      const sid = env.TWILIO_ACCOUNT_SID!.trim();
+      const token = env.TWILIO_AUTH_TOKEN!.trim();
+      const from = env.TWILIO_FROM_NUMBER!.trim();
+      const to = env.ADMIN_PHONE_NUMBER!.trim();
+      const bodyText = reviewUrl ? `${title}: ${message}\nApprove: ${reviewUrl}` : `${title}: ${message}`;
+      const form = new URLSearchParams({ From: from, To: to, Body: bodyText });
+      const resp = await fetchWithTimeout(
+        `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Basic ${btoa(`${sid}:${token}`)}`,
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: form.toString(),
+        },
+        5000
+      );
+      await resp.text().catch(() => "");
+      if (resp.ok) {
+        return { delivered: true, channel: "sms", sentCount: 1 };
+      }
+      return { delivered: false, channel: "sms", error: `Twilio returned HTTP ${resp.status}` };
+    } catch (e) {
+      return { delivered: false, channel: "sms", error: e instanceof Error ? e.message : "SMS failed" };
+    }
+  }
+
+  return { delivered: false, channel: "inbox_only" };
+}
+
+function extractSimklSummary(profileStateJson: string): { connected: boolean; username: string } {
+  try {
+    const parsed = JSON.parse(profileStateJson || "{}") as {
+      simkl?: { connected?: boolean; username?: string };
+    };
+    return {
+      connected: Boolean(parsed?.simkl?.connected),
+      username: typeof parsed?.simkl?.username === "string" ? parsed.simkl.username : "",
+    };
+  } catch {
+    return { connected: false, username: "" };
+  }
+}
+
+async function createUniqueInviteCode(
+  env: Env,
+  userId: string,
+  codeType: "initial" | "relogin",
+  now: number
+): Promise<{ id: string; codeDisplay: string }> {
+  await env.DB.prepare(
+    "UPDATE invite_codes SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL"
+  )
+    .bind(now, userId)
+    .run();
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const codeDisplay = generateOneTimeInviteCode();
+    const codeHash = await sha256Hex(normalizeInviteCode(codeDisplay));
+    const codeId = randomId("code", 8);
+    try {
+      await env.DB.prepare(
+        "INSERT INTO invite_codes (id, user_id, code_hash, code_display, code_type, created_at, used_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)"
+      )
+        .bind(codeId, userId, codeHash, codeDisplay, codeType, now)
+        .run();
+
+      await env.DB.prepare(
+        "UPDATE users SET last_code_generated_at = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(now, now, userId)
+        .run();
+
+      return { id: codeId, codeDisplay };
+    } catch {
+      // Retry on rare collision
+    }
+  }
+  throw new Error("Could not generate unique invite code");
+}
+
+async function buildManagedUserDto(env: Env, user: UserRow) {
+  const latestCode = await env.DB.prepare(
+    "SELECT id, user_id, code_hash, code_display, code_type, created_at, used_at, revoked_at FROM invite_codes WHERE user_id = ? ORDER BY created_at DESC LIMIT 1"
+  )
+    .bind(user.id)
+    .first<InviteCodeRow>();
+
+  const simkl = extractSimklSummary(user.profile_state_json);
+  const isUnusedActive =
+    latestCode !== null && latestCode.used_at === null && latestCode.revoked_at === null && user.status === "active";
+
+  return {
+    id: user.id,
+    username: user.username,
+    avatarColorHex: user.avatar_color,
+    avatarImageUrl: user.avatar_image_url,
+    status: user.status,
+    createdAt: user.created_at,
+    lastCodeGeneratedAt: user.last_code_generated_at ?? latestCode?.created_at ?? null,
+    lastRedeemedAt: user.last_redeemed_at,
+    lastSyncedAt: user.last_synced_at,
+    hasSimklConnected: simkl.connected,
+    simklUsername: simkl.username,
+    activeCode: isUnusedActive ? latestCode!.code_display : null,
+    latestCodeMasked: latestCode ? maskUsedInviteCode(latestCode.code_display) : null,
+    latestCodeUsed: latestCode !== null && latestCode.used_at !== null,
+    latestCodeUsedAt: latestCode?.used_at ?? null,
+    latestCodeRevoked: latestCode !== null && latestCode.revoked_at !== null && latestCode.used_at === null,
+  };
+}
+
+function buildCodeRequestDto(row: CodeRequestRow) {
+  return {
+    id: row.id,
+    requesterName: row.requester_name,
+    requestType: row.request_type,
+    note: row.note,
+    deviceName: row.device_name,
+    status: row.status,
+    createdAt: row.created_at,
+    resolvedAt: row.resolved_at,
+  };
+}
+
+/**
+ * Approves a pending code request: finds existing viewer by name (or creates a new one),
+ * generates a strict one-time code, updates last_code_generated_at, and marks the request approved.
+ */
+async function approveCodeRequestInternal(
+  env: Env,
+  reqRow: CodeRequestRow,
+  overrideUsername?: string
+): Promise<{ code: string; user: ReturnType<typeof buildManagedUserDto> extends Promise<infer T> ? T : never; isExistingUser: boolean }> {
+  const now = Date.now();
+  const targetName = (overrideUsername ?? reqRow.requester_name).trim().slice(0, 32) || "Viewer";
+
+  const existing = await env.DB.prepare(
+    "SELECT * FROM users WHERE username = ? COLLATE NOCASE AND role = 'viewer'"
+  )
+    .bind(targetName)
+    .first<UserRow>();
+
+  let userId: string;
+  let isExistingUser: boolean;
+  if (existing) {
+    userId = existing.id;
+    isExistingUser = true;
+    if (existing.status !== "active") {
+      await env.DB.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?")
+        .bind(now, userId)
+        .run();
+    }
+  } else {
+    userId = randomId("usr", 8);
+    isExistingUser = false;
+    const color = AVATAR_PALETTE[Math.abs(targetName.charCodeAt(0) || 0) % AVATAR_PALETTE.length];
+    await env.DB.prepare(
+      "INSERT INTO users (id, username, avatar_color, avatar_image_url, role, status, profile_state_json, encrypted_secrets_json, last_code_generated_at, last_redeemed_at, last_synced_at, created_at, updated_at) VALUES (?, ?, ?, NULL, 'viewer', 'active', '{}', '', ?, NULL, NULL, ?, ?)"
+    )
+      .bind(userId, targetName, color, now, now, now)
+      .run();
+  }
+
+  const { codeDisplay } = await createUniqueInviteCode(
+    env,
+    userId,
+    isExistingUser ? "relogin" : "initial",
+    now
+  );
+
+  await env.DB.prepare(
+    "UPDATE code_requests SET status = 'approved', resolved_user_id = ?, generated_code_masked = ?, action_token_hash = NULL, resolved_at = ? WHERE id = ?"
+  )
+    .bind(userId, maskUsedInviteCode(codeDisplay), now, reqRow.id)
+    .run();
+
+  const updatedUser = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+    .bind(userId)
+    .first<UserRow>();
+
+  if (!updatedUser) {
+    throw new Error("Approved user record not found");
+  }
+  return {
+    code: codeDisplay,
+    user: await buildManagedUserDto(env, updatedUser),
+    isExistingUser,
+  };
+}
+
+function renderMobileReviewPage(opts: {
+  title: string;
+  bodyHtml: string;
+}): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#06070b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/admin/manifest.json">
+<link rel="apple-touch-icon" href="/admin/icon-192.png">
+<title>${escapeHtml(opts.title)} · Andromeda Admin</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at top, #14192b 0%, #06070b 65%);
+    color: #f5f6fa; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+    padding: 20px;
+  }
+  .card {
+    width: 100%; max-width: 440px;
+    background: rgba(18, 21, 32, 0.88); backdrop-filter: blur(22px);
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 24px;
+    padding: 26px; box-shadow: 0 24px 64px rgba(0,0,0,0.65);
+  }
+  .eyebrow { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #8ab4f8; font-weight: 700; margin-bottom: 6px; }
+  h1 { margin: 0 0 8px; font-size: 22px; font-weight: 700; }
+  p { margin: 0 0 14px; color: #a8b0c4; font-size: 14.5px; line-height: 1.45; }
+  .meta { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 14px; margin: 16px 0; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 13.5px; }
+  .lbl { color: #8c95aa; }
+  .val { color: #fff; font-weight: 600; text-align: right; }
+  .code-box {
+    background: #080a10; border: 1px solid rgba(48, 209, 88, 0.45); border-radius: 16px;
+    padding: 18px; text-align: center; margin: 16px 0;
+  }
+  .code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 24px; font-weight: 800; letter-spacing: 2px; color: #fff;
+  }
+  .actions { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; }
+  button, a.btn {
+    width: 100%; border: 0; border-radius: 14px; padding: 14px 18px;
+    font-size: 15px; font-weight: 700; cursor: pointer; text-align: center; text-decoration: none;
+    display: inline-block;
+  }
+  .btn-approve { background: #30d158; color: #06120a; }
+  .btn-primary { background: #f5f7fc; color: #06070b; }
+  .btn-sms { background: #8ab4f8; color: #061020; }
+  .btn-decline { background: rgba(255,107,107,0.16); color: #ff7b7b; border: 1px solid rgba(255,107,107,0.3); }
+  .small { font-size: 12px; color: #8c95aa; text-align: center; margin-top: 12px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="eyebrow">Andromeda Admin</div>
+    ${opts.bodyHtml}
+  </div>
+</body>
+</html>`;
+}
+
+export async function handleRequest(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = request.method.toUpperCase();
+
+  try {
+    // ── Hosted Andromeda Web App & Full PWA (iOS / iPadOS / Mac Safari Add to Dock) ──
+    if (method === "GET" && (path === "/" || path === "/index.html")) {
+      return htmlResponse(renderWebAppHtml());
+    }
+    if (method === "GET" && (path === "/manifest.webmanifest" || path === "/manifest.json")) {
+      return new Response(renderWebManifestJson(), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/manifest+json; charset=utf-8",
+          "Cache-Control": "no-cache",
+        },
+      });
+    }
+    if (method === "GET" && path === "/sw.js") {
+      return new Response(renderWebServiceWorkerJs(), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Service-Worker-Allowed": "/",
+          "Cache-Control": "no-cache",
+        },
+      });
+    }
+    if (method === "GET" && (path === "/icons/apple-touch-icon-180.png" || path === "/apple-touch-icon.png")) {
+      const pngBytes = decodeBase64Bytes(ANDROMEDA_ICON_180_B64);
+      return new Response(pngBytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=86400",
+        },
+      });
+    }
+    if (method === "GET" && path === "/icons/icon-192.png") {
+      const pngBytes = decodeBase64Bytes(ANDROMEDA_ICON_192_B64);
+      return new Response(pngBytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=86400",
+        },
+      });
+    }
+    if (method === "GET" && path === "/icons/icon-512.png") {
+      const pngBytes = decodeBase64Bytes(ANDROMEDA_ICON_512_B64);
+      return new Response(pngBytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=86400",
+        },
+      });
+    }
+
+    // ── Cloud Release Manifest (latest.json) for macOS & Android TV In-App Updates ──
+    if (method === "GET" && (path === "/releases/latest.json" || path === "/v1/releases/latest.json")) {
+      let manifest = DEFAULT_RELEASE_MANIFEST;
+      try {
+        const stored = await env.DB.prepare(
+          "SELECT value, updated_at FROM app_settings WHERE key = ?"
+        )
+          .bind("release_latest_manifest")
+          .first<{ value: string; updated_at: number }>();
+        if (stored?.value) {
+          manifest = validateAndNormalizeReleaseManifest(JSON.parse(stored.value));
+        }
+      } catch (err) {
+        console.warn(JSON.stringify({ event: "release_manifest_fallback", error: String(err) }));
+      }
+      return new Response(JSON.stringify(manifest, null, 2), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          ...CORS_HEADERS,
+          "Cache-Control": "no-cache",
+        },
+      });
+    }
+
+    if (method === "PUT" && path === "/v1/admin/releases/latest") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+      const body = await readJsonBody<unknown>(request);
+      if (!body) {
+        return errorResponse("Invalid JSON payload.", 400);
+      }
+      try {
+        const normalized = validateAndNormalizeReleaseManifest(body);
+        const now = Date.now();
+        await env.DB.prepare(
+          "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+        )
+          .bind("release_latest_manifest", JSON.stringify(normalized), now)
+          .run();
+        return jsonResponse({ ok: true, manifest: normalized, updatedAt: now });
+      } catch (err) {
+        return errorResponse(err instanceof Error ? err.message : "Invalid release manifest.", 400);
+      }
+    }
+
+    // ── Public health check ──────────────────────────────────────────────────
+    if (method === "GET" && path === "/v1/health") {
+      return jsonResponse({
+        ok: true,
+        service: "andromeda-cloud",
+        version: "2.1.0",
+        timestamp: Date.now(),
+      });
+    }
+
+    // ── Signed Zero-Buffer HTTP Range / HLS Stream Proxy ─────────────────────
+    if ((method === "GET" || method === "HEAD") && path === "/v1/stream/proxy") {
+      return handleProxiedStreamRequest(request, url.origin, env.VAULT_ENCRYPTION_KEY);
+    }
+
+    // ── Built-In Mobile Admin PWA Assets (Direct Native iOS/Android Push) ────
+    if (method === "GET" && path === "/admin") {
+      return Response.redirect(`${url.origin}/admin/phone`, 302);
+    }
+    if (method === "GET" && path === "/admin/phone") {
+      return htmlResponse(renderAdminPhoneAppHtml());
+    }
+    if (method === "GET" && path === "/admin/manifest.json") {
+      return new Response(renderAdminManifestJson(), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/manifest+json; charset=utf-8",
+          "Cache-Control": "no-cache",
+        },
+      });
+    }
+    if (method === "GET" && path === "/admin/sw.js") {
+      return new Response(renderAdminServiceWorkerJs(), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Service-Worker-Allowed": "/admin/",
+          "Cache-Control": "no-cache",
+        },
+      });
+    }
+    if (method === "GET" && path === "/admin/icon-192.png") {
+      const pngBytes = decodeBase64Bytes(ANDROMEDA_ICON_PNG_B64);
+      return new Response(pngBytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=86400",
+        },
+      });
+    }
+
+    // ── Public Spam-Protected Viewer Code Request ────────────────────────────
+    if (method === "POST" && path === "/v1/requests/code") {
+      const body = await readJsonBody<{
+        name?: string;
+        requestType?: string;
+        note?: string;
+        deviceName?: string;
+        website?: string; // honeypot field — must stay empty
+      }>(request);
+
+      // Silently reject bots filling hidden honeypot
+      if (body?.website && body.website.trim().length > 0) {
+        return jsonResponse({ ok: true, message: "Request received." });
+      }
+
+      const rawName = (body?.name ?? "").trim().replace(/\s+/g, " ");
+      if (rawName.length < 2 || rawName.length > 32) {
+        return errorResponse("Please enter your real name (2 to 32 characters).", 400, "invalid_name");
+      }
+      if (!/^[a-zA-Z0-9\u00C0-\u024F ._'-]+$/.test(rawName)) {
+        return errorResponse("Name contains invalid characters.", 400, "invalid_name");
+      }
+
+      const requestType = body?.requestType === "returning" ? "returning" : "new";
+      const note = (body?.note ?? "").trim().slice(0, 140);
+      const deviceName = (body?.deviceName ?? "Andromeda App").trim().slice(0, 60);
+
+      const clientIp =
+        request.headers.get("CF-Connecting-IP") ??
+        request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ??
+        "unknown";
+      const ipHash = await sha256Hex(`ip:${clientIp}`);
+      const now = Date.now();
+
+      // Spam Guard 1: Per-IP 15-minute cooldown
+      const recentFromIp = await env.DB.prepare(
+        "SELECT id, created_at FROM code_requests WHERE ip_hash = ? AND created_at > ? ORDER BY created_at DESC LIMIT 1"
+      )
+        .bind(ipHash, now - IP_COOLDOWN_MS)
+        .first<{ id: string; created_at: number }>();
+      if (recentFromIp) {
+        const waitMin = Math.max(1, Math.ceil((recentFromIp.created_at + IP_COOLDOWN_MS - now) / 60000));
+        return errorResponse(
+          `A request was already sent recently from this network. Please wait ${waitMin} minute${waitMin === 1 ? "" : "s"} before trying again.`,
+          429,
+          "rate_limited_cooldown"
+        );
+      }
+
+      // Spam Guard 2: Per-IP 24-hour cap (max 3/day)
+      const ipDayCountRow = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM code_requests WHERE ip_hash = ? AND created_at > ?"
+      )
+        .bind(ipHash, now - DAY_MS)
+        .first<{ cnt: number }>();
+      if ((ipDayCountRow?.cnt ?? 0) >= IP_DAILY_LIMIT) {
+        return errorResponse(
+          "Daily request limit reached for this network. Please contact your Admin directly.",
+          429,
+          "rate_limited_daily"
+        );
+      }
+
+      // Spam Guard 3: Per-name duplicate pending or 30-min cooldown
+      const dupName = await env.DB.prepare(
+        "SELECT id, status, created_at FROM code_requests WHERE requester_name = ? COLLATE NOCASE AND (status = 'pending' OR created_at > ?) ORDER BY created_at DESC LIMIT 1"
+      )
+        .bind(rawName, now - NAME_COOLDOWN_MS)
+        .first<{ id: string; status: string; created_at: number }>();
+      if (dupName) {
+        if (dupName.status === "pending") {
+          return errorResponse(
+            `A code request for "${rawName}" is already waiting for Admin approval.`,
+            409,
+            "duplicate_pending"
+          );
+        }
+        return errorResponse(
+          `A request for "${rawName}" was recently handled. Please wait before requesting again.`,
+          429,
+          "rate_limited_name"
+        );
+      }
+
+      // Spam Guard 4: Global 24-hour cap across entire Worker
+      const globalDayCountRow = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM code_requests WHERE created_at > ?"
+      )
+        .bind(now - DAY_MS)
+        .first<{ cnt: number }>();
+      if ((globalDayCountRow?.cnt ?? 0) >= GLOBAL_DAILY_ALERT_LIMIT) {
+        return errorResponse(
+          "Too many code requests today. Please contact your Admin directly.",
+          429,
+          "rate_limited_global"
+        );
+      }
+
+      const reqId = randomId("req", 8);
+      const rawActionToken = randomTokenHex(24);
+      const actionTokenHash = await sha256Hex(rawActionToken);
+
+      await env.DB.prepare(
+        "INSERT INTO code_requests (id, requester_name, request_type, note, device_name, ip_hash, status, action_token_hash, resolved_user_id, generated_code_masked, created_at, resolved_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, ?, NULL)"
+      )
+        .bind(reqId, rawName, requestType, note, deviceName, ipHash, actionTokenHash, now)
+        .run();
+
+      const reviewUrl = `${url.origin}/admin/review/${rawActionToken}`;
+      const typeLabel = requestType === "returning" ? "Returning Viewer" : "New Viewer";
+      const alertBody = note
+        ? `${rawName} (${typeLabel}) requested an access code.\nNote: "${note}"`
+        : `${rawName} (${typeLabel}) requested an access code.`;
+
+      const alertPromise = dispatchAdminPhoneAlert(
+        env,
+        `Andromeda Code Request: ${rawName}`,
+        alertBody,
+        reviewUrl
+      );
+      // Keep Worker alive so push delivery + retry always complete even after we respond
+      ctx?.waitUntil(alertPromise);
+
+      // Wait up to 3.5s for fast delivery confirmation, never blocking the caller into a timeout
+      let raceTimer: ReturnType<typeof setTimeout> | undefined;
+      const alertResult = await Promise.race([
+        alertPromise.finally(() => {
+          if (raceTimer !== undefined) clearTimeout(raceTimer);
+        }),
+        new Promise<{ delivered: boolean; channel: string }>((resolve) => {
+          raceTimer = setTimeout(() => resolve({ delivered: true, channel: "background" }), 3500);
+        }),
+      ]);
+
+      return jsonResponse(
+        {
+          ok: true,
+          requestId: reqId,
+          notifiedPhone: alertResult.delivered,
+          message: `Request sent for ${rawName}. Your Admin will review it and text you your one-time access code.`,
+        },
+        201
+      );
+    }
+
+    // ── Mobile 1-Tap Admin Review Page (Opened From Phone Notification!) ─────
+    const reviewGetMatch = path.match(/^\/admin\/review\/([a-f0-9]{24,96})$/i);
+    if (method === "GET" && reviewGetMatch) {
+      const tokenHash = await sha256Hex(reviewGetMatch[1]);
+      const reqRow = await env.DB.prepare("SELECT * FROM code_requests WHERE action_token_hash = ?")
+        .bind(tokenHash)
+        .first<CodeRequestRow>();
+
+      if (!reqRow || reqRow.status !== "pending") {
+        return htmlResponse(
+          renderMobileReviewPage({
+            title: "Already Handled",
+            bodyHtml: `<h1>Request Already Handled</h1>
+              <p>This approval link has already been used or expired. Open <b>Settings &rarr; Admin</b> in Andromeda to view all managed accounts and codes.</p>
+              <div class="actions"><a class="btn btn-primary" href="/admin/phone">Open Admin Inbox</a></div>`,
+          }),
+          410
+        );
+      }
+
+      const typeLabel = reqRow.request_type === "returning" ? "Returning Viewer (Re-login)" : "New Viewer";
+      const noteRow = reqRow.note
+        ? `<div class="row"><span class="lbl">Note</span><span class="val">${escapeHtml(reqRow.note)}</span></div>`
+        : "";
+      const safeToken = escapeHtml(reviewGetMatch[1]);
+
+      return htmlResponse(
+        renderMobileReviewPage({
+          title: `Request from ${reqRow.requester_name}`,
+          bodyHtml: `<h1>Code Request</h1>
+            <p><b>${escapeHtml(reqRow.requester_name)}</b> is requesting a one-time Andromeda access code.</p>
+            <div class="meta">
+              <div class="row"><span class="lbl">Name</span><span class="val">${escapeHtml(reqRow.requester_name)}</span></div>
+              <div class="row"><span class="lbl">Type</span><span class="val">${escapeHtml(typeLabel)}</span></div>
+              <div class="row"><span class="lbl">Device</span><span class="val">${escapeHtml(reqRow.device_name || "Andromeda")}</span></div>
+              ${noteRow}
+            </div>
+            <div class="actions">
+              <form method="POST" action="/admin/review/${safeToken}/accept">
+                <button type="submit" class="btn-approve">Accept &amp; Generate 1-Time Code</button>
+              </form>
+              <form method="POST" action="/admin/review/${safeToken}/decline">
+                <button type="submit" class="btn-decline">Decline Request</button>
+              </form>
+            </div>
+            <p class="small">Accepting creates or updates this viewer in your Admin panel and generates a single-use code you can text back.</p>`,
+        })
+      );
+    }
+
+    const reviewActionMatch = path.match(/^\/admin\/review\/([a-f0-9]{24,96})\/(accept|decline)$/i);
+    if (method === "POST" && reviewActionMatch) {
+      const tokenHash = await sha256Hex(reviewActionMatch[1]);
+      const action = reviewActionMatch[2];
+      const reqRow = await env.DB.prepare("SELECT * FROM code_requests WHERE action_token_hash = ?")
+        .bind(tokenHash)
+        .first<CodeRequestRow>();
+
+      if (!reqRow || reqRow.status !== "pending") {
+        return htmlResponse(
+          renderMobileReviewPage({
+            title: "Already Handled",
+            bodyHtml: `<h1>Request Already Handled</h1>
+              <p>This request was already approved or declined.</p>`,
+          }),
+          410
+        );
+      }
+
+      if (action === "decline") {
+        await env.DB.prepare(
+          "UPDATE code_requests SET status = 'declined', action_token_hash = NULL, resolved_at = ? WHERE id = ?"
+        )
+          .bind(Date.now(), reqRow.id)
+          .run();
+        return htmlResponse(
+          renderMobileReviewPage({
+            title: "Request Declined",
+            bodyHtml: `<h1>Request Declined</h1>
+              <p>Declined the access request from <b>${escapeHtml(reqRow.requester_name)}</b>. No code was generated.</p>
+              <div class="actions"><a class="btn btn-primary" href="/admin/phone">Open Admin Inbox</a></div>`,
+          })
+        );
+      }
+
+      const approved = await approveCodeRequestInternal(env, reqRow);
+      const smsText = encodeURIComponent(
+        `Hi ${approved.user.username}! Here is your one-time Andromeda access code: ${approved.code}`
+      );
+      const safeCode = escapeHtml(approved.code);
+      const safeName = escapeHtml(approved.user.username);
+
+      return htmlResponse(
+        renderMobileReviewPage({
+          title: `Code Ready for ${approved.user.username}`,
+          bodyHtml: `<h1>Code Generated</h1>
+            <p>Account <b>${safeName}</b> is saved in your Admin panel with a single-use access code:</p>
+            <div class="code-box">
+              <div class="code" id="codeVal">${safeCode}</div>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn-primary" onclick="navigator.clipboard.writeText('${safeCode}').then(()=>{this.textContent='Copied!'})">Copy Code</button>
+              <a class="btn btn-sms" href="sms:?&body=${smsText}">Send by Text Message</a>
+              <a class="btn" style="background:rgba(255,255,255,0.08);color:#e8ecf5;border:1px solid rgba(255,255,255,0.12);" href="/admin/phone">Back to Admin Inbox</a>
+            </div>
+            <p class="small">Single-use only. This user and code also appear in Settings &rarr; Admin inside Andromeda.</p>`,
+        })
+      );
+    }
+
+    // ── Admin Login ──────────────────────────────────────────────────────────
+    if (method === "POST" && path === "/v1/admin/login") {
+      const body = await readJsonBody<{ passcode?: string; deviceName?: string }>(request);
+      const passcode = (body?.passcode ?? "").trim();
+      const configured = (env.ADMIN_PASSWORD ?? "").trim();
+      if (!configured) {
+        return errorResponse("Server ADMIN_PASSWORD secret is not configured.", 500, "misconfigured");
+      }
+      if (!passcode || !timingSafeEqual(passcode, configured)) {
+        return errorResponse("Invalid admin passcode.", 401, "invalid_credentials");
+      }
+
+      const now = Date.now();
+      const token = randomTokenHex(32);
+      const tokenHash = await sha256Hex(token);
+      await env.DB.prepare(
+        "INSERT INTO sessions (token_hash, user_id, role, device_name, created_at, last_seen_at, revoked_at) VALUES (?, 'admin', 'admin', ?, ?, ?, NULL)"
+      )
+        .bind(tokenHash, (body?.deviceName ?? "Admin Device").slice(0, 80), now, now)
+        .run();
+
+      const vault = await getVaultTorboxKey(env);
+      return jsonResponse({
+        ok: true,
+        adminToken: token,
+        hasTorboxKey: vault.apiKey.length > 0,
+        torboxUpdatedAt: vault.updatedAt,
+      });
+    }
+
+    // ── Admin Overview (Managed Users + Pending Requests + Vault + Phone Alerts) ─
+    if (method === "GET" && path === "/v1/admin/overview") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const vault = await getVaultTorboxKey(env);
+      const tmdbVault = await getVaultTmdbKey(env);
+      const streamRoutingMode = await getStreamRoutingMode(env);
+      const sportsAddons = await listSportsAddons(env, false);
+      const imdbSyncSetting = await getAppSetting(env, "imdb_ratings_last_sync");
+      const subs = await listPushSubscriptions(env);
+      const res = await env.DB.prepare(
+        "SELECT * FROM users WHERE role = 'viewer' ORDER BY created_at DESC"
+      ).all<UserRow>();
+
+      const users = [];
+      for (const row of res.results ?? []) {
+        users.push(await buildManagedUserDto(env, row));
+      }
+
+      const reqRes = await env.DB.prepare(
+        "SELECT * FROM code_requests WHERE status = 'pending' ORDER BY created_at DESC LIMIT 30"
+      ).all<CodeRequestRow>();
+      const pendingRequests = (reqRes.results ?? []).map(buildCodeRequestDto);
+
+      return jsonResponse({
+        ok: true,
+        adminPasscode: (env.ADMIN_PASSWORD ?? "").trim(),
+        hasTorboxKey: vault.apiKey.length > 0,
+        torboxUpdatedAt: vault.updatedAt,
+        hasTmdbKey: tmdbVault.apiKey.length > 0,
+        streamRoutingMode,
+        sportsAddons,
+        imdbRatingsLastSync: imdbSyncSetting.value ? Number(imdbSyncSetting.value) : null,
+        notifications: buildNotificationsDto(subs, env, url.origin),
+        pendingRequests,
+        users,
+      });
+    }
+
+    // ── Admin Live Sports Stremio Add-ons Connector ──────────────────────────
+    if (method === "GET" && path === "/v1/admin/sports-addons") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+      const sportsAddons = await listSportsAddons(env, false);
+      return jsonResponse({ ok: true, sportsAddons });
+    }
+
+    if (method === "POST" && path === "/v1/admin/sports-addons/verify") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+      const body = await readJsonBody<{ manifestUrl?: string }>(request);
+      const rawUrl = (body?.manifestUrl ?? "").trim();
+      if (!rawUrl) return errorResponse("Enter a Stremio add-on manifest URL.", 400);
+
+      const checked = await fetchAndValidateSportsManifest(rawUrl);
+      if (!checked.ok) return errorResponse(checked.error, 400, "invalid_manifest");
+      return jsonResponse({ ok: true, manifest: checked.manifest });
+    }
+
+    if (method === "POST" && path === "/v1/admin/sports-addons") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+      const body = await readJsonBody<{ manifestUrl?: string }>(request);
+      const rawUrl = (body?.manifestUrl ?? "").trim();
+      if (!rawUrl) return errorResponse("Enter a Stremio add-on manifest URL.", 400);
+
+      const checked = await fetchAndValidateSportsManifest(rawUrl);
+      if (!checked.ok) return errorResponse(checked.error, 400, "invalid_manifest");
+
+      const m = checked.manifest;
+      const now = Date.now();
+      const addonId = randomId("sport", 8);
+      const capsJson = JSON.stringify({
+        resources: m.resources,
+        types: m.types,
+        catalogCount: m.catalogCount,
+        catalogNames: m.catalogNames,
+        supportsCatalog: m.supportsCatalog,
+        supportsStream: m.supportsStream,
+      });
+
+      await env.DB.prepare(
+        "INSERT INTO sports_addons (id, manifest_url, name, version, icon_url, description, capabilities_json, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT(manifest_url) DO UPDATE SET name = excluded.name, version = excluded.version, icon_url = excluded.icon_url, description = excluded.description, capabilities_json = excluded.capabilities_json, enabled = 1, updated_at = excluded.updated_at"
+      )
+        .bind(addonId, m.manifestUrl, m.name, m.version, m.iconUrl, m.description, capsJson, now, now)
+        .run();
+
+      const sportsAddons = await listSportsAddons(env, false);
+      return jsonResponse({ ok: true, manifest: m, sportsAddons }, 201);
+    }
+
+    const sportsAddonMatch = /^\/v1\/admin\/sports-addons\/([^/]+)$/.exec(path);
+    if (sportsAddonMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+      const targetId = decodeURIComponent(sportsAddonMatch[1]);
+
+      if (method === "DELETE") {
+        await env.DB.prepare("DELETE FROM sports_addons WHERE id = ?").bind(targetId).run();
+        const sportsAddons = await listSportsAddons(env, false);
+        return jsonResponse({ ok: true, sportsAddons });
+      }
+
+      if (method === "PATCH") {
+        const existing = await env.DB.prepare("SELECT * FROM sports_addons WHERE id = ?")
+          .bind(targetId)
+          .first<SportsAddonRow>();
+        if (!existing) return errorResponse("Sports add-on not found.", 404, "not_found");
+
+        const body = await readJsonBody<{ enabled?: boolean; refresh?: boolean }>(request);
+        const now = Date.now();
+        let nextEnabled = existing.enabled;
+        if (typeof body?.enabled === "boolean") {
+          nextEnabled = body.enabled ? 1 : 0;
+        }
+        let nextName = existing.name;
+        let nextVersion = existing.version;
+        let nextIcon = existing.icon_url;
+        let nextDesc = existing.description;
+        let nextCaps = existing.capabilities_json;
+
+        if (body?.refresh) {
+          const checked = await fetchAndValidateSportsManifest(existing.manifest_url);
+          if (!checked.ok) return errorResponse(checked.error, 502, "refresh_failed");
+          const m = checked.manifest;
+          nextName = m.name;
+          nextVersion = m.version;
+          nextIcon = m.iconUrl;
+          nextDesc = m.description;
+          nextCaps = JSON.stringify({
+            resources: m.resources,
+            types: m.types,
+            catalogCount: m.catalogCount,
+            catalogNames: m.catalogNames,
+            supportsCatalog: m.supportsCatalog,
+            supportsStream: m.supportsStream,
+          });
+        }
+
+        await env.DB.prepare(
+          "UPDATE sports_addons SET name = ?, version = ?, icon_url = ?, description = ?, capabilities_json = ?, enabled = ?, updated_at = ? WHERE id = ?"
+        )
+          .bind(nextName, nextVersion, nextIcon, nextDesc, nextCaps, nextEnabled, now, targetId)
+          .run();
+
+        const sportsAddons = await listSportsAddons(env, false);
+        return jsonResponse({ ok: true, sportsAddons });
+      }
+    }
+
+    // ── Admin Stream Routing Mode (Direct | Proxied) ─────────────────────────
+    if (method === "PUT" && path === "/v1/admin/stream-routing") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+      const body = await readJsonBody<{ mode?: string }>(request);
+      const mode = body?.mode === "proxied" ? "proxied" : body?.mode === "direct" ? "direct" : "";
+      if (!mode) return errorResponse("mode must be 'direct' or 'proxied'.", 400);
+      const now = Date.now();
+      await setAppSetting(env, "stream_routing_mode", mode, now);
+      return jsonResponse({ ok: true, streamRoutingMode: mode, updatedAt: now });
+    }
+
+    // ── Admin TMDB API v3 Vault Key ──────────────────────────────────────────
+    if (method === "POST" && path === "/v1/admin/tmdb-key") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+      const body = await readJsonBody<{ apiKey?: string }>(request);
+      const apiKey = (body?.apiKey ?? "").trim();
+      const now = Date.now();
+      await setVaultValue(env, "tmdb_api_key", apiKey, now);
+      return jsonResponse({ ok: true, hasTmdbKey: apiKey.length > 0, updatedAt: now });
+    }
+
+    // ── Admin Manual IMDb Ratings Sync Trigger ───────────────────────────────
+    if (method === "POST" && path === "/v1/admin/imdb-ratings/sync") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+      const res = await syncDailyImdbRatings(env.DB);
+      return jsonResponse({ ok: true, ...res });
+    }
+
+    // ── Authenticated Runtime Config (Sports Add-ons + Stream Routing Mode) ──
+    if (method === "GET" && path === "/v1/config/runtime") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+      const streamRoutingMode = await getStreamRoutingMode(env);
+      const sportsAddons = await listSportsAddons(env, true);
+      const tmdbVault = await getVaultTmdbKey(env);
+      return jsonResponse({
+        ok: true,
+        streamRoutingMode,
+        hasTmdbKey: tmdbVault.apiKey.length > 0,
+        sportsAddons,
+      });
+    }
+
+    // ── Sign Proxied Stream URL (Authenticated Sessions Only, Anti-Open-Proxy) ─
+    if (method === "POST" && path === "/v1/stream/sign") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const body = await readJsonBody<{
+        url?: string;
+        kind?: ProxyStreamKind;
+        headers?: Record<string, string>;
+      }>(request);
+
+      const rawStreamUrl = (body?.url ?? "").trim();
+      const kind: ProxyStreamKind = body?.kind === "sports" ? "sports" : "torbox";
+      const ssrf = isSsrfSafeHttpUrl(rawStreamUrl);
+      if (!ssrf.ok) {
+        return errorResponse(ssrf.reason, 400, "invalid_stream_url");
+      }
+
+      if (kind === "torbox") {
+        if (!isAllowedTorBoxHost(ssrf.parsed.hostname)) {
+          return errorResponse(
+            "Stream host is not on the validated TorBox CDN allowlist.",
+            403,
+            "host_not_allowed"
+          );
+        }
+      } else {
+        // Sports stream signing requires at least one enabled Admin-configured Stremio sports add-on
+        const enabledAddons = await listSportsAddons(env, true);
+        if (enabledAddons.length === 0) {
+          return errorResponse(
+            "No Live Sports Stremio add-ons are enabled by Admin.",
+            403,
+            "sports_disabled"
+          );
+        }
+      }
+
+      const cleanHeaders = sanitizeProxyHeaders(body?.headers);
+      const token = await signStreamToken(
+        { u: rawStreamUrl, h: cleanHeaders, k: kind },
+        env.VAULT_ENCRYPTION_KEY
+      );
+      return jsonResponse({
+        ok: true,
+        proxiedUrl: buildProxiedStreamUrl(url.origin, token),
+        expiresInSec: 14400,
+      });
+    }
+
+    // ── Batch IMDb Ratings Lookup (Daily Dataset Join on tt... IDs) ──────────
+    if (method === "POST" && path === "/v1/ratings/imdb") {
+      const body = await readJsonBody<{ ids?: string[] }>(request);
+      const ids = Array.isArray(body?.ids) ? body.ids.filter((x): x is string => typeof x === "string") : [];
+      const ratings = await lookupImdbRatings(env.DB, ids);
+      return jsonResponse({ ok: true, ratings });
+    }
+
+    // ── Authenticated TMDB API v3 Proxy (keeps TMDB key encrypted server-side) ─
+    if (method === "GET" && path.startsWith("/v1/tmdb/")) {
+      const tmdbVault = await getVaultTmdbKey(env);
+      if (!tmdbVault.apiKey) {
+        return errorResponse("TMDB API v3 key is not configured.", 503, "tmdb_not_configured");
+      }
+      const tmdbSubPath = path.slice("/v1/tmdb".length);
+      if (!/^\/[a-zA-Z0-9/_-]+$/.test(tmdbSubPath)) {
+        return errorResponse("Invalid TMDB path.", 400);
+      }
+      const target = new URL(`https://api.themoviedb.org/3${tmdbSubPath}`);
+      url.searchParams.forEach((v, k) => {
+        if (k !== "api_key") target.searchParams.set(k, v);
+      });
+      const isBearer = tmdbVault.apiKey.length > 40 && tmdbVault.apiKey.includes(".");
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (isBearer) {
+        headers["Authorization"] = `Bearer ${tmdbVault.apiKey}`;
+      } else {
+        target.searchParams.set("api_key", tmdbVault.apiKey);
+      }
+      const tmdbResp = await fetchWithTimeout(target.toString(), { method: "GET", headers }, 8000);
+      const text = await tmdbResp.text();
+      return new Response(text, {
+        status: tmdbResp.status,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+          "Access-Control-Allow-Origin": "*",
+        },
+      });
+    }
+
+    // ── Admin Native Web Push Config (VAPID Public Key + Paired Phones) ──────
+    if (method === "GET" && path === "/v1/admin/push/config") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const vapid = await getOrCreateVapidKeys(env);
+      const subs = await listPushSubscriptions(env);
+      return jsonResponse({
+        ok: true,
+        vapidPublicKey: vapid.publicKeyB64Url,
+        subscribedCount: subs.length,
+        deviceLabels: subs.map((s) => s.device_label || "Admin Phone"),
+        phoneSetupUrl: `${url.origin}/admin/phone`,
+      });
+    }
+
+    // ── Admin Register Phone Push Subscription ───────────────────────────────
+    if (method === "POST" && path === "/v1/admin/push/subscribe") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const body = await readJsonBody<{
+        endpoint?: string;
+        p256dh?: string;
+        auth?: string;
+        deviceLabel?: string;
+      }>(request);
+
+      const endpoint = (body?.endpoint ?? "").trim();
+      const p256dh = (body?.p256dh ?? "").trim();
+      const authSecret = (body?.auth ?? "").trim();
+      const deviceLabel = (body?.deviceLabel ?? "Admin Phone").trim().slice(0, 48) || "Admin Phone";
+
+      if (!endpoint.startsWith("https://") || p256dh.length < 40 || authSecret.length < 12) {
+        return errorResponse("Invalid push subscription keys.", 400);
+      }
+
+      const now = Date.now();
+      const subId = randomId("sub", 8);
+      await env.DB.prepare(
+        "INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, device_label, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, device_label = excluded.device_label"
+      )
+        .bind(subId, endpoint, p256dh, authSecret, deviceLabel, now)
+        .run();
+
+      // Ensure VAPID keypair is initialized
+      await getOrCreateVapidKeys(env);
+
+      const subs = await listPushSubscriptions(env);
+      return jsonResponse({
+        ok: true,
+        notifications: buildNotificationsDto(subs, env, url.origin),
+      });
+    }
+
+    // ── Admin Unsubscribe One or All Phones ──────────────────────────────────
+    if (method === "POST" && path === "/v1/admin/push/unsubscribe") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const body = await readJsonBody<{ endpoint?: string; all?: boolean }>(request);
+      if (body?.all) {
+        await env.DB.prepare("DELETE FROM push_subscriptions").run();
+      } else if (body?.endpoint) {
+        await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?")
+          .bind(body.endpoint.trim())
+          .run();
+      }
+
+      const subs = await listPushSubscriptions(env);
+      return jsonResponse({
+        ok: true,
+        notifications: buildNotificationsDto(subs, env, url.origin),
+      });
+    }
+
+    // ── Admin Setup / Disconnect Phone Push Notifications ────────────────────
+    if (method === "POST" && path === "/v1/admin/notifications/setup") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const body = await readJsonBody<{ enabled?: boolean }>(request);
+      if (body?.enabled === false) {
+        await env.DB.prepare("DELETE FROM push_subscriptions").run();
+      } else {
+        await getOrCreateVapidKeys(env);
+      }
+
+      const subs = await listPushSubscriptions(env);
+      return jsonResponse({
+        ok: true,
+        notifications: buildNotificationsDto(subs, env, url.origin),
+      });
+    }
+
+    // ── Admin Send Test Phone Push Notification ──────────────────────────────
+    if (method === "POST" && path === "/v1/admin/notifications/test") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const sent = await dispatchAdminPhoneAlert(
+        env,
+        "Andromeda Test Alert",
+        "Direct phone push alerts are connected! Tap any future alert to accept or decline a code request.",
+        `${url.origin}/admin/phone`,
+        "andromeda-test"
+      );
+      if (!sent.delivered) {
+        return errorResponse(
+          sent.error ?? `No phone is paired yet. Open ${url.origin}/admin/phone on your phone to enable push alerts.`,
+          400
+        );
+      }
+      return jsonResponse({ ok: true, channel: sent.channel, sentCount: sent.sentCount ?? 1 });
+    }
+
+    // ── Admin Approve / Decline Pending Request From In-App Admin Panel ──────
+    const adminReqMatch = path.match(/^\/v1\/admin\/requests\/([^/]+)\/(approve|decline)$/);
+    if (method === "POST" && adminReqMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const reqId = decodeURIComponent(adminReqMatch[1]);
+      const action = adminReqMatch[2];
+      const reqRow = await env.DB.prepare("SELECT * FROM code_requests WHERE id = ?")
+        .bind(reqId)
+        .first<CodeRequestRow>();
+      if (!reqRow) {
+        return errorResponse("Request not found.", 404);
+      }
+      if (reqRow.status !== "pending") {
+        return errorResponse("This request has already been handled.", 409);
+      }
+
+      if (action === "decline") {
+        await env.DB.prepare(
+          "UPDATE code_requests SET status = 'declined', action_token_hash = NULL, resolved_at = ? WHERE id = ?"
+        )
+          .bind(Date.now(), reqId)
+          .run();
+        return jsonResponse({ ok: true });
+      }
+
+      const body = await readJsonBody<{ username?: string }>(request);
+      const approved = await approveCodeRequestInternal(env, reqRow, body?.username);
+      return jsonResponse({
+        ok: true,
+        code: approved.code,
+        user: approved.user,
+        isExistingUser: approved.isExistingUser,
+      });
+    }
+
+    // ── Admin Save/Update TorBox Streaming Key in Cloud Vault ────────────────
+    if (method === "POST" && path === "/v1/admin/torbox-key") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const body = await readJsonBody<{ apiKey?: string }>(request);
+      const apiKey = (body?.apiKey ?? "").trim();
+      if (!apiKey) {
+        return errorResponse("TorBox API key cannot be empty.", 400);
+      }
+      if (!env.VAULT_ENCRYPTION_KEY) {
+        return errorResponse("Server VAULT_ENCRYPTION_KEY secret is not configured.", 500);
+      }
+
+      const now = Date.now();
+      await setVaultValue(env, "torbox_api_key", apiKey, now);
+      return jsonResponse({ ok: true, hasTorboxKey: true, torboxUpdatedAt: now });
+    }
+
+    // ── Admin Create New Viewer Account + First One-Time Invite Code ─────────
+    if (method === "POST" && path === "/v1/admin/users") {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const body = await readJsonBody<{ username?: string; avatarColorHex?: string }>(request);
+      const username = (body?.username ?? "").trim();
+      if (username.length < 2 || username.length > 32) {
+        return errorResponse("Username must be between 2 and 32 characters.", 400);
+      }
+      const color = (body?.avatarColorHex ?? "#8AB4F8").trim() || "#8AB4F8";
+
+      const existing = await env.DB.prepare(
+        "SELECT id FROM users WHERE username = ? COLLATE NOCASE"
+      )
+        .bind(username)
+        .first<{ id: string }>();
+      if (existing) {
+        return errorResponse(`A viewer named "${username}" already exists.`, 409, "duplicate_username");
+      }
+
+      const now = Date.now();
+      const userId = randomId("usr", 8);
+      await env.DB.prepare(
+        "INSERT INTO users (id, username, avatar_color, avatar_image_url, role, status, profile_state_json, encrypted_secrets_json, last_code_generated_at, last_redeemed_at, last_synced_at, created_at, updated_at) VALUES (?, ?, ?, NULL, 'viewer', 'active', '{}', '', ?, NULL, NULL, ?, ?)"
+      )
+        .bind(userId, username, color, now, now, now)
+        .run();
+
+      const { codeDisplay } = await createUniqueInviteCode(env, userId, "initial", now);
+      const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(userId)
+        .first<UserRow>();
+
+      return jsonResponse(
+        {
+          ok: true,
+          code: codeDisplay,
+          user: userRow ? await buildManagedUserDto(env, userRow) : null,
+        },
+        201
+      );
+    }
+
+    // ── Admin Generate Fresh One-Time Code for Existing User ─────────────────
+    const genCodeMatch = path.match(/^\/v1\/admin\/users\/([^/]+)\/generate-code$/);
+    if (method === "POST" && genCodeMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const userId = decodeURIComponent(genCodeMatch[1]);
+      const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ? AND role = 'viewer'")
+        .bind(userId)
+        .first<UserRow>();
+      if (!userRow) {
+        return errorResponse("User not found.", 404);
+      }
+
+      const now = Date.now();
+      if (userRow.status !== "active") {
+        await env.DB.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?")
+          .bind(now, userId)
+          .run();
+      }
+      const { codeDisplay } = await createUniqueInviteCode(env, userId, "relogin", now);
+      const updated = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(userId)
+        .first<UserRow>();
+
+      return jsonResponse({
+        ok: true,
+        code: codeDisplay,
+        lastCodeGeneratedAt: now,
+        user: updated ? await buildManagedUserDto(env, updated) : null,
+      });
+    }
+
+    // ── Admin Revoke / Restore User Access ───────────────────────────────────
+    const revokeMatch = path.match(/^\/v1\/admin\/users\/([^/]+)\/(revoke|restore)$/);
+    if (method === "POST" && revokeMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const userId = decodeURIComponent(revokeMatch[1]);
+      const action = revokeMatch[2];
+      const now = Date.now();
+
+      const existing = await env.DB.prepare("SELECT id FROM users WHERE id = ? AND role = 'viewer'")
+        .bind(userId)
+        .first<{ id: string }>();
+      if (!existing) {
+        return errorResponse("User not found.", 404);
+      }
+
+      if (action === "revoke") {
+        await env.DB.prepare("UPDATE users SET status = 'revoked', updated_at = ? WHERE id = ?")
+          .bind(now, userId)
+          .run();
+        await env.DB.prepare(
+          "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL"
+        )
+          .bind(now, userId)
+          .run();
+        await env.DB.prepare(
+          "UPDATE invite_codes SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL"
+        )
+          .bind(now, userId)
+          .run();
+      } else {
+        await env.DB.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?")
+          .bind(now, userId)
+          .run();
+      }
+
+      const updated = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(userId)
+        .first<UserRow>();
+      return jsonResponse({
+        ok: true,
+        user: updated ? await buildManagedUserDto(env, updated) : null,
+      });
+    }
+
+    // ── Admin Delete User ────────────────────────────────────────────────────
+    const deleteUserMatch = path.match(/^\/v1\/admin\/users\/([^/]+)$/);
+    if (method === "DELETE" && deleteUserMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const userId = decodeURIComponent(deleteUserMatch[1]);
+      await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId).run();
+      await env.DB.prepare("DELETE FROM invite_codes WHERE user_id = ?").bind(userId).run();
+      await env.DB.prepare("DELETE FROM users WHERE id = ? AND role = 'viewer'").bind(userId).run();
+      return jsonResponse({ ok: true });
+    }
+
+    // ── Viewer Redeem One-Time-Only Invite Code ──────────────────────────────
+    if (method === "POST" && path === "/v1/auth/redeem") {
+      const body = await readJsonBody<{
+        code?: string;
+        mode?: string;
+        deviceName?: string;
+      }>(request);
+      const rawCode = (body?.code ?? "").trim();
+      if (!rawCode) {
+        return errorResponse("Please enter your one-time invite code.", 400, "missing_code");
+      }
+
+      const normalized = normalizeInviteCode(rawCode);
+      const codeHash = await sha256Hex(normalized);
+      const codeRow = await env.DB.prepare(
+        "SELECT id, user_id, code_hash, code_display, code_type, created_at, used_at, revoked_at FROM invite_codes WHERE code_hash = ?"
+      )
+        .bind(codeHash)
+        .first<InviteCodeRow>();
+
+      if (!codeRow) {
+        return errorResponse(
+          "Invalid access code. Please double-check your code or request one from your Admin.",
+          404,
+          "invalid_code"
+        );
+      }
+      if (codeRow.used_at !== null) {
+        return errorResponse(
+          "This one-time code has already been used. Please ask your Admin to generate a new code.",
+          409,
+          "code_already_used"
+        );
+      }
+      if (codeRow.revoked_at !== null) {
+        return errorResponse(
+          "This access code has expired or been replaced. Please ask your Admin for your latest code.",
+          410,
+          "code_revoked"
+        );
+      }
+
+      const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(codeRow.user_id)
+        .first<UserRow>();
+      if (!userRow || userRow.status !== "active") {
+        return errorResponse(
+          "This account is currently disabled. Please contact your Admin.",
+          403,
+          "account_revoked"
+        );
+      }
+
+      const now = Date.now();
+      const masked = maskUsedInviteCode(codeRow.code_display);
+      const burnRes = await env.DB.prepare(
+        "UPDATE invite_codes SET used_at = ?, code_display = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL"
+      )
+        .bind(now, masked, codeRow.id)
+        .run();
+
+      if ((burnRes.meta?.changes ?? 0) !== 1) {
+        return errorResponse(
+          "This one-time code has already been used. Please ask your Admin to generate a new code.",
+          409,
+          "code_already_used"
+        );
+      }
+
+      const wasPreviouslyActivated = userRow.last_redeemed_at !== null || userRow.last_synced_at !== null;
+      await env.DB.prepare("UPDATE users SET last_redeemed_at = ?, updated_at = ? WHERE id = ?")
+        .bind(now, now, userRow.id)
+        .run();
+
+      const sessionToken = randomTokenHex(32);
+      const sessionHash = await sha256Hex(sessionToken);
+      await env.DB.prepare(
+        "INSERT INTO sessions (token_hash, user_id, role, device_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, 'viewer', ?, ?, ?, NULL)"
+      )
+        .bind(sessionHash, userRow.id, (body?.deviceName ?? "Andromeda Client").slice(0, 80), now, now)
+        .run();
+
+      const vault = await getVaultTorboxKey(env);
+      const decryptedSecretsRaw = userRow.encrypted_secrets_json
+        ? await decryptSecret(userRow.encrypted_secrets_json, env.VAULT_ENCRYPTION_KEY)
+        : "";
+
+      let simklSecrets: Record<string, string> = {};
+      if (decryptedSecretsRaw) {
+        try {
+          simklSecrets = JSON.parse(decryptedSecretsRaw) as Record<string, string>;
+        } catch {
+          simklSecrets = {};
+        }
+      }
+
+      let profileState: Record<string, unknown> = {};
+      try {
+        profileState = JSON.parse(userRow.profile_state_json || "{}") as Record<string, unknown>;
+      } catch {
+        profileState = {};
+      }
+
+      return jsonResponse({
+        ok: true,
+        sessionToken,
+        isReturningUser: wasPreviouslyActivated,
+        user: {
+          id: userRow.id,
+          username: userRow.username,
+          avatarColorHex: userRow.avatar_color,
+          avatarImageUrl: userRow.avatar_image_url,
+          lastCodeGeneratedAt: userRow.last_code_generated_at,
+          lastSyncedAt: userRow.last_synced_at,
+        },
+        torboxApiKey: vault.apiKey,
+        profileState,
+        simklSecrets,
+      });
+    }
+
+    // ── Viewer or Admin Pull Latest Cloud State ──────────────────────────────
+    if (method === "GET" && path === "/v1/me/state") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const vault = await getVaultTorboxKey(env);
+      const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(auth.session.user_id)
+        .first<UserRow>();
+
+      if (!userRow) {
+        if (auth.session.role === "admin") {
+          return jsonResponse({
+            ok: true,
+            user: null,
+            torboxApiKey: vault.apiKey,
+            profileState: {},
+            simklSecrets: {},
+          });
+        }
+        return errorResponse("Account disabled by Admin.", 403, "account_revoked");
+      }
+      if (auth.session.role !== "admin" && userRow.status !== "active") {
+        return errorResponse("Account disabled by Admin.", 403, "account_revoked");
+      }
+
+      const decryptedSecretsRaw = userRow.encrypted_secrets_json
+        ? await decryptSecret(userRow.encrypted_secrets_json, env.VAULT_ENCRYPTION_KEY)
+        : "";
+      let simklSecrets: Record<string, string> = {};
+      if (decryptedSecretsRaw) {
+        try {
+          simklSecrets = JSON.parse(decryptedSecretsRaw) as Record<string, string>;
+        } catch {
+          simklSecrets = {};
+        }
+      }
+      let profileState: Record<string, unknown> = {};
+      try {
+        profileState = JSON.parse(userRow.profile_state_json || "{}") as Record<string, unknown>;
+      } catch {
+        profileState = {};
+      }
+
+      return jsonResponse({
+        ok: true,
+        user: {
+          id: userRow.id,
+          username: userRow.username,
+          avatarColorHex: userRow.avatar_color,
+          avatarImageUrl: userRow.avatar_image_url,
+          lastCodeGeneratedAt: userRow.last_code_generated_at,
+          lastSyncedAt: userRow.last_synced_at,
+        },
+        torboxApiKey: vault.apiKey,
+        profileState,
+        simklSecrets,
+      });
+    }
+
+    // ── Viewer or Admin Push Cloud State ─────────────────────────────────────
+    if (method === "PUT" && path === "/v1/me/state") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const body = await readJsonBody<{
+        username?: string;
+        avatarColorHex?: string;
+        avatarImageUrl?: string | null;
+        profileState?: Record<string, unknown>;
+        simklSecrets?: Record<string, string>;
+      }>(request);
+      if (!body) {
+        return errorResponse("Invalid JSON payload.", 400);
+      }
+
+      const now = Date.now();
+      const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(auth.session.user_id)
+        .first<UserRow>();
+
+      if (!userRow) {
+        if (auth.session.role !== "admin") {
+          return errorResponse("Account disabled by Admin.", 403, "account_revoked");
+        }
+        const adminName = (body.username ?? "Admin").trim().slice(0, 32) || "Admin";
+        const adminColor = (body.avatarColorHex ?? "#8AB4F8").trim() || "#8AB4F8";
+        const rawImg = body.avatarImageUrl;
+        const adminImg =
+          typeof rawImg === "string" && (rawImg.startsWith("http://") || rawImg.startsWith("https://"))
+            ? rawImg
+            : null;
+        const profileStateJson = JSON.stringify(body.profileState ?? {});
+        const encryptedSecrets =
+          body.simklSecrets !== undefined
+            ? await encryptSecret(JSON.stringify(body.simklSecrets), env.VAULT_ENCRYPTION_KEY)
+            : "";
+
+        await env.DB.prepare(
+          "INSERT INTO users (id, username, avatar_color, avatar_image_url, role, status, profile_state_json, encrypted_secrets_json, last_code_generated_at, last_redeemed_at, last_synced_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'admin', 'active', ?, ?, NULL, NULL, ?, ?, ?)"
+        )
+          .bind(auth.session.user_id, adminName, adminColor, adminImg, profileStateJson, encryptedSecrets, now, now, now)
+          .run();
+
+        return jsonResponse({ ok: true, lastSyncedAt: now });
+      }
+
+      if (auth.session.role !== "admin" && userRow.status !== "active") {
+        return errorResponse("Account disabled by Admin.", 403, "account_revoked");
+      }
+
+      const nextUsername =
+        auth.session.role === "admin" && body.username && body.username.trim().length > 0
+          ? body.username.trim().slice(0, 32)
+          : userRow.username;
+      const nextColor = (body.avatarColorHex ?? userRow.avatar_color).trim() || userRow.avatar_color;
+      const rawImg = body.avatarImageUrl;
+      const nextImg =
+        typeof rawImg === "string" && (rawImg.startsWith("http://") || rawImg.startsWith("https://"))
+          ? rawImg
+          : rawImg === null
+            ? null
+            : userRow.avatar_image_url;
+
+      const profileStateJson = JSON.stringify(body.profileState ?? {});
+      const encryptedSecrets =
+        body.simklSecrets !== undefined
+          ? await encryptSecret(JSON.stringify(body.simklSecrets), env.VAULT_ENCRYPTION_KEY)
+          : userRow.encrypted_secrets_json;
+
+      await env.DB.prepare(
+        "UPDATE users SET username = ?, avatar_color = ?, avatar_image_url = ?, profile_state_json = ?, encrypted_secrets_json = ?, last_synced_at = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(nextUsername, nextColor, nextImg, profileStateJson, encryptedSecrets, now, now, userRow.id)
+        .run();
+
+      return jsonResponse({ ok: true, lastSyncedAt: now });
+    }
+
+    return errorResponse("Endpoint not found.", 404, "not_found");
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Internal server error";
+    return errorResponse(message, 500, "internal_error");
+  }
+}
+
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return handleRequest(request, env, ctx);
+  },
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      syncDailyImdbRatings(env.DB).catch((err) => {
+        console.error(JSON.stringify({ event: "imdb_ratings_sync_failed", error: String(err) }));
+      })
+    );
+  },
+};

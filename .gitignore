@@ -1,0 +1,38 @@
+# Local IDE / OS junk
+.DS_Store
+*.iml
+.idea/
+.vscode/
+
+# Gradle / Kotlin / Android build artifacts
+.gradle/
+.kotlin/
+build/
+*/build/
+local.properties
+*.hprof
+
+# Swift / macOS native build artifacts
+macos-player/.build/
+macos-player/.swiftpm/
+
+# Built release binaries (uploaded to GitHub Releases, never tracked in git)
+dist/
+
+# Cloudflare Worker dependencies & local state
+cloud-worker/node_modules/
+cloud-worker/.wrangler/
+cloud-worker/.dist/
+
+# Signing keys, keystores, and secret env files (NEVER commit!)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.sig
+signing.env
+.env
+.env.*
+!.env.example
+!androidApp/keystore/signing.env.example

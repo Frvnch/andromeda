@@ -1,0 +1,730 @@
+package dev.couchplay.shared.data.storage
+
+import dev.couchplay.shared.data.cloud.CloudAccountClient
+import dev.couchplay.shared.data.cloud.CloudProfileSnapshot
+import dev.couchplay.shared.data.update.UpdateCheckPersistence
+import dev.couchplay.shared.model.AppStoreRoot
+import dev.couchplay.shared.model.MediaSourceConfig
+import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.ProfileDataState
+import dev.couchplay.shared.model.SimklProfileConfig
+import dev.couchplay.shared.model.SourceType
+import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.UserProfile
+import dev.couchplay.shared.model.WatchProgress
+import dev.couchplay.shared.platform.KeyValueSecretStore
+import dev.couchplay.shared.platform.TextFileStore
+import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.platform.randomShortId
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+class LocalProfileStore(
+    private val fileStore: TextFileStore,
+    private val secretStore: KeyValueSecretStore,
+) : SyncRepository {
+
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val mutex = Mutex()
+    private var root: AppStoreRoot = loadOrSeed()
+
+    private val _activeProfileState = MutableStateFlow(resolveActiveProfileState(root))
+    override val activeProfileState: StateFlow<ProfileDataState> = _activeProfileState.asStateFlow()
+
+    private val _allProfiles = MutableStateFlow(root.profiles.map { it.profile })
+    override val allProfiles: StateFlow<List<UserProfile>> = _allProfiles.asStateFlow()
+
+    private val _onboardingCompleted = MutableStateFlow(root.onboardingCompleted)
+    override val onboardingCompleted: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
+
+    private val _cloudBaseUrl = MutableStateFlow(
+        root.cloudBaseUrl.ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL },
+    )
+    override val cloudBaseUrl: StateFlow<String> = _cloudBaseUrl.asStateFlow()
+
+    override suspend fun switchProfile(profileId: String) {
+        mutex.withLock {
+            if (root.profiles.none { it.profile.id == profileId }) return
+            root = root.copy(activeProfileId = profileId)
+            persistAndEmitLocked()
+        }
+    }
+
+    override suspend fun createProfile(name: String, avatarColorHex: String): UserProfile {
+        val cleanName = name.trim().ifEmpty { "Friend" }
+        val now = currentTimeMillis()
+        val profile = UserProfile(
+            id = "prof_${randomShortId(8)}",
+            name = cleanName,
+            avatarColorHex = avatarColorHex,
+            isOwner = false,
+            createdAtMs = now,
+            updatedAtMs = now,
+        )
+        val inheritedGlobal = root.preservedGlobalSources
+        val initialState = ProfileDataState(
+            profile = profile,
+            sources = (defaultSources(now) + inheritedGlobal).distinctBy { it.id }.mapIndexed { i, s -> s.copy(sortOrder = i) },
+            simkl = SimklProfileConfig(enabled = false),
+        )
+        mutex.withLock {
+            root = root.copy(
+                activeProfileId = profile.id,
+                profiles = root.profiles + initialState,
+            )
+            persistAndEmitLocked()
+        }
+        return profile
+    }
+
+    override suspend fun completeOnboardingProfile(
+        name: String,
+        avatarColorHex: String,
+        replaceInitialProfile: Boolean,
+    ): UserProfile {
+        val cleanName = name.trim().ifEmpty { "Member" }
+        val now = currentTimeMillis()
+        mutex.withLock {
+            if (replaceInitialProfile && root.profiles.size == 1) {
+                val existing = root.profiles.first()
+                val updatedProfile = existing.profile.copy(
+                    name = cleanName,
+                    avatarColorHex = avatarColorHex,
+                    updatedAtMs = now,
+                )
+                val updatedState = existing.copy(profile = updatedProfile)
+                root = root.copy(
+                    activeProfileId = updatedProfile.id,
+                    profiles = listOf(updatedState),
+                    onboardingCompleted = true,
+                )
+                persistAndEmitLocked()
+                return updatedProfile
+            }
+            val profile = UserProfile(
+                id = "prof_${randomShortId(8)}",
+                name = cleanName,
+                avatarColorHex = avatarColorHex,
+                isOwner = root.profiles.isEmpty(),
+                createdAtMs = now,
+                updatedAtMs = now,
+            )
+            val initialState = ProfileDataState(
+                profile = profile,
+                sources = defaultSources(now),
+                simkl = SimklProfileConfig(enabled = false),
+            )
+            root = root.copy(
+                activeProfileId = profile.id,
+                profiles = root.profiles + initialState,
+                onboardingCompleted = true,
+            )
+            persistAndEmitLocked()
+            return profile
+        }
+    }
+
+    override suspend fun markOnboardingCompleted() {
+        mutex.withLock {
+            if (!root.onboardingCompleted) {
+                root = root.copy(onboardingCompleted = true)
+                persistAndEmitLocked()
+            }
+        }
+    }
+
+    override suspend fun resetOnboardingCompleted() {
+        mutex.withLock {
+            if (root.onboardingCompleted) {
+                root = root.copy(onboardingCompleted = false)
+                persistAndEmitLocked()
+            }
+        }
+    }
+
+    override suspend fun upsertCloudViewerProfile(
+        cloudUserId: String,
+        username: String,
+        avatarColorHex: String,
+        avatarImageUrl: String?,
+        snapshot: CloudProfileSnapshot,
+        replaceInitialProfile: Boolean,
+    ): UserProfile {
+        val cleanName = username.trim().ifEmpty { "Viewer" }
+        val now = currentTimeMillis()
+        mutex.withLock {
+            val existingByCloud = root.profiles.firstOrNull { it.profile.cloudUserId == cloudUserId }
+            val safeCustomSources = snapshot.customSources.filterNot {
+                isBuiltInCatalogSource(it) || it.type == SourceType.TORBOX || it.type == SourceType.DEMO
+            }
+
+            if (existingByCloud != null) {
+                val keptTorbox = existingByCloud.sources.filter { it.type == SourceType.TORBOX }
+                val mergedSources = (listOf(builtInTmdbSource(now)) + keptTorbox + safeCustomSources)
+                    .distinctBy { it.id }
+                    .mapIndexed { idx, s -> s.copy(sortOrder = idx) }
+                val updatedProfile = existingByCloud.profile.copy(
+                    name = cleanName,
+                    avatarColorHex = avatarColorHex.ifBlank { existingByCloud.profile.avatarColorHex },
+                    avatarImagePath = avatarImageUrl ?: existingByCloud.profile.avatarImagePath,
+                    lastCloudSyncMs = now,
+                    updatedAtMs = now,
+                )
+                val updatedState = existingByCloud.copy(
+                    profile = updatedProfile,
+                    playerSettings = snapshot.playerSettings,
+                    preferences = snapshot.preferences,
+                    progress = snapshot.progress,
+                    simkl = snapshot.simkl,
+                    sources = mergedSources,
+                )
+                root = root.copy(
+                    activeProfileId = updatedProfile.id,
+                    profiles = root.profiles.map { if (it.profile.id == updatedProfile.id) updatedState else it },
+                    onboardingCompleted = true,
+                )
+                persistAndEmitLocked()
+                return updatedProfile
+            }
+
+            val inheritedGlobal = root.preservedGlobalSources.filter {
+                it.type == SourceType.TORBOX || (it.type == SourceType.STREMIO_ADDON && !isBuiltInCatalogSource(it))
+            }
+            val mergedSources = (listOf(builtInTmdbSource(now)) + inheritedGlobal + safeCustomSources)
+                .distinctBy { it.id }
+                .mapIndexed { idx, s -> s.copy(sortOrder = idx) }
+
+            if (replaceInitialProfile && root.profiles.size == 1 && root.profiles.first().profile.cloudUserId == null && !root.profiles.first().profile.isAdmin) {
+                val initial = root.profiles.first()
+                val updatedProfile = initial.profile.copy(
+                    name = cleanName,
+                    avatarColorHex = avatarColorHex.ifBlank { "#8AB4F8" },
+                    avatarImagePath = avatarImageUrl,
+                    isOwner = false,
+                    isAdmin = false,
+                    cloudUserId = cloudUserId,
+                    lastCloudSyncMs = now,
+                    updatedAtMs = now,
+                )
+                val updatedState = initial.copy(
+                    profile = updatedProfile,
+                    playerSettings = snapshot.playerSettings,
+                    preferences = snapshot.preferences,
+                    progress = snapshot.progress,
+                    simkl = snapshot.simkl,
+                    sources = mergedSources,
+                )
+                root = root.copy(
+                    activeProfileId = updatedProfile.id,
+                    profiles = listOf(updatedState),
+                    onboardingCompleted = true,
+                )
+                persistAndEmitLocked()
+                return updatedProfile
+            }
+
+            val profile = UserProfile(
+                id = "prof_${randomShortId(8)}",
+                name = cleanName,
+                avatarColorHex = avatarColorHex.ifBlank { "#8AB4F8" },
+                avatarImagePath = avatarImageUrl,
+                isOwner = false,
+                isAdmin = false,
+                cloudUserId = cloudUserId,
+                lastCloudSyncMs = now,
+                createdAtMs = now,
+                updatedAtMs = now,
+            )
+            val newState = ProfileDataState(
+                profile = profile,
+                playerSettings = snapshot.playerSettings,
+                preferences = snapshot.preferences,
+                progress = snapshot.progress,
+                simkl = snapshot.simkl,
+                sources = mergedSources,
+            )
+            root = root.copy(
+                activeProfileId = profile.id,
+                profiles = root.profiles + newState,
+                onboardingCompleted = true,
+            )
+            persistAndEmitLocked()
+            return profile
+        }
+    }
+
+    override suspend fun applyCloudStateToProfile(
+        profileId: String,
+        username: String?,
+        avatarColorHex: String?,
+        avatarImageUrl: String?,
+        snapshot: CloudProfileSnapshot,
+        lastSyncedAtMs: Long,
+        forceOverwrite: Boolean,
+    ) {
+        val now = currentTimeMillis()
+        mutex.withLock {
+            val safeCustom = snapshot.customSources.filterNot {
+                isBuiltInCatalogSource(it) || it.type == SourceType.TORBOX || it.type == SourceType.DEMO
+            }
+            val updatedProfiles = root.profiles.map { state ->
+                if (state.profile.id != profileId) {
+                    state
+                } else {
+                    val keptTorbox = state.sources.filter { it.type == SourceType.TORBOX }
+                    val mergedSources = if (safeCustom.isNotEmpty()) {
+                        (listOf(builtInTmdbSource(now)) + keptTorbox + safeCustom)
+                            .distinctBy { it.id }
+                            .mapIndexed { idx, s -> s.copy(sortOrder = idx) }
+                    } else {
+                        state.sources
+                    }
+                    state.copy(
+                        profile = state.profile.copy(
+                            name = username?.trim()?.takeIf { it.isNotEmpty() } ?: state.profile.name,
+                            avatarColorHex = avatarColorHex?.takeIf { it.isNotBlank() } ?: state.profile.avatarColorHex,
+                            avatarImagePath = avatarImageUrl ?: state.profile.avatarImagePath,
+                            lastCloudSyncMs = maxOf(lastSyncedAtMs, state.profile.lastCloudSyncMs),
+                            updatedAtMs = now,
+                        ),
+                        playerSettings = if (forceOverwrite || snapshot.playerSettings.updatedAtMs > state.playerSettings.updatedAtMs) {
+                            snapshot.playerSettings
+                        } else {
+                            state.playerSettings
+                        },
+                        preferences = if (forceOverwrite || snapshot.preferences.updatedAtMs > state.preferences.updatedAtMs) {
+                            snapshot.preferences
+                        } else {
+                            state.preferences
+                        },
+                        progress = if (snapshot.progress.isNotEmpty() && (forceOverwrite || state.progress.isEmpty())) {
+                            snapshot.progress
+                        } else {
+                            state.progress
+                        },
+                        simkl = if (forceOverwrite || snapshot.simkl.updatedAtMs > state.simkl.updatedAtMs) {
+                            snapshot.simkl
+                        } else {
+                            state.simkl
+                        },
+                        sources = mergedSources,
+                    )
+                }
+            }
+            root = root.copy(profiles = updatedProfiles)
+            persistAndEmitLocked()
+        }
+    }
+
+    override suspend fun markActiveProfileAsAdmin(isAdmin: Boolean) {
+        val now = currentTimeMillis()
+        mutex.withLock {
+            updateActiveProfileLocked { state ->
+                state.copy(
+                    profile = state.profile.copy(
+                        isAdmin = isAdmin,
+                        isOwner = if (isAdmin) true else state.profile.isOwner,
+                        updatedAtMs = now,
+                    ),
+                )
+            }
+        }
+    }
+
+    override suspend fun setCloudBaseUrl(url: String) {
+        val normalized = CloudAccountClient.normalizeBaseUrl(url)
+        mutex.withLock {
+            root = root.copy(cloudBaseUrl = normalized)
+            persistAndEmitLocked()
+        }
+    }
+
+    override suspend fun updateProfileLastSync(profileId: String, syncedAtMs: Long) {
+        mutex.withLock {
+            root = root.copy(
+                profiles = root.profiles.map { state ->
+                    if (state.profile.id == profileId) {
+                        state.copy(profile = state.profile.copy(lastCloudSyncMs = syncedAtMs))
+                    } else {
+                        state
+                    }
+                },
+            )
+            persistAndEmitLocked()
+        }
+    }
+
+    override suspend fun updateProfileAvatar(
+        profileId: String,
+        avatarColorHex: String?,
+        avatarImagePath: String?,
+        clearImage: Boolean,
+    ) {
+        val now = currentTimeMillis()
+        mutex.withLock {
+            val updatedProfiles = root.profiles.map { state ->
+                if (state.profile.id != profileId) {
+                    state
+                } else {
+                    val nextImage = when {
+                        clearImage -> null
+                        avatarImagePath != null -> avatarImagePath.trim().ifEmpty { null }
+                        else -> state.profile.avatarImagePath
+                    }
+                    state.copy(
+                        profile = state.profile.copy(
+                            avatarColorHex = avatarColorHex ?: state.profile.avatarColorHex,
+                            avatarImagePath = nextImage,
+                            updatedAtMs = now,
+                        ),
+                    )
+                }
+            }
+            root = root.copy(profiles = updatedProfiles)
+            persistAndEmitLocked()
+        }
+    }
+
+    override suspend fun signOutAndRemoveProfile(profileId: String): List<UserProfile> {
+        return mutex.withLock {
+            val target = root.profiles.firstOrNull { it.profile.id == profileId }
+            // Preserve global server/Admin configs (TorBox sources + custom Stremio add-ons) without deleting TorBox keys
+            val nextPreserved = if (target != null) {
+                val carry = target.sources.filter { src ->
+                    src.type == SourceType.TORBOX || (src.type == SourceType.STREMIO_ADDON && !isBuiltInCatalogSource(src))
+                }
+                (root.preservedGlobalSources + carry).distinctBy { it.id }
+            } else {
+                root.preservedGlobalSources
+            }
+
+            // Clear ONLY this signed-out profile's device session & Simkl tokens (never global TorBox keys or cloud URL)
+            secretStore.removeSecret("cloud_session_$profileId")
+            secretStore.removeSecret("simkl_${profileId}_client_id")
+            secretStore.removeSecret("simkl_${profileId}_access")
+            secretStore.removeSecret("simkl_${profileId}_refresh")
+            secretStore.removeSecret("simkl_${profileId}_expires_at")
+
+            val remaining = root.profiles.filterNot { it.profile.id == profileId }
+            val nextActive = when {
+                remaining.isEmpty() -> ""
+                root.activeProfileId == profileId -> remaining.first().profile.id
+                else -> root.activeProfileId
+            }
+            root = root.copy(
+                activeProfileId = nextActive,
+                profiles = remaining,
+                onboardingCompleted = false,
+                preservedGlobalSources = nextPreserved,
+            )
+            persistAndEmitLocked()
+            remaining.map { it.profile }
+        }
+    }
+
+    override suspend fun deleteProfile(profileId: String) {
+        mutex.withLock {
+            if (root.profiles.size <= 1) return
+            val target = root.profiles.firstOrNull { it.profile.id == profileId } ?: return
+            if (target.profile.isOwner) return
+            // Clean up any secrets associated with the deleted profile
+            secretStore.removeSecret("simkl_${profileId}_client_id")
+            secretStore.removeSecret("simkl_${profileId}_access")
+            secretStore.removeSecret("simkl_${profileId}_refresh")
+            secretStore.removeSecret("simkl_${profileId}_expires_at")
+            secretStore.removeSecret("cloud_session_$profileId")
+            target.sources.forEach { src ->
+                if (src.jellyfinTokenKey.isNotBlank()) secretStore.removeSecret(src.jellyfinTokenKey)
+                if (src.torboxTokenKey.isNotBlank()) secretStore.removeSecret(src.torboxTokenKey)
+            }
+            val remaining = root.profiles.filterNot { it.profile.id == profileId }
+            val nextActive = if (root.activeProfileId == profileId) {
+                remaining.first().profile.id
+            } else {
+                root.activeProfileId
+            }
+            root = root.copy(activeProfileId = nextActive, profiles = remaining)
+            persistAndEmitLocked()
+        }
+    }
+
+    override suspend fun upsertProgress(progress: WatchProgress) {
+        val now = currentTimeMillis()
+        val stamped = progress.copy(updatedAtMs = maxOf(progress.updatedAtMs, now))
+        mutex.withLock {
+            updateActiveProfileLocked { state ->
+                val key = stamped.itemProgressKey()
+                val filtered = state.progress.filterNot { it.itemProgressKey() == key }
+                val updatedList = (listOf(stamped) + filtered)
+                    .sortedByDescending { it.updatedAtMs }
+                    .take(200)
+                state.copy(progress = updatedList)
+            }
+        }
+    }
+
+    override suspend fun removeProgress(canonicalId: String, season: Int, episode: Int) {
+        mutex.withLock {
+            updateActiveProfileLocked { state ->
+                val filtered = state.progress.filterNot {
+                    it.canonicalId == canonicalId &&
+                        (season <= 0 || (it.season == season && it.episode == episode))
+                }
+                state.copy(progress = filtered)
+            }
+        }
+    }
+
+    override fun getContinueWatching(): List<WatchProgress> {
+        val all = _activeProfileState.value.progress
+        val seenSeries = HashSet<String>()
+        val result = ArrayList<WatchProgress>()
+        for (p in all.sortedByDescending { it.updatedAtMs }) {
+            if (p.completed) continue
+            if (p.positionMs < 5_000L) continue
+            if (p.mediaType == MediaType.SERIES) {
+                if (!seenSeries.add(p.canonicalId)) continue
+            }
+            result.add(p)
+            if (result.size >= 25) break
+        }
+        return result
+    }
+
+    override fun getProgressFor(canonicalId: String, season: Int, episode: Int): WatchProgress? {
+        val list = _activeProfileState.value.progress
+        return if (season > 0 && episode > 0) {
+            list.firstOrNull { it.canonicalId == canonicalId && it.season == season && it.episode == episode }
+        } else {
+            list.firstOrNull { it.canonicalId == canonicalId }
+        }
+    }
+
+    override suspend fun updatePlayerSettings(settings: PlayerSettings) {
+        val stamped = settings.copy(updatedAtMs = currentTimeMillis())
+        mutex.withLock {
+            updateActiveProfileLocked { it.copy(playerSettings = stamped) }
+        }
+    }
+
+    override suspend fun updateUserPreferences(preferences: UserPreferences) {
+        val stamped = preferences.copy(updatedAtMs = currentTimeMillis())
+        mutex.withLock {
+            updateActiveProfileLocked { it.copy(preferences = stamped) }
+        }
+    }
+
+    override suspend fun resetAllSettings() {
+        val now = currentTimeMillis()
+        mutex.withLock {
+            updateActiveProfileLocked { state ->
+                state.copy(
+                    playerSettings = PlayerSettings(updatedAtMs = now),
+                    preferences = UserPreferences(
+                        preferencesCompleted = state.preferences.preferencesCompleted,
+                        updatedAtMs = now,
+                    ),
+                )
+            }
+        }
+    }
+
+    override suspend fun upsertSource(source: MediaSourceConfig) {
+        val stamped = source.copy(updatedAtMs = currentTimeMillis())
+        mutex.withLock {
+            updateActiveProfileLocked { state ->
+                val exists = state.sources.any { it.id == stamped.id }
+                val updated = if (exists) {
+                    state.sources.map { if (it.id == stamped.id) stamped else it }
+                } else {
+                    state.sources + stamped.copy(sortOrder = state.sources.size)
+                }
+                state.copy(sources = updated.sortedBy { it.sortOrder })
+            }
+        }
+    }
+
+    override suspend fun removeSource(sourceId: String) {
+        if (sourceId == BUILTIN_TMDB_SOURCE_ID) return
+        mutex.withLock {
+            updateActiveProfileLocked { state ->
+                val target = state.sources.firstOrNull { it.id == sourceId }
+                if (target != null && target.jellyfinTokenKey.isNotBlank()) {
+                    secretStore.removeSecret(target.jellyfinTokenKey)
+                }
+                if (target != null && target.torboxTokenKey.isNotBlank()) {
+                    secretStore.removeSecret(target.torboxTokenKey)
+                }
+                state.copy(sources = state.sources.filterNot { it.id == sourceId })
+            }
+        }
+    }
+
+    override suspend fun toggleSource(sourceId: String, enabled: Boolean) {
+        if (sourceId == BUILTIN_TMDB_SOURCE_ID) return
+        val now = currentTimeMillis()
+        mutex.withLock {
+            updateActiveProfileLocked { state ->
+                state.copy(
+                    sources = state.sources.map {
+                        if (it.id == sourceId) it.copy(enabled = enabled, updatedAtMs = now) else it
+                    },
+                )
+            }
+        }
+    }
+
+    override suspend fun updateSimklConfig(simkl: SimklProfileConfig) {
+        val stamped = simkl.copy(updatedAtMs = currentTimeMillis())
+        mutex.withLock {
+            updateActiveProfileLocked { it.copy(simkl = stamped) }
+        }
+    }
+
+    private fun updateActiveProfileLocked(transform: (ProfileDataState) -> ProfileDataState) {
+        val activeId = root.activeProfileId
+        val updatedProfiles = root.profiles.map {
+            if (it.profile.id == activeId) transform(it) else it
+        }
+        root = root.copy(profiles = updatedProfiles)
+        persistAndEmitLocked()
+    }
+
+    private fun persistAndEmitLocked() {
+        fileStore.writeText(json.encodeToString(root))
+        _activeProfileState.value = resolveActiveProfileState(root)
+        _allProfiles.value = root.profiles.map { it.profile }
+        _onboardingCompleted.value = root.onboardingCompleted
+        _cloudBaseUrl.value = root.cloudBaseUrl.ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL }
+    }
+
+    private fun loadOrSeed(): AppStoreRoot {
+        val raw = fileStore.readText()
+        if (!raw.isNullOrBlank()) {
+            try {
+                val parsed = json.decodeFromString<AppStoreRoot>(raw)
+                val migrated = migrateBuiltInCatalogSources(parsed)
+                if (migrated != parsed) {
+                    fileStore.writeText(json.encodeToString(migrated))
+                }
+                if (migrated.profiles.isNotEmpty() || !migrated.onboardingCompleted) {
+                    return migrated
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        val now = currentTimeMillis()
+        val owner = UserProfile(
+            id = "prof_owner",
+            name = "Profile 1",
+            avatarColorHex = "#8AB4F8",
+            isOwner = true,
+            createdAtMs = now,
+            updatedAtMs = now,
+        )
+        val seeded = AppStoreRoot(
+            version = 1,
+            activeProfileId = owner.id,
+            profiles = listOf(
+                ProfileDataState(
+                    profile = owner,
+                    sources = defaultSources(now),
+                    simkl = SimklProfileConfig(enabled = false),
+                ),
+            ),
+            onboardingCompleted = false,
+        )
+        fileStore.writeText(json.encodeToString(seeded))
+        return seeded
+    }
+
+    private fun migrateBuiltInCatalogSources(store: AppStoreRoot): AppStoreRoot {
+        val now = currentTimeMillis()
+        var changed = false
+        val updatedProfiles = store.profiles.map { pState ->
+            val withoutLegacy = pState.sources.filterNot {
+                it.id == LEGACY_CINEMETA_SOURCE_ID ||
+                    it.id == LEGACY_DEMO_SOURCE_ID ||
+                    it.type == SourceType.DEMO ||
+                    it.baseUrl.contains("v3-cinemeta.strem.io", ignoreCase = true)
+            }
+            val existingTmdb = withoutLegacy.firstOrNull { it.id == BUILTIN_TMDB_SOURCE_ID }
+            val rebuiltSources = if (existingTmdb != null && existingTmdb.enabled && existingTmdb.baseUrl == BUILTIN_TMDB_URL) {
+                withoutLegacy
+            } else {
+                changed = true
+                val others = withoutLegacy.filterNot { it.id == BUILTIN_TMDB_SOURCE_ID }
+                listOf(builtInTmdbSource(now)) + others.mapIndexed { idx, s -> s.copy(sortOrder = idx + 1) }
+            }
+            if (withoutLegacy.size != pState.sources.size) changed = true
+            if (rebuiltSources != pState.sources) pState.copy(sources = rebuiltSources) else pState
+        }
+        return if (changed) store.copy(profiles = updatedProfiles) else store
+    }
+
+    override fun getUpdateCheckPersistence(): UpdateCheckPersistence = root.updateCheck
+
+    override suspend fun saveUpdateCheckPersistence(persistence: UpdateCheckPersistence) {
+        mutex.withLock {
+            root = root.copy(updateCheck = persistence)
+            persistAndEmitLocked()
+        }
+    }
+
+    private fun resolveActiveProfileState(store: AppStoreRoot): ProfileDataState {
+        return store.profiles.firstOrNull { it.profile.id == store.activeProfileId }
+            ?: store.profiles.firstOrNull()
+            ?: ProfileDataState(
+                profile = UserProfile(
+                    id = "signed_out_guest",
+                    name = "Sign In",
+                    avatarColorHex = "#8AB4F8",
+                    isOwner = false,
+                    isAdmin = false,
+                ),
+                sources = (defaultSources() + store.preservedGlobalSources).distinctBy { it.id },
+                simkl = SimklProfileConfig(enabled = false),
+            )
+    }
+
+    companion object {
+        const val BUILTIN_TMDB_SOURCE_ID = "src_tmdb"
+        const val LEGACY_CINEMETA_SOURCE_ID = "src_cinemeta"
+        const val LEGACY_DEMO_SOURCE_ID = "src_demo"
+        const val BUILTIN_TMDB_BASE_URL = "https://tmdb.elfhosted.com"
+        const val BUILTIN_TMDB_URL = "$BUILTIN_TMDB_BASE_URL/manifest.json"
+
+        fun isBuiltInCatalogSource(source: MediaSourceConfig): Boolean =
+            source.id == BUILTIN_TMDB_SOURCE_ID ||
+                source.id == LEGACY_CINEMETA_SOURCE_ID ||
+                source.id == LEGACY_DEMO_SOURCE_ID ||
+                source.type == SourceType.DEMO ||
+                source.baseUrl.contains("v3-cinemeta.strem.io", ignoreCase = true)
+
+        fun builtInTmdbSource(now: Long = currentTimeMillis()): MediaSourceConfig = MediaSourceConfig(
+            id = BUILTIN_TMDB_SOURCE_ID,
+            type = SourceType.STREMIO_ADDON,
+            name = "TMDB (Movies & Series)",
+            baseUrl = BUILTIN_TMDB_URL,
+            enabled = true,
+            priority = 10,
+            sortOrder = 0,
+            updatedAtMs = now,
+        )
+
+        fun defaultSources(now: Long = currentTimeMillis()): List<MediaSourceConfig> = listOf(
+            builtInTmdbSource(now),
+        )
+    }
+}

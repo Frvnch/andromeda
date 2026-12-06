@@ -1,0 +1,2222 @@
+package dev.couchplay.tv.player
+
+import android.graphics.Color as AndroidColor
+import android.graphics.Typeface
+import android.media.MediaCodecList
+import android.net.Uri
+import android.util.Log
+import android.util.TypedValue
+import android.view.KeyEvent
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.VideoLibrary
+import dev.couchplay.shared.data.sources.StreamMetadataParser
+import dev.couchplay.shared.ui.components.parseHexColor
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem as Media3Item
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.PlayerView
+import dev.couchplay.shared.data.simkl.SimklCandidate
+import dev.couchplay.shared.data.simkl.SimklClient
+import dev.couchplay.shared.model.ClassifiedSubtitle
+import dev.couchplay.shared.model.Episode
+import dev.couchplay.shared.model.MediaDetail
+import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.SimklProfileConfig
+import dev.couchplay.shared.model.StreamSource
+import dev.couchplay.shared.model.SubtitleLanguageFilter
+import dev.couchplay.shared.model.SubtitleStyleConfig
+import dev.couchplay.shared.model.SubtitleTrackOption
+import dev.couchplay.shared.platform.formatTimeMs
+import dev.couchplay.shared.ui.components.AutoPlayNextOverlay
+import dev.couchplay.shared.ui.components.FocusTrappedOverlay
+import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
+import dev.couchplay.shared.ui.components.LocalReduceAnimations
+import dev.couchplay.shared.ui.components.PlayerHudControlId
+import dev.couchplay.shared.ui.components.PlayerHudFocusAction
+import dev.couchplay.shared.ui.components.PlayerSeekAccelerator
+import dev.couchplay.shared.ui.components.SegmentedPillRow
+import dev.couchplay.shared.ui.components.SimklDynamicIslandPill
+import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.TvIconCircleButton
+import dev.couchplay.shared.ui.components.TvModalFocusEffect
+import dev.couchplay.shared.ui.components.WiseBatCubeLoader
+import dev.couchplay.shared.ui.components.blockFocusWhen
+import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.resolvePlayerHudFocusAction
+import dev.couchplay.shared.ui.theme.CouchColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+private const val PLAYER_LOG_TAG = "AndromedaPlayer"
+
+private fun deviceSupports4KHardwareDecode(): Boolean = runCatching {
+    MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+        if (info.isEncoder) return@any false
+        val isHardware = !info.name.startsWith("c2.android.", ignoreCase = true) &&
+            !info.name.startsWith("OMX.google.", ignoreCase = true)
+        if (!isHardware) return@any false
+        info.supportedTypes.any { type ->
+            (type.equals("video/hevc", ignoreCase = true) || type.equals("video/avc", ignoreCase = true)) &&
+                runCatching { info.getCapabilitiesForType(type).videoCapabilities?.isSizeSupported(3840, 2160) == true }
+                    .getOrDefault(false)
+        }
+    }
+}.getOrDefault(false)
+
+private class PlayerFocusRefs {
+    var lastHudControlId: PlayerHudControlId? = null
+    var lastBottomRowControlId: PlayerHudControlId? = null
+    var focusedHudControlId: PlayerHudControlId? = null
+    var wasHudVisible: Boolean = false
+    var wasSubmenuOpen: Boolean = false
+    var consumedBackKeyCode: Int? = null
+}
+
+private enum class PlayerSheet {
+    NONE,
+    SUBTITLES,
+    AUDIO,
+    SPEED,
+    QUALITY,
+    STREAMS,
+    EPISODES,
+}
+
+private data class TrackUiItem(
+    val id: String,
+    val label: String,
+    val selected: Boolean,
+    val groupIndex: Int,
+    val trackIndex: Int,
+)
+
+private data class SeekPreviewState(
+    val icon: ImageVector,
+    val deltaLabel: String,
+    val targetPosMs: Long,
+    val durationMs: Long,
+)
+
+private val TV_SUB_COLOR_SWATCHES = listOf(
+    0xFFFFFFFFL to "White",
+    0xFFFFD166L to "Gold",
+    0xFF7FA6FFL to "Ice",
+    0xFFFFF176L to "Yellow",
+)
+
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun AndroidMedia3Player(
+    item: MediaItem,
+    detail: MediaDetail?,
+    stream: StreamSource,
+    allStreams: List<StreamSource>,
+    externalSubtitles: List<SubtitleTrackOption>,
+    season: Int,
+    episode: Int,
+    episodeTitle: String,
+    startPositionMs: Long,
+    playerSettings: PlayerSettings,
+    simklConfig: SimklProfileConfig,
+    onUpdateSettings: (PlayerSettings) -> Unit,
+    onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
+    onSwitchStream: (StreamSource, Long) -> Unit,
+    onPlayEpisode: (Episode) -> Unit,
+    onResolveSimklCandidate: suspend (MediaItem, Int, Int, String) -> SimklCandidate?,
+    onConfirmSimklMark: suspend (SimklCandidate) -> Pair<Boolean, String>,
+    onFirstFrameRendered: () -> Unit = {},
+    onExit: () -> Unit,
+) {
+    val context = LocalContext.current
+    val reduceAnimations = LocalReduceAnimations.current
+    val scope = rememberCoroutineScope()
+    val focusTrapRegistry = LocalFocusTrapRegistry.current
+
+    var hudVisible by remember { mutableStateOf(true) }
+    var hudInteractionTick by remember { mutableIntStateOf(0) }
+    var focusScrubOnHudOpen by remember { mutableStateOf(false) }
+    var seekBarHasFocus by remember { mutableStateOf(false) }
+    var activeSheet by remember { mutableStateOf(PlayerSheet.NONE) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var playerError by remember { mutableStateOf<String?>(null) }
+    var currentPosMs by remember { mutableLongStateOf(startPositionMs) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var currentSpeed by remember { mutableFloatStateOf(playerSettings.defaultSpeed) }
+    var seekPreview by remember { mutableStateOf<SeekPreviewState?>(null) }
+    val seekAccelerator = remember { PlayerSeekAccelerator() }
+
+    var audioTracks by remember { mutableStateOf<List<TrackUiItem>>(emptyList()) }
+    var subtitleTracks by remember { mutableStateOf<List<TrackUiItem>>(emptyList()) }
+    var subtitlesDisabled by remember { mutableStateOf(false) }
+    var userExplicitlyDisabledSubtitles by remember { mutableStateOf(false) }
+
+    var simklTriggeredForSession by remember(stream.id, season, episode) { mutableStateOf(false) }
+    var simklCandidate by remember(stream.id, season, episode) { mutableStateOf<SimklCandidate?>(null) }
+    var simklPillVisible by remember { mutableStateOf(false) }
+    var simklCountdownFrac by remember { mutableFloatStateOf(1f) }
+    var simklConfirmed by remember { mutableStateOf(false) }
+    var simklConfirmedMsg by remember { mutableStateOf("") }
+
+    val nextEpisode = remember(detail, season, episode) {
+        findNextEpisode(detail, season, episode)
+    }
+    var autoPlayDismissed by remember(stream.id, season, episode) { mutableStateOf(false) }
+    var autoPlayVisible by remember { mutableStateOf(false) }
+    var autoPlaySecondsLeft by remember { mutableIntStateOf(playerSettings.autoPlayCountdownSec) }
+
+    var accumulatedPlayMs by remember(stream.id, season, episode) { mutableLongStateOf(0L) }
+    val rootFocus = remember { FocusRequester() }
+    val hudFocusRequesters = remember {
+        PlayerHudControlId.entries.associateWith { FocusRequester() }
+    }
+    val hudPlayFocus = hudFocusRequesters.getValue(PlayerHudControlId.PLAY_PAUSE)
+    val scrubBarFocus = hudFocusRequesters.getValue(PlayerHudControlId.SEEKBAR)
+    val focusRefs = remember { PlayerFocusRefs() }
+    val latestStream by rememberUpdatedState(stream)
+
+    fun hudControlModifier(controlId: PlayerHudControlId): Modifier =
+        Modifier
+            .semantics { testTag = "hud-control-${controlId.tag}" }
+            .focusRequester(hudFocusRequesters.getValue(controlId))
+            .focusProperties {
+                if (controlId != PlayerHudControlId.SEEKBAR && !latestStream.isLive) {
+                    up = scrubBarFocus
+                }
+            }
+            .onFocusChanged { state ->
+                if (state.hasFocus) {
+                    focusRefs.focusedHudControlId = controlId
+                    if (controlId != PlayerHudControlId.SEEKBAR) {
+                        focusRefs.lastBottomRowControlId = controlId
+                    }
+                    if (controlId == PlayerHudControlId.SEEKBAR) {
+                        seekBarHasFocus = true
+                    }
+                } else {
+                    if (focusRefs.focusedHudControlId == controlId) {
+                        focusRefs.focusedHudControlId = null
+                    }
+                    if (controlId == PlayerHudControlId.SEEKBAR) {
+                        seekBarHasFocus = false
+                    }
+                }
+            }
+
+    val latestAllStreams by rememberUpdatedState(allStreams)
+    val latestStartPositionMs by rememberUpdatedState(startPositionMs)
+    val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
+    val latestOnSwitchStream by rememberUpdatedState(onSwitchStream)
+    val latestNextEpisode by rememberUpdatedState(nextEpisode)
+    val latestPlayerSettings by rememberUpdatedState(playerSettings)
+    val latestAutoPlayDismissed by rememberUpdatedState(autoPlayDismissed)
+    val latestOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
+    val launchOverlayBlocking = focusTrapRegistry.hasRootBlockingOverlay
+
+    val deviceSupports4K = remember { deviceSupports4KHardwareDecode() }
+    val currentHeadersRef = remember { AtomicReference<Map<String, String>>(emptyMap()) }
+    currentHeadersRef.set(stream.headers)
+
+    val okHttp = remember {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val b = chain.request().newBuilder()
+                currentHeadersRef.get().forEach { (k, v) -> b.header(k, v) }
+                chain.proceed(b.build())
+            }
+            .build()
+    }
+
+    // Reuse a single ExoPlayer across quality/server switches so the SurfaceView and decoders
+    // stay warm and HUD focus is never disturbed by view teardown.
+    val exoPlayer = remember {
+        val dsFactory = OkHttpDataSource.Factory(okHttp)
+        val mediaSourceFactory = DefaultMediaSourceFactory(context).setDataSourceFactory(dsFactory)
+        // EXTENSION_RENDERER_MODE_ON: uses platform decoders/passthrough first and automatically
+        // falls back to bundled FFmpeg audio decoder for AC3, E-AC-3, DTS, DTS-HD, TrueHD, MLP.
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+        // Bounded buffer tuned for Chromecast HD (1.5 GB RAM) to prevent 100MB+ GC spikes on MKVs
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 30_000,
+                /* bufferForPlaybackMs = */ 2_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 4_000,
+            )
+            .setTargetBufferBytes(32 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                val allowedSubLangs = SubtitleLanguageFilter.preferredTextLanguagesFor(playerSettings.preferredSubLang)
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setPreferredAudioLanguage(playerSettings.preferredAudioLang)
+                    .setPreferredTextLanguages(*allowedSubLangs.toTypedArray())
+                    .build()
+                playbackParameters = PlaybackParameters(playerSettings.defaultSpeed)
+            }
+    }
+
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    val failedServerIds = remember { mutableSetOf<String>() }
+    val connectedStreamUrlRef = remember { AtomicReference<String?>(null) }
+
+    LaunchedEffect(item.id, season, episode) {
+        failedServerIds.clear()
+    }
+
+    fun findNextUntriedServer(): StreamSource? {
+        val cur = latestStream
+        val playable = latestAllStreams.filter { it.isDirectPlayable }
+        if (playable.isEmpty()) return null
+        val untried = playable.filter { it.id != cur.id && it.id !in failedServerIds }
+        if (untried.isEmpty()) return null
+        // On 1080p-only hardware (e.g., Chromecast HD), try non-4K streams first so fallback
+        // never wastes time cycling through multiple unplayable 4K streams.
+        if (!deviceSupports4K) {
+            val compatible = untried.filterNot {
+                StreamMetadataParser.normalizeQuality(it.qualityTag).equals("4K", ignoreCase = true)
+            }
+            if (compatible.isNotEmpty()) {
+                val nonDv = compatible.filterNot {
+                    val hdr = it.hdrTag.uppercase()
+                    (hdr == "DV" || hdr == "DOLBY VISION") && !hdr.contains("HDR")
+                }
+                return nonDv.firstOrNull() ?: compatible.first()
+            }
+        }
+        val curIdx = playable.indexOfFirst { it.id == cur.id }
+        for (offset in 1..playable.size) {
+            val cand = playable[(curIdx + offset) % playable.size]
+            if (cand.id != cur.id && cand.id !in failedServerIds) return cand
+        }
+        return untried.firstOrNull()
+    }
+
+    LaunchedEffect(playerSettings.subtitleStyle, playerViewRef) {
+        playerViewRef?.subtitleView?.let { sv -> applySubtitleStyle(sv, playerSettings.subtitleStyle) }
+    }
+
+    // Automatic 12-second sequential server tester watchdog on Android TV
+    LaunchedEffect(stream.id, stream.url) {
+        delay(12_000L)
+        val alreadyReady = connectedStreamUrlRef.get() == stream.url ||
+            exoPlayer.playbackState == Player.STATE_READY ||
+            exoPlayer.isPlaying
+        if (!alreadyReady && playerError == null) {
+            Log.w(
+                PLAYER_LOG_TAG,
+                "Watchdog 12s timeout stream=${stream.id} state=${exoPlayer.playbackState}; switching to next untried server",
+            )
+            failedServerIds.add(stream.id)
+            val next = findNextUntriedServer()
+            if (next != null) {
+                latestOnSwitchStream(next, currentPosMs.coerceAtLeast(latestStartPositionMs))
+            }
+        }
+    }
+
+    LaunchedEffect(stream.url, externalSubtitles) {
+        connectedStreamUrlRef.set(null)
+        playerError = null
+        isBuffering = true
+        currentHeadersRef.set(stream.headers)
+        val host = runCatching { Uri.parse(stream.url).host }.getOrNull().orEmpty()
+        Log.i(
+            PLAYER_LOG_TAG,
+            "Preparing stream id=${stream.id} quality=${stream.qualityTag} hdr=${stream.hdrTag} host=$host startPosMs=$startPositionMs supports4K=$deviceSupports4K",
+        )
+        val filteredExternalSubs = SubtitleLanguageFilter.filterAndSortExternalSubtitles(externalSubtitles)
+        val subConfigs = filteredExternalSubs.map { sub ->
+            val classified = SubtitleLanguageFilter.classifySubtitleTrack(
+                language = sub.language,
+                label = sub.label,
+            )
+            val flags = if (classified?.isForced == true) C.SELECTION_FLAG_FORCED else 0
+            Media3Item.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                .setId("ext:${sub.id}")
+                .setMimeType(sub.mimeType)
+                .setLanguage(sub.language)
+                .setLabel(sub.label)
+                .setSelectionFlags(flags)
+                .build()
+        }
+        val mediaItem = Media3Item.Builder()
+            .setUri(stream.url)
+            .setSubtitleConfigurations(subConfigs)
+            .build()
+
+        exoPlayer.stop()
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, userExplicitlyDisabledSubtitles)
+            .build()
+        exoPlayer.setMediaItem(mediaItem)
+        exoPlayer.prepare()
+        if (startPositionMs > 5_000L) exoPlayer.seekTo(startPositionMs)
+        exoPlayer.playWhenReady = true
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                Log.i(PLAYER_LOG_TAG, "First video frame rendered stream=${latestStream.id}")
+                latestOnFirstFrameRendered()
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (playing && exoPlayer.playbackState == Player.STATE_READY) {
+                    scope.launch {
+                        delay(120L)
+                        if (exoPlayer.isPlaying) latestOnFirstFrameRendered()
+                    }
+                }
+                if (!playing && exoPlayer.duration > 0L) {
+                    latestOnSaveProgress(exoPlayer.currentPosition, exoPlayer.duration, latestStream.url)
+                }
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                isBuffering = (state == Player.STATE_BUFFERING)
+                if (state == Player.STATE_READY) {
+                    connectedStreamUrlRef.set(latestStream.url)
+                    val tracks = exoPlayer.currentTracks
+                    val hasVideoGroup = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+                    val videoSelected = tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+                    val hasAudioGroup = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
+                    val audioSelected = tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+                    Log.i(
+                        PLAYER_LOG_TAG,
+                        "STATE_READY stream=${latestStream.id} videoSelected=$videoSelected(has=$hasVideoGroup) audioSelected=$audioSelected(has=$hasAudioGroup)",
+                    )
+                    // Guard against silent black screen (e.g. 4K or Dolby Vision track with no hardware decoder)
+                    if (hasVideoGroup && !videoSelected) {
+                        Log.w(PLAYER_LOG_TAG, "Video track unsupported on this device for stream=${latestStream.id}; trying next compatible stream")
+                        failedServerIds.add(latestStream.id)
+                        val next = findNextUntriedServer()
+                        if (next != null) {
+                            latestOnSwitchStream(next, currentPosMs.coerceAtLeast(latestStartPositionMs))
+                        } else {
+                            playerError = "Video format (${latestStream.qualityTag.ifBlank { "4K / Dolby Vision" }}) is not supported on this device. Switch to a 1080p stream."
+                            isBuffering = false
+                            latestOnFirstFrameRendered()
+                        }
+                    }
+                }
+                val nextEp = latestNextEpisode
+                if (state == Player.STATE_ENDED && nextEp != null &&
+                    latestPlayerSettings.autoPlayNext && !latestAutoPlayDismissed
+                ) {
+                    autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
+                    autoPlayVisible = true
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                audioTracks = extractTracks(tracks, C.TRACK_TYPE_AUDIO)
+                subtitleTracks = extractSubtitleTracks(tracks)
+                val hasDisallowedSelectedSubtitle = tracks.groups.any { group ->
+                    group.type == C.TRACK_TYPE_TEXT && (0 until group.length).any { tIdx ->
+                        if (!group.isTrackSelected(tIdx)) return@any false
+                        val fmt = group.getTrackFormat(tIdx)
+                        !SubtitleLanguageFilter.isAllowedSubtitleLanguage(
+                            language = fmt.language,
+                            label = fmt.label,
+                        )
+                    }
+                }
+                if (hasDisallowedSelectedSubtitle) {
+                    // Never allow ExoPlayer auto/forced selection to display a non-EN/FR subtitle track.
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                    subtitlesDisabled = true
+                } else {
+                    subtitlesDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+                }
+                for (group in tracks.groups) {
+                    if (group.type == C.TRACK_TYPE_VIDEO || group.type == C.TRACK_TYPE_AUDIO) {
+                        for (i in 0 until group.length) {
+                            val fmt = group.getTrackFormat(i)
+                            Log.d(
+                                PLAYER_LOG_TAG,
+                                "Track type=${if (group.type == C.TRACK_TYPE_VIDEO) "VIDEO" else "AUDIO"} " +
+                                    "mime=${fmt.sampleMimeType} codecs=${fmt.codecs} " +
+                                    "${fmt.width}x${fmt.height} ch=${fmt.channelCount} " +
+                                    "supported=${group.isTrackSupported(i)} selected=${group.isTrackSelected(i)}",
+                            )
+                        }
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.e(PLAYER_LOG_TAG, "Playback error stream=${latestStream.id} code=${error.errorCodeName}: ${error.message}", error)
+                failedServerIds.add(latestStream.id)
+                val next = findNextUntriedServer()
+                if (next != null) {
+                    latestOnSwitchStream(next, currentPosMs.coerceAtLeast(latestStartPositionMs))
+                    return
+                }
+                playerError = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
+                isBuffering = false
+                latestOnFirstFrameRendered()
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            val pos = exoPlayer.currentPosition
+            val dur = exoPlayer.duration
+            if (dur > 0L) latestOnSaveProgress(pos, dur, latestStream.url)
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    LaunchedEffect(exoPlayer, stream.url, season, episode) {
+        var tickCount = 0
+        while (true) {
+            delay(1000L)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            currentPosMs = pos
+            durationMs = dur
+            if (exoPlayer.isPlaying) {
+                accumulatedPlayMs += 1000L
+                tickCount++
+                if (tickCount % 15 == 0 && dur > 0L) latestOnSaveProgress(pos, dur, latestStream.url)
+            }
+
+            if (simklConfig.enabled && simklConfig.connected && !simklTriggeredForSession &&
+                dur >= 180_000L && !autoPlayVisible &&
+                SimklClient.shouldTriggerCompletionPrompt(pos, dur, accumulatedPlayMs, simklConfig.thresholdPct)
+            ) {
+                simklTriggeredForSession = true
+                scope.launch {
+                    val cand = onResolveSimklCandidate(item, season, episode, episodeTitle)
+                    if (cand != null) {
+                        if (simklConfig.autoMark) {
+                            val (ok, msg) = onConfirmSimklMark(cand)
+                            simklCandidate = cand
+                            simklConfirmed = ok
+                            simklConfirmedMsg = msg
+                            simklPillVisible = true
+                        } else {
+                            simklCandidate = cand
+                            simklConfirmed = false
+                            simklCountdownFrac = 1f
+                            simklPillVisible = true
+                        }
+                    }
+                }
+            }
+
+            if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed &&
+                !autoPlayVisible && dur > 120_000L && (dur - pos) in 1L..15_000L
+            ) {
+                simklPillVisible = false
+                hudVisible = false
+                activeSheet = PlayerSheet.NONE
+                autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
+                autoPlayVisible = true
+            }
+        }
+    }
+
+    LaunchedEffect(simklPillVisible, simklConfirmed) {
+        if (!simklPillVisible) return@LaunchedEffect
+        if (simklConfirmed) {
+            delay(2600L)
+            simklPillVisible = false
+        } else {
+            val totalMs = (simklConfig.autoDismissSec.coerceIn(8, 60)) * 1000L
+            var rem = totalMs
+            while (rem > 0L && simklPillVisible && !simklConfirmed) {
+                simklCountdownFrac = rem.toFloat() / totalMs.toFloat()
+                delay(100L)
+                rem -= 100L
+            }
+            if (!simklConfirmed) simklPillVisible = false
+        }
+    }
+
+    LaunchedEffect(autoPlayVisible) {
+        if (!autoPlayVisible || nextEpisode == null) return@LaunchedEffect
+        while (autoPlaySecondsLeft > 0 && autoPlayVisible) {
+            delay(1000L)
+            autoPlaySecondsLeft--
+        }
+        if (autoPlayVisible) {
+            autoPlayVisible = false
+            onPlayEpisode(nextEpisode)
+        }
+    }
+
+    fun performAcceleratedSeek(direction: Int) {
+        if (stream.isLive) return
+        val step = seekAccelerator.nextStep(direction)
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        val rawTarget = (exoPlayer.currentPosition + step.stepDeltaMs).coerceAtLeast(0L)
+        val clampedTarget = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
+        exoPlayer.seekTo(clampedTarget)
+        currentPosMs = clampedTarget
+        seekPreview = SeekPreviewState(
+            icon = if (direction < 0) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
+            deltaLabel = step.badgeLabel,
+            targetPosMs = clampedTarget,
+            durationMs = dur,
+        )
+    }
+
+    fun controlIdForSheet(sheet: PlayerSheet): PlayerHudControlId = when (sheet) {
+        PlayerSheet.SUBTITLES -> PlayerHudControlId.SUBTITLES
+        PlayerSheet.AUDIO -> PlayerHudControlId.AUDIO
+        PlayerSheet.SPEED -> PlayerHudControlId.SPEED
+        PlayerSheet.QUALITY -> PlayerHudControlId.QUALITY
+        PlayerSheet.STREAMS -> PlayerHudControlId.SERVERS
+        PlayerSheet.EPISODES -> PlayerHudControlId.EPISODES
+        PlayerSheet.NONE -> PlayerHudControlId.PLAY_PAUSE
+    }
+
+    fun openPlayerSheet(sheet: PlayerSheet) {
+        focusRefs.lastHudControlId = controlIdForSheet(sheet)
+        hudVisible = true
+        activeSheet = sheet
+        hudInteractionTick++
+    }
+
+    fun closePlayerSheet() {
+        // Keep focusRefs.lastHudControlId intact (plain ref, NOT a LaunchedEffect key) so closing
+        // via Back/Escape/Backspace OR selecting an option never cancels the restoration frame.
+        hudVisible = true
+        activeSheet = PlayerSheet.NONE
+        hudInteractionTick++
+    }
+
+    // Unified Back priority inside Video Player (submenu -> AutoPlay -> Simkl pill -> HUD -> Details)
+    DisposableEffect(focusTrapRegistry, activeSheet, autoPlayVisible, simklPillVisible, hudVisible) {
+        val handler: () -> Boolean = {
+            when {
+                activeSheet != PlayerSheet.NONE -> {
+                    closePlayerSheet()
+                    true
+                }
+                autoPlayVisible -> {
+                    autoPlayDismissed = true
+                    autoPlayVisible = false
+                    true
+                }
+                simklPillVisible && !simklConfirmed -> {
+                    simklPillVisible = false
+                    true
+                }
+                hudVisible -> {
+                    hudVisible = false
+                    true
+                }
+                else -> {
+                    onExit()
+                    true
+                }
+            }
+        }
+        focusTrapRegistry.activePlayerBackHandler = handler
+        onDispose {
+            if (focusTrapRegistry.activePlayerBackHandler === handler) {
+                focusTrapRegistry.activePlayerBackHandler = null
+            }
+        }
+    }
+
+    // Auto-hide HUD cleanly after 4.5s of inactivity (stays open while any menu is open, paused, or loading overlay is active)
+    LaunchedEffect(hudVisible, activeSheet, isPlaying, autoPlayVisible, hudInteractionTick, launchOverlayBlocking) {
+        if (hudVisible && activeSheet == PlayerSheet.NONE && !autoPlayVisible && !launchOverlayBlocking && isPlaying) {
+            delay(4500L)
+            hudVisible = false
+        }
+    }
+
+    LaunchedEffect(seekPreview) {
+        if (seekPreview != null) {
+            delay(950L)
+            seekPreview = null
+            seekAccelerator.reset()
+        }
+    }
+
+    // Deterministic focus handoff using non-cancelling refs:
+    // - Waits while the full-screen PlaybackLoadingOverlay is covering the player (`launchOverlayBlocking`),
+    //   then cleanly lands initial focus on Play/Pause the instant the first frame dismisses the overlay.
+    // - Play/Pause ONLY receives default focus when the HUD transitions from hidden -> visible.
+    // - Returning from any submenu (via Back/Escape/Backspace OR selecting a quality/audio/speed/server/episode)
+    //   ALWAYS restores focus by stable PlayerHudControlId to the exact trigger button that opened it
+    //   (never jumping back to Play/Pause and never self-cancelling mid-frame).
+    // - Stream switches, buffering updates, and HUD recompositions NEVER overwrite focus.
+    LaunchedEffect(hudVisible, activeSheet, autoPlayVisible, launchOverlayBlocking) {
+        if (launchOverlayBlocking) return@LaunchedEffect
+        val submenuOpen = activeSheet != PlayerSheet.NONE
+        val action = resolvePlayerHudFocusAction(
+            wasHudVisible = focusRefs.wasHudVisible,
+            hudVisible = hudVisible,
+            wasSubmenuOpen = focusRefs.wasSubmenuOpen,
+            submenuOpen = submenuOpen,
+            autoPlayVisible = autoPlayVisible,
+            focusSeekbarOnHudOpen = focusScrubOnHudOpen,
+            isLiveStream = latestStream.isLive,
+        )
+        focusRefs.wasHudVisible = hudVisible && !autoPlayVisible
+        focusRefs.wasSubmenuOpen = submenuOpen
+
+        when (action) {
+            PlayerHudFocusAction.NONE -> Unit
+
+            PlayerHudFocusAction.FOCUS_ROOT -> {
+                focusRefs.focusedHudControlId = null
+                runCatching { rootFocus.requestFocus() }
+            }
+
+            PlayerHudFocusAction.FOCUS_SEEKBAR -> {
+                focusScrubOnHudOpen = false
+                withFrameNanos { }
+                val granted = runCatching { scrubBarFocus.requestFocus(); true }.getOrDefault(false)
+                if (!granted && focusRefs.focusedHudControlId == null) {
+                    delay(45L)
+                    if (focusRefs.focusedHudControlId == null) {
+                        runCatching { scrubBarFocus.requestFocus() }
+                    }
+                }
+            }
+
+            PlayerHudFocusAction.FOCUS_PLAY_PAUSE -> {
+                focusScrubOnHudOpen = false
+                withFrameNanos { }
+                val granted = runCatching { hudPlayFocus.requestFocus(); true }.getOrDefault(false)
+                if (!granted && focusRefs.focusedHudControlId == null) {
+                    delay(45L)
+                    if (focusRefs.focusedHudControlId == null) {
+                        runCatching { hudPlayFocus.requestFocus() }
+                    }
+                }
+            }
+
+            PlayerHudFocusAction.RESTORE_SUBMENU_TRIGGER -> {
+                val targetId = focusRefs.lastHudControlId ?: PlayerHudControlId.PLAY_PAUSE
+                val targetRequester = hudFocusRequesters.getValue(targetId)
+                // Wait one composition frame so blockFocusWhen(false) is committed on the HUD tree
+                withFrameNanos { }
+                val granted = runCatching { targetRequester.requestFocus(); true }.getOrDefault(false)
+                if (!granted || focusRefs.focusedHudControlId != targetId) {
+                    delay(45L)
+                    // Retry only if focus hasn't already landed on any HUD control (respect immediate Left/Right)
+                    if (focusRefs.focusedHudControlId == null) {
+                        val retryOk = runCatching { targetRequester.requestFocus(); true }.getOrDefault(false)
+                        if (!retryOk) {
+                            runCatching { hudPlayFocus.requestFocus() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val overlayBlocksBackground = activeSheet != PlayerSheet.NONE || autoPlayVisible
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(rootFocus)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                val code = keyEvent.nativeKeyEvent.keyCode
+                val isBackKey = code == KeyEvent.KEYCODE_BACK ||
+                    code == KeyEvent.KEYCODE_ESCAPE ||
+                    code == KeyEvent.KEYCODE_DEL
+
+                // Consume matching KeyUp for any Back/Escape/Backspace we handled on KeyDown so
+                // Android's BackHandler cannot double-process the same press and hide the HUD.
+                if (keyEvent.type == KeyEventType.KeyUp) {
+                    if (isBackKey && focusRefs.consumedBackKeyCode == code) {
+                        focusRefs.consumedBackKeyCode = null
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+
+                // Reset HUD auto-hide inactivity timer on every remote key while HUD is open
+                if (hudVisible && activeSheet == PlayerSheet.NONE) {
+                    hudInteractionTick++
+                }
+
+                if (simklPillVisible && !simklConfirmed && activeSheet == PlayerSheet.NONE) {
+                    if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                        val cand = simklCandidate
+                        if (cand != null) {
+                            scope.launch {
+                                val (ok, msg) = onConfirmSimklMark(cand)
+                                simklConfirmed = ok
+                                simklConfirmedMsg = msg
+                            }
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (isBackKey) {
+                        focusRefs.consumedBackKeyCode = code
+                        simklPillVisible = false
+                        return@onPreviewKeyEvent true
+                    }
+                }
+
+                if (isBackKey) {
+                    focusRefs.consumedBackKeyCode = code
+                    when {
+                        activeSheet != PlayerSheet.NONE -> {
+                            closePlayerSheet()
+                            true
+                        }
+                        autoPlayVisible -> {
+                            autoPlayDismissed = true
+                            autoPlayVisible = false
+                            true
+                        }
+                        hudVisible -> {
+                            hudVisible = false
+                            true
+                        }
+                        else -> {
+                            onExit()
+                            true
+                        }
+                    }
+                } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                    hudVisible = true
+                    hudInteractionTick++
+                    true
+                } else if (code == KeyEvent.KEYCODE_MEDIA_REWIND && activeSheet == PlayerSheet.NONE) {
+                    performAcceleratedSeek(-1)
+                    true
+                } else if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD && activeSheet == PlayerSheet.NONE) {
+                    performAcceleratedSeek(+1)
+                    true
+                } else if (activeSheet == PlayerSheet.NONE && !autoPlayVisible && !hudVisible) {
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            hudVisible = true
+                            hudInteractionTick++
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            performAcceleratedSeek(-1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            performAcceleratedSeek(+1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            // Pressing Up while HUD is hidden reveals the HUD directly on Play/Pause
+                            // (never jumping straight onto the timeline/seek bar).
+                            focusScrubOnHudOpen = false
+                            hudVisible = true
+                            hudInteractionTick++
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            focusScrubOnHudOpen = false
+                            hudVisible = true
+                            hudInteractionTick++
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            },
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = false
+                    keepScreenOn = true
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    subtitleView?.let { applySubtitleStyle(it, playerSettings.subtitleStyle) }
+                    playerViewRef = this
+                }
+            },
+            update = { pv ->
+                if (pv.player !== exoPlayer) pv.player = exoPlayer
+                pv.keepScreenOn = true
+                pv.subtitleView?.let { applySubtitleStyle(it, playerSettings.subtitleStyle) }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        if (isBuffering && playerError == null && !launchOverlayBlocking) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(72.dp)
+                    .liquidGlassSurface(CircleShape, Color(0xCC11131B)),
+                contentAlignment = Alignment.Center,
+            ) {
+                WiseBatCubeLoader(size = 42.dp)
+            }
+        } else if (!isPlaying && !hudVisible && playerError == null && activeSheet == PlayerSheet.NONE && !autoPlayVisible) {
+            // Video.js iconic centered Big Play Button when paused
+            FocusableSurface(
+                onClick = { exoPlayer.play() },
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(74.dp),
+                shape = CircleShape,
+                containerColor = Color(0xCC11131B),
+                focusedContainerColor = Color.White,
+                border = BorderStroke(1.dp, Color(0x38FFFFFF)),
+                focusedBorder = BorderStroke(2.5.dp, Color.White),
+                scaleOnFocus = 1.08f,
+                contentAlignment = Alignment.Center,
+            ) { highlighted ->
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Play",
+                    tint = if (highlighted) CouchColors.BgVoid else Color.White,
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+        }
+
+        if (playerError != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(500.dp)
+                    .liquidGlassSurface(RoundedCornerShape(22.dp), Color(0xEA12141C))
+                    .padding(26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Unable to Play Server", style = MaterialTheme.typography.titleLarge)
+                Text(playerError ?: "", style = MaterialTheme.typography.bodyLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvActionButton("Switch Server", primary = true, compact = true, onClick = { openPlayerSheet(PlayerSheet.STREAMS) })
+                    TvActionButton("Back", compact = true, onClick = onExit)
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = seekPreview != null && !(hudVisible && seekBarHasFocus),
+            enter = if (reduceAnimations) EnterTransition.None else fadeIn(),
+            exit = if (reduceAnimations) ExitTransition.None else fadeOut(),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(bottom = 120.dp),
+        ) {
+            seekPreview?.let { sp ->
+                val accent = remember(playerSettings.accentColorHex) { parseHexColor(playerSettings.accentColorHex) }
+                val frac = if (sp.durationMs > 0L) {
+                    (sp.targetPosMs.toFloat() / sp.durationMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                Column(
+                    modifier = Modifier
+                        .width(248.dp)
+                        .liquidGlassSurface(RoundedCornerShape(20.dp), Color(0xE611131B))
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(sp.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = sp.deltaLabel,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                        )
+                    }
+                    if (sp.durationMs > 0L) {
+                        Text(
+                            text = "${formatTimeMs(sp.targetPosMs)} / ${formatTimeMs(sp.durationMs)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CouchColors.TextSecondary,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White.copy(alpha = 0.22f)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(frac)
+                                    .fillMaxHeight()
+                                    .background(accent),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        SimklDynamicIslandPill(
+            visible = simklPillVisible,
+            candidate = simklCandidate,
+            countdownFraction = simklCountdownFrac,
+            confirmed = simklConfirmed,
+            confirmedMessage = simklConfirmedMsg,
+            onClickConfirm = {
+                val cand = simklCandidate
+                if (cand != null) {
+                    scope.launch {
+                        val (ok, msg) = onConfirmSimklMark(cand)
+                        simklConfirmed = ok
+                        simklConfirmedMsg = msg
+                    }
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 24.dp, end = 28.dp),
+        )
+
+        AutoPlayNextOverlay(
+            visible = autoPlayVisible,
+            nextEpisode = nextEpisode,
+            secondsRemaining = autoPlaySecondsLeft,
+            totalSeconds = playerSettings.autoPlayCountdownSec,
+            onPlayNow = {
+                autoPlayVisible = false
+                nextEpisode?.let(onPlayEpisode)
+            },
+            onCancel = {
+                autoPlayDismissed = true
+                autoPlayVisible = false
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Keep HUD mounted while a player submenu is open (merely dimmed & focus-blocked) so every
+        // trigger button's FocusRequester stays attached for instant exact-button focus restoration.
+        AnimatedVisibility(
+            visible = hudVisible && !autoPlayVisible,
+            enter = if (reduceAnimations) EnterTransition.None else fadeIn(),
+            exit = if (reduceAnimations) ExitTransition.None else fadeOut(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (activeSheet != PlayerSheet.NONE) 0.28f else 1f }
+                .blockFocusWhen(overlayBlocksBackground),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Top gradient title block
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0xB8090A0E),
+                                1.0f to Color.Transparent,
+                            ),
+                        )
+                        .padding(horizontal = 42.dp, vertical = 26.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (stream.isLive) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFFE50914))
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                            ) {
+                                Text("● LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                        Text(item.title, style = MaterialTheme.typography.headlineMedium)
+                    }
+                    val subtitleInfo = buildString {
+                        if (item.type == MediaType.SERIES && season > 0 && episode > 0) {
+                            append("S$season · E${episode.toString().padStart(2, '0')}")
+                            if (episodeTitle.isNotBlank()) append(" · $episodeTitle")
+                            append("  ·  ")
+                        }
+                        append(stream.displayServerName.ifBlank { stream.providerName })
+                        if (stream.qualityTag.isNotBlank()) append(" · ${stream.qualityTag}")
+                        if (stream.forcedSubtitlesLabel.isNotBlank()) append(" · ${stream.forcedSubtitlesLabel}")
+                    }
+                    Text(subtitleInfo, style = MaterialTheme.typography.bodyLarge, color = CouchColors.TextSecondary)
+
+                    // Suggestions when paused overlay (SPEC §12.4)
+                    if (!isPlaying && playerSettings.suggestionsWhenPaused && !stream.isLive && !isBuffering) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (item.overview.isNotBlank()) {
+                                Text(
+                                    text = item.overview,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = CouchColors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            if (nextEpisode != null) {
+                                TvActionButton(
+                                    label = "Next: S${nextEpisode.season}E${nextEpisode.episode}",
+                                    compact = true,
+                                    onClick = { onPlayEpisode(nextEpisode) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Floating Liquid Glass OSC Capsule
+                // Background layer is separated via matchParentSize() so the floating timestamp
+                // badge above the focused timeline bar never clips at the top capsule rim.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 42.dp, vertical = 28.dp)
+                        .width(780.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .liquidGlassSurface(
+                                shape = RoundedCornerShape(24.dp),
+                                tint = Color(0xDC11131B),
+                                elevation = 20.dp,
+                            ),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        val accentColor = remember(playerSettings.accentColorHex) {
+                            parseHexColor(playerSettings.accentColorHex)
+                        }
+                        val frac = if (durationMs > 0L) (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                        val remainingMs = (durationMs - currentPosMs).coerceAtLeast(0L)
+
+                        if (stream.isLive) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFE50914)),
+                                    )
+                                    Text("LIVE BROADCAST", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                TvActionButton(
+                                    label = "Jump to Live",
+                                    compact = true,
+                                    onClick = { exoPlayer.seekToDefaultPosition() },
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Text(
+                                    formatTimeMs(currentPosMs),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (seekBarHasFocus) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (seekBarHasFocus) Color.White else CouchColors.TextSecondary,
+                                )
+                                DpadScrubBar(
+                                    fraction = frac,
+                                    currentPosMs = currentPosMs,
+                                    durationMs = durationMs,
+                                    seekDeltaLabel = seekPreview?.deltaLabel,
+                                    accentColor = accentColor,
+                                    onSeekBackward = { performAcceleratedSeek(-1) },
+                                    onSeekForward = { performAcceleratedSeek(+1) },
+                                    onTogglePlayPause = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .then(hudControlModifier(PlayerHudControlId.SEEKBAR))
+                                        .focusProperties {
+                                            up = FocusRequester.Cancel
+                                            down = hudFocusRequesters[focusRefs.lastBottomRowControlId ?: PlayerHudControlId.PLAY_PAUSE]
+                                                ?: hudPlayFocus
+                                        },
+                                )
+                                Text(
+                                    if (durationMs > 0L) "-${formatTimeMs(remainingMs)}" else "0:00",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (seekBarHasFocus) Color.White.copy(alpha = 0.9f) else CouchColors.TextSecondary,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusProperties {
+                                    if (!stream.isLive) up = scrubBarFocus
+                                }
+                                .focusGroup(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!stream.isLive) {
+                                HudIconCircle(
+                                    icon = Icons.Rounded.Replay10,
+                                    contentDescription = "Back 10s",
+                                    onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                                    modifier = hudControlModifier(PlayerHudControlId.REPLAY_10),
+                                )
+                            }
+                            HudPrimaryPlayButton(
+                                isPlaying = isPlaying,
+                                accentColor = accentColor,
+                                onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                modifier = hudControlModifier(PlayerHudControlId.PLAY_PAUSE),
+                            )
+                            if (!stream.isLive) {
+                                HudIconCircle(
+                                    icon = Icons.Rounded.Forward10,
+                                    contentDescription = "Forward 10s",
+                                    onClick = {
+                                        val d = exoPlayer.duration.coerceAtLeast(0L)
+                                        val t = exoPlayer.currentPosition + 10_000L
+                                        exoPlayer.seekTo(if (d > 0L) t.coerceAtMost(d) else t)
+                                    },
+                                    modifier = hudControlModifier(PlayerHudControlId.FORWARD_10),
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            HudIconCircle(
+                                icon = Icons.Rounded.Subtitles,
+                                contentDescription = "Subtitles",
+                                onClick = { openPlayerSheet(PlayerSheet.SUBTITLES) },
+                                modifier = hudControlModifier(PlayerHudControlId.SUBTITLES),
+                            )
+                            HudIconCircle(
+                                icon = Icons.Rounded.GraphicEq,
+                                contentDescription = "Audio",
+                                onClick = { openPlayerSheet(PlayerSheet.AUDIO) },
+                                modifier = hudControlModifier(PlayerHudControlId.AUDIO),
+                            )
+                            if (!stream.isLive) {
+                                HudIconCircle(
+                                    icon = Icons.Rounded.Speed,
+                                    contentDescription = "Speed",
+                                    onClick = { openPlayerSheet(PlayerSheet.SPEED) },
+                                    modifier = hudControlModifier(PlayerHudControlId.SPEED),
+                                )
+                            }
+                            if (allStreams.isNotEmpty() && !stream.isLive) {
+                                HudIconCircle(
+                                    icon = Icons.Rounded.HighQuality,
+                                    contentDescription = "Quality",
+                                    onClick = { openPlayerSheet(PlayerSheet.QUALITY) },
+                                    modifier = hudControlModifier(PlayerHudControlId.QUALITY),
+                                )
+                            }
+                            if (allStreams.isNotEmpty()) {
+                                HudIconCircle(
+                                    icon = Icons.Rounded.Layers,
+                                    contentDescription = "Servers",
+                                    onClick = { openPlayerSheet(PlayerSheet.STREAMS) },
+                                    modifier = hudControlModifier(PlayerHudControlId.SERVERS),
+                                )
+                            }
+                            if (detail != null && detail.seasons.isNotEmpty()) {
+                                HudIconCircle(
+                                    icon = Icons.Rounded.VideoLibrary,
+                                    contentDescription = "Episodes",
+                                    onClick = { openPlayerSheet(PlayerSheet.EPISODES) },
+                                    modifier = hudControlModifier(PlayerHudControlId.EPISODES),
+                                )
+                            }
+                            HudIconCircle(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "Exit",
+                                onClick = onExit,
+                                modifier = hudControlModifier(PlayerHudControlId.EXIT),
+                            )
+                        }
+                    }
+                    }
+                }
+            }
+        }
+
+        // Mount PlayerSideSheet directly (zero exit-animation delay) so its FocusTrappedOverlay pops
+        // synchronously and hands focus straight back to the exact trigger button on the next frame.
+        if (activeSheet != PlayerSheet.NONE) {
+            PlayerSideSheet(
+                sheet = activeSheet,
+                audioTracks = audioTracks,
+                subtitleTracks = subtitleTracks,
+                subtitlesDisabled = subtitlesDisabled,
+                subtitleStyle = playerSettings.subtitleStyle,
+                currentSpeed = currentSpeed,
+                allStreams = allStreams,
+                currentStream = stream,
+                detail = detail,
+                currentSeason = season,
+                currentEpisode = episode,
+                onSelectAudioTrack = { t ->
+                    val group = exoPlayer.currentTracks.groups.getOrNull(t.groupIndex)?.mediaTrackGroup
+                    if (group != null) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                            .setOverrideForType(TrackSelectionOverride(group, t.trackIndex))
+                            .build()
+                    }
+                    closePlayerSheet()
+                },
+                onDisableSubtitles = {
+                    userExplicitlyDisabledSubtitles = true
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                    subtitlesDisabled = true
+                },
+                onSelectSubtitleTrack = { t ->
+                    val group = exoPlayer.currentTracks.groups.getOrNull(t.groupIndex)?.mediaTrackGroup
+                    if (group != null) {
+                        userExplicitlyDisabledSubtitles = false
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(group, t.trackIndex))
+                            .build()
+                        subtitlesDisabled = false
+                    }
+                },
+                onUpdateSubtitleStyle = { nextStyle ->
+                    onUpdateSettings(playerSettings.copy(subtitleStyle = nextStyle))
+                },
+                onSelectSpeed = { spd ->
+                    currentSpeed = spd
+                    exoPlayer.playbackParameters = PlaybackParameters(spd)
+                    closePlayerSheet()
+                },
+                onSelectStream = { s ->
+                    closePlayerSheet()
+                    onSwitchStream(s, exoPlayer.currentPosition)
+                },
+                onSelectEpisode = { ep ->
+                    closePlayerSheet()
+                    onPlayEpisode(ep)
+                },
+                onClose = { closePlayerSheet() },
+                returnFocusRequester = null,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DpadScrubBar(
+    fraction: Float,
+    currentPosMs: Long,
+    durationMs: Long,
+    seekDeltaLabel: String?,
+    accentColor: Color = Color.White,
+    onSeekBackward: () -> Unit,
+    onSeekForward: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    var focused by remember { mutableStateOf(false) }
+    val clampedFrac = fraction.coerceIn(0f, 1f)
+    val density = LocalDensity.current
+    var badgeWidthPx by remember { mutableIntStateOf(0) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .height(34.dp)
+            .onFocusChanged { state -> focused = state.isFocused }
+            .focusable(interactionSource = interactionSource)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        onSeekBackward()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        onSeekForward()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        onTogglePlayPause()
+                        true
+                    }
+                    else -> false
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val totalWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val innerPadPx = with(density) { 12.dp.toPx() }
+        val trackWidthPx = (totalWidthPx - innerPadPx * 2f).coerceAtLeast(1f)
+        val thumbCenterX = innerPadPx + trackWidthPx * clampedFrac
+
+        // Floating live timestamp pill anchored directly above the active scrubber handle
+        if (focused && durationMs > 0L) {
+            val badgeText = if (!seekDeltaLabel.isNullOrBlank()) {
+                "${formatTimeMs(currentPosMs)}  $seekDeltaLabel"
+            } else {
+                formatTimeMs(currentPosMs)
+            }
+            val halfBadge = badgeWidthPx / 2f
+            val clampedLeft = (thumbCenterX - halfBadge)
+                .coerceIn(0f, (totalWidthPx - badgeWidthPx).coerceAtLeast(0f))
+            val badgeLiftPx = with(density) { 40.dp.toPx().toInt() }
+            val caretOffsetPx = (thumbCenterX - clampedLeft).coerceIn(
+                with(density) { 10.dp.toPx() },
+                (badgeWidthPx - with(density) { 10.dp.toPx() }).coerceAtLeast(with(density) { 10.dp.toPx() }),
+            )
+
+            Column(
+                modifier = Modifier
+                    .zIndex(4f)
+                    .align(Alignment.TopStart)
+                    .offset { IntOffset(x = clampedLeft.toInt(), y = -badgeLiftPx) },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .onSizeChanged { sz -> if (sz.width > 0) badgeWidthPx = sz.width }
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xF50B0D14))
+                        .border(1.5.dp, Color.White, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+                Canvas(
+                    modifier = Modifier
+                        .width(with(density) { badgeWidthPx.coerceAtLeast(20).toDp() })
+                        .height(6.dp),
+                ) {
+                    val cx = caretOffsetPx.coerceIn(6.dp.toPx(), (size.width - 6.dp.toPx()).coerceAtLeast(6.dp.toPx()))
+                    val tri = Path().apply {
+                        moveTo(cx - 5.dp.toPx(), 0f)
+                        lineTo(cx + 5.dp.toPx(), 0f)
+                        lineTo(cx, 5.5.dp.toPx())
+                        close()
+                    }
+                    drawPath(tri, color = Color.White)
+                }
+            }
+        }
+
+        // High-contrast GPU-lightweight Timeline Track + Active Focus Frame + Bold Scrubber Thumb
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val midY = size.height * 0.5f
+            val padX = innerPadPx
+            val trackW = (size.width - padX * 2f).coerceAtLeast(1f)
+
+            if (focused) {
+                // Active Focus Frame: padded high-contrast pill container with crisp 2dp white border
+                val frameCorner = size.height * 0.5f
+                drawRoundRect(
+                    color = Color(0xE6181D2B),
+                    topLeft = Offset.Zero,
+                    size = size,
+                    cornerRadius = CornerRadius(frameCorner, frameCorner),
+                )
+                val borderW = 2.dp.toPx()
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(borderW * 0.5f, borderW * 0.5f),
+                    size = Size(size.width - borderW, size.height - borderW),
+                    cornerRadius = CornerRadius(frameCorner, frameCorner),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = borderW),
+                )
+            }
+
+            // Track background: clearly thinner & dimmer unfocused vs taller & brighter focused
+            val trackH = if (focused) 8.dp.toPx() else 4.dp.toPx()
+            val trackR = trackH * 0.5f
+            val trackTop = midY - trackH * 0.5f
+            drawRoundRect(
+                color = if (focused) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.20f),
+                topLeft = Offset(padX, trackTop),
+                size = Size(trackW, trackH),
+                cornerRadius = CornerRadius(trackR, trackR),
+            )
+
+            // Progress fill: bright pure white when focused vs subdued accent when unfocused
+            val fillW = (trackW * clampedFrac).coerceAtLeast(if (clampedFrac > 0f) trackH else 0f)
+            if (fillW > 0f) {
+                drawRoundRect(
+                    color = if (focused) Color.White else accentColor.copy(alpha = 0.72f),
+                    topLeft = Offset(padX, trackTop),
+                    size = Size(fillW.coerceAtMost(trackW), trackH),
+                    cornerRadius = CornerRadius(trackR, trackR),
+                )
+            }
+
+            // Bold 20dp circular pure-white scrubber handle with crisp dark ring when focused
+            if (focused) {
+                val thumbX = padX + trackW * clampedFrac
+                val outerRingRadius = 11.5.dp.toPx()
+                val thumbRadius = 9.5.dp.toPx()
+                drawCircle(
+                    color = Color(0xFF090A0E),
+                    radius = outerRingRadius,
+                    center = Offset(thumbX, midY),
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = thumbRadius,
+                    center = Offset(thumbX, midY),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HudPrimaryPlayButton(
+    isPlaying: Boolean,
+    accentColor: Color = Color.White,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FocusableSurface(
+        onClick = onClick,
+        modifier = modifier.size(44.dp),
+        shape = CircleShape,
+        containerColor = accentColor,
+        focusedContainerColor = Color.White,
+        border = null,
+        focusedBorder = BorderStroke(2.5.dp, Color.White),
+        scaleOnFocus = 1.08f,
+    ) { focused ->
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                tint = if (focused || accentColor == Color.White) CouchColors.BgVoid else Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HudIconCircle(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    TvIconCircleButton(
+        icon = icon,
+        contentDescription = contentDescription,
+        onClick = onClick,
+        sizeDp = 38,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun PlayerSideSheet(
+    sheet: PlayerSheet,
+    audioTracks: List<TrackUiItem>,
+    subtitleTracks: List<TrackUiItem>,
+    subtitlesDisabled: Boolean,
+    subtitleStyle: SubtitleStyleConfig,
+    currentSpeed: Float,
+    allStreams: List<StreamSource>,
+    currentStream: StreamSource,
+    detail: MediaDetail?,
+    currentSeason: Int,
+    currentEpisode: Int,
+    onSelectAudioTrack: (TrackUiItem) -> Unit,
+    onDisableSubtitles: () -> Unit,
+    onSelectSubtitleTrack: (TrackUiItem) -> Unit,
+    onUpdateSubtitleStyle: (SubtitleStyleConfig) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onSelectStream: (StreamSource) -> Unit,
+    onSelectEpisode: (Episode) -> Unit,
+    onClose: () -> Unit,
+    returnFocusRequester: FocusRequester? = null,
+) {
+    val closeFocus = remember { FocusRequester() }
+    val activeItemFocus = remember { FocusRequester() }
+    val sheetListState = rememberLazyListState()
+
+    val playableStreams = remember(allStreams) { allStreams.filter { it.isDirectPlayable } }
+    val serverGroups = remember(playableStreams) { StreamMetadataParser.groupStreamsByServer(playableStreams) }
+    val qualityVariants = remember(playableStreams, currentStream.id) {
+        StreamMetadataParser.buildQualityTierOptions(playableStreams, currentStream)
+    }
+    val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f) }
+    val seasonEps = remember(detail, currentSeason) {
+        detail?.seasons?.firstOrNull { it.number == currentSeason }?.episodes ?: emptyList()
+    }
+
+    val hasActiveItem = when (sheet) {
+        PlayerSheet.SUBTITLES -> true
+        PlayerSheet.AUDIO -> audioTracks.isNotEmpty()
+        PlayerSheet.SPEED -> true
+        PlayerSheet.QUALITY -> qualityVariants.isNotEmpty()
+        PlayerSheet.STREAMS -> serverGroups.isNotEmpty()
+        PlayerSheet.EPISODES -> seasonEps.isNotEmpty()
+        PlayerSheet.NONE -> false
+    }
+
+    val activeScrollIndex = when (sheet) {
+        PlayerSheet.SUBTITLES -> {
+            val activeIdx = subtitleTracks.indexOfFirst { it.selected }
+            if (subtitlesDisabled || activeIdx < 0) 0 else activeIdx + 1
+        }
+        PlayerSheet.AUDIO -> audioTracks.indexOfFirst { it.selected }.coerceAtLeast(0)
+        PlayerSheet.SPEED -> speeds.indexOfFirst { kotlin.math.abs(currentSpeed - it) < 0.01f }.coerceAtLeast(0)
+        PlayerSheet.QUALITY -> qualityVariants.indexOfFirst { it.id == currentStream.id }.coerceAtLeast(0)
+        PlayerSheet.STREAMS -> {
+            val offset = if (playableStreams.size > 1) 1 else 0
+            val idx = serverGroups.indexOfFirst { g -> g.variants.any { it.id == currentStream.id } }
+            if (idx >= 0) idx + offset else 0
+        }
+        PlayerSheet.EPISODES -> seasonEps.indexOfFirst { it.episode == currentEpisode }.coerceAtLeast(0)
+        PlayerSheet.NONE -> 0
+    }
+
+    LaunchedEffect(sheet, activeScrollIndex) {
+        if (sheet != PlayerSheet.NONE && activeScrollIndex > 0) {
+            runCatching { sheetListState.scrollToItem(activeScrollIndex) }
+        }
+    }
+
+    FocusTrappedOverlay(
+        overlayId = "player_sheet_${sheet.name}",
+        onDismissRequest = onClose,
+        dismissible = true,
+        dismissOnClickOutside = false,
+        returnFocusRequester = returnFocusRequester,
+        useNativeTvDialog = false,
+        blocksAppRoot = false,
+    ) {
+        TvModalFocusEffect(
+            focusRequester = if (hasActiveItem) activeItemFocus else closeFocus,
+            key = "${sheet.name}_$activeScrollIndex",
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(18.dp)
+                    .width(380.dp)
+                    .fillMaxHeight()
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        tint = Color(0xEA12141C),
+                        elevation = 24.dp,
+                    )
+                    .padding(22.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = when (sheet) {
+                            PlayerSheet.SUBTITLES -> "Subtitles & Style"
+                            PlayerSheet.AUDIO -> "Audio Tracks"
+                            PlayerSheet.SPEED -> "Playback Speed"
+                            PlayerSheet.QUALITY -> "Quality"
+                            PlayerSheet.STREAMS -> "Servers"
+                            PlayerSheet.EPISODES -> "Season $currentSeason"
+                            PlayerSheet.NONE -> ""
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    TvIconCircleButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        sizeDp = 34,
+                        onClick = onClose,
+                        modifier = Modifier.focusRequester(closeFocus),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = Color(0x14FFFFFF))
+                Spacer(Modifier.height(14.dp))
+
+                LazyColumn(
+                    state = sheetListState,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    when (sheet) {
+                        PlayerSheet.SUBTITLES -> {
+                            val activeSubId = subtitleTracks.firstOrNull { it.selected }?.id
+                            val isOffSelected = subtitlesDisabled || activeSubId == null
+                            item {
+                                SheetChoiceRow(
+                                    label = "Off",
+                                    selected = isOffSelected,
+                                    modifier = if (isOffSelected) Modifier.focusRequester(activeItemFocus) else Modifier,
+                                    onClick = onDisableSubtitles,
+                                )
+                            }
+                            if (subtitleTracks.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = "No English or French subtitles available",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = CouchColors.TextMuted,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    )
+                                }
+                            } else {
+                                items(subtitleTracks, key = { it.id }) { tr ->
+                                    val isActive = !subtitlesDisabled && tr.selected
+                                    SheetChoiceRow(
+                                        label = tr.label,
+                                        selected = isActive,
+                                        modifier = if (isActive) Modifier.focusRequester(activeItemFocus) else Modifier,
+                                    ) {
+                                        onSelectSubtitleTrack(tr)
+                                    }
+                                }
+                            }
+                        item {
+                            Spacer(Modifier.height(6.dp))
+                            HorizontalDivider(color = Color(0x14FFFFFF))
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "CAPTION STYLE",
+                                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
+                                color = CouchColors.TextMuted,
+                            )
+                        }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Size", style = MaterialTheme.typography.titleMedium)
+                                SegmentedPillRow(
+                                    options = listOf(18f to "S", 24f to "M", 30f to "L", 36f to "XL"),
+                                    selected = when {
+                                        subtitleStyle.fontSizeSp <= 20f -> 18f
+                                        subtitleStyle.fontSizeSp <= 26f -> 24f
+                                        subtitleStyle.fontSizeSp <= 32f -> 30f
+                                        else -> 36f
+                                    },
+                                    onSelect = { sz ->
+                                        onUpdateSubtitleStyle(subtitleStyle.copy(fontSizeSp = sz))
+                                    },
+                                )
+                            }
+                        }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Color", style = MaterialTheme.typography.titleMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    TV_SUB_COLOR_SWATCHES.forEach { (argb, name) ->
+                                        val isSel = subtitleStyle.textColorArgb == argb
+                                        FocusableSurface(
+                                            onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(textColorArgb = argb)) },
+                                            modifier = Modifier.size(30.dp),
+                                            shape = CircleShape,
+                                            containerColor = Color(argb),
+                                            focusedContainerColor = Color(argb),
+                                            border = if (isSel) BorderStroke(2.dp, Color.White) else BorderStroke(0.75.dp, Color(0x33FFFFFF)),
+                                            focusedBorder = BorderStroke(2.5.dp, Color.White),
+                                        ) {
+                                            if (isSel) {
+                                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Rounded.Check, name, tint = CouchColors.BgVoid, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Background", style = MaterialTheme.typography.titleMedium)
+                                SegmentedPillRow(
+                                    options = listOf(0.0f to "None", 0.35f to "Soft", 0.75f to "Dark"),
+                                    selected = when {
+                                        subtitleStyle.bgOpacity < 0.15f -> 0.0f
+                                        subtitleStyle.bgOpacity < 0.55f -> 0.35f
+                                        else -> 0.75f
+                                    },
+                                    onSelect = { op ->
+                                        onUpdateSubtitleStyle(subtitleStyle.copy(bgOpacity = op))
+                                    },
+                                )
+                            }
+                        }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Edge & Position", style = MaterialTheme.typography.titleMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TvActionButton(
+                                        label = when (subtitleStyle.edgeType) {
+                                            1 -> "Outline"
+                                            2 -> "Shadow"
+                                            else -> "No Edge"
+                                        },
+                                        compact = true,
+                                        onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(edgeType = (subtitleStyle.edgeType + 1) % 3)) },
+                                    )
+                                    TvActionButton(
+                                        label = if (subtitleStyle.bottomMarginPct < 0.12f) "Bottom: Low" else "Bottom: Raised",
+                                        compact = true,
+                                        onClick = {
+                                            val nextMargin = if (subtitleStyle.bottomMarginPct < 0.12f) 0.14f else 0.06f
+                                            onUpdateSubtitleStyle(subtitleStyle.copy(bottomMarginPct = nextMargin))
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    PlayerSheet.AUDIO -> {
+                        if (audioTracks.isEmpty()) {
+                            item { Text("Default audio track only.", style = MaterialTheme.typography.bodyLarge) }
+                        } else {
+                            val activeAudioId = audioTracks.firstOrNull { it.selected }?.id ?: audioTracks.first().id
+                            items(audioTracks, key = { it.id }) { tr ->
+                                SheetChoiceRow(
+                                    label = tr.label,
+                                    selected = tr.selected,
+                                    modifier = if (tr.id == activeAudioId) Modifier.focusRequester(activeItemFocus) else Modifier,
+                                ) { onSelectAudioTrack(tr) }
+                            }
+                        }
+                    }
+
+                    PlayerSheet.SPEED -> {
+                        val activeSpeed = speeds.minByOrNull { kotlin.math.abs(currentSpeed - it) } ?: 1.0f
+                        items(speeds) { spd ->
+                            val isSel = kotlin.math.abs(currentSpeed - spd) < 0.01f
+                            SheetChoiceRow(
+                                label = if (spd == 1.0f) "1.0× Normal" else "${spd}×",
+                                selected = isSel,
+                                modifier = if (spd == activeSpeed) Modifier.focusRequester(activeItemFocus) else Modifier,
+                            ) { onSelectSpeed(spd) }
+                        }
+                    }
+
+                    PlayerSheet.QUALITY -> {
+                        val activeQualityId = qualityVariants.firstOrNull { it.id == currentStream.id }?.id
+                            ?: qualityVariants.firstOrNull()?.id
+                        items(qualityVariants, key = { "q_${it.id}" }) { st ->
+                            val label = StreamMetadataParser.formatQualityLabel(st)
+                            SheetChoiceRow(
+                                label = label,
+                                selected = st.id == currentStream.id,
+                                modifier = if (st.id == activeQualityId) Modifier.focusRequester(activeItemFocus) else Modifier,
+                            ) { onSelectStream(st) }
+                        }
+                    }
+
+                    PlayerSheet.STREAMS -> {
+                        if (playableStreams.size > 1) {
+                            item {
+                                SheetChoiceRow(
+                                    label = "⚡ Auto-Test Next Server",
+                                    selected = false,
+                                ) {
+                                    val next = playableStreams.firstOrNull { it.id != currentStream.id } ?: playableStreams.first()
+                                    onSelectStream(next)
+                                }
+                            }
+                        }
+                        val activeGroupKey = serverGroups.firstOrNull { g -> g.variants.any { it.id == currentStream.id } }?.groupKey
+                            ?: serverGroups.firstOrNull()?.groupKey
+                        items(serverGroups, key = { it.groupKey }) { group ->
+                            val chosen = group.bestVariantFor(currentStream.qualityTag.ifBlank { "1080p" })
+                            val tags = listOfNotNull(
+                                "Instant".takeIf { group.isCached },
+                                group.audioLanguage.takeIf { it.isNotBlank() },
+                                group.audioChannels.takeIf { it.isNotBlank() },
+                                group.hdrTag.takeIf { it.isNotBlank() },
+                                group.forcedSubtitlesLabel.takeIf { it.isNotBlank() },
+                                group.seeders?.takeIf { !group.isCached }?.let { "$it seeders" },
+                            ).joinToString(" · ")
+                            SheetChoiceRow(
+                                label = if (tags.isNotBlank()) "${group.displayName} · $tags" else group.displayName,
+                                selected = group.variants.any { it.id == currentStream.id },
+                                modifier = if (group.groupKey == activeGroupKey) Modifier.focusRequester(activeItemFocus) else Modifier,
+                            ) { onSelectStream(chosen) }
+                        }
+                    }
+
+                    PlayerSheet.EPISODES -> {
+                        val activeEpId = seasonEps.firstOrNull { it.episode == currentEpisode }?.id
+                            ?: seasonEps.firstOrNull()?.id
+                        items(seasonEps, key = { it.id }) { ep ->
+                            SheetChoiceRow(
+                                label = "E${ep.episode.toString().padStart(2, '0')} · ${ep.title}",
+                                selected = ep.episode == currentEpisode,
+                                modifier = if (ep.id == activeEpId) Modifier.focusRequester(activeItemFocus) else Modifier,
+                            ) { onSelectEpisode(ep) }
+                        }
+                    }
+
+                    PlayerSheet.NONE -> Unit
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun SheetChoiceRow(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    FocusableSurface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        containerColor = if (selected) Color(0x22FFFFFF) else CouchColors.SurfaceDark,
+        focusedContainerColor = CouchColors.FocusWhite,
+        border = BorderStroke(0.75.dp, Color(0x14FFFFFF)),
+        focusedBorder = BorderStroke(2.dp, Color.White),
+        scaleOnFocus = 1.02f,
+    ) { highlighted ->
+        val fg = if (highlighted) CouchColors.BgVoid else Color.White
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = fg,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Icon(Icons.Rounded.Check, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun applySubtitleStyle(sv: androidx.media3.ui.SubtitleView, style: SubtitleStyleConfig) {
+    sv.setApplyEmbeddedStyles(false)
+    sv.setApplyEmbeddedFontSizes(false)
+    val bgAlpha = (style.bgOpacity.coerceIn(0f, 1f) * 255).toInt()
+    val bgColor = AndroidColor.argb(bgAlpha, 0, 0, 0)
+    val edge = when (style.edgeType) {
+        1 -> CaptionStyleCompat.EDGE_TYPE_OUTLINE
+        2 -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+        else -> CaptionStyleCompat.EDGE_TYPE_NONE
+    }
+    sv.setStyle(
+        CaptionStyleCompat(
+            style.textColorArgb.toInt(),
+            bgColor,
+            AndroidColor.TRANSPARENT,
+            edge,
+            AndroidColor.BLACK,
+            Typeface.DEFAULT_BOLD,
+        ),
+    )
+    sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, style.fontSizeSp)
+    sv.setBottomPaddingFraction(style.bottomMarginPct.coerceIn(0.02f, 0.25f))
+}
+
+@OptIn(UnstableApi::class)
+private fun extractSubtitleTracks(tracks: Tracks): List<TrackUiItem> {
+    data class SubCandidate(
+        val groupIndex: Int,
+        val trackIndex: Int,
+        val selected: Boolean,
+        val classified: ClassifiedSubtitle,
+        val isExternal: Boolean,
+        val order: Int,
+    )
+
+    val candidates = ArrayList<SubCandidate>()
+    var order = 0
+    for ((gIdx, group) in tracks.groups.withIndex()) {
+        if (group.type != C.TRACK_TYPE_TEXT) continue
+        for (tIdx in 0 until group.length) {
+            if (!group.isTrackSupported(tIdx)) continue
+            val fmt = group.getTrackFormat(tIdx)
+            val isForcedFlag = (fmt.selectionFlags and C.SELECTION_FLAG_FORCED) != 0
+            val isSdhFlag = (fmt.roleFlags and (C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND or C.ROLE_FLAG_CAPTION)) != 0
+            val classified = SubtitleLanguageFilter.classifySubtitleTrack(
+                language = fmt.language,
+                label = fmt.label,
+                isForcedFlag = isForcedFlag,
+                isSdhFlag = isSdhFlag,
+            ) ?: continue
+            val isExternal = fmt.id?.startsWith("ext:") == true
+            candidates.add(
+                SubCandidate(
+                    groupIndex = gIdx,
+                    trackIndex = tIdx,
+                    selected = group.isTrackSelected(tIdx),
+                    classified = classified,
+                    isExternal = isExternal,
+                    order = order++,
+                ),
+            )
+        }
+    }
+
+    val sorted = candidates.sortedWith(
+        compareBy<SubCandidate>(
+            { it.classified.language.sortRank },
+            { it.classified.variantSortRank },
+            { it.classified.subSortRank },
+            { if (it.isExternal) 1 else 0 },
+            { it.order },
+        ),
+    )
+
+    val labels = SubtitleLanguageFilter.formatDisambiguatedLabels(
+        sorted.map { it.classified to it.isExternal },
+    )
+    return sorted.mapIndexed { idx, c ->
+        TrackUiItem(
+            id = "${C.TRACK_TYPE_TEXT}_${c.groupIndex}_${c.trackIndex}",
+            label = labels[idx],
+            selected = c.selected,
+            groupIndex = c.groupIndex,
+            trackIndex = c.trackIndex,
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun extractTracks(tracks: Tracks, trackType: Int): List<TrackUiItem> {
+    val out = ArrayList<TrackUiItem>()
+    for ((gIdx, group) in tracks.groups.withIndex()) {
+        if (group.type != trackType) continue
+        for (tIdx in 0 until group.length) {
+            if (!group.isTrackSupported(tIdx)) continue
+            val fmt = group.getTrackFormat(tIdx)
+            val lang = fmt.language?.uppercase() ?: "UND"
+            val labelPart = fmt.label?.takeIf { it.isNotBlank() } ?: lang
+            val extra = buildList {
+                if (fmt.channelCount > 0 && trackType == C.TRACK_TYPE_AUDIO) {
+                    add(if (fmt.channelCount >= 6) "5.1" else "${fmt.channelCount}ch")
+                }
+                fmt.codecs?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }.joinToString(" · ")
+            val fullLabel = if (extra.isNotBlank()) "$labelPart ($extra)" else labelPart
+            out.add(
+                TrackUiItem(
+                    id = "${trackType}_${gIdx}_$tIdx",
+                    label = fullLabel,
+                    selected = group.isTrackSelected(tIdx),
+                    groupIndex = gIdx,
+                    trackIndex = tIdx,
+                ),
+            )
+        }
+    }
+    return out
+}
+
+private fun findNextEpisode(detail: MediaDetail?, season: Int, episode: Int): Episode? {
+    if (detail == null || season <= 0 || episode <= 0) return null
+    val curSeason = detail.seasons.firstOrNull { it.number == season } ?: return null
+    val sameSeasonNext = curSeason.episodes.firstOrNull { it.episode > episode }
+    if (sameSeasonNext != null) return sameSeasonNext
+    val nextSeason = detail.seasons.firstOrNull { it.number > season && it.episodes.isNotEmpty() }
+    return nextSeason?.episodes?.firstOrNull()
+}

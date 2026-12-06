@@ -1,0 +1,376 @@
+package dev.couchplay.desktop.player
+
+import dev.couchplay.shared.model.Episode
+import dev.couchplay.shared.model.StreamSource
+import dev.couchplay.shared.model.SubtitleLanguageFilter
+import dev.couchplay.shared.model.SubtitleStyleConfig
+import dev.couchplay.shared.model.SubtitleTrackOption
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.awt.Window
+import java.io.File
+
+interface NativeEventCallback {
+    fun onEvent(json: String)
+}
+
+/**
+ * JNI + JAWT native bridge attaching Andromeda's pure AppKit Video.js-style AVPlayerLayer
+ * and WKWebView trailer player DIRECTLY inside the existing macOS ComposeWindow (zero new windows!).
+ */
+object MacEmbeddedNativeBridge {
+    private var loaded = false
+    private var loadAttempted = false
+
+    @JvmStatic
+    external fun nativeAttachPlayer(
+        awtWindow: Window,
+        configJson: String,
+        callback: NativeEventCallback,
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeAttachTrailer(
+        awtWindow: Window,
+        youtubeId: String,
+        title: String,
+        callback: NativeEventCallback,
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeSendCommand(commandJson: String)
+
+    @JvmStatic
+    external fun nativeDetach()
+
+    fun isMacOs(): Boolean = System.getProperty("os.name").lowercase().contains("mac")
+
+    @Synchronized
+    fun ensureLoaded(): Boolean {
+        if (loaded) return true
+        if (loadAttempted) return false
+        loadAttempted = true
+        if (!isMacOs()) return false
+
+        val dylib = locateDylib() ?: return false
+        return try {
+            // Ensure JAWT is loaded into the JVM process prior to loading our dylib
+            runCatching { System.loadLibrary("jawt") }
+            System.load(dylib.absolutePath)
+            loaded = true
+            true
+        } catch (t: Throwable) {
+            System.err.println("Andromeda: Failed to load ${dylib.absolutePath}: ${t.message}")
+            false
+        }
+    }
+
+    fun locateDylib(): File? {
+        val prop = System.getProperty("andromeda.mac.player.dylib")?.takeIf { it.isNotBlank() }?.let { File(it) }
+        if (prop != null && prop.isFile) return prop
+
+        val appRes = System.getProperty("compose.application.resources.dir")?.let { File(it, "libAndromedaMacPlayer.dylib") }
+        if (appRes != null && appRes.isFile) return appRes
+
+        // Packaged macOS .app bundle: Andromeda.app/Contents/Resources/libAndromedaMacPlayer.dylib
+        val javaHome = System.getProperty("java.home")?.let { File(it) }
+        if (javaHome != null) {
+            var cursor: File? = javaHome
+            repeat(6) {
+                val c = cursor ?: return@repeat
+                if (c.name == "Contents") {
+                    val bundled = File(c, "Resources/libAndromedaMacPlayer.dylib")
+                    if (bundled.isFile) return bundled
+                }
+                cursor = c.parentFile
+            }
+        }
+        val codeDir = runCatching {
+            File(MacEmbeddedNativeBridge::class.java.protectionDomain.codeSource.location.toURI()).parentFile
+        }.getOrNull()
+        if (codeDir != null) {
+            var cursor: File? = codeDir
+            repeat(5) {
+                val c = cursor ?: return@repeat
+                if (c.name == "Contents") {
+                    val bundled = File(c, "Resources/libAndromedaMacPlayer.dylib")
+                    if (bundled.isFile) return bundled
+                }
+                cursor = c.parentFile
+            }
+        }
+
+        val cwd = File(System.getProperty("user.dir"))
+        val candidates = listOf(
+            File(cwd, "macos-player/.build/embed/libAndromedaMacPlayer.dylib"),
+            File(cwd, "../macos-player/.build/embed/libAndromedaMacPlayer.dylib"),
+        )
+        return candidates.firstOrNull { it.isFile }
+    }
+}
+
+class EmbeddedMacPlayerSession(
+    private val scope: CoroutineScope,
+    private val listener: NativePlayerListener,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun attach(
+        window: Window,
+        url: String,
+        title: String,
+        subtitle: String,
+        startMs: Long,
+        speed: Float,
+        streamId: String,
+        streamDescription: String,
+        providerName: String,
+        currentSeason: Int,
+        currentEpisode: Int,
+        allStreams: List<StreamSource>,
+        externalSubtitles: List<SubtitleTrackOption>,
+        seasonEpisodes: List<Episode>,
+        subStyle: SubtitleStyleConfig,
+        headers: Map<String, String>,
+        isLive: Boolean = false,
+        accentColorHex: String = "#E50914",
+        preferredQuality: String = "1080p",
+        suggestionsWhenPaused: Boolean = true,
+    ): Boolean {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return false
+
+        val colorHex = String.format("#%06X", (subStyle.textColorArgb and 0xFFFFFFL))
+        val cfg = buildJsonObject {
+            put("url", url)
+            put("title", title)
+            put("subtitle", subtitle)
+            put("startMs", startMs)
+            put("speed", speed)
+            put("subUrl", "")
+            put("subSize", subStyle.fontSizeSp)
+            put("subColorHex", colorHex)
+            put("subBgOpacity", subStyle.bgOpacity)
+            put("streamId", streamId)
+            put("streamDescription", streamDescription)
+            put("providerName", providerName)
+            put("currentSeason", currentSeason)
+            put("currentEpisode", currentEpisode)
+            put("forceRemux", false)
+            put("isLive", isLive)
+            put("accentColorHex", accentColorHex)
+            put("preferredQuality", preferredQuality)
+            put("suggestionsWhenPaused", suggestionsWhenPaused)
+            putJsonObject("headers") {
+                headers.forEach { (k, v) -> put(k, v) }
+            }
+            putJsonArray("externalSubtitles") {
+                SubtitleLanguageFilter.filterAndSortExternalSubtitles(externalSubtitles).forEach { sub ->
+                    addJsonObject {
+                        put("id", sub.id)
+                        put("language", sub.language)
+                        put("label", sub.label)
+                        put("url", sub.url)
+                    }
+                }
+            }
+            putJsonArray("streams") {
+                val balancedStreams = dev.couchplay.shared.data.sources.TorBoxProvider.selectBalancedStreams(
+                    streams = allStreams,
+                    perTierLimit = 6,
+                    maxTotal = 24,
+                    pinnedStreamId = streamId,
+                )
+                balancedStreams.forEach { st ->
+                    addJsonObject {
+                        put("id", st.id)
+                        put("title", st.displayServerName.ifBlank { st.title })
+                        put("providerName", st.providerName)
+                        put("description", st.description)
+                        put("qualityTag", st.qualityTag)
+                        put("codecTag", "")
+                        put("sizeTag", st.sizeTag)
+                        put("serverGroupKey", st.serverGroupKey)
+                        put("forcedSubtitlesLabel", st.forcedSubtitlesLabel)
+                        put("url", st.url)
+                        putJsonObject("headers") {
+                            st.headers.forEach { (k, v) -> put(k, v) }
+                        }
+                    }
+                }
+            }
+            putJsonArray("episodes") {
+                seasonEpisodes.forEach { ep ->
+                    addJsonObject {
+                        put("id", ep.id)
+                        put("season", ep.season)
+                        put("episode", ep.episode)
+                        put("title", ep.title)
+                    }
+                }
+            }
+        }.toString()
+
+        return MacEmbeddedNativeBridge.nativeAttachPlayer(
+            awtWindow = window,
+            configJson = cfg,
+            callback = object : NativeEventCallback {
+                override fun onEvent(json: String) {
+                    parseEvent(json)
+                }
+            },
+        )
+    }
+
+    private fun parseEvent(line: String) {
+        if (line.isBlank()) return
+        val obj = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return
+        when (obj["type"]?.jsonPrimitive?.contentOrNull) {
+            "ready" -> {
+                val audio = obj["audioTracks"]?.jsonArray?.mapNotNull { el ->
+                    val o = el.jsonObject
+                    NativeTrackInfo(
+                        index = o["index"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null,
+                        label = o["label"]?.jsonPrimitive?.contentOrNull ?: "Audio",
+                        selected = o["selected"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    )
+                } ?: emptyList()
+                val subs = obj["subTracks"]?.jsonArray?.mapNotNull { el ->
+                    val o = el.jsonObject
+                    NativeTrackInfo(
+                        index = o["index"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null,
+                        label = o["label"]?.jsonPrimitive?.contentOrNull ?: "Subtitle",
+                        selected = o["selected"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    )
+                } ?: emptyList()
+                scope.launch(Dispatchers.Main) { listener.onReady(audio, subs) }
+            }
+            "tick" -> {
+                val pos = obj["posMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                val dur = obj["durMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                val playing = obj["playing"]?.jsonPrimitive?.booleanOrNull ?: false
+                scope.launch(Dispatchers.Main) { listener.onTick(pos, dur, playing) }
+            }
+            "ended" -> scope.launch(Dispatchers.Main) { listener.onEnded() }
+            "closed" -> scope.launch(Dispatchers.Main) { listener.onClosed() }
+            "subStyleChanged" -> {
+                val sz = obj["fontSizeSp"]?.jsonPrimitive?.floatOrNull ?: 24f
+                val hex = (obj["colorHex"]?.jsonPrimitive?.contentOrNull ?: "#FFFFFF").removePrefix("#")
+                val argb = runCatching { ("FF$hex").toLong(16) }.getOrDefault(0xFFFFFFFFL)
+                val bg = obj["bgOpacity"]?.jsonPrimitive?.floatOrNull ?: 0.35f
+                scope.launch(Dispatchers.Main) { listener.onSubStyleChanged(sz, argb, bg) }
+            }
+            "switchStream" -> {
+                val streamId = obj["streamId"]?.jsonPrimitive?.contentOrNull ?: return
+                val posMs = obj["posMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                scope.launch(Dispatchers.Main) { listener.onRequestStreamSwitch(streamId, posMs) }
+            }
+            "activeStreamChanged" -> {
+                val streamId = obj["streamId"]?.jsonPrimitive?.contentOrNull ?: return
+                scope.launch(Dispatchers.Main) { listener.onActiveStreamChanged(streamId) }
+            }
+            "playEpisode" -> {
+                val s = obj["season"]?.jsonPrimitive?.intOrNull ?: return
+                val e = obj["episode"]?.jsonPrimitive?.intOrNull ?: return
+                scope.launch(Dispatchers.Main) { listener.onRequestEpisodePlay(s, e) }
+            }
+            "simklConfirm" -> scope.launch(Dispatchers.Main) { listener.onSimklConfirm() }
+            "autoPlayCancel" -> scope.launch(Dispatchers.Main) { listener.onAutoPlayCancel() }
+            "info" -> {
+                val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: ""
+                if (msg.isNotBlank()) scope.launch(Dispatchers.Main) { listener.onInfoOrError(msg, false) }
+            }
+            "error" -> {
+                val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: "Playback error"
+                scope.launch(Dispatchers.Main) { listener.onInfoOrError(msg, true) }
+            }
+        }
+    }
+
+    fun sendSubtitleStyle(style: SubtitleStyleConfig) {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return
+        val colorHex = String.format("#%06X", (style.textColorArgb and 0xFFFFFFL))
+        MacEmbeddedNativeBridge.nativeSendCommand(
+            buildJsonObject {
+                put("cmd", "subStyle")
+                put("fontSizeSp", style.fontSizeSp)
+                put("colorHex", colorHex)
+                put("bgOpacity", style.bgOpacity)
+            }.toString(),
+        )
+    }
+
+    fun sendShowSimklPill(
+        title: String,
+        subtitle: String,
+        confirmed: Boolean,
+        confirmedMsg: String,
+        fraction: Float,
+    ) {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return
+        MacEmbeddedNativeBridge.nativeSendCommand(
+            buildJsonObject {
+                put("cmd", "showSimklPill")
+                put("title", title)
+                put("subtitle", subtitle)
+                put("confirmed", confirmed)
+                put("confirmedMsg", confirmedMsg)
+                put("fraction", fraction)
+            }.toString(),
+        )
+    }
+
+    fun sendHideSimklPill() {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return
+        MacEmbeddedNativeBridge.nativeSendCommand(buildJsonObject { put("cmd", "hideSimklPill") }.toString())
+    }
+
+    fun sendShowAutoPlayNext(
+        episodeId: String,
+        season: Int,
+        episode: Int,
+        label: String,
+        title: String,
+        secondsLeft: Int,
+        totalSeconds: Int,
+    ) {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return
+        MacEmbeddedNativeBridge.nativeSendCommand(
+            buildJsonObject {
+                put("cmd", "showAutoPlayNext")
+                put("episodeId", episodeId)
+                put("season", season)
+                put("episode", episode)
+                put("label", label)
+                put("title", title)
+                put("secondsLeft", secondsLeft)
+                put("totalSeconds", totalSeconds)
+            }.toString(),
+        )
+    }
+
+    fun sendHideAutoPlayNext() {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return
+        MacEmbeddedNativeBridge.nativeSendCommand(buildJsonObject { put("cmd", "hideAutoPlayNext") }.toString())
+    }
+
+    fun detach() {
+        if (MacEmbeddedNativeBridge.ensureLoaded()) {
+            MacEmbeddedNativeBridge.nativeDetach()
+        }
+    }
+}

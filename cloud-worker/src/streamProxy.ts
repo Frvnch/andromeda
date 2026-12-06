@@ -1,0 +1,363 @@
+/**
+ * Zero-buffer pass-through HTTP Range & HLS (.m3u8) stream proxy for Andromeda.
+ *
+ * Privacy & Security Guarantees:
+ * - No Open Proxy: requires short-lived HMAC-SHA256 signed tokens issued only to
+ *   authenticated sessions for validated TorBox or Admin-configured Stremio sports streams.
+ * - Blocks SSRF against loopback, RFC1918 private networks, link-local & metadata hosts.
+ * - Zero-buffer streaming: pipes upstream ReadableStream straight to the client Response
+ *   with verbatim 206 Partial Content / Content-Range / Accept-Ranges / Content-Length headers.
+ * - Strips all client-identifying headers (X-Forwarded-For, Forwarded, CF-Connecting-IP, etc.)
+ *   so upstream CDNs see only the Worker edge IP, and forwards add-on proxyHeaders cleanly.
+ * - Rewrites HLS (.m3u8) playlist segment & variant URLs so every segment stays proxied.
+ */
+
+const STREAM_TOKEN_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024; // 2 MB cap for .m3u8 rewriting
+
+export type ProxyStreamKind = "torbox" | "sports";
+
+export interface StreamTokenPayload {
+  u: string; // upstream URL
+  h?: Record<string, string>; // optional add-on behaviorHints.proxyHeaders.request
+  e: number; // expiry epoch ms
+  k: ProxyStreamKind;
+}
+
+const ALLOWED_FORWARDED_REQUEST_HEADERS = new Set([
+  "referer",
+  "user-agent",
+  "origin",
+  "accept",
+  "accept-language",
+]);
+
+const TORBOX_ALLOWED_HOST_SUFFIXES = [
+  "torbox.app",
+  "tb-cdn.io",
+  "tbcdn.io",
+  "torrentio.strem.fun",
+  "comet.elfhosted.com",
+  "mediafusion.elfhosted.com",
+  "stremthru.elfhosted.com",
+  "r2.cloudflarestorage.com",
+  "backblazeb2.com",
+  "wasabisys.com",
+  "bunnycdn.com",
+  "b-cdn.net",
+  "cdn77.org",
+  "datapacket.com",
+];
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlToBytes(b64url: string): Uint8Array {
+  const padded = b64url.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64url.length % 4)) % 4);
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+async function importHmacKey(secret: string): Promise<CryptoKey> {
+  const raw = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`andromeda-stream-proxy-v1:${secret}`)
+  );
+  return crypto.subtle.importKey(
+    "raw",
+    raw,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"]
+  );
+}
+
+export function isSsrfSafeHttpUrl(rawUrl: string): { ok: true; parsed: URL } | { ok: false; reason: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, reason: "Invalid stream URL." };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { ok: false, reason: "Only HTTP(S) stream URLs are permitted." };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    return { ok: false, reason: "Private or local hostnames are blocked." };
+  }
+  // Block IPv6 loopback / private / link-local
+  if (host.includes(":")) {
+    if (host === "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")) {
+      return { ok: false, reason: "Private IPv6 addresses are blocked." };
+    }
+  }
+  // Block IPv4 loopback, RFC1918, CGNAT, link-local, metadata
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return { ok: false, reason: "Private or reserved IPv4 addresses are blocked." };
+    }
+  }
+  return { ok: true, parsed };
+}
+
+export function isAllowedTorBoxHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return TORBOX_ALLOWED_HOST_SUFFIXES.some((suffix) => h === suffix || h.endsWith(`.${suffix}`));
+}
+
+export function sanitizeProxyHeaders(raw?: Record<string, string> | null): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const lk = k.trim().toLowerCase();
+    if (!ALLOWED_FORWARDED_REQUEST_HEADERS.has(lk)) continue;
+    if (typeof v !== "string") continue;
+    const val = v.replace(/[\r\n]/g, "").trim().slice(0, 512);
+    if (val) clean[k.trim()] = val;
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
+export async function signStreamToken(
+  payload: Omit<StreamTokenPayload, "e"> & { ttlMs?: number },
+  secret: string
+): Promise<string> {
+  const full: StreamTokenPayload = {
+    u: payload.u,
+    h: sanitizeProxyHeaders(payload.h),
+    e: Date.now() + (payload.ttlMs ?? STREAM_TOKEN_TTL_MS),
+    k: payload.k,
+  };
+  const payloadB64 = bytesToBase64Url(new TextEncoder().encode(JSON.stringify(full)));
+  const key = await importHmacKey(secret);
+  const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadB64));
+  const sigB64 = bytesToBase64Url(new Uint8Array(sigBuf));
+  return `${payloadB64}.${sigB64}`;
+}
+
+export async function verifyStreamToken(token: string, secret: string): Promise<StreamTokenPayload | null> {
+  if (!token || !token.includes(".")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  try {
+    const key = await importHmacKey(secret);
+    const sigBytes = base64UrlToBytes(sigB64);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      sigBytes as unknown as BufferSource,
+      new TextEncoder().encode(payloadB64)
+    );
+    if (!valid) return null;
+
+    const jsonStr = new TextDecoder().decode(base64UrlToBytes(payloadB64));
+    const parsed = JSON.parse(jsonStr) as StreamTokenPayload;
+    if (!parsed?.u || typeof parsed.e !== "number" || parsed.e < Date.now()) {
+      return null;
+    }
+    if (parsed.k !== "torbox" && parsed.k !== "sports") {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function buildProxiedStreamUrl(origin: string, token: string): string {
+  return `${origin}/v1/stream/proxy?token=${encodeURIComponent(token)}`;
+}
+
+function isHlsPlaylist(url: string, contentType: string): boolean {
+  const ct = contentType.toLowerCase();
+  if (ct.includes("mpegurl") || ct.includes("x-mpegurl") || ct.includes("vnd.apple.mpegurl")) {
+    return true;
+  }
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    return pathname.endsWith(".m3u8") || pathname.endsWith(".m3u");
+  } catch {
+    return false;
+  }
+}
+
+export async function rewriteHlsPlaylist(
+  playlistText: string,
+  baseUpstreamUrl: string,
+  origin: string,
+  headers: Record<string, string> | undefined,
+  kind: ProxyStreamKind,
+  secret: string
+): Promise<string> {
+  const lines = playlistText.split(/\r?\n/);
+  const out: string[] = [];
+
+  const signResolved = async (ref: string): Promise<string> => {
+    const abs = new URL(ref, baseUpstreamUrl).toString();
+    const check = isSsrfSafeHttpUrl(abs);
+    if (!check.ok) return ref;
+    const tok = await signStreamToken({ u: abs, h: headers, k: kind }, secret);
+    return buildProxiedStreamUrl(origin, tok);
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      out.push(line);
+      continue;
+    }
+    if (trimmed.startsWith("#")) {
+      // Rewrite URI="..." attributes inside #EXT-X-KEY, #EXT-X-MAP, #EXT-X-MEDIA, #EXT-X-I-FRAME-STREAM-INF, etc.
+      const uriRegex = /URI="([^"]+)"/g;
+      let match: RegExpExecArray | null;
+      let rebuilt = line;
+      const replacements: Array<{ raw: string; proxied: string }> = [];
+      while ((match = uriRegex.exec(line)) !== null) {
+        const rawUri = match[1];
+        if (rawUri && !rawUri.startsWith("data:")) {
+          const proxied = await signResolved(rawUri);
+          replacements.push({ raw: rawUri, proxied });
+        }
+      }
+      for (const r of replacements) {
+        rebuilt = rebuilt.replace(`URI="${r.raw}"`, `URI="${r.proxied}"`);
+      }
+      out.push(rebuilt);
+    } else {
+      out.push(await signResolved(trimmed));
+    }
+  }
+  return out.join("\n");
+}
+
+export async function handleProxiedStreamRequest(
+  request: Request,
+  origin: string,
+  secret: string
+): Promise<Response> {
+  const reqUrl = new URL(request.url);
+  const token = reqUrl.searchParams.get("token") ?? "";
+  const verified = await verifyStreamToken(token, secret);
+  if (!verified) {
+    return new Response(JSON.stringify({ ok: false, error: "Invalid or expired stream token." }), {
+      status: 403,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  const ssrf = isSsrfSafeHttpUrl(verified.u);
+  if (!ssrf.ok) {
+    return new Response(JSON.stringify({ ok: false, error: ssrf.reason }), {
+      status: 403,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+
+  // Privacy-stripped outbound headers: zero client IP headers (X-Forwarded-For, Forwarded, CF-Connecting-IP)
+  const outboundHeaders = new Headers();
+  const range = request.headers.get("Range");
+  if (range) {
+    outboundHeaders.set("Range", range);
+  }
+  if (verified.h) {
+    for (const [k, v] of Object.entries(verified.h)) {
+      outboundHeaders.set(k, v);
+    }
+  }
+  if (!outboundHeaders.has("User-Agent")) {
+    outboundHeaders.set("User-Agent", "Andromeda/2.0");
+  }
+
+  const upstream = await fetch(verified.u, {
+    method: request.method === "HEAD" ? "HEAD" : "GET",
+    headers: outboundHeaders,
+    redirect: "follow",
+  });
+
+  const contentType = upstream.headers.get("Content-Type") ?? "application/octet-stream";
+  const finalUpstreamUrl = upstream.url || verified.u;
+
+  // Rewrite HLS .m3u8 playlists so segments & sub-manifests route through the proxy too
+  if (request.method === "GET" && upstream.ok && isHlsPlaylist(finalUpstreamUrl, contentType)) {
+    const contentLen = Number(upstream.headers.get("Content-Length") ?? "0");
+    if (contentLen <= MAX_PLAYLIST_BYTES) {
+      const playlistText = await upstream.text();
+      if (playlistText.length <= MAX_PLAYLIST_BYTES && playlistText.includes("#EXTM3U")) {
+        const rewritten = await rewriteHlsPlaylist(
+          playlistText,
+          finalUpstreamUrl,
+          origin,
+          verified.h,
+          verified.k,
+          secret
+        );
+        return new Response(rewritten, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "Content-Length,Content-Range,Accept-Ranges,Content-Type",
+          },
+        });
+      }
+      return new Response(playlistText, {
+        status: upstream.status,
+        headers: {
+          "Content-Type": contentType,
+          "Cache-Control": "no-store",
+          "Access-Control-Allow-Origin": "*",
+        },
+      });
+    }
+  }
+
+  // Zero-buffer direct ReadableStream pass-through preserving HTTP Range / 206 Partial Content verbatim
+  const responseHeaders = new Headers();
+  const passthroughKeys = [
+    "Content-Type",
+    "Content-Length",
+    "Content-Range",
+    "Accept-Ranges",
+    "ETag",
+    "Last-Modified",
+  ];
+  for (const key of passthroughKeys) {
+    const val = upstream.headers.get(key);
+    if (val !== null) responseHeaders.set(key, val);
+  }
+  if (!responseHeaders.has("Accept-Ranges")) {
+    responseHeaders.set("Accept-Ranges", "bytes");
+  }
+  responseHeaders.set("Cache-Control", "no-store");
+  responseHeaders.set("Access-Control-Allow-Origin", "*");
+  responseHeaders.set("Access-Control-Expose-Headers", "Content-Length,Content-Range,Accept-Ranges,Content-Type");
+
+  return new Response(request.method === "HEAD" ? null : upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: responseHeaders,
+  });
+}

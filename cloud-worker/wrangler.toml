@@ -1,0 +1,18 @@
+name = "andromeda-cloud"
+main = "src/index.ts"
+compatibility_date = "2026-12-03"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "andromeda-cloud-db"
+database_id = "1c7c7a13-f9fb-47a0-9e6f-db38160c4636"
+
+[triggers]
+# Weekly Sunday 04:00 UTC diff-only IMDb ratings sync (safe within D1 free-tier write limits)
+crons = ["0 4 * * SUN"]
