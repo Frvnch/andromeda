@@ -112,4 +112,4 @@ Supported What's New tags (rendered with color-coded badges in Andromeda's updat
 
 - **Live Download URL:** `https://frvnch.github.io/andromeda/` *(short & easy to type on TV; `https://andromeda-cloud.andromeda-cinema.workers.dev/download` also redirects here)*
 - **One-Time GitHub Toggle:** Go to **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-- **Zero Maintenance:** Auto-deploys via `.github/workflows/pages.yml` and `.github/workflows/release.yml` and pulls version numbers, download links, SHA-256 hashes, QR code, and categorized EN/FR release notes straight from `latest.json`.
+- **Zero Maintenance:** Auto-deploys via `.github/workflows/pages.yml` and `.github/workflows/release.yml` and pulls version numbers, download links, SHA-256 hashes, QR code, and categorized EN/FR release notes straight from `latest.json`. Andromeda Cloud (`GET /releases/latest.json`) also auto-syncs from `https://frvnch.github.io/andromeda/latest.json` so Mac & Android TV update popups work automatically with zero Cloudflare API tokens required on GitHub.

@@ -901,6 +901,31 @@ export async function handleRequest(
       } catch (err) {
         console.warn(JSON.stringify({ event: "release_manifest_fallback", error: String(err) }));
       }
+
+      // Auto-sync live signed releases from GitHub Pages (zero Cloudflare API token needed on GitHub)
+      if (url.hostname !== "andromeda-cloud.test") {
+        try {
+          const pagesResp = await fetch("https://frvnch.github.io/andromeda/latest.json", {
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.timeout(2500),
+            cf: { cacheTtl: 120, cacheEverything: true },
+          } as RequestInit);
+          if (pagesResp.ok) {
+            const live = validateAndNormalizeReleaseManifest(await pagesResp.json());
+            const localHasUrl = Boolean(manifest.platforms.mac?.downloadUrl || manifest.platforms.androidTv?.downloadUrl);
+            const liveHasUrl = Boolean(live.platforms.mac?.downloadUrl || live.platforms.androidTv?.downloadUrl);
+            if (
+              live.versionCode > manifest.versionCode ||
+              (live.versionCode === manifest.versionCode && liveHasUrl && !localHasUrl)
+            ) {
+              manifest = live;
+            }
+          }
+        } catch (err) {
+          console.warn(JSON.stringify({ event: "release_manifest_pages_sync_skipped", error: String(err) }));
+        }
+      }
+
       return new Response(JSON.stringify(manifest, null, 2), {
         status: 200,
         headers: {

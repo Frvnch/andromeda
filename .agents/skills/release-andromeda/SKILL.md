@@ -38,7 +38,8 @@ Follow this exact checklist in order whenever shipping a new Andromeda release. 
 
 5. **Run `scripts/release.sh` (Never Improvise Manual Build Steps)**
    - Once confirmed, write the confirmed categorized lines to a temporary notes file (or pass `--notes-file`) and execute `./scripts/release.sh` with the confirmed bump and notes.
-   - **Never** improvise manual `gradlew`, `ditto`, `hdiutil`, `sed`, or `git tag` commands when `scripts/release.sh` exists—let the script run pre-flight checks, bump all platforms (`gradle.properties`, `cloud-worker/package.json`, `cloud-worker/src/webAppHtml.ts`, `cloud-worker/src/releases.ts`, `releases/latest.json`), commit, tag `vX.Y.Z`, and push (or run with `--local` / `--deploy-pwa` if the user explicitly requested a local build).
+   - Include `--deploy-pwa` automatically so the local Wrangler session publishes the updated PWA & versioned Service Worker cache (`andromeda-pwa-vX.Y.Z`) straight to Cloudflare with zero CI token setup required (unless the user explicitly asks to skip PWA deployment).
+   - **Never** improvise manual `gradlew`, `ditto`, `hdiutil`, `sed`, or `git tag` commands when `scripts/release.sh` exists—let the script run pre-flight checks, bump all platforms (`gradle.properties`, `cloud-worker/package.json`, `cloud-worker/src/webAppHtml.ts`, `cloud-worker/src/releases.ts`, `releases/latest.json`), commit, tag `vX.Y.Z`, and push (or run with `--local` if the user explicitly requested a local build).
    - If the script aborts on a pre-flight check or signing guard, report the exact failure and stop without bypassing checks.
 
 6. **Confirm Release Kickoff & Print URLs**
