@@ -614,6 +614,7 @@ async function createUniqueInviteCode(
     .bind(now, userId)
     .run();
 
+  let inserted: { id: string; codeDisplay: string } | null = null;
   for (let attempt = 0; attempt < 5; attempt++) {
     const codeDisplay = generateOneTimeInviteCode();
     const codeHash = await sha256Hex(normalizeInviteCode(codeDisplay));
@@ -624,19 +625,37 @@ async function createUniqueInviteCode(
       )
         .bind(codeId, userId, codeHash, codeDisplay, codeType, now)
         .run();
-
-      await env.DB.prepare(
-        "UPDATE users SET last_code_generated_at = ?, updated_at = ? WHERE id = ?"
-      )
-        .bind(now, now, userId)
-        .run();
-
-      return { id: codeId, codeDisplay };
-    } catch {
-      // Retry on rare collision
+      inserted = { id: codeId, codeDisplay };
+      break;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("7500") || /daily row write limit/i.test(msg)) {
+        throw new Error(
+          "Cloudflare's free daily database write limit was reached. It resets automatically at midnight UTC (7:00 PM EST)."
+        );
+      }
+      if (!/UNIQUE constraint failed/i.test(msg)) {
+        throw err;
+      }
+      // Retry only on rare code_hash UNIQUE collision
     }
   }
-  throw new Error("Could not generate unique invite code");
+
+  if (!inserted) {
+    throw new Error("Could not generate unique invite code");
+  }
+
+  try {
+    await env.DB.prepare(
+      "UPDATE users SET last_code_generated_at = ?, updated_at = ? WHERE id = ?"
+    )
+      .bind(now, now, userId)
+      .run();
+  } catch (err) {
+    console.warn(JSON.stringify({ event: "user_last_code_ts_skipped", error: String(err) }));
+  }
+
+  return inserted;
 }
 
 async function buildManagedUserDto(env: Env, user: UserRow) {
@@ -1239,29 +1258,47 @@ export async function handleRequest(
         );
       }
 
-      const approved = await approveCodeRequestInternal(env, reqRow);
-      const smsText = encodeURIComponent(
-        `Hi ${approved.user.username}! Here is your one-time Andromeda access code: ${approved.code}`
-      );
-      const safeCode = escapeHtml(approved.code);
-      const safeName = escapeHtml(approved.user.username);
+      try {
+        const approved = await approveCodeRequestInternal(env, reqRow);
+        const smsText = encodeURIComponent(
+          `Hi ${approved.user.username}! Here is your one-time Andromeda access code: ${approved.code}`
+        );
+        const safeCode = escapeHtml(approved.code);
+        const safeName = escapeHtml(approved.user.username);
 
-      return htmlResponse(
-        renderMobileReviewPage({
-          title: `Code Ready for ${approved.user.username}`,
-          bodyHtml: `<h1>Code Generated</h1>
-            <p>Account <b>${safeName}</b> is saved in your Admin panel with a single-use access code:</p>
-            <div class="code-box">
-              <div class="code" id="codeVal">${safeCode}</div>
-            </div>
-            <div class="actions">
-              <button type="button" class="btn-primary" onclick="navigator.clipboard.writeText('${safeCode}').then(()=>{this.textContent='Copied!'})">Copy Code</button>
-              <a class="btn btn-sms" href="sms:?&body=${smsText}">Send by Text Message</a>
-              <a class="btn" style="background:rgba(255,255,255,0.08);color:#e8ecf5;border:1px solid rgba(255,255,255,0.12);" href="/admin/phone">Back to Admin Inbox</a>
-            </div>
-            <p class="small">Single-use only. This user and code also appear in Settings &rarr; Admin inside Andromeda.</p>`,
-        })
-      );
+        return htmlResponse(
+          renderMobileReviewPage({
+            title: `Code Ready for ${approved.user.username}`,
+            bodyHtml: `<h1>Code Generated</h1>
+              <p>Account <b>${safeName}</b> is saved in your Admin panel with a single-use access code:</p>
+              <div class="code-box">
+                <div class="code" id="codeVal">${safeCode}</div>
+              </div>
+              <div class="actions">
+                <button type="button" class="btn-primary" onclick="navigator.clipboard.writeText('${safeCode}').then(()=>{this.textContent='Copied!'})">Copy Code</button>
+                <a class="btn btn-sms" href="sms:?&body=${smsText}">Send by Text Message</a>
+                <a class="btn" style="background:rgba(255,255,255,0.08);color:#e8ecf5;border:1px solid rgba(255,255,255,0.12);" href="/admin/phone">Back to Admin Inbox</a>
+              </div>
+              <p class="small">Single-use only. This user and code also appear in Settings &rarr; Admin inside Andromeda.</p>`,
+          })
+        );
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const friendly = rawMsg.includes("7500") || /daily row write limit/i.test(rawMsg)
+          ? "Cloudflare's free daily database write limit was reached for today. It resets automatically at midnight UTC (7:00 PM EST) — tap Accept again after reset."
+          : rawMsg;
+        return htmlResponse(
+          renderMobileReviewPage({
+            title: "Unable to Generate Code",
+            bodyHtml: `<h1>Temporary Server Limit</h1>
+              <p>${escapeHtml(friendly)}</p>
+              <div class="actions">
+                <a class="btn btn-primary" href="/admin/phone">Open Admin Inbox</a>
+              </div>`,
+          }),
+          503
+        );
+      }
     }
 
     // ── Admin Login ──────────────────────────────────────────────────────────
