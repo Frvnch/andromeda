@@ -432,6 +432,7 @@ jobs:
           fi
 
       - name: Publish live latest.json to Andromeda Cloud Sync API (optional secret)
+        continue-on-error: true
         env:
           ANDROMEDA_CLOUD_URL: ${{ secrets.ANDROMEDA_CLOUD_URL || 'https://andromeda-cloud.andromeda-cinema.workers.dev' }}
           ANDROMEDA_ADMIN_PASSWORD: ${{ secrets.ANDROMEDA_ADMIN_PASSWORD }}
@@ -448,15 +449,20 @@ jobs:
               -d "{\"passcode\":$(node -e 'console.log(JSON.stringify(process.env.ANDROMEDA_ADMIN_PASSWORD))'),\"deviceName\":\"github-actions-release\"}" \
               | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if(!d.adminToken) process.exit(1); console.log(d.adminToken);'
           )"
-          curl -fsSL -X PUT "${BASE}/v1/admin/releases/latest" \
+          HTTP_CODE="$(curl -sS -o /tmp/cloud_push_resp.txt -w "%{http_code}" -X PUT "${BASE}/v1/admin/releases/latest" \
             -H "Authorization: Bearer ${ADMIN_TOKEN}" \
             -H "Content-Type: application/json" \
-            --data-binary "@release-assets/latest.json" >/dev/null
+            --data-binary "@release-assets/latest.json")"
+          if [[ "${HTTP_CODE}" != "200" ]]; then
+            echo "::warning::Optional Cloud manifest push returned HTTP ${HTTP_CODE}: $(cat /tmp/cloud_push_resp.txt)"
+            echo "Continuing — GitHub Releases & GitHub Pages latest.json remain authoritative."
+            exit 0
+          fi
 
           LIVE_CODE="$(curl -fsSL "${BASE}/releases/latest.json?t=$(date +%s)" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.versionCode);')"
           if [[ "${LIVE_CODE}" != "${RELEASE_VERSION_CODE}" ]]; then
-            echo "::error::Cloud /releases/latest.json reported versionCode=${LIVE_CODE}, expected ${RELEASE_VERSION_CODE}"
-            exit 1
+            echo "::warning::Cloud /releases/latest.json reported versionCode=${LIVE_CODE}, expected ${RELEASE_VERSION_CODE}"
+            exit 0
           fi
           echo "Verified live cloud manifest at ${BASE}/releases/latest.json (versionCode=${LIVE_CODE})"
 
