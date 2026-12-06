@@ -1110,11 +1110,16 @@ export function renderWebAppHtml(): string {
     <div class="page-wrap">
       <div class="page-header-row">
         <div>
-          <h1 class="page-h1" data-i18n="navLibrary">Library</h1>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h1 class="page-h1" data-i18n="navLibrary">Library</h1>
+            <span id="librarySimklBadge" class="badge b-performance hidden"></span>
+          </div>
           <p id="librarySyncSub" class="page-sub" data-i18n="librarySub">Synced across your Mac, Chromecast, and Web devices.</p>
         </div>
         <button id="librarySyncBtn" class="btn btn-secondary btn-sm" type="button" data-i18n="syncNowBtn">Sync Cloud</button>
       </div>
+
+      <div id="librarySyncAlert" class="status-banner hidden"></div>
 
       <div class="stats-grid">
         <div class="stat-card"><span id="statMoviesVal" class="stat-val">0</span><span class="stat-lbl" data-i18n="statMovies">Movies Watched</span></div>
@@ -1127,12 +1132,15 @@ export function renderWebAppHtml(): string {
           <div class="pill-group" id="libStatusPills">
             <button class="pill-btn active" type="button" data-lib-status="all" data-i18n="discAll">All</button>
             <button class="pill-btn" type="button" data-lib-status="watching" data-i18n="cwHeading">Currently Watching</button>
+            <button class="pill-btn" type="button" data-lib-status="watchlist" data-i18n="libWatchlist">Watchlist</button>
             <button class="pill-btn" type="button" data-lib-status="watched" data-i18n="libWatched">Watched</button>
+            <button class="pill-btn" type="button" data-lib-status="favorites" data-i18n="libFavorites">Favorites</button>
           </div>
           <div class="pill-group" id="libTypePills">
             <button class="pill-btn active" type="button" data-lib-type="all" data-i18n="discAll">All</button>
             <button class="pill-btn" type="button" data-lib-type="movie" data-i18n="navMovies">Movies</button>
             <button class="pill-btn" type="button" data-lib-type="series" data-i18n="navShows">TV Shows</button>
+            <button class="pill-btn" type="button" data-lib-type="anime" data-i18n="navAnime">Anime</button>
           </div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex:1;max-width:360px;">
@@ -1522,9 +1530,11 @@ const I18N = {
     refreshBtn: "Refresh", sportsUnconfTitle: "Live Sports Not Configured Yet",
     sportsUnconfBody: "Connect a Stremio Live Sports add-on in Settings → Admin to unlock live matches and streams across all devices.",
     sportsLiveNow: "Live Now", sportsUpcoming: "Upcoming Today",
-    librarySub: "Synced across your Mac, Chromecast, and Web devices.", syncNowBtn: "Sync Cloud",
+    librarySub: "Synced across your Mac, Chromecast, and Web devices.", syncNowBtn: "Sync Library",
     statMovies: "Movies Watched", statEpisodes: "Episodes Watched", statHours: "Hours Watched",
-    libWatched: "Watched", libEmpty: "Your watched titles and progress synced from Mac, Chromecast, and Web will appear here.",
+    libWatchlist: "Watchlist", libWatched: "Watched", libFavorites: "Favorites",
+    libSyncing: "Syncing your Simkl library…",
+    libEmpty: "Your watched titles and progress synced from Mac, Chromecast, and Web will appear here.",
     searchSub: "Movies, TV Shows, Anime & Documentaries",
     setGeneral: "General", setHomePage: "Home page", setConnections: "Connections", setPlayer: "Player", setAdmin: "Admin",
     setGeneralTitle: "Language, Categories & Profile", prefLang: "Language",
@@ -1582,7 +1592,9 @@ const I18N = {
     sportsLiveNow: "En direct maintenant", sportsUpcoming: "À venir aujourd'hui",
     librarySub: "Synchronisé entre votre Mac, Chromecast et Web.", syncNowBtn: "Synchroniser",
     statMovies: "Films vus", statEpisodes: "Épisodes vus", statHours: "Heures visionnées",
-    libWatched: "Vus", libEmpty: "Vos titres vus et votre progression synchronisés depuis Mac, Chromecast et Web apparaîtront ici.",
+    libWatchlist: "À voir", libWatched: "Vus", libFavorites: "Favoris",
+    libSyncing: "Synchronisation de votre bibliothèque Simkl…",
+    libEmpty: "Vos titres vus et votre progression synchronisés depuis Mac, Chromecast et Web apparaîtront ici.",
     searchSub: "Films, Séries TV, Anime & Documentaires",
     setGeneral: "Général", setHomePage: "Accueil", setConnections: "Connexions", setPlayer: "Lecteur", setAdmin: "Admin",
     setGeneralTitle: "Langue, Catégories & Profil", prefLang: "Langue",
@@ -1609,6 +1621,22 @@ const state = {
   role: localStorage.getItem(ROLE_KEY) || "viewer",
   user: null,
   profileState: {},
+  hasSimklCredentials: false,
+  simklLibrary: {
+    loaded: false,
+    loading: false,
+    connected: false,
+    authExpired: false,
+    username: "",
+    error: "",
+    syncedAt: 0,
+    stats: null,
+    watching: [],
+    watchlist: [],
+    watched: [],
+    favorites: [],
+    watchedKeySet: new Set()
+  },
   activeTab: "home",
   prevTab: "home",
   activeSettingsTab: "general",
@@ -1701,6 +1729,16 @@ function getProgressEntry(item, season = 0, episode = 0) {
 }
 
 function isItemWatched(item, season = 0, episode = 0) {
+  if (season === 0 && episode === 0 && state.simklLibrary.connected && state.simklLibrary.watchedKeySet.size > 0) {
+    const keys = [
+      item.id,
+      item.imdbId,
+      item.tmdbId ? "tmdb:" + item.tmdbId : "",
+      item.tmdbId ? "tmdb:" + (item.type === "series" ? "series" : "movie") + ":" + item.tmdbId : "",
+      item.simklId ? "simkl_" + item.simklId : ""
+    ].filter(Boolean);
+    if (keys.some((k) => state.simklLibrary.watchedKeySet.has(k))) return true;
+  }
   const entry = getProgressEntry(item, season, episode);
   return Boolean(entry && entry.completed);
 }
@@ -1749,10 +1787,30 @@ function formatCodeInput(raw) {
   return clean.slice(0, 4) + "-" + clean.slice(4, 8) + "-" + clean.slice(8);
 }
 
+function resetSimklLibraryState() {
+  state.hasSimklCredentials = false;
+  state.simklLibrary = {
+    loaded: false,
+    loading: false,
+    connected: false,
+    authExpired: false,
+    username: "",
+    error: "",
+    syncedAt: 0,
+    stats: null,
+    watching: [],
+    watchlist: [],
+    watched: [],
+    favorites: [],
+    watchedKeySet: new Set()
+  };
+}
+
 function clearSession() {
   state.sessionToken = "";
   state.user = null;
   state.profileState = {};
+  resetSimklLibraryState();
   state.adminOverview = null;
   state.categoryCache = {};
   localStorage.removeItem(SESSION_KEY);
@@ -1822,7 +1880,12 @@ function switchTab(tab) {
 
   if (tab === "discover" && !state.discover.items.length && state.discover.filter !== "brands") loadDiscover(true);
   if (tab === "sports") loadSports();
-  if (tab === "library") renderLibrary();
+  if (tab === "library") {
+    if (!state.simklLibrary.loaded && !state.simklLibrary.loading && (state.profileState?.simkl?.connected || state.hasSimklCredentials)) {
+      syncSimklLibrary(false).catch(() => {});
+    }
+    renderLibrary();
+  }
   if (tab === "search") {
     loadPreSearch();
     setTimeout(() => $("searchInput").focus(), 60);
@@ -1847,11 +1910,13 @@ function updateProfileUi() {
   $("profileNameInput").value = name;
   $("profileNameInput").disabled = state.role !== "admin";
   $("connCloudSub").textContent = name + " · " + (state.role === "admin" ? "Administrator" : "Viewer");
-  $("connSimklSub").textContent = ps.simkl.connected
-    ? ("Connected as " + (ps.simkl.username || "Simkl User"))
+  const simklConnected = Boolean(state.simklLibrary.connected || ps.simkl.connected || state.hasSimklCredentials);
+  const simklName = state.simklLibrary.username || ps.simkl.username || "Simkl User";
+  $("connSimklSub").textContent = simklConnected
+    ? ("Connected as " + simklName)
     : "Connect Simkl inside Andromeda Mac or Chromecast to sync automatically.";
-  $("connSimklBadge").textContent = ps.simkl.connected ? "Connected" : "Optional";
-  $("connSimklBadge").className = "badge " + (ps.simkl.connected ? "b-performance" : "b-option");
+  $("connSimklBadge").textContent = simklConnected ? "Connected" : "Optional";
+  $("connSimklBadge").className = "badge " + (simklConnected ? "b-performance" : "b-option");
 
   // Swatches
   $("avatarSwatchRow").innerHTML = AVATAR_COLORS.map((hex) =>
@@ -1958,6 +2023,10 @@ async function pullCloudState() {
   if (!res.ok) throw new Error(res.data.error || "Could not load account.");
   state.user = res.data.user || { username: state.role === "admin" ? "Admin" : "Viewer", avatarColorHex: "#8AB4F8" };
   state.profileState = res.data.profileState || {};
+  const sec = res.data.simklSecrets || {};
+  state.hasSimklCredentials = Boolean(
+    res.data.hasSimklCredentials || (sec.clientId && (sec.accessToken || sec.refreshToken))
+  );
   const ps = ensureProfileShape();
   if (ps.preferences.uiLanguage === "fr" || ps.preferences.uiLanguage === "en") {
     state.lang = ps.preferences.uiLanguage;
@@ -1965,6 +2034,54 @@ async function pullCloudState() {
   }
   updateProfileUi();
   return res.data;
+}
+
+async function syncSimklLibrary(force = false) {
+  if (!state.sessionToken) return null;
+  const ps = ensureProfileShape();
+  if (!force && !ps.simkl.connected && !state.hasSimklCredentials) {
+    state.simklLibrary.loaded = true;
+    state.simklLibrary.connected = false;
+    return null;
+  }
+  if (state.simklLibrary.loading) return null;
+  state.simklLibrary.loading = true;
+  state.simklLibrary.error = "";
+  if (state.activeTab === "library") renderLibrary();
+  try {
+    const res = await api("/v1/me/simkl/library" + (force ? "?refresh=1" : ""));
+    if (!res.ok) {
+      state.simklLibrary.error = res.data?.error || "Could not sync Simkl library.";
+      return res.data;
+    }
+    const d = res.data;
+    state.simklLibrary.loaded = true;
+    state.simklLibrary.connected = Boolean(d.connected);
+    state.simklLibrary.authExpired = Boolean(d.authExpired);
+    state.simklLibrary.username = d.username || ps.simkl.username || "";
+    state.simklLibrary.error = d.error || "";
+    state.simklLibrary.syncedAt = d.syncedAt || Date.now();
+    state.simklLibrary.stats = d.stats || null;
+    state.simklLibrary.watching = Array.isArray(d.watching) ? d.watching : [];
+    state.simklLibrary.watchlist = Array.isArray(d.watchlist) ? d.watchlist : [];
+    state.simklLibrary.watched = Array.isArray(d.watched) ? d.watched : [];
+    state.simklLibrary.favorites = Array.isArray(d.favorites) ? d.favorites : [];
+    state.simklLibrary.watchedKeySet = new Set(Array.isArray(d.watchedKeys) ? d.watchedKeys : []);
+    if (state.simklLibrary.connected) {
+      ps.simkl.connected = true;
+      if (state.simklLibrary.username) ps.simkl.username = state.simklLibrary.username;
+    }
+    updateProfileUi();
+    if (state.activeTab === "library") renderLibrary();
+    if (state.activeTab === "home" && state.homeRows.length) renderHomeShelves();
+    return d;
+  } catch (err) {
+    state.simklLibrary.error = err?.message || "Could not reach Simkl sync.";
+    return null;
+  } finally {
+    state.simklLibrary.loading = false;
+    if (state.activeTab === "library") renderLibrary();
+  }
 }
 
 async function pushCloudState(silent = false) {
@@ -2118,17 +2235,21 @@ function renderHomeShelves() {
   const ps = ensureProfileShape();
   const order = [...new Set([...ps.preferences.homeRowOrder, ...DEFAULT_HOME_ROW_ORDER])];
   const rowById = Object.fromEntries(state.homeRows.map((r) => [r.id, r]));
-  const cwItems = ps.progress.filter((p) => !p.completed && (p.positionMs > 0 || p.durationMs > 0)).slice(0, 14);
+  const localCw = ps.progress.filter((p) => !p.completed && (p.positionMs > 0 || p.durationMs > 0)).slice(0, 14);
+  const simklCw = state.simklLibrary.connected ? (state.simklLibrary.watching || []).slice(0, 14) : [];
   const liveNowSports = state.sports.events.filter((e) => e.isLiveNow);
 
   container.innerHTML = "";
   for (const slotId of order) {
-    if (slotId === "home_continue_watching" && cwItems.length) {
+    if (slotId === "home_continue_watching" && (localCw.length || simklCw.length)) {
       const sec = document.createElement("div");
       sec.className = "shelf-section";
       sec.innerHTML = '<div class="shelf-head"><h2>' + esc(t("cwHeading")) + '</h2></div><div class="shelf-row"></div>';
       const rowEl = sec.querySelector(".shelf-row");
-      cwItems.forEach((p) => {
+      const seenCw = new Set();
+      localCw.forEach((p) => {
+        const key = (p.imdbId || p.canonicalId || "").toLowerCase();
+        if (key) seenCw.add(key);
         const pct = p.durationMs > 0 ? Math.round((p.positionMs / p.durationMs) * 100) : 12;
         const sub = p.mediaType === "SERIES" && p.season ? ("S" + p.season + "E" + p.episode + (p.episodeTitle ? " · " + p.episodeTitle : "")) : (pct + "%");
         rowEl.appendChild(buildCard169({
@@ -2144,6 +2265,20 @@ function renderHomeShelves() {
             renderHomeShelves();
             await pushCloudState(true);
           }
+        }));
+      });
+      simklCw.forEach((it) => {
+        const key = (it.imdbId || it.id || "").toLowerCase();
+        if (key && seenCw.has(key)) return;
+        if (key) seenCw.add(key);
+        const epSub = it.nextToWatch
+          ? ("Next " + it.nextToWatch + (it.watchedEpisodes && it.totalEpisodes ? " · " + it.watchedEpisodes + "/" + it.totalEpisodes : ""))
+          : (it.watchedEpisodes && it.totalEpisodes ? (it.watchedEpisodes + "/" + it.totalEpisodes + " eps") : "");
+        const pct = it.totalEpisodes > 0 ? Math.round(((it.watchedEpisodes || 0) / it.totalEpisodes) * 100) : 0;
+        rowEl.appendChild(buildCard169(it, {
+          progressPct: pct,
+          subOverride: epSub || undefined,
+          hideWatched: true
         }));
       });
       container.appendChild(sec);
@@ -2451,6 +2586,102 @@ function renderSports() {
    ════════════════════════════════════════════════════════════════════════ */
 function renderLibrary() {
   const ps = ensureProfileShape();
+  const sl = state.simklLibrary;
+  const lib = state.library;
+  const grid = $("libraryGrid");
+  const syncSub = $("librarySyncSub");
+  const simklBadge = $("librarySimklBadge");
+  const alertEl = $("librarySyncAlert");
+
+  if (sl.loading && !sl.connected) {
+    syncSub.classList.add("hidden");
+    simklBadge.classList.add("hidden");
+    setBanner(alertEl, t("libSyncing"), "info");
+    grid.innerHTML = '<div class="spinner" style="grid-column:1/-1;"></div>';
+    $("libraryEmpty").classList.add("hidden");
+    return;
+  }
+
+  if (sl.error) {
+    setBanner(alertEl, sl.error, sl.authExpired ? "err" : "info");
+  } else {
+    setBanner(alertEl, "");
+  }
+
+  if (sl.connected && sl.loaded) {
+    // Hide the generic fallback subtitle once live Simkl library is synced
+    syncSub.classList.add("hidden");
+
+    const uniqueAllMap = new Map();
+    const addUnique = (arr) => {
+      (arr || []).forEach((it) => {
+        const key = it.type + ":" + (it.imdbId || it.tmdbId || it.simklId || it.id);
+        if (!uniqueAllMap.has(key)) uniqueAllMap.set(key, it);
+      });
+    };
+    addUnique(sl.watching);
+    addUnique(sl.watchlist);
+    addUnique(sl.watched);
+    addUnique(sl.favorites);
+    const allSimklItems = [...uniqueAllMap.values()];
+
+    const totalCount = allSimklItems.length;
+    const uname = sl.username || ps.simkl.username || "Simkl";
+    simklBadge.textContent = "Simkl · " + uname + " · " + totalCount + (state.lang === "fr" ? " titres" : " titles");
+    simklBadge.classList.remove("hidden");
+
+    const stats = sl.stats || {
+      moviesWatched: sl.watched.filter((i) => i.type === "movie").length,
+      episodesWatched: 0,
+      totalHoursWatched: 0
+    };
+    $("statMoviesVal").textContent = String(stats.moviesWatched || 0);
+    $("statEpsVal").textContent = String(stats.episodesWatched || 0);
+    $("statHoursVal").textContent = String(stats.totalHoursWatched || 0) + "h";
+
+    let sourceItems = allSimklItems;
+    if (lib.status === "watching") sourceItems = sl.watching || [];
+    else if (lib.status === "watchlist") sourceItems = sl.watchlist || [];
+    else if (lib.status === "watched") sourceItems = sl.watched || [];
+    else if (lib.status === "favorites") sourceItems = sl.favorites || [];
+
+    let items = sourceItems.filter((it) => {
+      if (lib.type === "movie" && it.type !== "movie") return false;
+      if (lib.type === "series" && (it.type !== "series" || it.isAnime)) return false;
+      if (lib.type === "anime" && !it.isAnime) return false;
+      if (lib.search && !String(it.title || "").toLowerCase().includes(lib.search.toLowerCase())) return false;
+      return true;
+    });
+
+    if (lib.status === "favorites" && lib.sortIdx === 0) {
+      items = [...items].sort((a, b) => Number(a.playlistRank || 9999) - Number(b.playlistRank || 9999));
+    } else if (lib.sortIdx === 1) {
+      items = [...items].sort((a, b) => String(a.title || "").localeCompare(String(b.title || "")));
+    } else {
+      items = [...items].sort((a, b) => Number(b.lastWatchedAtMs || 0) - Number(a.lastWatchedAtMs || 0));
+    }
+
+    grid.innerHTML = "";
+    $("libraryEmpty").classList.toggle("hidden", items.length > 0);
+    items.forEach((it) => {
+      const pct = it.listStatus === "watching" && it.totalEpisodes > 0
+        ? Math.round(((it.watchedEpisodes || 0) / it.totalEpisodes) * 100)
+        : 0;
+      const subOverride = it.listStatus === "watching" && it.nextToWatch
+        ? ("Next " + it.nextToWatch + (it.watchedEpisodes && it.totalEpisodes ? " · " + it.watchedEpisodes + "/" + it.totalEpisodes : ""))
+        : undefined;
+      grid.appendChild(buildCard169(it, {
+        progressPct: pct,
+        subOverride,
+        hideWatched: it.listStatus === "watching" || it.listStatus === "watchlist"
+      }));
+    });
+    return;
+  }
+
+  // Fallback for accounts without Simkl linked yet: render local cloud progress
+  syncSub.classList.remove("hidden");
+  simklBadge.classList.add("hidden");
   const all = ps.progress || [];
   const moviesWatched = all.filter((p) => p.completed && p.mediaType !== "SERIES").length;
   const epsWatched = all.filter((p) => p.completed && p.mediaType === "SERIES").length;
@@ -2459,19 +2690,19 @@ function renderLibrary() {
   $("statEpsVal").textContent = String(epsWatched);
   $("statHoursVal").textContent = Math.round(totalMs / 3600000) + "h";
 
-  const lib = state.library;
   let items = all.filter((p) => {
     if (lib.status === "watched" && !p.completed) return false;
     if (lib.status === "watching" && p.completed) return false;
+    if (lib.status === "watchlist" || lib.status === "favorites") return false;
     if (lib.type === "movie" && p.mediaType === "SERIES") return false;
     if (lib.type === "series" && p.mediaType !== "SERIES") return false;
+    if (lib.type === "anime") return false;
     if (lib.search && !String(p.title || "").toLowerCase().includes(lib.search.toLowerCase())) return false;
     return true;
   });
   if (lib.sortIdx === 1) items = [...items].sort((a, b) => String(a.title || "").localeCompare(String(b.title || "")));
   else items = [...items].sort((a, b) => Number(b.updatedAtMs || 0) - Number(a.updatedAtMs || 0));
 
-  const grid = $("libraryGrid");
   grid.innerHTML = "";
   $("libraryEmpty").classList.toggle("hidden", items.length > 0);
   items.forEach((p) => {
@@ -2990,7 +3221,10 @@ async function enterAppShell() {
   renderNavTabs();
   updateProfileUi();
   switchTab("home");
-  await loadHome();
+  await Promise.all([
+    loadHome(),
+    syncSimklLibrary(false).catch(() => {})
+  ]);
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -3035,6 +3269,8 @@ $("redeemForm").addEventListener("submit", async (e) => {
     state.role = "viewer";
     state.user = res.data.user;
     state.profileState = res.data.profileState || {};
+    const sec = res.data.simklSecrets || {};
+    state.hasSimklCredentials = Boolean(sec.clientId && (sec.accessToken || sec.refreshToken));
     localStorage.setItem(SESSION_KEY, state.sessionToken);
     localStorage.setItem(ROLE_KEY, "viewer");
     ensureProfileShape();
@@ -3175,7 +3411,29 @@ $("sportsGoAdminBtn").addEventListener("click", () => {
 });
 
 // Library controls
-$("librarySyncBtn").addEventListener("click", async () => { await pullCloudState(); renderLibrary(); showToast("Cloud library synced"); });
+$("librarySyncBtn").addEventListener("click", async () => {
+  $("librarySyncBtn").disabled = true;
+  try {
+    await pullCloudState();
+    const res = await syncSimklLibrary(true);
+    renderLibrary();
+    if (res && res.connected) {
+      const count = new Set([
+        ...(res.watching || []),
+        ...(res.watchlist || []),
+        ...(res.watched || []),
+        ...(res.favorites || [])
+      ].map((x) => x.type + ":" + (x.imdbId || x.id))).size;
+      showToast(state.lang === "fr" ? ("Bibliothèque Simkl synchronisée (" + count + " titres)") : ("Simkl library synced (" + count + " titles)"));
+    } else if (res && res.error) {
+      showToast(res.error);
+    } else {
+      showToast(state.lang === "fr" ? "Bibliothèque cloud synchronisée" : "Cloud library synced");
+    }
+  } finally {
+    $("librarySyncBtn").disabled = false;
+  }
+});
 $("libStatusPills").querySelectorAll("[data-lib-status]").forEach((b) => b.addEventListener("click", () => {
   state.library.status = b.getAttribute("data-lib-status");
   $("libStatusPills").querySelectorAll("[data-lib-status]").forEach((x) => x.classList.toggle("active", x === b));
@@ -3255,8 +3513,8 @@ $("saveProfileBtn").addEventListener("click", async () => {
   updateProfileUi();
   setBanner($("profileSaveMsg"), r.ok ? "Profile synced to Andromeda Cloud." : (r.data.error || "Sync failed."), r.ok ? "ok" : "err");
 });
-$("pullCloudBtn").addEventListener("click", async () => { await pullCloudState(); showToast("Synced from cloud"); });
-$("connSyncNowBtn").addEventListener("click", async () => { await pullCloudState(); showToast("Synced from cloud"); });
+$("pullCloudBtn").addEventListener("click", async () => { await pullCloudState(); await syncSimklLibrary(true); showToast("Synced from cloud"); });
+$("connSyncNowBtn").addEventListener("click", async () => { await pullCloudState(); await syncSimklLibrary(true); showToast("Synced from cloud"); });
 $("signOutBtn").addEventListener("click", () => clearSession());
 $("checkUpdatesBtn").addEventListener("click", async () => { await loadLatestRelease(); showToast("Checked for updates"); });
 $("resetHomeOrderBtn").addEventListener("click", async () => {

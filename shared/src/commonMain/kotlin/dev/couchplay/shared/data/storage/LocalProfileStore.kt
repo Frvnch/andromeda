@@ -615,38 +615,49 @@ class LocalProfileStore(
             try {
                 val parsed = json.decodeFromString<AppStoreRoot>(raw)
                 val migrated = migrateBuiltInCatalogSources(parsed)
-                if (migrated != parsed) {
-                    fileStore.writeText(json.encodeToString(migrated))
+                val sanitized = stripUnauthenticatedPlaceholderProfile(migrated)
+                if (sanitized != parsed) {
+                    fileStore.writeText(json.encodeToString(sanitized))
                 }
-                if (migrated.profiles.isNotEmpty() || !migrated.onboardingCompleted) {
-                    return migrated
-                }
+                return sanitized
             } catch (_: Throwable) {
             }
         }
-        val now = currentTimeMillis()
-        val owner = UserProfile(
-            id = "prof_owner",
-            name = "Profile 1",
-            avatarColorHex = "#8AB4F8",
-            isOwner = true,
-            createdAtMs = now,
-            updatedAtMs = now,
-        )
-        val seeded = AppStoreRoot(
-            version = 1,
-            activeProfileId = owner.id,
-            profiles = listOf(
-                ProfileDataState(
-                    profile = owner,
-                    sources = defaultSources(now),
-                    simkl = SimklProfileConfig(enabled = false),
-                ),
-            ),
+        return AppStoreRoot(
+            version = 2,
+            activeProfileId = "",
+            profiles = emptyList(),
             onboardingCompleted = false,
         )
-        fileStore.writeText(json.encodeToString(seeded))
-        return seeded
+    }
+
+    private fun stripUnauthenticatedPlaceholderProfile(store: AppStoreRoot): AppStoreRoot {
+        val filteredProfiles = store.profiles.filterNot { pState ->
+            val p = pState.profile
+            p.id == LEGACY_DEFAULT_OWNER_ID &&
+                p.name == "Profile 1" &&
+                !p.isAdmin &&
+                p.cloudUserId == null &&
+                p.lastCloudSyncMs == 0L &&
+                !pState.simkl.connected &&
+                pState.progress.isEmpty()
+        }
+        if (filteredProfiles.isEmpty()) {
+            return store.copy(
+                activeProfileId = "",
+                profiles = emptyList(),
+                onboardingCompleted = false,
+            )
+        }
+        val nextActive = if (filteredProfiles.any { it.profile.id == store.activeProfileId }) {
+            store.activeProfileId
+        } else {
+            filteredProfiles.first().profile.id
+        }
+        return store.copy(
+            activeProfileId = nextActive,
+            profiles = filteredProfiles,
+        )
     }
 
     private fun migrateBuiltInCatalogSources(store: AppStoreRoot): AppStoreRoot {
@@ -687,7 +698,7 @@ class LocalProfileStore(
             ?: store.profiles.firstOrNull()
             ?: ProfileDataState(
                 profile = UserProfile(
-                    id = "signed_out_guest",
+                    id = SIGNED_OUT_GUEST_ID,
                     name = "Sign In",
                     avatarColorHex = "#8AB4F8",
                     isOwner = false,
@@ -699,6 +710,8 @@ class LocalProfileStore(
     }
 
     companion object {
+        const val SIGNED_OUT_GUEST_ID = "signed_out_guest"
+        private const val LEGACY_DEFAULT_OWNER_ID = "prof_owner"
         const val BUILTIN_TMDB_SOURCE_ID = "src_tmdb"
         const val LEGACY_CINEMETA_SOURCE_ID = "src_cinemeta"
         const val LEGACY_DEMO_SOURCE_ID = "src_demo"

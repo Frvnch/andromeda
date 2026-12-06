@@ -218,6 +218,9 @@ fun CouchPlayApp(
             LocalPlaybackReturnFocus provides playbackReturnFocus,
         ) {
             val backgroundFocusBlocked = focusTrapRegistry.hasRootBlockingOverlay || onboardingUi.active
+            val isAuthenticated = allProfiles.isNotEmpty() &&
+                profileState.profile.id != dev.couchplay.shared.data.storage.LocalProfileStore.SIGNED_OUT_GUEST_ID &&
+                !(onboardingUi.active && (onboardingUi.isFirstLaunch || onboardingUi.loggedOut))
 
             Box(
                 modifier = Modifier
@@ -225,8 +228,8 @@ fun CouchPlayApp(
                     .background(CouchColors.BgVoid)
                     .desktopScrollAxisCoordinator(scrollAxisLock),
             ) {
-                // Hard-lock focus out of the background tree whenever any overlay/modal/onboarding is active.
-                if (!isTvDevice || !onboardingUi.active) {
+                // Strictly block all tabs, movies, and playback until authenticated (and lock background on TV overlays).
+                if (isAuthenticated && (!isTvDevice || !onboardingUi.active)) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()

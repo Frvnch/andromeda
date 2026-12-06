@@ -38,23 +38,21 @@
       macKicker: "Apple Silicon · macOS 13+",
       macTitle: "macOS Desktop App",
       macDesc: "Native hardware-accelerated cinema player with AirPlay, Picture-in-Picture, and built-in auto-updates.",
-      macDownloadBtn: "Download for Mac (.dmg)",
-      macDownloadZipBtn: "Download for Mac (.zip)",
+      macDownloadBtn: "Download for Mac",
       macDownloadFallback: "Get Mac App on GitHub",
-      macZipAlt: "Updater .zip",
-      copySha: "Copy SHA-256",
+      macInstallerChip: "macOS Installer (.dmg)",
       copied: "Copied!",
       copyBtn: "Copy",
       macGuideTitle: "First-time open on Mac (2 quick steps)",
       macStep1: "Open the downloaded <code>.dmg</code> and drag <strong>Andromeda</strong> into <strong>Applications</strong>.",
       macStep2: "The first time only, <strong>Right-Click</strong> Andromeda in Applications → click <strong>Open</strong> → confirm <strong>Open</strong>.",
-      macTerminalHint: "Or clear macOS quarantine once in Terminal:",
-      macUpdateNote: "Future updates verify automatically via Ed25519 + SHA-256 and install inside the app.",
+      macUpdateNote: "Future updates download and install automatically inside the app.",
       tvKicker: "Google TV · Chromecast · Android 8+",
       tvTitle: "Chromecast / Android TV",
       tvDesc: "Smooth 60 FPS remote-first TV experience with surround audio decoding and automatic in-app upgrades.",
       tvDownloadBtn: "Download APK",
       tvDownloadFallback: "Get TV APK on GitHub",
+      tvInstallerChip: "Android TV Package (.apk)",
       tvBoxTitle: "Easy TV Install",
       tvDirectLinkLabel: "Direct APK link for Downloader app:",
       tvQrCaption: "Scan with phone or type the link in Downloader on your TV.",
@@ -67,11 +65,12 @@
       pwaLaunchBtn: "Open Web App",
       pwaAutoBadge: "Auto-updated · Instant launch",
       pwaIosTitle: "iPhone & iPad (Safari)",
-      pwaIosStep1: "Open Andromeda in <strong>Safari</strong> and tap the <strong>Share</strong> button.",
-      pwaIosStep2: "Scroll down and tap <strong>Add to Home Screen</strong> → <strong>Add</strong>.",
+      pwaIosStep1: "Tap the <strong>Share</strong> icon",
+      pwaIosStep2: "Tap <strong>\"Add to Home Screen\"</strong>",
       pwaMacTitle: "Mac (Safari)",
-      pwaMacStep1: "Open Andromeda in <strong>Safari</strong>.",
-      pwaMacStep2: "Click <strong>File → Add to Dock…</strong> in the top menu bar.",
+      pwaMacStep1: "Click <strong>File</strong> in the menu bar",
+      pwaMacStep2: "Click <strong>\"Add to Dock\"</strong>",
+      pwaFootnote: "Launches full-screen like a native app and stays updated automatically — no App Store needed.",
       windowsTitle: "Windows Desktop",
       windowsSub: "Native installer planned for a future release",
       comingSoonBadge: "Coming Soon",
@@ -79,7 +78,7 @@
       loadingNotes: "Loading release notes…",
       noNotesFallback: "See the latest release notes and binaries directly on GitHub Releases.",
       viewAllReleases: "View full release history on GitHub →",
-      footerNote: "Verified SHA-256 & Ed25519 releases · Private personal cinema",
+      footerNote: "Andromeda · Private personal cinema",
       buildPrefix: "Build",
       releasedPrefix: "Released",
       categories: {
@@ -131,23 +130,21 @@
       macKicker: "Apple Silicon · macOS 13+",
       macTitle: "Application macOS",
       macDesc: "Lecteur cinéma natif accéléré matériellement avec AirPlay, Picture-in-Picture et mises à jour intégrées.",
-      macDownloadBtn: "Télécharger pour Mac (.dmg)",
-      macDownloadZipBtn: "Télécharger pour Mac (.zip)",
+      macDownloadBtn: "Télécharger pour Mac",
       macDownloadFallback: "Télécharger pour Mac sur GitHub",
-      macZipAlt: "Archive .zip",
-      copySha: "Copier SHA-256",
+      macInstallerChip: "Installateur macOS (.dmg)",
       copied: "Copié !",
       copyBtn: "Copier",
       macGuideTitle: "Première ouverture sur Mac (2 étapes simples)",
       macStep1: "Ouvrez le fichier <code>.dmg</code> téléchargé et glissez <strong>Andromeda</strong> dans <strong>Applications</strong>.",
       macStep2: "La première fois seulement, faites <strong>Clic droit</strong> sur Andromeda dans Applications → <strong>Ouvrir</strong> → confirmez <strong>Ouvrir</strong>.",
-      macTerminalHint: "Ou retirez la quarantaine macOS une seule fois dans le Terminal :",
-      macUpdateNote: "Les prochaines mises à jour sont vérifiées automatiquement (Ed25519 + SHA-256) et s'installent depuis l'application.",
+      macUpdateNote: "Les prochaines mises à jour se téléchargent et s'installent automatiquement dans l'application.",
       tvKicker: "Google TV · Chromecast · Android 8+",
       tvTitle: "Chromecast / Android TV",
       tvDesc: "Interface télécommande fluide à 60 FPS avec décodage audio surround et mises à jour automatiques intégrées.",
       tvDownloadBtn: "Télécharger l'APK",
       tvDownloadFallback: "Télécharger l'APK sur GitHub",
+      tvInstallerChip: "Paquet Android TV (.apk)",
       tvBoxTitle: "Installation facile sur TV",
       tvDirectLinkLabel: "Lien direct APK pour l'app Downloader :",
       tvQrCaption: "Scannez avec votre téléphone ou saisissez le lien dans Downloader sur votre TV.",
@@ -160,11 +157,12 @@
       pwaLaunchBtn: "Ouvrir l'app Web",
       pwaAutoBadge: "Toujours à jour · Lancement instantané",
       pwaIosTitle: "iPhone & iPad (Safari)",
-      pwaIosStep1: "Ouvrez Andromeda dans <strong>Safari</strong> puis touchez le bouton <strong>Partager</strong>.",
-      pwaIosStep2: "Faites défiler et touchez <strong>Sur l'écran d'accueil</strong> → <strong>Ajouter</strong>.",
+      pwaIosStep1: "Touchez l'icône <strong>Partager</strong>",
+      pwaIosStep2: "Touchez <strong>« Sur l'écran d'accueil »</strong>",
       pwaMacTitle: "Mac (Safari)",
-      pwaMacStep1: "Ouvrez Andromeda dans <strong>Safari</strong>.",
-      pwaMacStep2: "Cliquez sur <strong>Fichier → Ajouter au Dock…</strong> dans la barre de menus.",
+      pwaMacStep1: "Cliquez sur <strong>Fichier</strong> dans la barre de menus",
+      pwaMacStep2: "Cliquez sur <strong>« Ajouter au Dock »</strong>",
+      pwaFootnote: "S'ouvre en plein écran comme une app native et reste à jour automatiquement — sans App Store.",
       windowsTitle: "Windows (PC)",
       windowsSub: "Installateur natif prévu dans une prochaine version",
       comingSoonBadge: "Bientôt disponible",
@@ -172,7 +170,7 @@
       loadingNotes: "Chargement des notes de version…",
       noNotesFallback: "Consultez les notes de version et téléchargements directement sur GitHub Releases.",
       viewAllReleases: "Voir tout l'historique sur GitHub →",
-      footerNote: "Versions vérifiées SHA-256 & Ed25519 · Cinéma personnel privé",
+      footerNote: "Andromeda · Cinéma personnel privé",
       buildPrefix: "Build",
       releasedPrefix: "Publié le",
       categories: {
@@ -343,7 +341,6 @@
   function hasAnyDownloadUrl(m) {
     if (!m || !m.platforms) return false;
     return isSafeUrl(m.platforms.mac?.dmgUrl) ||
-      isSafeUrl(m.platforms.mac?.downloadUrl) ||
       isSafeUrl(m.platforms.androidTv?.downloadUrl);
   }
 
@@ -364,7 +361,6 @@
     const assets = Array.isArray(release.assets) ? release.assets : [];
     const findAsset = (suffix) => assets.find((a) => String(a.name || "").toLowerCase().endsWith(suffix));
     const macDmg = findAsset(".dmg");
-    const macZip = findAsset("macos.zip") || findAsset(".zip");
     const apk = findAsset(".apk");
     const version = String(release.tag_name).replace(/^v/, "").trim();
     const buildMatch = String(release.body || "").match(/Build\s+(\d+)/i);
@@ -377,14 +373,11 @@
       changes,
       platforms: {
         mac: {
-          downloadUrl: macZip?.browser_download_url || "",
           dmgUrl: macDmg?.browser_download_url || "",
-          sha256: "",
-          sizeBytes: macDmg?.size || macZip?.size || 0,
+          sizeBytes: macDmg?.size || 0,
         },
         androidTv: {
           downloadUrl: apk?.browser_download_url || "",
-          sha256: "",
           sizeBytes: apk?.size || 0,
         },
       },
@@ -503,8 +496,7 @@
     const tv = m?.platforms?.androidTv || {};
 
     const macDmgUrl = isSafeUrl(mac.dmgUrl) ? mac.dmgUrl : "";
-    const macZipUrl = isSafeUrl(mac.downloadUrl) ? mac.downloadUrl : "";
-    const macPrimaryUrl = macDmgUrl || macZipUrl || CONFIG.releasesLatestPage;
+    const macPrimaryUrl = macDmgUrl || CONFIG.releasesLatestPage;
     const tvApkUrl = isSafeUrl(tv.downloadUrl) ? tv.downloadUrl : CONFIG.releasesLatestPage;
 
     // 1. Version Pill
@@ -574,19 +566,14 @@
       detectedNote.textContent = dict.detectedWeb;
     }
 
-    // 3. macOS Card
+    // 3. macOS Card (user-facing .dmg installer only — never updater .zip/.sig or checksums)
     const macBtn = document.getElementById("macDownloadBtn");
     const macLabel = document.getElementById("macDownloadLabel");
     const macSizeChip = document.getElementById("macSizeChip");
-    const macZipLink = document.getElementById("macZipLink");
-    const macShaBtn = document.getElementById("macShaBtn");
 
     macBtn.href = macPrimaryUrl;
     if (macDmgUrl) {
       macLabel.textContent = dict.macDownloadBtn;
-      macBtn.removeAttribute("target");
-    } else if (macZipUrl) {
-      macLabel.textContent = dict.macDownloadZipBtn;
       macBtn.removeAttribute("target");
     } else {
       macLabel.textContent = dict.macDownloadFallback;
@@ -594,32 +581,14 @@
       macBtn.rel = "noopener noreferrer";
     }
 
-    const macSize = formatBytes(mac.sizeBytes);
+    const macSize = formatBytes(mac.dmgSizeBytes || mac.sizeBytes);
     macSizeChip.textContent = macSize;
     macSizeChip.hidden = !macSize;
-
-    if (macDmgUrl && macZipUrl && macZipUrl !== macDmgUrl) {
-      macZipLink.href = macZipUrl;
-      macZipLink.hidden = false;
-    } else {
-      macZipLink.hidden = true;
-    }
-
-    if (mac.sha256) {
-      macShaBtn.hidden = false;
-      macShaBtn.dataset.sha = mac.sha256;
-      macShaBtn.title = mac.sha256;
-      macShaBtn.textContent = `${dict.copySha} (${mac.sha256.slice(0, 8)}…)`;
-      macShaBtn.dataset.prevLabel = macShaBtn.textContent;
-    } else {
-      macShaBtn.hidden = true;
-    }
 
     // 4. Android TV Card + QR Code
     const tvBtn = document.getElementById("tvDownloadBtn");
     const tvLabel = document.getElementById("tvDownloadLabel");
     const tvSizeChip = document.getElementById("tvSizeChip");
-    const tvShaBtn = document.getElementById("tvShaBtn");
     const tvUrlInput = document.getElementById("tvDirectUrlInput");
     const tvQrContainer = document.getElementById("tvQrContainer");
 
@@ -636,16 +605,6 @@
     const tvSize = formatBytes(tv.sizeBytes);
     tvSizeChip.textContent = tvSize;
     tvSizeChip.hidden = !tvSize;
-
-    if (tv.sha256) {
-      tvShaBtn.hidden = false;
-      tvShaBtn.dataset.sha = tv.sha256;
-      tvShaBtn.title = tv.sha256;
-      tvShaBtn.textContent = `${dict.copySha} (${tv.sha256.slice(0, 8)}…)`;
-      tvShaBtn.dataset.prevLabel = tvShaBtn.textContent;
-    } else {
-      tvShaBtn.hidden = true;
-    }
 
     tvUrlInput.value = tvApkUrl;
     document.getElementById("shortPortalUrl").textContent = CONFIG.shortPortalDisplay;
@@ -729,26 +688,9 @@
       });
     });
 
-    document.getElementById("macShaBtn").addEventListener("click", (e) => {
-      const btn = e.currentTarget;
-      copyText(btn.dataset.sha || "", btn);
-    });
-
-    document.getElementById("tvShaBtn").addEventListener("click", (e) => {
-      const btn = e.currentTarget;
-      copyText(btn.dataset.sha || "", btn);
-    });
-
     document.getElementById("copyTvUrlBtn").addEventListener("click", (e) => {
       const val = document.getElementById("tvDirectUrlInput").value;
       copyText(val, e.currentTarget);
-    });
-
-    document.querySelectorAll("[data-copy-target]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const target = document.getElementById(btn.getAttribute("data-copy-target"));
-        if (target) copyText(target.textContent.trim(), btn);
-      });
     });
   }
 

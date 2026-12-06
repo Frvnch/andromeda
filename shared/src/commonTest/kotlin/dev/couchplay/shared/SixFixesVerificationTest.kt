@@ -196,6 +196,7 @@ class SixFixesVerificationTest {
         val secrets = MemSecretStore()
         val store = LocalProfileStore(fileStore, secrets)
 
+        store.createProfile("Admin", "#8AB4F8")
         store.markActiveProfileAsAdmin(true)
         store.setCloudBaseUrl("https://andromeda-cloud.example.workers.dev")
         secrets.putSecret("tb_key_global", "secret_tb_api_key")
@@ -325,9 +326,10 @@ class SixFixesVerificationTest {
         val secrets = MemSecretStore()
         val store = LocalProfileStore(fileStore, secrets)
 
-        // Admin signs out as the only account -> switcher is empty (0 profiles)
-        val initialAdminId = store.activeProfileState.value.profile.id
-        store.signOutAndRemoveProfile(initialAdminId)
+        // Create initial Admin profile then sign out as the only account -> switcher is empty (0 profiles)
+        val initialAdmin = store.createProfile("Admin", "#8AB4F8")
+        store.markActiveProfileAsAdmin(true)
+        store.signOutAndRemoveProfile(initialAdmin.id)
         assertTrue(store.allProfiles.value.isEmpty())
 
         // Admin logs back in: a fresh local Admin profile is created (its default timestamps are "now")

@@ -47,6 +47,11 @@ import {
 } from "./streamProxy";
 import { lookupImdbRatings, syncDailyImdbRatings } from "./imdbRatings";
 import {
+  fetchUserSimklLibrary,
+  type SimklSecrets,
+  type WebSimklLibraryResult,
+} from "./simkl";
+import {
   DISCOVER_GENRES,
   FILM_STUDIOS,
   STREAMING_NETWORKS,
@@ -844,6 +849,12 @@ function renderMobileReviewPage(opts: {
 </body>
 </html>`;
 }
+
+const SIMKL_LIBRARY_CACHE_TTL_MS = 2 * 60 * 1000;
+const simklLibraryCache = new Map<
+  string,
+  { expiresAt: number; data: Omit<WebSimklLibraryResult, "refreshedSecrets"> }
+>();
 
 export async function handleRequest(
   request: Request,
@@ -2397,6 +2408,7 @@ export async function handleRequest(
             torboxApiKey: vault.apiKey,
             profileState: {},
             simklSecrets: {},
+            hasSimklCredentials: false,
           });
         }
         return errorResponse("Account disabled by Admin.", 403, "account_revoked");
@@ -2422,6 +2434,9 @@ export async function handleRequest(
       } catch {
         profileState = {};
       }
+      const hasSimklCredentials = Boolean(
+        simklSecrets.clientId && (simklSecrets.accessToken || simklSecrets.refreshToken)
+      );
 
       return jsonResponse({
         ok: true,
@@ -2436,7 +2451,85 @@ export async function handleRequest(
         torboxApiKey: vault.apiKey,
         profileState,
         simklSecrets,
+        hasSimklCredentials,
       });
+    }
+
+    // ── Viewer or Admin Live Simkl Library Sync (Web App & Browser Transport) ─
+    if (method === "GET" && path === "/v1/me/simkl/library") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(auth.session.user_id)
+        .first<UserRow>();
+
+      if (!userRow) {
+        if (auth.session.role === "admin") {
+          return jsonResponse({
+            ok: true,
+            connected: false,
+            username: "Admin",
+            syncedAt: Date.now(),
+            stats: { moviesWatched: 0, episodesWatched: 0, totalHoursWatched: 0 },
+            watching: [],
+            watchlist: [],
+            watched: [],
+            favorites: [],
+            watchedKeys: [],
+          });
+        }
+        return errorResponse("Account disabled by Admin.", 403, "account_revoked");
+      }
+      if (auth.session.role !== "admin" && userRow.status !== "active") {
+        return errorResponse("Account disabled by Admin.", 403, "account_revoked");
+      }
+
+      const forceRefresh = url.searchParams.get("refresh") === "1";
+      const cacheKey = `${userRow.id}:${userRow.last_synced_at ?? 0}`;
+      const cached = !forceRefresh ? simklLibraryCache.get(cacheKey) : undefined;
+      if (cached && cached.expiresAt > Date.now()) {
+        return jsonResponse(cached.data);
+      }
+
+      const decryptedSecretsRaw = userRow.encrypted_secrets_json
+        ? await decryptSecret(userRow.encrypted_secrets_json, env.VAULT_ENCRYPTION_KEY)
+        : "";
+      let simklSecrets: SimklSecrets = {};
+      if (decryptedSecretsRaw) {
+        try {
+          simklSecrets = JSON.parse(decryptedSecretsRaw) as SimklSecrets;
+        } catch {
+          simklSecrets = {};
+        }
+      }
+
+      const simklSummary = extractSimklSummary(userRow.profile_state_json);
+      const fallbackUsername = simklSummary.username || userRow.username || "";
+      const result = await fetchUserSimklLibrary(simklSecrets, fallbackUsername);
+
+      if (result.refreshedSecrets) {
+        try {
+          const encryptedNext = await encryptSecret(
+            JSON.stringify(result.refreshedSecrets),
+            env.VAULT_ENCRYPTION_KEY
+          );
+          await env.DB.prepare("UPDATE users SET encrypted_secrets_json = ?, updated_at = ? WHERE id = ?")
+            .bind(encryptedNext, Date.now(), userRow.id)
+            .run();
+        } catch {
+          // Best-effort token refresh persistence
+        }
+      }
+
+      const { refreshedSecrets: _omitSecrets, ...publicPayload } = result;
+      if (publicPayload.ok && publicPayload.connected) {
+        simklLibraryCache.set(cacheKey, {
+          expiresAt: Date.now() + SIMKL_LIBRARY_CACHE_TTL_MS,
+          data: publicPayload,
+        });
+      }
+      return jsonResponse(publicPayload);
     }
 
     // ── Viewer or Admin Push Cloud State ─────────────────────────────────────
@@ -2514,6 +2607,10 @@ export async function handleRequest(
       )
         .bind(nextUsername, nextColor, nextImg, profileStateJson, encryptedSecrets, now, now, userRow.id)
         .run();
+
+      for (const key of simklLibraryCache.keys()) {
+        if (key.startsWith(`${userRow.id}:`)) simklLibraryCache.delete(key);
+      }
 
       return jsonResponse({ ok: true, lastSyncedAt: now });
     }

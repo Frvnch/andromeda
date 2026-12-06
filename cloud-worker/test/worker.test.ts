@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { handleRequest, normalizeStremioManifestUrl, type Env } from "../src/index";
 import { DEFAULT_RELEASE_MANIFEST } from "../src/releases";
+import {
+  fetchUserSimklLibrary,
+  parseSimklAllItemsPayload,
+  parseSimklUserStats,
+} from "../src/simkl";
 import {
   isAllowedTorBoxHost,
   isSsrfSafeHttpUrl,
@@ -260,6 +265,25 @@ class MockD1Database {
           return { meta: { changes: r ? 1 : 0 } };
         }
         if (norm.startsWith("INSERT INTO users")) {
+          if (norm.includes("'admin'")) {
+            const [id, username, avatar_color, avatar_image_url, profile_state_json, encrypted_secrets_json, last_synced_at, created_at, updated_at] = bound;
+            db.users.set(String(id), {
+              id: String(id),
+              username: String(username),
+              avatar_color: String(avatar_color),
+              avatar_image_url: avatar_image_url ?? null,
+              role: "admin",
+              status: "active",
+              profile_state_json: String(profile_state_json ?? "{}"),
+              encrypted_secrets_json: String(encrypted_secrets_json ?? ""),
+              last_code_generated_at: null,
+              last_redeemed_at: null,
+              last_synced_at: Number(last_synced_at),
+              created_at: Number(created_at),
+              updated_at: Number(updated_at),
+            });
+            return { meta: { changes: 1 } };
+          }
           const [id, username, avatar_color, last_code_generated_at, created_at, updated_at] = bound;
           db.users.set(String(id), {
             id: String(id),
@@ -277,6 +301,14 @@ class MockD1Database {
             updated_at: Number(updated_at),
           });
           return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("UPDATE users SET encrypted_secrets_json = ?, updated_at = ? WHERE id = ?")) {
+          const u = db.users.get(String(bound[2]));
+          if (u) {
+            u.encrypted_secrets_json = String(bound[0]);
+            u.updated_at = Number(bound[1]);
+          }
+          return { meta: { changes: u ? 1 : 0 } };
         }
         if (norm.startsWith("UPDATE invite_codes SET revoked_at = ? WHERE user_id = ?")) {
           let changes = 0;
@@ -1193,5 +1225,189 @@ describe("Andromeda Cloud Worker", () => {
     expect(brandsRes.json.networks.length).toBe(11);
     expect(brandsRes.json.studios.length).toBe(10);
     expect(brandsRes.json.genres.length).toBe(24);
+    expect(html).toContain("/v1/me/simkl/library");
+    expect(html).not.toContain("Profile 1");
+  });
+
+  it("hydrates live Simkl library for Admin account on Web and handles token refresh", async () => {
+    const env = makeEnv();
+
+    // Unauthenticated call must be rejected
+    const unauth = await req(env, "GET", "/v1/me/simkl/library");
+    expect(unauth.status).toBe(401);
+
+    // Admin logs in and stores profile + encrypted Simkl OAuth tokens (matching Mac/Chromecast backup)
+    const login = await req(env, "POST", "/v1/admin/login", { passcode: env.ADMIN_PASSWORD });
+    expect(login.status).toBe(200);
+    const adminToken = String(login.json.adminToken);
+
+    const push = await req(
+      env,
+      "PUT",
+      "/v1/me/state",
+      {
+        username: "Didier",
+        avatarColorHex: "#8AB4F8",
+        profileState: {
+          simkl: { connected: true, enabled: true, username: "Didier Corminboeuf" },
+          progress: [
+            { canonicalId: "tt_odyssey", mediaType: "MOVIE", title: "The Odyssey", positionMs: 12000, durationMs: 7200000 },
+            { canonicalId: "tt_the100", mediaType: "SERIES", title: "The 100", positionMs: 50000, durationMs: 2700000 },
+          ],
+        },
+        simklSecrets: {
+          clientId: "simkl_client_123",
+          accessToken: "simkl_access_abc",
+          refreshToken: "simkl_refresh_xyz",
+          expiresAt: String(Date.now() + 3600_000),
+        },
+      },
+      adminToken
+    );
+    expect(push.status).toBe(200);
+
+    // GET /v1/me/state reports hasSimklCredentials: true for Admin
+    const stateRes = await req(env, "GET", "/v1/me/state", undefined, adminToken);
+    expect(stateRes.status).toBe(200);
+    expect(stateRes.json.hasSimklCredentials).toBe(true);
+
+    // Mock upstream Simkl API calls for /v1/me/simkl/library
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes("/sync/all-items/")) {
+        return new Response(
+          JSON.stringify({
+            movies: [
+              {
+                status: "completed",
+                last_watched_at: "2026-12-01T12:00:00Z",
+                movie: {
+                  title: "Interstellar",
+                  year: 2014,
+                  poster: "10/10001",
+                  ids: { simkl: 551, imdb: "tt0816692", tmdb: 157336 },
+                  ratings: { imdb: { rating: 8.7 } },
+                },
+              },
+              {
+                status: "plantowatch",
+                added_to_watchlist_at: "2026-12-02T10:00:00Z",
+                movie: {
+                  title: "Dune: Part Three",
+                  year: 2026,
+                  poster: "10/10002",
+                  ids: { simkl: 552, imdb: "tt9990001", tmdb: 999001 },
+                },
+              },
+            ],
+            shows: [
+              {
+                status: "watching",
+                watched_episodes_count: 5,
+                total_episodes_count: 10,
+                next_to_watch: "S01E06",
+                last_watched_at: "2026-12-05T20:00:00Z",
+                show: {
+                  title: "Severance",
+                  year: 2022,
+                  poster: "20/20001",
+                  ids: { simkl: 661, imdb: "tt11280740", tmdb: 95396 },
+                },
+              },
+            ],
+            anime: [
+              {
+                status: "completed",
+                watched_episodes_count: 28,
+                total_episodes_count: 28,
+                show: {
+                  title: "Frieren",
+                  year: 2023,
+                  ids: { simkl: 771, imdb: "tt22248376" },
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (u.includes("/users/settings")) {
+        return new Response(
+          JSON.stringify({ user: { name: "Didier Corminboeuf" }, account: { id: 4242 } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (u.includes("/users/4242/stats")) {
+        return new Response(
+          JSON.stringify({
+            total_mins: 7200,
+            movies: { completed: { count: 48 } },
+            tv: { watched_episodes_count: 320 },
+            anime: { watched_episodes_count: 40 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (u.includes("/lists/user/4242")) {
+        return new Response(
+          JSON.stringify({ lists: [{ id: 901, type: "favorite", name: "Favorite Movies", media_type: "movie" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (u.includes("/lists/901")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                user_position: 1,
+                movie: { title: "Arrival", year: 2016, ids: { simkl: 881, imdb: "tt2543164" } },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+    try {
+      const libRes = await req(env, "GET", "/v1/me/simkl/library?refresh=1", undefined, adminToken);
+      expect(libRes.status).toBe(200);
+      expect(libRes.json.ok).toBe(true);
+      expect(libRes.json.connected).toBe(true);
+      expect(libRes.json.username).toBe("Didier Corminboeuf");
+      expect(libRes.json.stats).toEqual({
+        moviesWatched: 48,
+        episodesWatched: 360,
+        totalHoursWatched: 120,
+      });
+      expect(libRes.json.watching).toHaveLength(1);
+      expect(libRes.json.watching[0].title).toBe("Severance");
+      expect(libRes.json.watching[0].nextToWatch).toBe("S01E06");
+      expect(libRes.json.watchlist).toHaveLength(1);
+      expect(libRes.json.watchlist[0].title).toBe("Dune: Part Three");
+      expect(libRes.json.watched).toHaveLength(2);
+      expect(libRes.json.favorites).toHaveLength(1);
+      expect(libRes.json.favorites[0].title).toBe("Arrival");
+      expect(libRes.json.watchedKeys).toContain("tt0816692");
+      expect(libRes.json.watchedKeys).toContain("tt22248376");
+      expect(libRes.json.refreshedSecrets).toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // Also verify helper parsers directly
+    const parsedStats = parseSimklUserStats({ total_mins: 180, movies: { completed: { count: 2 } }, tv: { completed: { watched_episodes_count: 10 } } });
+    expect(parsedStats).toEqual({ moviesWatched: 2, episodesWatched: 10, totalHoursWatched: 3 });
+
+    const parsedEmpty = parseSimklAllItemsPayload({});
+    expect(parsedEmpty.watched).toHaveLength(0);
+
+    // Missing credentials cleanly report connected: false without throwing
+    const disconnected = await fetchUserSimklLibrary({}, "Didier");
+    expect(disconnected.ok).toBe(true);
+    expect(disconnected.connected).toBe(false);
   });
 });

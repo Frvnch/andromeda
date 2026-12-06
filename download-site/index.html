@@ -86,6 +86,8 @@
       <div class="cards-grid">
         <!-- Card 1: macOS Desktop App -->
         <article class="platform-card" id="card-mac" data-platform="mac">
+          <span class="recommended-pill" data-recommended-for="mac" hidden data-i18n="recommendedBadge">Recommended</span>
+
           <div class="card-top">
             <div class="platform-badge">
               <svg class="platform-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -94,7 +96,6 @@
               </svg>
               <span class="platform-kicker" data-i18n="macKicker">Apple Silicon · macOS 13+</span>
             </div>
-            <span class="recommended-pill" data-recommended-for="mac" hidden data-i18n="recommendedBadge">Recommended</span>
           </div>
 
           <h3 class="card-title" data-i18n="macTitle">macOS Desktop App</h3>
@@ -109,46 +110,33 @@
                 <polyline points="7 10 12 15 17 10"/>
                 <line x1="12" y1="15" x2="12" y2="3"/>
               </svg>
-              <span id="macDownloadLabel" data-i18n="macDownloadBtn">Download for Mac (.dmg)</span>
+              <span id="macDownloadLabel" data-i18n="macDownloadBtn">Download for Mac</span>
             </a>
 
             <div class="meta-row">
               <span class="meta-chip" id="macSizeChip" hidden></span>
-              <a class="meta-link" id="macZipLink" href="#" hidden data-i18n="macZipAlt">Updater .zip</a>
-              <button type="button" class="copy-chip" id="macShaBtn" hidden>
-                <span data-i18n="copySha">Copy SHA-256</span>
-              </button>
+              <span class="meta-chip" data-i18n="macInstallerChip">macOS Installer (.dmg)</span>
             </div>
           </div>
 
-          <details class="guide-box">
-            <summary class="guide-summary">
-              <span data-i18n="macGuideTitle">First-time open on Mac (2 quick steps)</span>
-              <svg class="chevron-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="6 9 12 15 18 9"/>
-              </svg>
-            </summary>
-            <div class="guide-body">
-              <ol class="step-list">
-                <li data-i18n="macStep1">Open the downloaded <code>.dmg</code> and drag <strong>Andromeda</strong> into <strong>Applications</strong>.</li>
-                <li data-i18n="macStep2">The first time only, <strong>Right-Click</strong> Andromeda in Applications → click <strong>Open</strong> → confirm <strong>Open</strong>.</li>
-              </ol>
-              <div class="terminal-fallback">
-                <span class="terminal-label" data-i18n="macTerminalHint">Or clear macOS quarantine once in Terminal:</span>
-                <div class="copy-line">
-                  <code class="mono-snippet" id="macXattrCmd">xattr -cr /Applications/Andromeda.app</code>
-                  <button type="button" class="mini-copy-btn" data-copy-target="macXattrCmd" data-i18n="copyBtn">Copy</button>
-                </div>
-              </div>
-              <p class="guide-footnote" data-i18n="macUpdateNote">
-                Future updates verify automatically via Ed25519 + SHA-256 and install inside the app.
-              </p>
+          <div class="guide-box">
+            <div class="guide-head">
+              <span class="guide-title" data-i18n="macGuideTitle">First-time open on Mac (2 quick steps)</span>
             </div>
-          </details>
+            <ol class="step-list">
+              <li data-i18n="macStep1">Open the downloaded <code>.dmg</code> and drag <strong>Andromeda</strong> into <strong>Applications</strong>.</li>
+              <li data-i18n="macStep2">The first time only, <strong>Right-Click</strong> Andromeda in Applications → click <strong>Open</strong> → confirm <strong>Open</strong>.</li>
+            </ol>
+            <p class="guide-footnote" data-i18n="macUpdateNote">
+              Future updates download and install automatically inside the app.
+            </p>
+          </div>
         </article>
 
         <!-- Card 2: Chromecast / Android TV (APK) -->
         <article class="platform-card" id="card-android" data-platform="android">
+          <span class="recommended-pill" data-recommended-for="android" hidden data-i18n="recommendedBadge">Recommended</span>
+
           <div class="card-top">
             <div class="platform-badge">
               <svg class="platform-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -158,7 +146,6 @@
               </svg>
               <span class="platform-kicker" data-i18n="tvKicker">Google TV · Chromecast · Android 8+</span>
             </div>
-            <span class="recommended-pill" data-recommended-for="android" hidden data-i18n="recommendedBadge">Recommended</span>
           </div>
 
           <h3 class="card-title" data-i18n="tvTitle">Chromecast / Android TV</h3>
@@ -178,9 +165,7 @@
 
             <div class="meta-row">
               <span class="meta-chip" id="tvSizeChip" hidden></span>
-              <button type="button" class="copy-chip" id="tvShaBtn" hidden>
-                <span data-i18n="copySha">Copy SHA-256</span>
-              </button>
+              <span class="meta-chip" data-i18n="tvInstallerChip">Android TV Package (.apk)</span>
             </div>
           </div>
 
@@ -213,6 +198,8 @@
 
         <!-- Card 3: iPhone, iPad & Mac Web App (PWA) -->
         <article class="platform-card" id="card-pwa" data-platform="pwa">
+          <span class="recommended-pill" data-recommended-for="pwa" hidden data-i18n="recommendedBadge">Recommended</span>
+
           <div class="card-top">
             <div class="platform-badge">
               <svg class="platform-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -221,7 +208,6 @@
               </svg>
               <span class="platform-kicker" data-i18n="pwaKicker">iPhone · iPad · Mac Safari</span>
             </div>
-            <span class="recommended-pill" data-recommended-for="pwa" hidden data-i18n="recommendedBadge">Recommended</span>
           </div>
 
           <h3 class="card-title" data-i18n="pwaTitle">iPhone, iPad &amp; Mac Web App</h3>
@@ -244,21 +230,27 @@
             </div>
           </div>
 
-          <div class="pwa-guides">
-            <div class="pwa-guide-item">
-              <div class="pwa-guide-heading" data-i18n="pwaIosTitle">iPhone &amp; iPad (Safari)</div>
-              <ol class="step-list compact">
-                <li data-i18n="pwaIosStep1">Open Andromeda in <strong>Safari</strong> and tap the <strong>Share</strong> button.</li>
-                <li data-i18n="pwaIosStep2">Scroll down and tap <strong>Add to Home Screen</strong> → <strong>Add</strong>.</li>
-              </ol>
+          <div class="pwa-guide-box">
+            <div class="pwa-guide-sections">
+              <div class="pwa-guide-section">
+                <div class="pwa-guide-heading" data-i18n="pwaIosTitle">iPhone &amp; iPad (Safari)</div>
+                <ol class="step-list compact">
+                  <li data-i18n="pwaIosStep1">Tap the <strong>Share</strong> icon</li>
+                  <li data-i18n="pwaIosStep2">Tap <strong>"Add to Home Screen"</strong></li>
+                </ol>
+              </div>
+              <div class="pwa-guide-divider" aria-hidden="true"></div>
+              <div class="pwa-guide-section">
+                <div class="pwa-guide-heading" data-i18n="pwaMacTitle">Mac (Safari)</div>
+                <ol class="step-list compact">
+                  <li data-i18n="pwaMacStep1">Click <strong>File</strong> in the menu bar</li>
+                  <li data-i18n="pwaMacStep2">Click <strong>"Add to Dock"</strong></li>
+                </ol>
+              </div>
             </div>
-            <div class="pwa-guide-item">
-              <div class="pwa-guide-heading" data-i18n="pwaMacTitle">Mac (Safari)</div>
-              <ol class="step-list compact">
-                <li data-i18n="pwaMacStep1">Open Andromeda in <strong>Safari</strong>.</li>
-                <li data-i18n="pwaMacStep2">Click <strong>File → Add to Dock…</strong> in the top menu bar.</li>
-              </ol>
-            </div>
+            <p class="guide-footnote" data-i18n="pwaFootnote">
+              Launches full-screen like a native app and stays updated automatically — no App Store needed.
+            </p>
           </div>
         </article>
       </div>
@@ -310,7 +302,7 @@
         <span>Andromeda</span>
       </span>
       <span class="footer-note" data-i18n="footerNote">
-        Verified SHA-256 &amp; Ed25519 releases · Private personal cinema
+        Andromeda · Private personal cinema
       </span>
     </div>
   </footer>

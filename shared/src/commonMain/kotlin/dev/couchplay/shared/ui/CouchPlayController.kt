@@ -413,12 +413,20 @@ class CouchPlayController(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private fun requiresAuthenticationGate(): Boolean {
+        val profiles = store.allProfiles.value
+        val activeId = store.activeProfileState.value.profile.id
+        return !store.onboardingCompleted.value ||
+            profiles.isEmpty() ||
+            activeId == LocalProfileStore.SIGNED_OUT_GUEST_ID
+    }
+
     private val _onboardingUi = MutableStateFlow(
         OnboardingUiState(
-            active = !store.onboardingCompleted.value,
+            active = requiresAuthenticationGate(),
             mode = OnboardingMode.NEW_VIEWER,
             step = 1,
-            isFirstLaunch = !store.onboardingCompleted.value,
+            isFirstLaunch = requiresAuthenticationGate(),
         ),
     )
     val onboardingUi: StateFlow<OnboardingUiState> = _onboardingUi.asStateFlow()
@@ -452,9 +460,11 @@ class CouchPlayController(
 
     init {
         simklManager.onStateChanged = { scheduleCloudBackup() }
-        refreshHome()
-        if (secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() && store.cloudBaseUrl.value.isNotBlank()) {
-            refreshAdminOverview(silent = true)
+        if (!requiresAuthenticationGate()) {
+            refreshHome()
+            if (secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() && store.cloudBaseUrl.value.isNotBlank()) {
+                refreshAdminOverview(silent = true)
+            }
         }
         if (autoCheckUpdatesOnStartup) {
             scope.launch {
@@ -1977,7 +1987,12 @@ class CouchPlayController(
 
     fun getSelectableSavedProfiles(): List<UserProfile> =
         allProfiles.value.filter { prof ->
-            prof.cloudUserId == null || secretStore.getSecret(cloudSessionKey(prof.id)).isNotBlank()
+            prof.id != LocalProfileStore.SIGNED_OUT_GUEST_ID &&
+                if (prof.cloudUserId != null) {
+                    secretStore.getSecret(cloudSessionKey(prof.id)).isNotBlank()
+                } else {
+                    prof.isAdmin && secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank()
+                }
         }
 
     fun selectSavedProfileFromOnboarding(profileId: String) {
@@ -2183,12 +2198,21 @@ class CouchPlayController(
     }
 
     fun cancelOnboarding() {
-        if ((_onboardingUi.value.isFirstLaunch || _onboardingUi.value.loggedOut) && !store.onboardingCompleted.value) return
+        if (requiresAuthenticationGate() ||
+            ((_onboardingUi.value.isFirstLaunch || _onboardingUi.value.loggedOut) && !store.onboardingCompleted.value)
+        ) {
+            return
+        }
         simklManager.cancelDeviceSignIn()
         _onboardingUi.value = OnboardingUiState(active = false)
     }
 
     fun finishOnboarding() {
+        if (store.allProfiles.value.isEmpty() ||
+            activeProfileState.value.profile.id == LocalProfileStore.SIGNED_OUT_GUEST_ID
+        ) {
+            return
+        }
         simklManager.cancelDeviceSignIn()
         scope.launch {
             store.markOnboardingCompleted()

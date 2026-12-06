@@ -22,13 +22,14 @@ class LocalProfileStoreTest {
         val secrets = InMemorySecretStore()
         val store = LocalProfileStore(fileStore, secrets)
 
-        assertEquals("Profile 1", store.activeProfileState.value.profile.name)
+        assertTrue(store.allProfiles.value.isEmpty())
+        assertEquals(LocalProfileStore.SIGNED_OUT_GUEST_ID, store.activeProfileState.value.profile.id)
         assertFalse(store.onboardingCompleted.value)
         assertFalse(store.activeProfileState.value.simkl.enabled)
         assertFalse(store.activeProfileState.value.sources.any { it.id == "src_demo" })
 
-        // First-launch onboarding replaces initial placeholder profile cleanly
-        store.completeOnboardingProfile("Alex", "#30D158", replaceInitialProfile = true)
+        // First-launch onboarding creates the first authenticated profile cleanly (no pre-seeded "Profile 1")
+        val alex = store.completeOnboardingProfile("Alex", "#30D158", replaceInitialProfile = true)
         assertEquals("Alex", store.activeProfileState.value.profile.name)
         assertTrue(store.onboardingCompleted.value)
         assertEquals(1, store.allProfiles.value.size)
@@ -77,7 +78,7 @@ class LocalProfileStoreTest {
         assertEquals(1, cw.size)
         assertEquals(2, cw[0].episode)
 
-        store.switchProfile("prof_owner")
+        store.switchProfile(alex.id)
         assertEquals("Big Buck Bunny", store.getContinueWatching().first().title)
 
         val reloaded = LocalProfileStore(fileStore, secrets)
@@ -213,6 +214,7 @@ class LocalProfileStoreTest {
         val secrets = InMemorySecretStore()
         val store = LocalProfileStore(fileStore, secrets)
 
+        store.createProfile("Admin", "#8AB4F8")
         store.markActiveProfileAsAdmin(true)
         store.markOnboardingCompleted()
         assertTrue(store.onboardingCompleted.value)
@@ -241,5 +243,34 @@ class LocalProfileStoreTest {
         val reloaded = LocalProfileStore(fileStore, secrets)
         assertEquals(2, reloaded.allProfiles.value.size)
         assertTrue(reloaded.allProfiles.value.any { it.isAdmin && it.cloudUserId == null })
+    }
+
+    @Test
+    fun stripsLegacyUntouchedProfile1SeedAndEnforcesUnauthenticatedBoot() = runTest {
+        val legacySeedJson = """
+            {
+              "version": 1,
+              "activeProfileId": "prof_owner",
+              "onboardingCompleted": true,
+              "profiles": [
+                {
+                  "profile": {
+                    "id": "prof_owner",
+                    "name": "Profile 1",
+                    "avatarColorHex": "#8AB4F8",
+                    "isOwner": true,
+                    "isAdmin": false
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val fileStore = InMemoryFileStore().apply { writeText(legacySeedJson) }
+        val secrets = InMemorySecretStore()
+        val store = LocalProfileStore(fileStore, secrets)
+
+        assertTrue(store.allProfiles.value.isEmpty())
+        assertEquals(LocalProfileStore.SIGNED_OUT_GUEST_ID, store.activeProfileState.value.profile.id)
+        assertFalse(store.onboardingCompleted.value)
     }
 }
