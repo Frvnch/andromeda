@@ -84,15 +84,15 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.1.2",
-  "versionCode": 9,
-  "pub_date": "2026-12-07T00:19:11Z",
-  "notes": "[feature] Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.\n[feature] Hold OK on any poster on Android TV to open a quick-actions menu for Watched, Watchlist, Favorites, and Continue Watching.\n[ui] Moved App Version & Updates to the top of Settings > General with an inline Update Now button and clear live status on every device.\n[ui] Simplified the Library toolbar into one clean Sync button across Android TV, macOS, and Windows.\n[fix] Added automatic encrypted DNS fallback (1.1.1.1 / 8.8.8.8) so signing in, requesting codes, and syncing work reliably even when a router or ISP blocks workers.dev DNS.\n[fix] Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.\n[fix] Fixed the Discover page showing no titles on Android TV when no filters are selected.\n[fix] Fixed thumbnails staying blank when scrolling down rows or sideways across carousels on Android TV.",
+  "version": "1.1.3",
+  "versionCode": 10,
+  "pub_date": "2026-12-07T01:35:32Z",
+  "notes": "[feature] Added scannable QR codes for simkl.com/pin (auto-fills your PIN on your phone) and simkl.com/settings/developer across Android TV, macOS, and Windows.\n[feature] Hold OK on any poster on Android TV to open a quick-actions menu for Watched, Watchlist, Favorites, and Continue Watching.\n[feature] Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.\n[ui] Rewrote the Simkl setup guide with clearer step-by-step instructions to create a \"TV, devices & command line\" app and copy your Client ID, plus one-click Get PIN and visible Client ID input.\n[ui] Simplified the Library toolbar into one clean Sync button across Android TV, macOS, and Windows.\n[fix] Fixed the Android TV long-press menu accidentally selecting the top option when releasing OK, and locked D-pad Up/Down navigation cleanly inside the menu.\n[fix] Fixed Simkl PIN code generation cutting off the last character during onboarding, sanitized pasted Client IDs, and added automatic fallback for older Simkl V1 apps.\n[fix] Added automatic encrypted DNS fallback (1.1.1.1 / 8.8.8.8) so signing in, requesting codes, and syncing work even when a router or ISP blocks workers.dev DNS.\n[fix] Fixed Discover showing no titles with default filters and fixed offscreen thumbnails staying blank when scrolling on Android TV.",
   "changes": [
     {
       "category": "feature",
-      "en": "Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.",
-      "fr": "Ajout de l'application native Andromeda pour Windows avec thème sombre et mises à jour automatiques intégrées."
+      "en": "Added scannable QR codes for simkl.com/pin (auto-fills your PIN on your phone) and simkl.com/settings/developer across Android TV, macOS, and Windows.",
+      "fr": "Ajout de codes QR à scanner pour simkl.com/pin (pré-remplit le code PIN sur votre téléphone) et simkl.com/settings/developer sur Android TV, macOS et Windows."
     },
     {
       "category": "feature",
@@ -100,9 +100,14 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
       "fr": "Maintenez OK sur une affiche sur Android TV pour ouvrir le menu rapide : Vu, Liste à voir, Favoris et En cours."
     },
     {
+      "category": "feature",
+      "en": "Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.",
+      "fr": "Ajout de l'application native Andromeda pour Windows avec thème sombre et mises à jour automatiques intégrées."
+    },
+    {
       "category": "ui",
-      "en": "Moved App Version & Updates to the top of Settings > General with an inline Update Now button and clear live status on every device.",
-      "fr": "Section Version et mises à jour placée en haut de Paramètres > Général avec bouton Mettre à jour direct et statut clair sur chaque appareil."
+      "en": "Rewrote the Simkl setup guide with clearer step-by-step instructions to create a \"TV, devices & command line\" app and copy your Client ID, plus one-click Get PIN and visible Client ID input.",
+      "fr": "Guide Simkl réécrit avec des étapes claires pour créer une app « TV, devices & command line » et copier le Client ID, plus un bouton Générer un PIN direct et un champ Client ID lisible."
     },
     {
       "category": "ui",
@@ -111,23 +116,23 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "category": "fix",
-      "en": "Added automatic encrypted DNS fallback (1.1.1.1 / 8.8.8.8) so signing in, requesting codes, and syncing work reliably even when a router or ISP blocks workers.dev DNS.",
+      "en": "Fixed the Android TV long-press menu accidentally selecting the top option when releasing OK, and locked D-pad Up/Down navigation cleanly inside the menu.",
+      "fr": "Correction du menu d'appui long sur Android TV qui sélectionnait la première option au relâchement de OK, avec navigation Haut/Bas fluide dans le menu."
+    },
+    {
+      "category": "fix",
+      "en": "Fixed Simkl PIN code generation cutting off the last character during onboarding, sanitized pasted Client IDs, and added automatic fallback for older Simkl V1 apps.",
+      "fr": "Correction de la génération du code PIN Simkl qui coupait le dernier caractère à la configuration, nettoyage des espaces collés dans le Client ID et compatibilité automatique avec les anciennes apps Simkl V1."
+    },
+    {
+      "category": "fix",
+      "en": "Added automatic encrypted DNS fallback (1.1.1.1 / 8.8.8.8) so signing in, requesting codes, and syncing work even when a router or ISP blocks workers.dev DNS.",
       "fr": "Ajout d'un DNS chiffré de secours automatique (1.1.1.1 / 8.8.8.8) pour que la connexion, les demandes de code et la synchronisation fonctionnent même si le routeur ou le FAI bloque workers.dev."
     },
     {
       "category": "fix",
-      "en": "Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.",
-      "fr": "Refonte complète du système de mise à jour sur Mac, Windows et Chromecast / Android TV pour une détection et une installation fiables."
-    },
-    {
-      "category": "fix",
-      "en": "Fixed the Discover page showing no titles on Android TV when no filters are selected.",
-      "fr": "Correction de la page Découvrir affichant aucun titre sur Android TV lorsqu'aucun filtre n'est sélectionné."
-    },
-    {
-      "category": "fix",
-      "en": "Fixed thumbnails staying blank when scrolling down rows or sideways across carousels on Android TV.",
-      "fr": "Correction des vignettes restant vides lors du défilement vertical ou horizontal sur Android TV."
+      "en": "Fixed Discover showing no titles with default filters and fixed offscreen thumbnails staying blank when scrolling on Android TV.",
+      "fr": "Correction de la page Découvrir vide par défaut et des vignettes hors écran restant vides lors du défilement sur Android TV."
     }
   ],
   "platforms": {
