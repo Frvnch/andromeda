@@ -134,10 +134,15 @@ data class SimklDeviceAuthSession(
     val deviceCode: String = "",
     val userCode: String = "",
     val verificationUri: String = "https://simkl.com/pin",
+    val verificationUriComplete: String = "",
     val expiresAtMs: Long = 0L,
     val intervalSec: Int = 5,
+    val isLegacyV1: Boolean = false,
     val error: String = "",
-)
+) {
+    val qrTargetUrl: String
+        get() = verificationUriComplete.ifBlank { verificationUri.ifBlank { "https://simkl.com/pin" } }
+}
 
 enum class SimklPollStatus {
     PENDING,
@@ -339,77 +344,248 @@ class SimklClient(
     )
 
     suspend fun startDeviceAuth(clientId: String): SimklDeviceAuthSession = withContext(Dispatchers.Default) {
-        if (clientId.isBlank()) {
+        val cleanId = sanitizeClientId(clientId)
+        if (cleanId.isBlank()) {
             return@withContext SimklDeviceAuthSession(error = "Add your Simkl Client ID first.")
         }
-        val form = "client_id=${urlEncode(clientId.trim())}&scope=${urlEncode(SCOPE)}"
-        val resp = postForm("$API_BASE/oauth2/device", form, clientId)
-        if (resp.ioError) {
-            return@withContext SimklDeviceAuthSession(error = "Network error: ${resp.errMsg}")
+        val form = "client_id=${urlEncode(cleanId)}&scope=${urlEncode(SCOPE)}"
+        val v2Resp = postForm("$API_BASE/oauth2/device", form, cleanId)
+        if (v2Resp.ioError) {
+            return@withContext SimklDeviceAuthSession(error = "Could not reach Simkl: ${v2Resp.errMsg}")
         }
-        try {
-            val obj = json.parseToJsonElement(resp.body.ifBlank { "{}" }).jsonObject
-            val dCode = obj["device_code"]?.jsonPrimitive?.contentOrNull ?: ""
-            val uCode = obj["user_code"]?.jsonPrimitive?.contentOrNull ?: ""
-            if (resp.code in 200..299 && dCode.isNotEmpty() && uCode.isNotEmpty()) {
-                val uri = obj["verification_uri"]?.jsonPrimitive?.contentOrNull ?: "https://simkl.com/pin"
-                val expIn = obj["expires_in"]?.jsonPrimitive?.intOrNull ?: 900
-                val interval = maxOf(5, obj["interval"]?.jsonPrimitive?.intOrNull ?: 5)
-                SimklDeviceAuthSession(
-                    deviceCode = dCode,
-                    userCode = uCode,
-                    verificationUri = uri.ifBlank { "https://simkl.com/pin" },
-                    expiresAtMs = currentTimeMillis() + expIn * 1000L,
-                    intervalSec = interval,
+        val v2Session = parseV2DeviceAuthResponse(v2Resp.code, v2Resp.body)
+        if (v2Session.error.isEmpty() && v2Session.userCode.isNotEmpty()) {
+            return@withContext v2Session
+        }
+
+        // Automatic fallback for legacy Simkl V1 Client IDs (`GET /oauth/pin`) when `/oauth2/device` rejects
+        // the client (400/401/403/412). If V1 also rejects, return a clear diagnostic telling the user
+        // whether they picked the wrong App Type or pasted an invalid Client ID.
+        if (v2Resp.code in setOf(400, 401, 403, 412)) {
+            val v1Resp = executeHttp(
+                method = "GET",
+                url = "$API_BASE/oauth/pin?client_id=${urlEncode(cleanId)}",
+                contentTypeStr = null,
+                body = null,
+                clientId = cleanId,
+                bearerToken = null,
+            )
+            if (!v1Resp.ioError) {
+                val v1Session = parseV1PinInitResponse(v1Resp.code, v1Resp.body)
+                if (v1Session.error.isEmpty() && v1Session.userCode.isNotEmpty()) {
+                    return@withContext v1Session
+                }
+                return@withContext SimklDeviceAuthSession(
+                    error = formatPinAuthError(v2Resp.code, v2Resp.body, v1Resp.code, v1Resp.body),
                 )
-            } else {
-                val desc = obj["error_description"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["error"]?.jsonPrimitive?.contentOrNull
-                    ?: "HTTP ${resp.code}"
-                SimklDeviceAuthSession(error = "Simkl rejected auth (${resp.code}): $desc")
             }
-        } catch (t: Throwable) {
-            SimklDeviceAuthSession(error = "Auth error: ${t.message}")
         }
+        v2Session
     }
 
-    suspend fun pollDeviceToken(clientId: String, deviceCode: String): SimklPollResult = withContext(Dispatchers.Default) {
+    internal fun parseV2DeviceAuthResponse(
+        httpCode: Int,
+        body: String,
+        nowMs: Long = currentTimeMillis(),
+    ): SimklDeviceAuthSession = try {
+        val obj = json.parseToJsonElement(body.ifBlank { "{}" }).jsonObject
+        val dCode = obj["device_code"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val uCode = obj["user_code"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (httpCode in 200..299 && dCode.isNotEmpty() && uCode.isNotEmpty()) {
+            val uri = obj["verification_uri"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.ifBlank { null }
+                ?: DEFAULT_PIN_URL
+            val uriComplete = obj["verification_uri_complete"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.ifBlank { null }
+                ?: "$uri?user_code=${urlEncode(uCode)}"
+            val expIn = obj["expires_in"]?.jsonPrimitive?.intOrNull ?: 900
+            val interval = maxOf(5, obj["interval"]?.jsonPrimitive?.intOrNull ?: 5)
+            SimklDeviceAuthSession(
+                deviceCode = dCode,
+                userCode = uCode,
+                verificationUri = uri,
+                verificationUriComplete = uriComplete,
+                expiresAtMs = nowMs + expIn * 1000L,
+                intervalSec = interval,
+                isLegacyV1 = false,
+            )
+        } else {
+            val desc = obj["error_description"]?.jsonPrimitive?.contentOrNull
+                ?: obj["message"]?.jsonPrimitive?.contentOrNull
+                ?: obj["error"]?.jsonPrimitive?.contentOrNull
+                ?: "HTTP $httpCode"
+            SimklDeviceAuthSession(error = "Simkl rejected auth ($httpCode): $desc")
+        }
+    } catch (t: Throwable) {
+        SimklDeviceAuthSession(error = "Auth error: ${t.message}")
+    }
+
+    internal fun parseV1PinInitResponse(
+        httpCode: Int,
+        body: String,
+        nowMs: Long = currentTimeMillis(),
+    ): SimklDeviceAuthSession = try {
+        val obj = json.parseToJsonElement(body.ifBlank { "{}" }).jsonObject
+        val result = obj["result"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val uCode = obj["user_code"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (httpCode in 200..299 && result.equals("OK", ignoreCase = true) && uCode.isNotEmpty()) {
+            val rawUrl = obj["verification_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val baseUri = if (rawUrl.startsWith("http")) {
+                rawUrl.substringBefore("?").removeSuffix("/$uCode").ifBlank { DEFAULT_PIN_URL }
+            } else {
+                DEFAULT_PIN_URL
+            }
+            val completeUri = when {
+                rawUrl.startsWith("http") && rawUrl.contains(uCode, ignoreCase = true) -> rawUrl
+                else -> "${baseUri.trimEnd('/')}/${urlEncode(uCode)}"
+            }
+            val expIn = obj["expires_in"]?.jsonPrimitive?.intOrNull ?: 900
+            val interval = maxOf(5, obj["interval"]?.jsonPrimitive?.intOrNull ?: 5)
+            SimklDeviceAuthSession(
+                deviceCode = uCode,
+                userCode = uCode,
+                verificationUri = baseUri,
+                verificationUriComplete = completeUri,
+                expiresAtMs = nowMs + expIn * 1000L,
+                intervalSec = interval,
+                isLegacyV1 = true,
+            )
+        } else {
+            val desc = obj["message"]?.jsonPrimitive?.contentOrNull
+                ?: obj["error"]?.jsonPrimitive?.contentOrNull
+                ?: "HTTP $httpCode"
+            SimklDeviceAuthSession(error = "Simkl V1 PIN failed ($httpCode): $desc")
+        }
+    } catch (t: Throwable) {
+        SimklDeviceAuthSession(error = "Auth error: ${t.message}")
+    }
+
+    internal fun formatPinAuthError(
+        v2Code: Int,
+        v2Body: String,
+        v1Code: Int,
+        v1Body: String,
+    ): String {
+        val v2Obj = runCatching { json.parseToJsonElement(v2Body.ifBlank { "{}" }).jsonObject }.getOrNull()
+        val v1Obj = runCatching { json.parseToJsonElement(v1Body.ifBlank { "{}" }).jsonObject }.getOrNull()
+        val v2Err = v2Obj?.get("error")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val v2Desc = v2Obj?.get("error_description")?.jsonPrimitive?.contentOrNull
+            ?: v2Obj?.get("message")?.jsonPrimitive?.contentOrNull
+            ?: ""
+        val v1Err = v1Obj?.get("error")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val v1Desc = v1Obj?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
+
+        val isWrongV2AppType = v1Desc.contains("OAuth 2.0", ignoreCase = true) ||
+            v1Desc.contains("oauth2/device", ignoreCase = true) ||
+            v2Err.equals("unauthorized_client", ignoreCase = true) ||
+            v2Desc.contains("device", ignoreCase = true) && v2Desc.contains("not", ignoreCase = true)
+        if (isWrongV2AppType) {
+            return "This Simkl app is not set to \"TV, devices & command line\". Create a new app at simkl.com/settings/developer, choose \"TV, devices & command line\" (no Redirect URI), and paste its Client ID."
+        }
+
+        val isUnknownClient = v2Err.equals("invalid_client", ignoreCase = true) ||
+            v1Err.equals("client_id_failed", ignoreCase = true) ||
+            v2Desc.contains("client_id", ignoreCase = true)
+        if (isUnknownClient) {
+            return "Simkl did not recognize this Client ID. Double-check that you copied the full Client ID (not Client Secret) from simkl.com/settings/developer."
+        }
+
+        val detail = v2Desc.ifBlank { v2Err }.ifBlank { v1Desc }.ifBlank { "HTTP $v2Code" }
+        return "Simkl rejected PIN request ($v2Code): $detail"
+    }
+
+    suspend fun pollDeviceToken(
+        clientId: String,
+        deviceCode: String,
+        isLegacyV1: Boolean = false,
+    ): SimklPollResult = withContext(Dispatchers.Default) {
+        val cleanId = sanitizeClientId(clientId)
+        if (isLegacyV1) {
+            val resp = executeHttp(
+                method = "GET",
+                url = "$API_BASE/oauth/pin/${urlEncode(deviceCode.trim())}?client_id=${urlEncode(cleanId)}",
+                contentTypeStr = null,
+                body = null,
+                clientId = cleanId,
+                bearerToken = null,
+            )
+            if (resp.ioError) {
+                return@withContext SimklPollResult(SimklPollStatus.PENDING, message = "Waiting (network retry)...")
+            }
+            return@withContext parseV1PinPollResponse(resp.code, resp.body)
+        }
         val form = "grant_type=${urlEncode("urn:ietf:params:oauth:grant-type:device_code")}" +
-            "&client_id=${urlEncode(clientId)}&device_code=${urlEncode(deviceCode)}"
-        val resp = postForm("$API_BASE/oauth2/token", form, clientId)
+            "&client_id=${urlEncode(cleanId)}&device_code=${urlEncode(deviceCode.trim())}"
+        val resp = postForm("$API_BASE/oauth2/token", form, cleanId)
         if (resp.ioError) {
             return@withContext SimklPollResult(SimklPollStatus.PENDING, message = "Waiting (network retry)...")
         }
-        try {
-            val obj = json.parseToJsonElement(resp.body.ifBlank { "{}" }).jsonObject
-            val at = obj["access_token"]?.jsonPrimitive?.contentOrNull ?: ""
-            if (resp.code in 200..299 && at.isNotEmpty()) {
-                return@withContext SimklPollResult(
-                    status = SimklPollStatus.SUCCESS,
-                    accessToken = at,
-                    refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: "",
-                    expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 604800L,
-                    message = "Connected to Simkl!",
-                )
-            }
+        parseV2TokenPollResponse(resp.code, resp.body)
+    }
+
+    internal fun parseV2TokenPollResponse(httpCode: Int, body: String): SimklPollResult = try {
+        val obj = json.parseToJsonElement(body.ifBlank { "{}" }).jsonObject
+        val at = obj["access_token"]?.jsonPrimitive?.contentOrNull ?: ""
+        if (httpCode in 200..299 && at.isNotEmpty()) {
+            SimklPollResult(
+                status = SimklPollStatus.SUCCESS,
+                accessToken = at,
+                refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: "",
+                expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 604800L,
+                message = "Connected to Simkl!",
+            )
+        } else {
             when (obj["error"]?.jsonPrimitive?.contentOrNull ?: "") {
                 "authorization_pending" -> SimklPollResult(SimklPollStatus.PENDING, message = "Enter code at simkl.com/pin...")
                 "slow_down" -> SimklPollResult(SimklPollStatus.SLOW_DOWN, message = "Polling slower...")
                 "access_denied" -> SimklPollResult(SimklPollStatus.DENIED, message = "Authorization denied on Simkl.")
-                "expired_token" -> SimklPollResult(SimklPollStatus.EXPIRED, message = "PIN expired. Start again.")
+                "expired_token" -> SimklPollResult(SimklPollStatus.EXPIRED, message = "PIN expired. Generate a new code.")
                 else -> SimklPollResult(
                     SimklPollStatus.ERROR,
-                    message = obj["error_description"]?.jsonPrimitive?.contentOrNull ?: "HTTP ${resp.code}",
+                    message = obj["error_description"]?.jsonPrimitive?.contentOrNull ?: "HTTP $httpCode",
                 )
             }
-        } catch (_: Throwable) {
-            SimklPollResult(SimklPollStatus.PENDING, message = "Polling...")
         }
+    } catch (_: Throwable) {
+        SimklPollResult(SimklPollStatus.PENDING, message = "Polling...")
+    }
+
+    internal fun parseV1PinPollResponse(httpCode: Int, body: String): SimklPollResult = try {
+        val obj = json.parseToJsonElement(body.ifBlank { "{}" }).jsonObject
+        val result = obj["result"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val at = obj["access_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (httpCode in 200..299 && result.equals("OK", ignoreCase = true) && at.isNotEmpty()) {
+            SimklPollResult(
+                status = SimklPollStatus.SUCCESS,
+                accessToken = at,
+                refreshToken = "",
+                expiresInSec = 0L,
+                message = "Connected to Simkl!",
+            )
+        } else {
+            val msg = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            when {
+                msg.contains("pending", ignoreCase = true) ->
+                    SimklPollResult(SimklPollStatus.PENDING, message = "Enter code at simkl.com/pin...")
+                msg.contains("expired", ignoreCase = true) || msg.contains("not found", ignoreCase = true) ->
+                    SimklPollResult(SimklPollStatus.EXPIRED, message = "PIN expired. Generate a new code.")
+                msg.contains("denied", ignoreCase = true) ->
+                    SimklPollResult(SimklPollStatus.DENIED, message = "Authorization denied on Simkl.")
+                httpCode == 429 ->
+                    SimklPollResult(SimklPollStatus.SLOW_DOWN, message = "Polling slower...")
+                else ->
+                    SimklPollResult(SimklPollStatus.PENDING, message = msg.ifBlank { "Enter code at simkl.com/pin..." })
+            }
+        }
+    } catch (_: Throwable) {
+        SimklPollResult(SimklPollStatus.PENDING, message = "Polling...")
     }
 
     suspend fun refreshAccessToken(clientId: String, refreshToken: String): SimklPollResult = withContext(Dispatchers.Default) {
-        val form = "grant_type=refresh_token&client_id=${urlEncode(clientId)}&refresh_token=${urlEncode(refreshToken)}"
-        val resp = postForm("$API_BASE/oauth2/token", form, clientId)
+        val cleanId = sanitizeClientId(clientId)
+        val cleanRefresh = sanitizeClientId(refreshToken)
+        val form = "grant_type=refresh_token&client_id=${urlEncode(cleanId)}&refresh_token=${urlEncode(cleanRefresh)}"
+        val resp = postForm("$API_BASE/oauth2/token", form, cleanId)
         if (resp.ioError || resp.code !in 200..299) {
             return@withContext SimklPollResult(SimklPollStatus.ERROR, message = "Refresh failed (${resp.code})")
         }
@@ -421,16 +597,18 @@ class SimklClient(
             SimklPollResult(
                 status = SimklPollStatus.SUCCESS,
                 accessToken = at,
-                refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: refreshToken,
+                refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: cleanRefresh,
                 expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 604800L,
             )
         }
     }
 
     suspend fun revokeToken(clientId: String, token: String) = withContext(Dispatchers.Default) {
-        if (clientId.isBlank() || token.isBlank()) return@withContext
-        val form = "token=${urlEncode(token)}&client_id=${urlEncode(clientId)}"
-        runCatching { postForm("$API_BASE/oauth2/revoke", form, clientId) }
+        val cleanId = sanitizeClientId(clientId)
+        val cleanToken = sanitizeClientId(token)
+        if (cleanId.isBlank() || cleanToken.isBlank()) return@withContext
+        val form = "token=${urlEncode(cleanToken)}&client_id=${urlEncode(cleanId)}"
+        runCatching { postForm("$API_BASE/oauth2/revoke", form, cleanId) }
     }
 
     suspend fun fetchUsername(clientId: String, accessToken: String): String = withContext(Dispatchers.Default) {
@@ -2869,12 +3047,14 @@ class SimklClient(
         clientId: String?,
         bearerToken: String?,
     ): HttpResp = try {
+        val cleanClientId = clientId?.let(::sanitizeClientId).orEmpty()
+        val cleanBearer = bearerToken?.let(::sanitizeClientId).orEmpty()
         val resp = if (method == "POST") {
             http.post(url) {
                 header("User-Agent", USER_AGENT)
                 header("Accept", "application/json")
-                if (!clientId.isNullOrBlank()) header("simkl-api-key", clientId)
-                if (!bearerToken.isNullOrBlank()) header("Authorization", "Bearer $bearerToken")
+                if (cleanClientId.isNotEmpty()) header("simkl-api-key", cleanClientId)
+                if (cleanBearer.isNotEmpty()) header("Authorization", "Bearer $cleanBearer")
                 contentType(
                     if (contentTypeStr == "application/x-www-form-urlencoded") {
                         ContentType.Application.FormUrlEncoded
@@ -2888,8 +3068,8 @@ class SimklClient(
             http.get(url) {
                 header("User-Agent", USER_AGENT)
                 header("Accept", "application/json")
-                if (!clientId.isNullOrBlank()) header("simkl-api-key", clientId)
-                if (!bearerToken.isNullOrBlank()) header("Authorization", "Bearer $bearerToken")
+                if (cleanClientId.isNotEmpty()) header("simkl-api-key", cleanClientId)
+                if (cleanBearer.isNotEmpty()) header("Authorization", "Bearer $cleanBearer")
             }
         }
         val retryAfter = resp.headers["Retry-After"]?.trim()?.toLongOrNull() ?: 0L
@@ -2900,8 +3080,13 @@ class SimklClient(
 
     companion object {
         private const val API_BASE = "https://api.simkl.com"
+        const val DEFAULT_PIN_URL = "https://simkl.com/pin"
+        const val DEVELOPER_SETTINGS_URL = "https://simkl.com/settings/developer"
         private const val USER_AGENT = "CouchPlay/0.1.0"
         private const val SCOPE = "media:read media:write"
+
+        fun sanitizeClientId(raw: String): String =
+            raw.filterNot { it.isWhitespace() || it.isISOControl() || it == '\u200B' || it == '\uFEFF' }
         private const val UPCOMING_CACHE_TTL_MS = 18L * 60L * 60L * 1000L
         private val PAT_SE = Regex("(?i)S(\\d{1,2})E(\\d{1,3})")
         private val PAT_ISO_DATE = Regex("^\\d{4}-\\d{2}-\\d{2}$")

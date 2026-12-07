@@ -54,10 +54,17 @@ enum class SimklSyncStatus {
 
 data class SimklAuthUiState(
     val polling: Boolean = false,
+    val requesting: Boolean = false,
     val userCode: String = "",
-    val verificationUri: String = "https://simkl.com/pin",
+    val verificationUri: String = SimklClient.DEFAULT_PIN_URL,
+    val verificationUriComplete: String = "",
+    val expiresAtMs: Long = 0L,
     val statusMessage: String = "",
-)
+    val isError: Boolean = false,
+) {
+    val qrTargetUrl: String
+        get() = verificationUriComplete.ifBlank { verificationUri.ifBlank { SimklClient.DEFAULT_PIN_URL } }
+}
 
 class SimklManager(
     private val syncRepository: SyncRepository,
@@ -199,7 +206,7 @@ class SimklManager(
 
     suspend fun saveClientId(clientId: String) {
         val pid = activeProfileId()
-        val clean = clientId.trim()
+        val clean = SimklClient.sanitizeClientId(clientId)
         secretStore.putSecret(keyClientId(pid), clean)
         val cur = syncRepository.activeProfileState.value.simkl
         syncRepository.updateSimklConfig(
@@ -256,27 +263,46 @@ class SimklManager(
         onStateChanged?.invoke()
     }
 
-    fun startDeviceSignIn() {
+    fun startDeviceSignIn(overrideClientId: String? = null) {
         pollJob?.cancel()
         val pid = activeProfileId()
-        val cid = getClientId(pid)
+        val cid = overrideClientId
+            ?.let(SimklClient::sanitizeClientId)
+            ?.takeIf { it.isNotEmpty() }
+            ?: SimklClient.sanitizeClientId(getClientId(pid))
         pollJob = scope.launch {
-            _authUi.value = SimklAuthUiState(polling = true, statusMessage = "Requesting Simkl PIN...")
+            _authUi.value = SimklAuthUiState(
+                polling = true,
+                requesting = true,
+                statusMessage = "Requesting Simkl PIN...",
+            )
             val session = client.startDeviceAuth(cid)
             if (session.error.isNotEmpty()) {
-                _authUi.value = SimklAuthUiState(polling = false, statusMessage = session.error)
+                _authUi.value = SimklAuthUiState(
+                    polling = false,
+                    requesting = false,
+                    statusMessage = session.error,
+                    isError = true,
+                )
                 return@launch
             }
             _authUi.value = SimklAuthUiState(
                 polling = true,
+                requesting = false,
                 userCode = session.userCode,
                 verificationUri = session.verificationUri,
-                statusMessage = "Enter code at ${session.verificationUri}",
+                verificationUriComplete = session.verificationUriComplete,
+                expiresAtMs = session.expiresAtMs,
+                statusMessage = "Scan the QR code or enter code at ${session.verificationUri}",
             )
             var intervalMs = session.intervalSec * 1000L
             while (isActive && currentTimeMillis() < session.expiresAtMs) {
                 delay(intervalMs)
-                val poll = client.pollDeviceToken(cid, session.deviceCode)
+                val poll = client.pollDeviceToken(
+                    clientId = cid,
+                    deviceCode = session.deviceCode,
+                    isLegacyV1 = session.isLegacyV1,
+                )
                 when (poll.status) {
                     SimklPollStatus.SUCCESS -> {
                         saveTokens(pid, poll.accessToken, poll.refreshToken, poll.expiresInSec)
@@ -294,22 +320,42 @@ class SimklManager(
                         onStateChanged?.invoke()
                         _authUi.value = SimklAuthUiState(
                             polling = false,
+                            requesting = false,
                             statusMessage = if (uname.isNotEmpty()) "Connected as $uname" else "Connected to Simkl!",
+                            isError = false,
                         )
                         return@launch
                     }
-                    SimklPollStatus.PENDING -> _authUi.value = _authUi.value.copy(statusMessage = poll.message)
+                    SimklPollStatus.PENDING -> _authUi.value = _authUi.value.copy(
+                        requesting = false,
+                        statusMessage = poll.message,
+                        isError = false,
+                    )
                     SimklPollStatus.SLOW_DOWN -> {
                         intervalMs += 5000L
-                        _authUi.value = _authUi.value.copy(statusMessage = poll.message)
+                        _authUi.value = _authUi.value.copy(
+                            requesting = false,
+                            statusMessage = poll.message,
+                            isError = false,
+                        )
                     }
                     SimklPollStatus.DENIED, SimklPollStatus.EXPIRED, SimklPollStatus.ERROR -> {
-                        _authUi.value = SimklAuthUiState(polling = false, statusMessage = poll.message)
+                        _authUi.value = SimklAuthUiState(
+                            polling = false,
+                            requesting = false,
+                            statusMessage = poll.message,
+                            isError = true,
+                        )
                         return@launch
                     }
                 }
             }
-            _authUi.value = SimklAuthUiState(polling = false, statusMessage = "PIN expired. Try again.")
+            _authUi.value = SimklAuthUiState(
+                polling = false,
+                requesting = false,
+                statusMessage = "PIN expired. Generate a new code.",
+                isError = true,
+            )
         }
     }
 
@@ -875,9 +921,18 @@ class SimklManager(
 
     private fun saveTokens(profileId: String, at: String, rt: String, expInSec: Long) {
         if (at.isNotBlank()) secretStore.putSecret(keyAccessToken(profileId), at)
-        if (rt.isNotBlank()) secretStore.putSecret(keyRefreshToken(profileId), rt)
-        val expAt = currentTimeMillis() + (if (expInSec > 0) expInSec else 604800L) * 1000L
-        secretStore.putSecret(keyExpiresAt(profileId), expAt.toString())
+        if (rt.isNotBlank()) {
+            secretStore.putSecret(keyRefreshToken(profileId), rt)
+        } else {
+            secretStore.removeSecret(keyRefreshToken(profileId))
+        }
+        if (expInSec > 0L) {
+            val expAt = currentTimeMillis() + expInSec * 1000L
+            secretStore.putSecret(keyExpiresAt(profileId), expAt.toString())
+        } else {
+            // Legacy Simkl V1 tokens do not expire and have no refresh token.
+            secretStore.removeSecret(keyExpiresAt(profileId))
+        }
     }
 
     private suspend fun flushRetryQueue(cid: String, at: String) {

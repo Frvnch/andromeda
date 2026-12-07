@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -29,18 +30,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -51,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.platform.isRepeatedKeyDown
 import dev.couchplay.shared.ui.i18n.AppStrings
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
@@ -69,6 +73,93 @@ data class CardQuickActionSpec(
     val active: Boolean = false,
     val destructive: Boolean = false,
 )
+
+/**
+ * Pure key gate for [CardQuickActionsModal] opened by holding OK/Select on a media card.
+ *
+ * Prevents the classic Android TV long-press bug where:
+ * 1. The modal opens while OK/DPAD_CENTER is still physically held down.
+ * 2. Android keeps dispatching repeated `KeyDown` (`repeatCount > 0`) into the newly focused Dialog,
+ *    arming `.clickable()` on the top option.
+ * 3. Releasing OK (`KeyUp`) immediately clicks the top option and dismisses the menu.
+ *
+ * Rules:
+ * - Every repeated Select `KeyDown` (`isRepeat == true`) is ALWAYS consumed (never arms a click).
+ * - While the opening long-press has not been released yet, any stray Select `KeyDown` within
+ *   [initialGuardMs] is consumed, and the opening hold's `KeyUp` is consumed & clears the hold.
+ * - Any D-pad directional key (`Up`/`Down`/`Left`/`Right`) immediately clears the hold and passes
+ *   through untouched so D-pad navigation works immediately.
+ * - Only a genuine fresh non-repeat Select `KeyDown` after hold release arms `KeyUp` to click.
+ */
+internal class QuickActionsKeyGate(
+    private val nowMs: () -> Long = { currentTimeMillis() },
+    private val initialGuardMs: Long = 300L,
+    private val isHoldActiveExternally: () -> Boolean = { TvSelectHoldTracker.holdActive },
+    private val clearExternalHold: () -> Unit = { TvSelectHoldTracker.markReleased() },
+) {
+    private val openedAtMs: Long = nowMs()
+    var initialHoldCleared: Boolean = false
+        private set
+    var freshPressArmed: Boolean = false
+        private set
+
+    fun onKeyEvent(key: Key, type: KeyEventType, isRepeat: Boolean): Boolean {
+        if (isDirectionalKey(key)) {
+            if (type == KeyEventType.KeyDown) {
+                initialHoldCleared = true
+                freshPressArmed = false
+                clearExternalHold()
+            }
+            return false
+        }
+        if (!isTvSelectKey(key)) return false
+
+        return when (type) {
+            KeyEventType.KeyDown -> {
+                // Never pass OS key-repeat events from a held button to menu buttons.
+                if (isRepeat) {
+                    true
+                } else if (!initialHoldCleared) {
+                    val elapsed = nowMs() - openedAtMs
+                    val releasedExternally = !isHoldActiveExternally()
+                    if (!releasedExternally && elapsed < initialGuardMs) {
+                        true
+                    } else if (releasedExternally || elapsed >= initialGuardMs) {
+                        initialHoldCleared = true
+                        freshPressArmed = true
+                        clearExternalHold()
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    freshPressArmed = true
+                    false
+                }
+            }
+            KeyEventType.KeyUp -> {
+                if (!freshPressArmed) {
+                    // Absorb the release of the long-press hold that opened the modal.
+                    initialHoldCleared = true
+                    clearExternalHold()
+                    true
+                } else {
+                    freshPressArmed = false
+                    initialHoldCleared = true
+                    clearExternalHold()
+                    false
+                }
+            }
+            else -> false
+        }
+    }
+
+    private fun isDirectionalKey(key: Key): Boolean =
+        key == Key.DirectionUp ||
+            key == Key.DirectionDown ||
+            key == Key.DirectionLeft ||
+            key == Key.DirectionRight
+}
 
 /**
  * Pure builder for the Android TV card long-press quick-actions menu.
@@ -156,6 +247,7 @@ val LocalCardQuickActions = staticCompositionLocalOf<CardQuickActionsController?
  * on any media card. Pressing Back or completing an action dismisses the modal and restores
  * D-pad focus straight back to the exact card that was long-pressed.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun CardQuickActionsModal(
     request: CardQuickActionsRequest,
@@ -170,9 +262,10 @@ fun CardQuickActionsModal(
     onDismiss: () -> Unit,
 ) {
     val strings = LocalAppStrings.current
-    val firstActionFocus = remember(request) { FocusRequester() }
-    // Swallow any lingering KeyUp from the long-press hold that opened this modal
-    var sawFreshSelectKeyDown by remember(request) { mutableStateOf(false) }
+    val keyGate = remember(request) { QuickActionsKeyGate() }
+    DisposableEffect(request) {
+        onDispose { TvSelectHoldTracker.markReleased() }
+    }
 
     val actions = remember(
         isWatched,
@@ -191,136 +284,143 @@ fun CardQuickActionsModal(
             strings = strings,
         )
     }
-
-    TvModalFocusEffect(focusRequester = firstActionFocus, key = request)
+    val actionFocusRequesters = remember(request, actions.size) {
+        List(actions.size) { FocusRequester() }
+    }
 
     TvDialogWrapper(
         onDismissRequest = onDismiss,
         overlayId = "card_quick_actions",
         returnFocusRequester = request.returnFocusRequester,
     ) {
-        Column(
+        if (actionFocusRequesters.isNotEmpty()) {
+            TvModalFocusEffect(focusRequester = actionFocusRequesters.first(), key = request)
+        }
+
+        Box(
             modifier = Modifier
-                .widthIn(min = 380.dp, max = 460.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color(0xFF131622))
-                .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.72f))
                 .onPreviewKeyEvent { ev ->
-                    if (isTvSelectKey(ev.key)) {
-                        when (ev.type) {
-                            KeyEventType.KeyDown -> {
-                                sawFreshSelectKeyDown = true
-                                false
-                            }
-                            KeyEventType.KeyUp -> {
-                                if (!sawFreshSelectKeyDown) {
-                                    // Absorb the release of the long-press button that opened the modal
-                                    true
-                                } else {
-                                    false
+                    keyGate.onKeyEvent(
+                        key = ev.key,
+                        type = ev.type,
+                        isRepeat = ev.isRepeatedKeyDown(),
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 380.dp, max = 460.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF131622))
+                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 24.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = request.item.title,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subtitle = buildString {
+                        append(if (request.item.type == MediaType.SERIES) strings.discoverTvShows else strings.discoverMovies)
+                        request.item.year?.let { append(" · $it") }
+                        if (simklConnected) append(" · Simkl")
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CouchColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                HorizontalDivider(color = Color(0x1AFFFFFF))
+
+                actions.forEachIndexed { idx, action ->
+                    val (icon, tint) = when (action.id) {
+                        CardQuickActionId.TOGGLE_WATCHED ->
+                            (if (action.active) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline) to
+                                (if (action.active) CouchColors.WatchedEmerald else Color.White)
+                        CardQuickActionId.TOGGLE_WATCHLIST ->
+                            (if (action.active) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd) to
+                                (if (action.active) CouchColors.AccentStarlight else Color.White)
+                        CardQuickActionId.TOGGLE_FAVORITE ->
+                            (if (action.active) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) to
+                                (if (action.active) Color(0xFFFF4D6D) else Color.White)
+                        CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING ->
+                            Icons.Rounded.DeleteOutline to Color(0xFFFF6B6B)
+                        CardQuickActionId.OPEN_DETAILS ->
+                            Icons.Rounded.Info to Color.White
+                    }
+                    val upTarget = if (idx > 0) actionFocusRequesters[idx - 1] else FocusRequester.Cancel
+                    val downTarget = if (idx < actionFocusRequesters.lastIndex) actionFocusRequesters[idx + 1] else FocusRequester.Cancel
+                    QuickActionRowButton(
+                        label = action.label,
+                        icon = icon,
+                        iconTint = tint,
+                        destructive = action.destructive,
+                        modifier = Modifier
+                            .focusRequester(actionFocusRequesters[idx])
+                            .focusProperties {
+                                up = upTarget
+                                down = downTarget
+                                left = FocusRequester.Cancel
+                                right = FocusRequester.Cancel
+                            },
+                        onClick = {
+                            when (action.id) {
+                                CardQuickActionId.TOGGLE_WATCHED -> {
+                                    onToggleWatched(!isWatched)
+                                    onDismiss()
+                                }
+                                CardQuickActionId.TOGGLE_WATCHLIST -> {
+                                    onToggleWatchlist()
+                                    onDismiss()
+                                }
+                                CardQuickActionId.TOGGLE_FAVORITE -> {
+                                    onToggleFavorite()
+                                    onDismiss()
+                                }
+                                CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING -> {
+                                    request.onRemoveFromCurrentlyWatching?.invoke()
+                                    onDismiss()
+                                }
+                                CardQuickActionId.OPEN_DETAILS -> {
+                                    onDismiss()
+                                    onOpenDetails()
                                 }
                             }
-                            else -> false
-                        }
-                    } else {
-                        false
-                    }
+                        },
+                    )
                 }
-                .padding(horizontal = 24.dp, vertical = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = request.item.title,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val subtitle = buildString {
-                    append(if (request.item.type == MediaType.SERIES) strings.discoverTvShows else strings.discoverMovies)
-                    request.item.year?.let { append(" · $it") }
-                    if (simklConnected) append(" · Simkl")
+
+                if (!simklConnected) {
+                    Text(
+                        text = strings.quickActionsSimklConnectHint,
+                        color = CouchColors.TextMuted,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
                 }
+
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CouchColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            HorizontalDivider(color = Color(0x1AFFFFFF))
-
-            actions.forEachIndexed { idx, action ->
-                val (icon, tint) = when (action.id) {
-                    CardQuickActionId.TOGGLE_WATCHED ->
-                        (if (action.active) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline) to
-                            (if (action.active) CouchColors.WatchedEmerald else Color.White)
-                    CardQuickActionId.TOGGLE_WATCHLIST ->
-                        (if (action.active) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd) to
-                            (if (action.active) CouchColors.AccentStarlight else Color.White)
-                    CardQuickActionId.TOGGLE_FAVORITE ->
-                        (if (action.active) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) to
-                            (if (action.active) Color(0xFFFF4D6D) else Color.White)
-                    CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING ->
-                        Icons.Rounded.DeleteOutline to Color(0xFFFF6B6B)
-                    CardQuickActionId.OPEN_DETAILS ->
-                        Icons.Rounded.Info to Color.White
-                }
-                QuickActionRowButton(
-                    label = action.label,
-                    icon = icon,
-                    iconTint = tint,
-                    destructive = action.destructive,
-                    modifier = if (idx == 0) Modifier.focusRequester(firstActionFocus) else Modifier,
-                    onClick = {
-                        when (action.id) {
-                            CardQuickActionId.TOGGLE_WATCHED -> {
-                                onToggleWatched(!isWatched)
-                                onDismiss()
-                            }
-                            CardQuickActionId.TOGGLE_WATCHLIST -> {
-                                onToggleWatchlist()
-                                onDismiss()
-                            }
-                            CardQuickActionId.TOGGLE_FAVORITE -> {
-                                onToggleFavorite()
-                                onDismiss()
-                            }
-                            CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING -> {
-                                request.onRemoveFromCurrentlyWatching?.invoke()
-                                onDismiss()
-                            }
-                            CardQuickActionId.OPEN_DETAILS -> {
-                                onDismiss()
-                                onOpenDetails()
-                            }
-                        }
-                    },
-                )
-            }
-
-            if (!simklConnected) {
-                Text(
-                    text = strings.quickActionsSimklConnectHint,
+                    text = strings.quickActionsBackHint,
                     color = CouchColors.TextMuted,
-                    fontSize = 11.5.sp,
-                    modifier = Modifier.padding(top = 2.dp),
+                    fontSize = 11.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
             }
-
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = strings.quickActionsBackHint,
-                color = CouchColors.TextMuted,
-                fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            )
         }
     }
 }

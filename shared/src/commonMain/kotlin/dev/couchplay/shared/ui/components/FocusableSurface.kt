@@ -62,6 +62,25 @@ import kotlinx.coroutines.launch
 internal const val TV_LONG_PRESS_THRESHOLD_MS = 500L
 
 /**
+ * Coordinates the physical OK/Select hold across the Activity window (card) and a newly opened
+ * Android TV Dialog window (quick-actions menu), so whichever window receives the release `KeyUp`
+ * clears the hold cleanly and never triggers an accidental click on the first menu option.
+ */
+internal object TvSelectHoldTracker {
+    @kotlin.concurrent.Volatile
+    var holdActive: Boolean = false
+        private set
+
+    fun markLongPressOpened() {
+        holdActive = true
+    }
+
+    fun markReleased() {
+        holdActive = false
+    }
+}
+
+/**
  * Deterministic Android TV D-pad OK / Select long-press detector:
  * - Supports both single KeyDown + coroutine hold timer and continuous repeated KeyDown events.
  * - Cancels normal short-press activation when long-press fires so releasing Select never clicks through.
@@ -92,6 +111,7 @@ internal class TvLongPressState(
                 delay(holdThresholdMs)
                 if (pressed && !longPressTriggered) {
                     longPressTriggered = true
+                    TvSelectHoldTracker.markLongPressOpened()
                     onLongClick()
                 }
             }
@@ -99,6 +119,7 @@ internal class TvLongPressState(
             timerJob?.cancel()
             timerJob = null
             longPressTriggered = true
+            TvSelectHoldTracker.markLongPressOpened()
             onLongClick()
         }
         return true
@@ -108,6 +129,7 @@ internal class TvLongPressState(
         val wasPressed = pressed
         val wasLong = longPressTriggered
         cancel()
+        TvSelectHoldTracker.markReleased()
         if (!wasPressed) return true
         if (!wasLong) {
             onShortClick()

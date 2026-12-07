@@ -59,16 +59,16 @@ import dev.couchplay.shared.ui.theme.CouchColors
 @Composable
 fun CodeSlotsDisplay(
     code: String,
-    slotCount: Int = code.length.coerceIn(4, 8),
+    slotCount: Int = code.trim().length.coerceIn(4, 12),
     verified: Boolean = false,
-    slotWidth: Dp = 46.dp,
-    slotHeight: Dp = 54.dp,
+    slotWidth: Dp = 42.dp,
+    slotHeight: Dp = 50.dp,
     modifier: Modifier = Modifier,
 ) {
     val clean = code.trim().uppercase()
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (verified) {
@@ -76,7 +76,7 @@ fun CodeSlotsDisplay(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .height(slotHeight)
-                    .width((slotWidth * slotCount) + (8.dp * (slotCount - 1)))
+                    .width((slotWidth * slotCount) + (6.dp * (slotCount - 1)))
                     .clip(RoundedCornerShape(12.dp))
                     .background(CouchColors.WatchedEmerald),
             ) {
@@ -90,13 +90,22 @@ fun CodeSlotsDisplay(
         } else {
             for (i in 0 until slotCount) {
                 val ch = clean.getOrNull(i)?.toString() ?: ""
-                CodeSlotCell(
-                    char = ch,
-                    active = false,
-                    filled = ch.isNotEmpty(),
-                    width = slotWidth,
-                    height = slotHeight,
-                )
+                if (ch == "-") {
+                    Text(
+                        text = "-",
+                        color = CouchColors.TextSecondary,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
+                    CodeSlotCell(
+                        char = ch,
+                        active = false,
+                        filled = ch.isNotEmpty(),
+                        width = slotWidth,
+                        height = slotHeight,
+                    )
+                }
             }
         }
     }

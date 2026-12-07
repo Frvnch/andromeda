@@ -1,6 +1,8 @@
 package dev.couchplay.shared
 
 import dev.couchplay.shared.data.cloud.CloudAccountClient
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import dev.couchplay.shared.data.simkl.SimklClient
 import dev.couchplay.shared.data.sources.DiscoverMediaFilter
 import dev.couchplay.shared.data.sources.DiscoverSortOption
@@ -12,6 +14,7 @@ import dev.couchplay.shared.model.WatchedTitleRecord
 import dev.couchplay.shared.platform.DohDnsParser
 import dev.couchplay.shared.ui.DiscoverUiState
 import dev.couchplay.shared.ui.components.CardQuickActionId
+import dev.couchplay.shared.ui.components.QuickActionsKeyGate
 import dev.couchplay.shared.ui.components.TvLongPressState
 import dev.couchplay.shared.ui.components.buildCardQuickActions
 import dev.couchplay.shared.ui.components.optimizeTmdbUrlForTv
@@ -107,6 +110,69 @@ class TvFixesAndQuickActionsTest {
         state.onSelectKeyUp { shortClicks++ }
         assertEquals(0, longClicks)
         assertEquals(0, shortClicks)
+    }
+
+    @Test
+    fun quickActionsKeyGateSwallowsHeldRepeatsAndReleaseWithoutClickingTopOption() {
+        var now = 1_000L
+        var externalHold = true
+        val gate = QuickActionsKeyGate(
+            nowMs = { now },
+            initialGuardMs = 300L,
+            isHoldActiveExternally = { externalHold },
+            clearExternalHold = { externalHold = false },
+        )
+
+        // User keeps holding OK after modal opens -> Android sends repeated KeyDown events
+        now = 1_060L
+        assertTrue(gate.onKeyEvent(Key.DirectionCenter, KeyEventType.KeyDown, isRepeat = true))
+        now = 1_120L
+        assertTrue(gate.onKeyEvent(Key.DirectionCenter, KeyEventType.KeyDown, isRepeat = true))
+        now = 1_600L
+        assertTrue(gate.onKeyEvent(Key.DirectionCenter, KeyEventType.KeyDown, isRepeat = true))
+        assertFalse(gate.freshPressArmed, "Repeated KeyDown must NEVER arm a click")
+
+        // User finally releases OK -> KeyUp must be swallowed so top option is NOT clicked
+        now = 1_650L
+        assertTrue(gate.onKeyEvent(Key.DirectionCenter, KeyEventType.KeyUp, isRepeat = false))
+        assertTrue(gate.initialHoldCleared)
+        assertFalse(externalHold)
+
+        // User navigates down with D-pad -> must pass through immediately
+        now = 1_720L
+        assertFalse(gate.onKeyEvent(Key.DirectionDown, KeyEventType.KeyDown, isRepeat = false))
+        assertFalse(gate.onKeyEvent(Key.DirectionDown, KeyEventType.KeyUp, isRepeat = false))
+
+        // User presses OK freshly on chosen item -> KeyDown + KeyUp must pass through to trigger action
+        now = 1_800L
+        assertFalse(gate.onKeyEvent(Key.DirectionCenter, KeyEventType.KeyDown, isRepeat = false))
+        assertTrue(gate.freshPressArmed)
+        now = 1_860L
+        assertFalse(gate.onKeyEvent(Key.DirectionCenter, KeyEventType.KeyUp, isRepeat = false))
+        assertFalse(gate.freshPressArmed)
+    }
+
+    @Test
+    fun quickActionsKeyGateAllowsImmediateClickWhenActivityWindowHandledRelease() {
+        var now = 2_000L
+        var externalHold = true
+        val gate = QuickActionsKeyGate(
+            nowMs = { now },
+            initialGuardMs = 300L,
+            isHoldActiveExternally = { externalHold },
+            clearExternalHold = { externalHold = false },
+        )
+
+        // Activity window caught the release KeyUp and cleared externalHold
+        now = 2_080L
+        externalHold = false
+
+        // User immediately taps OK on the modal -> fresh KeyDown + KeyUp must succeed
+        now = 2_120L
+        assertFalse(gate.onKeyEvent(Key.DirectionCenter, KeyEventType.KeyDown, isRepeat = false))
+        assertTrue(gate.freshPressArmed)
+        now = 2_170L
+        assertFalse(gate.onKeyEvent(Key.DirectionCenter, KeyEventType.KeyUp, isRepeat = false))
     }
 
     @Test

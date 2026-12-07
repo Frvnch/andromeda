@@ -3225,11 +3225,11 @@ class CouchPlayController(
 
     fun saveClientIdAndStartSimklSignIn(clientId: String) {
         scope.launch {
-            val clean = clientId.trim()
+            val clean = SimklClient.sanitizeClientId(clientId)
             if (clean.isNotEmpty()) {
                 simklManager.saveClientId(clean)
             }
-            simklManager.startDeviceSignIn()
+            simklManager.startDeviceSignIn(overrideClientId = clean.ifEmpty { null })
         }
     }
 

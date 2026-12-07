@@ -554,4 +554,76 @@ class SimklClientTest {
         val withoutTba = SimklClient.sortUpcomingChronologically(items, excludeMissingDates = true)
         assertEquals(listOf("Soon Movie", "Mid Show", "Far Show"), withoutTba.map { it.title })
     }
+
+    @Test
+    fun sanitizesClientIdAndParsesV2AndV1PinSessions() {
+        assertEquals(
+            "abc123def456",
+            SimklClient.sanitizeClientId("  abc123\ndef456\t\u200B\uFEFF "),
+        )
+
+        val v2Json = """
+            {
+              "device_code": "dev_opaque_123",
+              "user_code": "EKZP-XDGX",
+              "verification_uri": "https://simkl.com/pin",
+              "verification_uri_complete": "https://simkl.com/pin?user_code=EKZP-XDGX",
+              "expires_in": 900,
+              "interval": 5
+            }
+        """.trimIndent()
+        val v2 = client.parseV2DeviceAuthResponse(200, v2Json, nowMs = 1_000_000L)
+        assertEquals("", v2.error)
+        assertFalse(v2.isLegacyV1)
+        assertEquals("EKZP-XDGX", v2.userCode)
+        assertEquals(9, v2.userCode.length)
+        assertEquals("https://simkl.com/pin", v2.verificationUri)
+        assertEquals("https://simkl.com/pin?user_code=EKZP-XDGX", v2.verificationUriComplete)
+        assertEquals("https://simkl.com/pin?user_code=EKZP-XDGX", v2.qrTargetUrl)
+        assertEquals(1_900_000L, v2.expiresAtMs)
+
+        // Legacy V1 fallback parsing
+        val v1Json = """
+            {
+              "result": "OK",
+              "device_code": "legacy_code",
+              "user_code": "AB12C",
+              "verification_url": "https://simkl.com/pin",
+              "expires_in": 900,
+              "interval": 5
+            }
+        """.trimIndent()
+        val v1 = client.parseV1PinInitResponse(200, v1Json, nowMs = 2_000_000L)
+        assertEquals("", v1.error)
+        assertTrue(v1.isLegacyV1)
+        assertEquals("AB12C", v1.userCode)
+        assertEquals("https://simkl.com/pin", v1.verificationUri)
+        assertEquals("https://simkl.com/pin/AB12C", v1.qrTargetUrl)
+
+        val v1Pending = client.parseV1PinPollResponse(200, """{"result":"KO","message":"Authorization pending"}""")
+        assertEquals(SimklPollStatus.PENDING, v1Pending.status)
+
+        val v1Ok = client.parseV1PinPollResponse(200, """{"result":"OK","access_token":"simkl_v1_tok"}""")
+        assertEquals(SimklPollStatus.SUCCESS, v1Ok.status)
+        assertEquals("simkl_v1_tok", v1Ok.accessToken)
+        assertEquals(0L, v1Ok.expiresInSec)
+
+        // Actionable error when user created a V2 Web/Browser app instead of TV/Device
+        val wrongTypeMsg = client.formatPinAuthError(
+            v2Code = 400,
+            v2Body = """{"error":"unauthorized_client","error_description":"Device flow not enabled"}""",
+            v1Code = 400,
+            v1Body = """{"error":"unauthorized_client","message":"This client_id is an OAuth 2.0 app: use POST /oauth2/device instead of /oauth/pin"}""",
+        )
+        assertTrue(wrongTypeMsg.contains("TV, devices & command line"))
+
+        // Actionable error when Client ID is unknown
+        val invalidIdMsg = client.formatPinAuthError(
+            v2Code = 401,
+            v2Body = """{"error":"invalid_client","error_description":"Unknown or missing client_id"}""",
+            v1Code = 412,
+            v1Body = """{"error":"client_id_failed","message":"Your client_id is wrong."}""",
+        )
+        assertTrue(invalidIdMsg.contains("Client ID"))
+    }
 }

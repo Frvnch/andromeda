@@ -61,13 +61,13 @@ import dev.couchplay.shared.ui.OnboardingMode
 import dev.couchplay.shared.ui.OnboardingUiState
 import dev.couchplay.shared.ui.components.AndromedaEmblem
 import dev.couchplay.shared.ui.components.CategoryThumbnailPicker
-import dev.couchplay.shared.ui.components.CodeSlotsDisplay
 import dev.couchplay.shared.ui.components.CrtWarpBackground
 import dev.couchplay.shared.ui.components.FocusTrappedOverlay
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.ProfileAvatarView
 import dev.couchplay.shared.ui.components.SegmentedPillRow
+import dev.couchplay.shared.ui.components.SimklPinAuthorizationCard
 import dev.couchplay.shared.ui.components.SimklSetupGuideCard
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvDialogWrapper
@@ -847,13 +847,16 @@ fun OnboardingScreen(
                     }
                 } else {
                     // Step 3 (New Viewer): Optional Personal Simkl Setup with Guide
+                    val strings = LocalAppStrings.current
                     Text(
                         text = "Connect your personal Simkl account to sync your watchlist, track watched episodes, and get release alerts — your setup will be backed up automatically so you never have to reconfigure it again.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = CouchColors.TextSecondary,
                     )
 
-                    SimklSetupGuideCard(compact = true)
+                    if (!simklAuthUi.polling) {
+                        SimklSetupGuideCard(compact = true)
+                    }
 
                     if (simklConfig.connected) {
                         Row(
@@ -886,19 +889,23 @@ fun OnboardingScreen(
                             TvTextField(
                                 value = simklApiKey,
                                 onValueChange = { simklApiKey = it },
-                                placeholder = "Paste your Simkl Client ID (API Key)",
-                                isPassword = true,
+                                placeholder = if (strings.isFrench) {
+                                    "Collez votre Client ID Simkl (64 caractères)"
+                                } else {
+                                    "Paste your 64-character Simkl Client ID"
+                                },
+                                isPassword = false,
                                 modifier = Modifier.weight(1f),
                             )
                             if (simklAuthUi.polling) {
                                 TvActionButton(
-                                    label = "Cancel PIN",
+                                    label = strings.cancelBtn,
                                     compact = true,
                                     onClick = onCancelSimklSignIn,
                                 )
                             } else {
                                 TvActionButton(
-                                    label = "Sign In",
+                                    label = if (strings.isFrench) "Générer un PIN" else "Generate PIN",
                                     leadingIcon = Icons.Rounded.AutoAwesome,
                                     primary = true,
                                     compact = true,
@@ -907,35 +914,11 @@ fun OnboardingScreen(
                             }
                         }
 
-                        if (simklAuthUi.userCode.isNotBlank() && simklAuthUi.polling) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .groupedSurface(RoundedCornerShape(14.dp), Color(0xFF0A0B0F))
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = "Visit ${simklAuthUi.verificationUri} and enter this PIN:",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                                CodeSlotsDisplay(
-                                    code = simklAuthUi.userCode,
-                                    verified = simklConfig.connected,
-                                )
-                                Text(
-                                    text = simklAuthUi.statusMessage,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = CouchColors.TextSecondary,
-                                )
-                            }
-                        } else if (simklAuthUi.statusMessage.isNotBlank()) {
-                            Text(
-                                text = simklAuthUi.statusMessage,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = CouchColors.AccentStarlight,
-                            )
-                        }
+                        SimklPinAuthorizationCard(
+                            simklAuthUi = simklAuthUi,
+                            onRegenerate = { onConnectSimklWithKey(simklApiKey) },
+                            onCancel = onCancelSimklSignIn,
+                        )
                     }
 
                     Row(

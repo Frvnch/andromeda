@@ -94,6 +94,7 @@ import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.ProfileAvatarView
 import dev.couchplay.shared.ui.components.RequestInitialFocusEffect
 import dev.couchplay.shared.ui.components.SegmentedPillRow
+import dev.couchplay.shared.ui.components.SimklPinAuthorizationCard
 import dev.couchplay.shared.ui.components.SimklSetupGuideCard
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvDialogWrapper
@@ -872,12 +873,21 @@ fun SettingsScreen(
                                                     compact = true,
                                                     onClick = onDisconnectSimkl,
                                                 )
-                                            } else if (!simklAuthUi.polling) {
+                                            } else if (simklAuthUi.polling) {
                                                 TvActionButton(
-                                                    label = strings.connectBtn,
+                                                    label = strings.cancelBtn,
+                                                    compact = true,
+                                                    onClick = onCancelSimklSignIn,
+                                                )
+                                            } else {
+                                                TvActionButton(
+                                                    label = if (strings.isFrench) "Générer un PIN" else "Generate PIN",
                                                     primary = true,
                                                     compact = true,
-                                                    onClick = { onStartSimklSignIn(simklClientIdInput) },
+                                                    onClick = {
+                                                        if (simklClientIdInput.isBlank()) showSimklGuide = true
+                                                        onStartSimklSignIn(simklClientIdInput)
+                                                    },
                                                 )
                                             }
                                         }
@@ -901,13 +911,26 @@ fun SettingsScreen(
                                                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.9.sp),
                                                 color = CouchColors.TextMuted,
                                             )
-                                            Text(
-                                                text = if (showSimklGuide) "Hide setup guide" else "How to get a Client ID?",
-                                                color = CouchColors.AccentNebula,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.clickable { showSimklGuide = !showSimklGuide },
-                                            )
+                                            FocusableSurface(
+                                                onClick = { showSimklGuide = !showSimklGuide },
+                                                shape = RoundedCornerShape(8.dp),
+                                                containerColor = Color.Transparent,
+                                                focusedContainerColor = Color.White,
+                                                border = null,
+                                                focusedBorder = BorderStroke(1.5.dp, Color.White),
+                                            ) { focused ->
+                                                Text(
+                                                    text = if (showSimklGuide) {
+                                                        if (strings.isFrench) "Masquer le guide" else "Hide setup guide"
+                                                    } else {
+                                                        if (strings.isFrench) "Comment obtenir un Client ID ?" else "How to get a Client ID?"
+                                                    },
+                                                    color = if (focused) CouchColors.BgVoid else CouchColors.AccentStarlight,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
                                         }
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -916,151 +939,47 @@ fun SettingsScreen(
                                             TvTextField(
                                                 value = simklClientIdInput,
                                                 onValueChange = { simklClientIdInput = it },
-                                                placeholder = "Paste your personal Simkl Client ID",
-                                                isPassword = true,
+                                                placeholder = if (strings.isFrench) {
+                                                    "Collez votre Client ID Simkl (64 caractères)"
+                                                } else {
+                                                    "Paste your 64-character Simkl Client ID"
+                                                },
+                                                isPassword = false,
                                                 modifier = Modifier.weight(1f),
                                             )
                                             TvActionButton(
-                                                label = "Save",
+                                                label = if (strings.isFrench) "Enregistrer" else "Save",
                                                 compact = true,
                                                 onClick = { onSaveSimklClientId(simklClientIdInput) },
                                             )
-                                        }
-                                        if (showSimklGuide && !simkl.connected) {
-                                            SimklSetupGuideCard(compact = true)
-                                        }
-                                    }
-
-                                    // CineLite PIN Authorization Box (matches 05-settings-connections.png)
-                                    if (simklAuthUi.userCode.isNotBlank() && simklAuthUi.polling) {
-                                        val accentColor = parseHexColor(playerSettings.accentColorHex)
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .background(Color(0xFF181922))
-                                                .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(16.dp))
-                                                .padding(22.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                                        ) {
-                                            Text(
-                                                text = strings.simklStep1,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = CouchColors.TextSecondary,
-                                            )
-                                            FocusableSurface(
-                                                onClick = {
-                                                    runCatching { uriHandler.openUri(simklAuthUi.verificationUri) }
-                                                    clipboardManager.setText(AnnotatedString(simklAuthUi.verificationUri))
-                                                },
-                                                shape = RoundedCornerShape(10.dp),
-                                                containerColor = Color.Transparent,
-                                                focusedContainerColor = Color(0x1AFFFFFF),
-                                                border = null,
-                                                focusedBorder = BorderStroke(1.dp, Color.White),
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    Text(
-                                                        text = strings.simklAuthorizeLink,
-                                                        color = accentColor,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 15.sp,
-                                                    )
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.OpenInNew,
-                                                        contentDescription = null,
-                                                        tint = accentColor,
-                                                        modifier = Modifier.size(15.dp),
-                                                    )
-                                                }
-                                            }
-
-                                            Text(
-                                                text = strings.simklStep2,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = CouchColors.TextSecondary,
-                                            )
-
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(12.dp))
-                                                        .background(Color(0xFF282A36))
-                                                        .padding(horizontal = 24.dp, vertical = 12.dp),
-                                                ) {
-                                                    Text(
-                                                        text = simklAuthUi.userCode.uppercase(),
-                                                        fontFamily = FontFamily.Monospace,
-                                                        fontSize = 24.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        letterSpacing = 4.sp,
-                                                        color = Color.White,
-                                                    )
-                                                }
-                                                FocusableSurface(
-                                                    onClick = {
-                                                        clipboardManager.setText(AnnotatedString(simklAuthUi.userCode))
-                                                        onNotifyStatus("Simkl PIN copied")
-                                                    },
-                                                    modifier = Modifier.size(46.dp),
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    containerColor = Color(0xFF282A36),
-                                                    focusedContainerColor = Color.White,
-                                                    border = null,
-                                                    focusedBorder = BorderStroke(1.5.dp, Color.White),
-                                                    contentAlignment = Alignment.Center,
-                                                ) { focused ->
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.ContentCopy,
-                                                        contentDescription = "Copy PIN",
-                                                        tint = if (focused) CouchColors.BgVoid else Color.White,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
-                                            }
-
-                                            HorizontalDivider(color = Color(0x14FFFFFF))
-
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                ) {
-                                                    CircularProgressIndicator(
-                                                        color = accentColor,
-                                                        strokeWidth = 2.dp,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                    Text(
-                                                        text = strings.simklWaiting,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = CouchColors.TextSecondary,
-                                                    )
-                                                }
+                                            if (!simkl.connected && !simklAuthUi.polling) {
                                                 TvActionButton(
-                                                    label = strings.cancelBtn,
+                                                    label = if (strings.isFrench) "Générer un PIN" else "Get PIN",
+                                                    primary = true,
                                                     compact = true,
-                                                    onClick = onCancelSimklSignIn,
+                                                    onClick = {
+                                                        if (simklClientIdInput.isBlank()) showSimklGuide = true
+                                                        onStartSimklSignIn(simklClientIdInput)
+                                                    },
                                                 )
                                             }
                                         }
-                                    } else if (simklAuthUi.statusMessage.isNotBlank()) {
-                                        Text(
-                                            text = simklAuthUi.statusMessage,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = CouchColors.AccentStarlight,
+                                    }
+
+                                    // PIN Authorization Card with scannable QR code (shown right under Client ID so it needs zero scrolling)
+                                    val accentColor = parseHexColor(playerSettings.accentColorHex)
+                                    SimklPinAuthorizationCard(
+                                        simklAuthUi = simklAuthUi,
+                                        accentColor = accentColor,
+                                        onRegenerate = { onStartSimklSignIn(simklClientIdInput) },
+                                        onCancel = onCancelSimklSignIn,
+                                        onNotifyStatus = onNotifyStatus,
+                                    )
+
+                                    if (showSimklGuide && !simkl.connected && !simklAuthUi.polling) {
+                                        SimklSetupGuideCard(
+                                            compact = true,
+                                            onNotifyStatus = onNotifyStatus,
                                         )
                                     }
 
