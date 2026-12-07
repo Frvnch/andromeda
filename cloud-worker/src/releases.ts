@@ -84,10 +84,10 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.1.0",
-  "versionCode": 7,
-  "pub_date": "2026-12-06T22:35:58Z",
-  "notes": "[feature] Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.\n[fix] Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.\n[ui] Moved App Version & Updates to the top of Settings > General with an inline Update Now button and clear live status on every device.",
+  "version": "1.1.1",
+  "versionCode": 8,
+  "pub_date": "2026-12-07T00:01:02Z",
+  "notes": "[feature] Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.\n[feature] Hold OK on any poster on Android TV to open a quick-actions menu for Watched, Watchlist, Favorites, and Continue Watching.\n[ui] Moved App Version & Updates to the top of Settings > General with an inline Update Now button and clear live status on every device.\n[ui] Simplified the Library toolbar into one clean Sync button across Android TV, macOS, and Windows.\n[fix] Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.\n[fix] Fixed the Discover page showing no titles on Android TV when no filters are selected.\n[fix] Fixed thumbnails staying blank when scrolling down rows or sideways across carousels on Android TV.",
   "changes": [
     {
       "category": "feature",
@@ -95,14 +95,34 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
       "fr": "Ajout de l'application native Andromeda pour Windows avec thème sombre et mises à jour automatiques intégrées."
     },
     {
-      "category": "fix",
-      "en": "Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.",
-      "fr": "Refonte complète du système de mise à jour sur Mac, Windows et Chromecast / Android TV pour une détection et une installation fiables."
+      "category": "feature",
+      "en": "Hold OK on any poster on Android TV to open a quick-actions menu for Watched, Watchlist, Favorites, and Continue Watching.",
+      "fr": "Maintenez OK sur une affiche sur Android TV pour ouvrir le menu rapide : Vu, Liste à voir, Favoris et En cours."
     },
     {
       "category": "ui",
       "en": "Moved App Version & Updates to the top of Settings > General with an inline Update Now button and clear live status on every device.",
       "fr": "Section Version et mises à jour placée en haut de Paramètres > Général avec bouton Mettre à jour direct et statut clair sur chaque appareil."
+    },
+    {
+      "category": "ui",
+      "en": "Simplified the Library toolbar into one clean Sync button across Android TV, macOS, and Windows.",
+      "fr": "Simplification de la barre Bibliothèque avec un seul bouton Synchroniser sur Android TV, macOS et Windows."
+    },
+    {
+      "category": "fix",
+      "en": "Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.",
+      "fr": "Refonte complète du système de mise à jour sur Mac, Windows et Chromecast / Android TV pour une détection et une installation fiables."
+    },
+    {
+      "category": "fix",
+      "en": "Fixed the Discover page showing no titles on Android TV when no filters are selected.",
+      "fr": "Correction de la page Découvrir affichant aucun titre sur Android TV lorsqu'aucun filtre n'est sélectionné."
+    },
+    {
+      "category": "fix",
+      "en": "Fixed thumbnails staying blank when scrolling down rows or sideways across carousels on Android TV.",
+      "fr": "Correction des vignettes restant vides lors du défilement vertical ou horizontal sur Android TV."
     }
   ],
   "platforms": {
