@@ -84,10 +84,10 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.1.1",
-  "versionCode": 8,
-  "pub_date": "2026-12-07T00:01:02Z",
-  "notes": "[feature] Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.\n[feature] Hold OK on any poster on Android TV to open a quick-actions menu for Watched, Watchlist, Favorites, and Continue Watching.\n[ui] Moved App Version & Updates to the top of Settings > General with an inline Update Now button and clear live status on every device.\n[ui] Simplified the Library toolbar into one clean Sync button across Android TV, macOS, and Windows.\n[fix] Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.\n[fix] Fixed the Discover page showing no titles on Android TV when no filters are selected.\n[fix] Fixed thumbnails staying blank when scrolling down rows or sideways across carousels on Android TV.",
+  "version": "1.1.2",
+  "versionCode": 9,
+  "pub_date": "2026-12-07T00:19:11Z",
+  "notes": "[feature] Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.\n[feature] Hold OK on any poster on Android TV to open a quick-actions menu for Watched, Watchlist, Favorites, and Continue Watching.\n[ui] Moved App Version & Updates to the top of Settings > General with an inline Update Now button and clear live status on every device.\n[ui] Simplified the Library toolbar into one clean Sync button across Android TV, macOS, and Windows.\n[fix] Added automatic encrypted DNS fallback (1.1.1.1 / 8.8.8.8) so signing in, requesting codes, and syncing work reliably even when a router or ISP blocks workers.dev DNS.\n[fix] Reworked the in-app auto-updater across Mac, Windows, and Chromecast / Android TV for reliable version detection, installation, and automatic relaunch.\n[fix] Fixed the Discover page showing no titles on Android TV when no filters are selected.\n[fix] Fixed thumbnails staying blank when scrolling down rows or sideways across carousels on Android TV.",
   "changes": [
     {
       "category": "feature",
@@ -108,6 +108,11 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
       "category": "ui",
       "en": "Simplified the Library toolbar into one clean Sync button across Android TV, macOS, and Windows.",
       "fr": "Simplification de la barre Bibliothèque avec un seul bouton Synchroniser sur Android TV, macOS et Windows."
+    },
+    {
+      "category": "fix",
+      "en": "Added automatic encrypted DNS fallback (1.1.1.1 / 8.8.8.8) so signing in, requesting codes, and syncing work reliably even when a router or ISP blocks workers.dev DNS.",
+      "fr": "Ajout d'un DNS chiffré de secours automatique (1.1.1.1 / 8.8.8.8) pour que la connexion, les demandes de code et la synchronisation fonctionnent même si le routeur ou le FAI bloque workers.dev."
     },
     {
       "category": "fix",
