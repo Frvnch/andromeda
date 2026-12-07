@@ -49,7 +49,7 @@ class LocalProfileStore(
     override val onboardingCompleted: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
 
     private val _cloudBaseUrl = MutableStateFlow(
-        root.cloudBaseUrl.ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL },
+        CloudAccountClient.normalizeBaseUrl(root.cloudBaseUrl).ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL },
     )
     override val cloudBaseUrl: StateFlow<String> = _cloudBaseUrl.asStateFlow()
 
@@ -606,7 +606,8 @@ class LocalProfileStore(
         _activeProfileState.value = resolveActiveProfileState(root)
         _allProfiles.value = root.profiles.map { it.profile }
         _onboardingCompleted.value = root.onboardingCompleted
-        _cloudBaseUrl.value = root.cloudBaseUrl.ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL }
+        _cloudBaseUrl.value = CloudAccountClient.normalizeBaseUrl(root.cloudBaseUrl)
+            .ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL }
     }
 
     private fun loadOrSeed(): AppStoreRoot {

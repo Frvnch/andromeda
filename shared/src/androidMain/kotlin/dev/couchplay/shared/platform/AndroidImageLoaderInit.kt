@@ -21,6 +21,7 @@ private val androidTvImageOkHttpClient: OkHttpClient by lazy {
         maxRequestsPerHost = 16
     }
     OkHttpClient.Builder()
+        .dns(ResilientDohDns)
         .dispatcher(dispatcher)
         .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
         .connectTimeout(10, TimeUnit.SECONDS)

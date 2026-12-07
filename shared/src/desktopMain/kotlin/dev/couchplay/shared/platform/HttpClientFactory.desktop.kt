@@ -8,10 +8,12 @@ actual fun createPlatformHttpClient(): HttpClient = HttpClient(OkHttp) {
     followRedirects = true
     engine {
         config {
+            dns(ResilientDohDns)
             followRedirects(true)
             followSslRedirects(true)
             connectTimeout(8, TimeUnit.SECONDS)
             readTimeout(15, TimeUnit.SECONDS)
+            retryOnConnectionFailure(true)
         }
     }
 }

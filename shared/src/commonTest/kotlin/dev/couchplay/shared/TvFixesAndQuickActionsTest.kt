@@ -1,5 +1,6 @@
 package dev.couchplay.shared
 
+import dev.couchplay.shared.data.cloud.CloudAccountClient
 import dev.couchplay.shared.data.simkl.SimklClient
 import dev.couchplay.shared.data.sources.DiscoverMediaFilter
 import dev.couchplay.shared.data.sources.DiscoverSortOption
@@ -8,6 +9,7 @@ import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
+import dev.couchplay.shared.platform.DohDnsParser
 import dev.couchplay.shared.ui.DiscoverUiState
 import dev.couchplay.shared.ui.components.CardQuickActionId
 import dev.couchplay.shared.ui.components.TvLongPressState
@@ -212,5 +214,38 @@ class TvFixesAndQuickActionsTest {
             "https://image.tmdb.org/t/p/w185/small.jpg",
             optimizeTmdbUrlForTv("https://image.tmdb.org/t/p/w185/small.jpg", tvWidthPx = 420),
         )
+    }
+
+    @Test
+    fun cloudBaseUrlNormalizationStripsAccidentalInternalSpaces() {
+        assertEquals(
+            "https://andromeda-cloud.andromeda-cinema.workers.dev",
+            CloudAccountClient.normalizeBaseUrl("https:// andromeda-cloud.andromeda-cinema.workers.dev/ "),
+        )
+        assertEquals(
+            "https://andromeda-cloud.andromeda-cinema.workers.dev",
+            CloudAccountClient.normalizeBaseUrl(" \u200Bandromeda-cloud.andromeda-cinema.workers.dev/\n"),
+        )
+    }
+
+    @Test
+    fun dohDnsParserFiltersSinkholesAndClassifiesHostsCleanly() {
+        assertTrue(DohDnsParser.isPublicDomainForDoh("andromeda-cloud.andromeda-cinema.workers.dev"))
+        assertFalse(DohDnsParser.isPublicDomainForDoh("1.1.1.1"))
+        assertFalse(DohDnsParser.isPublicDomainForDoh("192.168.4.1"))
+        assertFalse(DohDnsParser.isPublicDomainForDoh("localhost"))
+        assertFalse(DohDnsParser.isPublicDomainForDoh("chromecast.local"))
+
+        val sampleDoh = """
+            {"Status":0,"Answer":[
+              {"name":"andromeda-cloud.andromeda-cinema.workers.dev","type":5,"TTL":200,"data":"alias.example."},
+              {"name":"andromeda-cloud.andromeda-cinema.workers.dev","type":1,"TTL":180,"data":"0.0.0.0"},
+              {"name":"andromeda-cloud.andromeda-cinema.workers.dev","type":1,"TTL":253,"data":"172.64.80.1"},
+              {"name":"andromeda-cloud.andromeda-cinema.workers.dev","type":1,"TTL":120,"data":"127.0.0.1"}
+            ]}
+        """.trimIndent()
+        val parsed = DohDnsParser.parseIpv4Answers(sampleDoh)
+        assertEquals(listOf("172.64.80.1"), parsed.ipv4Addresses)
+        assertEquals(253L, parsed.minTtlSeconds)
     }
 }

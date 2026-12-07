@@ -18,6 +18,7 @@ import dev.couchplay.shared.data.update.UpdateInstallOutcome
 import dev.couchplay.shared.data.update.UpdateInstallPhase
 import dev.couchplay.shared.data.update.UpdatePlatform
 import dev.couchplay.shared.data.update.UpdateProgressEvent
+import dev.couchplay.shared.platform.ResilientDohDns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -50,10 +51,12 @@ class AndroidAppUpdater(
     override val installedVersionCode: Int = BuildConfig.VERSION_CODE
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(ResilientDohDns)
         .followRedirects(true)
         .followSslRedirects(true)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     @Volatile

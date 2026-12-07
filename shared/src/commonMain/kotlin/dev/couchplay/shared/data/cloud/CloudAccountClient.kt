@@ -900,12 +900,16 @@ class CloudAccountClient(
         const val DEFAULT_CLOUD_BASE_URL = "https://andromeda-cloud.andromeda-cinema.workers.dev"
 
         fun normalizeBaseUrl(raw: String): String {
-            val trimmed = raw.trim().trimEnd('/')
-            if (trimmed.isEmpty()) return ""
-            return if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-                trimmed
+            // Strip all accidental spaces, newlines, and zero-width characters (e.g. from TV remote
+            // keyboards or pasted URLs like "https:// andromeda-cloud.andromeda-cinema.workers.dev").
+            val cleaned = raw
+                .replace(Regex("[\\s\\u200B-\\u200D\\uFEFF]+"), "")
+                .trimEnd('/')
+            if (cleaned.isEmpty()) return ""
+            return if (cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true)) {
+                cleaned
             } else {
-                "https://$trimmed"
+                "https://$cleaned"
             }
         }
     }

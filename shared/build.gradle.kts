@@ -47,6 +47,7 @@ kotlin {
 
         val desktopMain by getting {
             dependencies {
+                implementation("com.squareup.okhttp3:okhttp:4.12.0")
                 implementation("io.ktor:ktor-client-okhttp:3.0.1")
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
             }
