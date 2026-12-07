@@ -77,6 +77,7 @@ import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
 import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.launch
@@ -546,11 +547,13 @@ private fun EpisodeRow(
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF1A1D26)),
                 ) {
-                    val epThumbModel = rememberOptimizedImageModel(episode.thumbnailUrl, tvWidthPx = 360, tvHeightPx = 202)
-                    if (epThumbModel != null) {
-                        AsyncImage(
-                            model = epThumbModel,
+                    val epThumbUrl = episode.thumbnailUrl
+                    if (!epThumbUrl.isNullOrBlank()) {
+                        ResilientCardImage(
+                            url = epThumbUrl,
                             contentDescription = episode.title,
+                            tvWidthPx = 360,
+                            tvHeightPx = 202,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )

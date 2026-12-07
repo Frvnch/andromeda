@@ -49,7 +49,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.sources.DiscoveryFeedProvider
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
@@ -95,6 +94,8 @@ fun PosterCard(
 ) {
     val isTv = LocalIsTvDevice.current
     val reduceAnimations = LocalReduceAnimations.current
+    val quickActions = LocalCardQuickActions.current
+    val effectiveFocusRequester = focusRequester ?: if (isTv && quickActions != null) remember(item.id) { FocusRequester() } else null
     val focusedState = remember { mutableStateOf(false) }
     var backdropFailed by remember(item.id, item.backdropUrl) { mutableStateOf(false) }
     var posterFailed by remember(item.id, item.posterUrl) { mutableStateOf(false) }
@@ -107,7 +108,6 @@ fun PosterCard(
     } else {
         null
     }
-    val imageModel = rememberOptimizedImageModel(primaryUrl, tvWidthPx = 420, tvHeightPx = 236)
 
     val colModifier = if (cardWidth != null) modifier.width(cardWidth) else modifier.fillMaxWidth()
 
@@ -119,9 +119,20 @@ fun PosterCard(
         ) {
             FocusableSurface(
                 onClick = onClick,
+                onLongClick = if (isTv && quickActions != null) {
+                    {
+                        quickActions.open(
+                            item = item,
+                            returnFocusRequester = effectiveFocusRequester,
+                            onRemoveFromCurrentlyWatching = onRemove,
+                        )
+                    }
+                } else {
+                    null
+                },
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                    .then(if (effectiveFocusRequester != null) Modifier.focusRequester(effectiveFocusRequester) else Modifier)
                     .then(
                         if (!isTv && !reduceAnimations) {
                             Modifier.shadow(
@@ -149,13 +160,15 @@ fun PosterCard(
                 },
             ) { _ ->
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (imageModel != null) {
-                        AsyncImage(
-                            model = imageModel,
+                    if (primaryUrl != null) {
+                        ResilientCardImage(
+                            url = primaryUrl,
                             contentDescription = item.title,
+                            tvWidthPx = 420,
+                            tvHeightPx = 236,
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
-                            onError = {
+                            onFinalError = {
                                 if (!backdropFailed && primaryUrl == item.backdropUrl) {
                                     backdropFailed = true
                                 } else {
@@ -494,6 +507,18 @@ fun ContinueWatchingCard(
             append("Resume")
         }
     }
+    val mediaItem = remember(progress) {
+        MediaItem(
+            id = progress.canonicalId,
+            sourceId = "continue_watching",
+            type = progress.mediaType,
+            title = progress.title,
+            posterUrl = progress.posterUrl,
+            backdropUrl = progress.backdropUrl,
+            imdbId = progress.imdbId,
+            tmdbId = progress.tmdbId,
+        )
+    }
     CurrentlyWatchingCard(
         title = progress.title,
         subtitle = sub,
@@ -501,6 +526,7 @@ fun ContinueWatchingCard(
         posterUrl = progress.posterUrl,
         progressFraction = progress.progressFraction(),
         badgeLabel = null,
+        mediaItem = mediaItem,
         onClick = onClick,
         onRemove = onRemove,
         focusRequester = focusRequester,
@@ -516,6 +542,7 @@ fun CurrentlyWatchingCard(
     posterUrl: String?,
     progressFraction: Float? = null,
     badgeLabel: String? = null,
+    mediaItem: MediaItem? = null,
     onClick: () -> Unit,
     onRemove: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
@@ -523,6 +550,8 @@ fun CurrentlyWatchingCard(
 ) {
     val isTv = LocalIsTvDevice.current
     val reduceAnimations = LocalReduceAnimations.current
+    val quickActions = LocalCardQuickActions.current
+    val effectiveFocusRequester = focusRequester ?: if (isTv && quickActions != null && mediaItem != null) remember(title) { FocusRequester() } else null
     var backdropFailed by remember(title, backdropUrl) { mutableStateOf(false) }
     var posterFailed by remember(title, posterUrl) { mutableStateOf(false) }
     val artUrl = when {
@@ -530,7 +559,6 @@ fun CurrentlyWatchingCard(
         !posterFailed && !posterUrl.isNullOrBlank() -> posterUrl
         else -> null
     }
-    val imageModel = rememberOptimizedImageModel(artUrl, tvWidthPx = 420, tvHeightPx = 236)
 
     Box(
         modifier = modifier
@@ -539,9 +567,20 @@ fun CurrentlyWatchingCard(
     ) {
         FocusableSurface(
             onClick = onClick,
+            onLongClick = if (isTv && quickActions != null && mediaItem != null) {
+                {
+                    quickActions.open(
+                        item = mediaItem,
+                        returnFocusRequester = effectiveFocusRequester,
+                        onRemoveFromCurrentlyWatching = onRemove,
+                    )
+                }
+            } else {
+                null
+            },
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .then(if (effectiveFocusRequester != null) Modifier.focusRequester(effectiveFocusRequester) else Modifier)
                 .then(if (!isTv && !reduceAnimations) Modifier.shadow(10.dp, RoundedCornerShape(14.dp)) else Modifier),
             shape = RoundedCornerShape(14.dp),
             containerColor = CouchColors.SurfaceDark,
@@ -553,13 +592,15 @@ fun CurrentlyWatchingCard(
             outlineOffsetDp = if (isTv && reduceAnimations) 2.dp else 0.dp,
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (imageModel != null) {
-                    AsyncImage(
-                        model = imageModel,
+                if (artUrl != null) {
+                    ResilientCardImage(
+                        url = artUrl,
                         contentDescription = title,
+                        tvWidthPx = 420,
+                        tvHeightPx = 236,
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,
-                        onError = {
+                        onFinalError = {
                             if (!backdropFailed && artUrl == backdropUrl) {
                                 backdropFailed = true
                             } else {

@@ -617,6 +617,7 @@ fun HomeScreen(
                                             posterUrl = entry.item.posterUrl,
                                             progressFraction = null,
                                             badgeLabel = "SIMKL",
+                                            mediaItem = entry.item,
                                             focusRequester = cardFocus,
                                             onClick = {
                                                 viewStateStore.saveScrollPosition(pageKey, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)

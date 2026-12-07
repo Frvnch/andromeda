@@ -1333,6 +1333,116 @@ class SimklClient(
         return json.encodeToString(JsonObject.serializer(), root)
     }
 
+    internal fun buildItemSyncPayloadJson(
+        item: MediaItem,
+        resolvedSimklId: Long? = null,
+        toList: String? = null,
+    ): String {
+        val bucketKey = when {
+            item.type == MediaType.MOVIE -> "movies"
+            item.isAnime -> "anime"
+            else -> "shows"
+        }
+        val effectiveSimkl = resolvedSimklId?.takeIf { it > 0L } ?: item.simklId?.takeIf { it > 0L }
+        val effectiveImdb = item.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) }
+            ?: item.id.takeIf { it.startsWith("tt", ignoreCase = true) }
+        val effectiveTmdb = item.tmdbId?.toLongOrNull()?.takeIf { it > 0L }
+            ?: item.id.takeIf { it.startsWith("tmdb:", ignoreCase = true) }
+                ?.removePrefix("tmdb:")?.toLongOrNull()?.takeIf { it > 0L }
+        val root = buildJsonObject {
+            put(
+                bucketKey,
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            if (!toList.isNullOrBlank()) put("to", toList)
+                            if (item.title.isNotBlank()) put("title", item.title)
+                            item.year?.takeIf { it > 1900 }?.let { put("year", it) }
+                            val hasIds = effectiveSimkl != null || !effectiveImdb.isNullOrBlank() || effectiveTmdb != null
+                            if (hasIds) {
+                                put(
+                                    "ids",
+                                    buildJsonObject {
+                                        if (effectiveSimkl != null) put("simkl", effectiveSimkl)
+                                        if (!effectiveImdb.isNullOrBlank()) put("imdb", effectiveImdb)
+                                        if (effectiveTmdb != null) put("tmdb", effectiveTmdb)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                },
+            )
+        }
+        return json.encodeToString(JsonObject.serializer(), root)
+    }
+
+    suspend fun removeWatchedHistory(
+        clientId: String,
+        accessToken: String,
+        item: MediaItem,
+        resolvedSimklId: Long? = null,
+    ): Boolean = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext false
+        val payload = buildItemSyncPayloadJson(item = item, resolvedSimklId = resolvedSimklId)
+        val resp = executeHttp(
+            "POST",
+            "$API_BASE/sync/history/remove",
+            "application/json",
+            payload,
+            clientId,
+            accessToken,
+        )
+        !resp.ioError && resp.code in 200..299
+    }
+
+    suspend fun addToWatchlist(
+        clientId: String,
+        accessToken: String,
+        item: MediaItem,
+        resolvedSimklId: Long? = null,
+    ): Boolean = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext false
+        val payload = buildItemSyncPayloadJson(item = item, resolvedSimklId = resolvedSimklId, toList = "plantowatch")
+        val resp = executeHttp(
+            "POST",
+            "$API_BASE/sync/add-to-list",
+            "application/json",
+            payload,
+            clientId,
+            accessToken,
+        )
+        !resp.ioError && resp.code in 200..299
+    }
+
+    suspend fun removeFromWatchlist(
+        clientId: String,
+        accessToken: String,
+        item: MediaItem,
+        resolvedSimklId: Long? = null,
+    ): Boolean = removeWatchedHistory(clientId, accessToken, item, resolvedSimklId)
+
+    suspend fun setFavorite(
+        clientId: String,
+        accessToken: String,
+        item: MediaItem,
+        add: Boolean,
+        resolvedSimklId: Long? = null,
+    ): Boolean = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext false
+        val payload = buildItemSyncPayloadJson(item = item, resolvedSimklId = resolvedSimklId)
+        val endpoint = if (add) "$API_BASE/lists/favorites" else "$API_BASE/lists/favorites/remove"
+        val resp = executeHttp(
+            "POST",
+            endpoint,
+            "application/json",
+            payload,
+            clientId,
+            accessToken,
+        )
+        !resp.ioError && resp.code in 200..299
+    }
+
     suspend fun postQueuedPayload(clientId: String, accessToken: String, payload: String): Boolean =
         withContext(Dispatchers.Default) {
             val resp = executeHttp(

@@ -454,7 +454,7 @@ class StremioAddonProvider(
             ?: m["year"]?.jsonPrimitive?.contentOrNull
         val year = yearStr?.take(4)?.toIntOrNull()
         val rating = m["imdbRating"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0.0 }
-        val genres = m["genres"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+        val genres = (m["genres"] ?: m["genre"])?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
         val imdbId = m["imdb_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
             ?: itemId.takeIf { it.startsWith("tt") }
         val tmdbId = m["moviedb_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }

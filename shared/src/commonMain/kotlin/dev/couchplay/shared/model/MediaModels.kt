@@ -272,6 +272,43 @@ data class WatchedIndex(
         showYearlessTitles = showYearlessTitles + other.showYearlessTitles,
     )
 
+    fun without(item: MediaItem): WatchedIndex {
+        val imdb = item.imdbId?.takeIf { it.startsWith("tt") } ?: item.id.takeIf { it.startsWith("tt") }
+        val tmdb = item.tmdbId?.takeIf { it.isNotBlank() }
+            ?: item.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
+        val simkl = item.simklId?.takeIf { it > 0L }
+            ?: item.id.removePrefix("simkl_tv_").removePrefix("simkl_").toLongOrNull()?.takeIf { it > 0L }
+        val canonKeys = setOfNotNull(item.id, item.canonicalKey().takeIf { it.isNotBlank() })
+        val normTitle = normalizeTitleKey(item.title)
+        val tyKeys = buildSet {
+            val y = item.year
+            if (normTitle.isNotBlank() && y != null && y > 1900) {
+                add("$normTitle:$y")
+                add("$normTitle:${y - 1}")
+                add("$normTitle:${y + 1}")
+            }
+        }
+        return if (item.type == MediaType.SERIES) {
+            copy(
+                showImdbIds = if (imdb != null) showImdbIds - imdb else showImdbIds,
+                showTmdbIds = if (tmdb != null) showTmdbIds - tmdb else showTmdbIds,
+                showSimklIds = if (simkl != null) showSimklIds - simkl else showSimklIds,
+                showCanonicalIds = showCanonicalIds - canonKeys,
+                showTitleYears = showTitleYears - tyKeys,
+                showYearlessTitles = if (normTitle.isNotBlank()) showYearlessTitles - normTitle else showYearlessTitles,
+            )
+        } else {
+            copy(
+                movieImdbIds = if (imdb != null) movieImdbIds - imdb else movieImdbIds,
+                movieTmdbIds = if (tmdb != null) movieTmdbIds - tmdb else movieTmdbIds,
+                movieSimklIds = if (simkl != null) movieSimklIds - simkl else movieSimklIds,
+                movieCanonicalIds = movieCanonicalIds - canonKeys,
+                movieTitleYears = movieTitleYears - tyKeys,
+                movieYearlessTitles = if (normTitle.isNotBlank()) movieYearlessTitles - normTitle else movieYearlessTitles,
+            )
+        }
+    }
+
     companion object {
         val EMPTY = WatchedIndex()
 

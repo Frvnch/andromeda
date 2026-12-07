@@ -701,6 +701,152 @@ class SimklManager(
         return result
     }
 
+    fun isInWatchlist(item: MediaItem): Boolean {
+        val lib = _libraryBundle.value
+        val ptw = _planToWatch.value
+        return lib.watchlist.any { matchesMediaItem(it, item) } ||
+            ptw.movies.any { matchesMediaItem(it, item) } ||
+            ptw.shows.any { matchesMediaItem(it, item) }
+    }
+
+    fun isInFavorites(item: MediaItem): Boolean {
+        val lib = _libraryBundle.value
+        val list = if (item.type == MediaType.MOVIE) lib.favoriteMovies else lib.favoriteShows
+        return list.any { matchesMediaItem(it, item) }
+    }
+
+    suspend fun unmarkWatched(item: MediaItem): Boolean {
+        _completedWatchedIndex.value = _completedWatchedIndex.value.without(item)
+        val curLib = _libraryBundle.value
+        val updatedLib = curLib.copy(
+            watched = curLib.watched.filterNot { matchesMediaItem(it, item) },
+        )
+        _libraryBundle.value = updatedLib
+        saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, updatedLib, _userStats.value, _recommendations.value)
+
+        val cfg = syncRepository.activeProfileState.value.simkl
+        if (!cfg.connected) return false
+        val pid = activeProfileId()
+        val cid = getClientId(pid)
+        val at = ensureFreshToken(pid) ?: return false
+        val resolvedSimklId = item.simklId?.takeIf { it > 0L }
+            ?: runCatching {
+                client.resolveCandidate(cid, at, item, 0, 0, "", _watchingShows.value)?.simklId
+            }.getOrNull()
+        val ok = client.removeWatchedHistory(cid, at, item, resolvedSimklId)
+        if (ok) {
+            scope.launch { syncWatchingNow() }
+        }
+        return ok
+    }
+
+    suspend fun toggleWatchlist(item: MediaItem, add: Boolean): Boolean {
+        val curLib = _libraryBundle.value
+        val curPtw = _planToWatch.value
+        val updatedWatchlist = if (add) {
+            if (curLib.watchlist.any { matchesMediaItem(it, item) }) curLib.watchlist
+            else listOf(item) + curLib.watchlist
+        } else {
+            curLib.watchlist.filterNot { matchesMediaItem(it, item) }
+        }
+        val updatedLib = curLib.copy(watchlist = updatedWatchlist)
+        val updatedPtw = if (item.type == MediaType.MOVIE) {
+            val nextMovies = if (add) {
+                if (curPtw.movies.any { matchesMediaItem(it, item) }) curPtw.movies else listOf(item) + curPtw.movies
+            } else {
+                curPtw.movies.filterNot { matchesMediaItem(it, item) }
+            }
+            curPtw.copy(movies = nextMovies)
+        } else {
+            val nextShows = if (add) {
+                if (curPtw.shows.any { matchesMediaItem(it, item) }) curPtw.shows else listOf(item) + curPtw.shows
+            } else {
+                curPtw.shows.filterNot { matchesMediaItem(it, item) }
+            }
+            curPtw.copy(shows = nextShows)
+        }
+        _libraryBundle.value = updatedLib
+        _planToWatch.value = updatedPtw
+        saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, updatedLib, _userStats.value, _recommendations.value)
+
+        val cfg = syncRepository.activeProfileState.value.simkl
+        if (!cfg.connected) return false
+        val pid = activeProfileId()
+        val cid = getClientId(pid)
+        val at = ensureFreshToken(pid) ?: return false
+        val resolvedSimklId = item.simklId?.takeIf { it > 0L }
+            ?: runCatching {
+                client.resolveCandidate(cid, at, item, 0, 0, "", _watchingShows.value)?.simklId
+            }.getOrNull()
+        val ok = if (add) {
+            client.addToWatchlist(cid, at, item, resolvedSimklId)
+        } else {
+            client.removeFromWatchlist(cid, at, item, resolvedSimklId)
+        }
+        if (ok) {
+            scope.launch { syncWatchingNow() }
+        }
+        return ok
+    }
+
+    suspend fun toggleFavorite(item: MediaItem, add: Boolean): Boolean {
+        val curLib = _libraryBundle.value
+        val updatedLib = if (item.type == MediaType.MOVIE) {
+            val next = if (add) {
+                if (curLib.favoriteMovies.any { matchesMediaItem(it, item) }) curLib.favoriteMovies
+                else curLib.favoriteMovies + item
+            } else {
+                curLib.favoriteMovies.filterNot { matchesMediaItem(it, item) }
+            }.mapIndexed { idx, m -> m.copy(playlistRank = idx + 1, badgeLabel = "#${idx + 1}") }
+            curLib.copy(favoriteMovies = next)
+        } else {
+            val next = if (add) {
+                if (curLib.favoriteShows.any { matchesMediaItem(it, item) }) curLib.favoriteShows
+                else curLib.favoriteShows + item
+            } else {
+                curLib.favoriteShows.filterNot { matchesMediaItem(it, item) }
+            }.mapIndexed { idx, s -> s.copy(playlistRank = idx + 1, badgeLabel = "#${idx + 1}") }
+            curLib.copy(favoriteShows = next)
+        }
+        _libraryBundle.value = updatedLib
+        saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, updatedLib, _userStats.value, _recommendations.value)
+
+        val cfg = syncRepository.activeProfileState.value.simkl
+        if (!cfg.connected) return false
+        val pid = activeProfileId()
+        val cid = getClientId(pid)
+        val at = ensureFreshToken(pid) ?: return false
+        val resolvedSimklId = item.simklId?.takeIf { it > 0L }
+            ?: runCatching {
+                client.resolveCandidate(cid, at, item, 0, 0, "", _watchingShows.value)?.simklId
+            }.getOrNull()
+        val ok = client.setFavorite(cid, at, item, add = add, resolvedSimklId = resolvedSimklId)
+        if (ok) {
+            scope.launch { syncWatchingNow() }
+        }
+        return ok
+    }
+
+    private fun matchesMediaItem(a: MediaItem, b: MediaItem): Boolean {
+        if (a.type != b.type) return false
+        if (a.canonicalKey() == b.canonicalKey()) return true
+        val aImdb = a.imdbId?.takeIf { it.startsWith("tt") } ?: a.id.takeIf { it.startsWith("tt") }
+        val bImdb = b.imdbId?.takeIf { it.startsWith("tt") } ?: b.id.takeIf { it.startsWith("tt") }
+        if (aImdb != null && bImdb != null && aImdb.equals(bImdb, ignoreCase = true)) return true
+        val aTmdb = a.tmdbId?.takeIf { it.isNotBlank() } ?: a.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
+        val bTmdb = b.tmdbId?.takeIf { it.isNotBlank() } ?: b.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
+        if (aTmdb != null && bTmdb != null && aTmdb == bTmdb) return true
+        if (a.simklId != null && b.simklId != null && a.simklId > 0L && a.simklId == b.simklId) return true
+        val na = WatchedIndex.normalizeTitleKey(a.title)
+        val nb = WatchedIndex.normalizeTitleKey(b.title)
+        if (na.isNotBlank() && na == nb) {
+            val ya = a.year
+            val yb = b.year
+            if (ya == null || yb == null || kotlin.math.abs(ya - yb) <= 1) return true
+        }
+        return false
+    }
+
     fun isRecentlyMarked(dedupeKey: String): Boolean {
         val ts = dedupeMap[dedupeKey] ?: return false
         return (currentTimeMillis() - ts) < DEDUPE_TTL_MS

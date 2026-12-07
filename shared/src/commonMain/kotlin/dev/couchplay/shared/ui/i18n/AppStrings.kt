@@ -227,6 +227,21 @@ data class AppStrings(
     val updateContinueInstallBtn: String,
     val updateDoneBtn: String,
     val updateDirectDownloadBtn: String,
+    // Library Sync & Card Quick Actions
+    val librarySyncBtn: String,
+    val librarySyncingBtn: String,
+    val discoverNoResults: String,
+    val discoverResetFilters: String,
+    val quickActionsMarkWatched: String,
+    val quickActionsMarkUnwatched: String,
+    val quickActionsAddWatchlist: String,
+    val quickActionsRemoveWatchlist: String,
+    val quickActionsAddFavorites: String,
+    val quickActionsRemoveFavorites: String,
+    val quickActionsRemoveCurrentlyWatching: String,
+    val quickActionsViewDetails: String,
+    val quickActionsSimklConnectHint: String,
+    val quickActionsBackHint: String,
 ) {
     fun categoryLabel(category: ContentCategory): String = when (category) {
         ContentCategory.MOVIES -> catMovies
@@ -452,6 +467,20 @@ val EnglishStrings = AppStrings(
     updateContinueInstallBtn = "Continue Install",
     updateDoneBtn = "Done",
     updateDirectDownloadBtn = "Download Installer",
+    librarySyncBtn = "Sync",
+    librarySyncingBtn = "Syncing...",
+    discoverNoResults = "No titles matched this filter.",
+    discoverResetFilters = "Reset Filters",
+    quickActionsMarkWatched = "Mark as Watched",
+    quickActionsMarkUnwatched = "Mark as Unwatched",
+    quickActionsAddWatchlist = "Add to Watchlist",
+    quickActionsRemoveWatchlist = "Remove from Watchlist",
+    quickActionsAddFavorites = "Add to Favorites",
+    quickActionsRemoveFavorites = "Remove from Favorites",
+    quickActionsRemoveCurrentlyWatching = "Remove from Currently Watching",
+    quickActionsViewDetails = "View Details",
+    quickActionsSimklConnectHint = "Connect Simkl in Settings to sync lists",
+    quickActionsBackHint = "Press Back to close",
 )
 
 val FrenchStrings = AppStrings(
@@ -668,6 +697,20 @@ val FrenchStrings = AppStrings(
     updateContinueInstallBtn = "Poursuivre l'installation",
     updateDoneBtn = "Terminer",
     updateDirectDownloadBtn = "Télécharger manuellement",
+    librarySyncBtn = "Synchroniser",
+    librarySyncingBtn = "Synchronisation...",
+    discoverNoResults = "Aucun titre ne correspond à ce filtre.",
+    discoverResetFilters = "Réinitialiser les filtres",
+    quickActionsMarkWatched = "Marquer comme vu",
+    quickActionsMarkUnwatched = "Marquer comme non vu",
+    quickActionsAddWatchlist = "Ajouter à la liste",
+    quickActionsRemoveWatchlist = "Retirer de la liste",
+    quickActionsAddFavorites = "Ajouter aux favoris",
+    quickActionsRemoveFavorites = "Retirer des favoris",
+    quickActionsRemoveCurrentlyWatching = "Retirer de En cours",
+    quickActionsViewDetails = "Voir les détails",
+    quickActionsSimklConnectHint = "Connectez Simkl dans les paramètres pour synchroniser",
+    quickActionsBackHint = "Appuyez sur Retour pour fermer",
 )
 
 fun stringsForLanguage(code: String): AppStrings =

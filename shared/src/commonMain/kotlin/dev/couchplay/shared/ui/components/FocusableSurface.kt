@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,7 +52,88 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.ui.theme.CouchColors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+internal const val TV_LONG_PRESS_THRESHOLD_MS = 500L
+
+/**
+ * Deterministic Android TV D-pad OK / Select long-press detector:
+ * - Supports both single KeyDown + coroutine hold timer and continuous repeated KeyDown events.
+ * - Cancels normal short-press activation when long-press fires so releasing Select never clicks through.
+ * - Preserves instant short-press click on KeyUp before [holdThresholdMs].
+ */
+internal class TvLongPressState(
+    private val holdThresholdMs: Long = TV_LONG_PRESS_THRESHOLD_MS,
+    private val nowMs: () -> Long = { currentTimeMillis() },
+) {
+    var pressed: Boolean = false
+        private set
+    var longPressTriggered: Boolean = false
+        private set
+    private var pressStartMs: Long = 0L
+    private var timerJob: Job? = null
+
+    fun onSelectKeyDown(
+        scope: CoroutineScope,
+        onLongClick: () -> Unit,
+    ): Boolean {
+        val now = nowMs()
+        if (!pressed) {
+            pressed = true
+            longPressTriggered = false
+            pressStartMs = now
+            timerJob?.cancel()
+            timerJob = scope.launch {
+                delay(holdThresholdMs)
+                if (pressed && !longPressTriggered) {
+                    longPressTriggered = true
+                    onLongClick()
+                }
+            }
+        } else if (!longPressTriggered && (now - pressStartMs) >= holdThresholdMs) {
+            timerJob?.cancel()
+            timerJob = null
+            longPressTriggered = true
+            onLongClick()
+        }
+        return true
+    }
+
+    fun onSelectKeyUp(onShortClick: () -> Unit): Boolean {
+        val wasPressed = pressed
+        val wasLong = longPressTriggered
+        cancel()
+        if (!wasPressed) return true
+        if (!wasLong) {
+            onShortClick()
+        }
+        return true
+    }
+
+    fun cancel() {
+        timerJob?.cancel()
+        timerJob = null
+        pressed = false
+        longPressTriggered = false
+        pressStartMs = 0L
+    }
+}
+
+internal fun isTvSelectKey(key: Key): Boolean =
+    key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter
+
+internal fun isTvCancelLongPressKey(key: Key): Boolean =
+    key == Key.DirectionUp ||
+        key == Key.DirectionDown ||
+        key == Key.DirectionLeft ||
+        key == Key.DirectionRight ||
+        key == Key.Back ||
+        key == Key.Escape
 
 /**
  * Unified Apple tvOS / macOS focusable & hoverable surface.
@@ -78,6 +161,7 @@ fun FocusableSurface(
     outlineOffsetDp: Dp = 0.dp,
     contentAlignment: Alignment = Alignment.Center,
     onFocusedChange: (Boolean) -> Unit = {},
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.(isHighlighted: Boolean) -> Unit,
 ) {
     if (!enabled) {
@@ -106,6 +190,17 @@ fun FocusableSurface(
         // - When `recomposeContentOnFocus == false`, focus state is read ONLY in draw phase (0 recompositions)
         val isFocusedState = remember { mutableStateOf(false) }
         val currentOnFocusedChange by rememberUpdatedState(onFocusedChange)
+        val currentOnClick by rememberUpdatedState(onClick)
+        val currentOnLongClick by rememberUpdatedState(onLongClick)
+        val longPressScope = if (onLongClick != null) rememberCoroutineScope() else null
+        val longPressState = remember(onLongClick != null) {
+            if (onLongClick != null) TvLongPressState() else null
+        }
+        if (longPressState != null) {
+            DisposableEffect(longPressState) {
+                onDispose { longPressState.cancel() }
+            }
+        }
         val focusRingDp = if (focusedBorder.width < 3.dp) 3.dp else focusedBorder.width
         val hasOuterOffset = outlineOffsetDp > 0.dp
 
@@ -114,11 +209,36 @@ fun FocusableSurface(
             modifier = modifier
                 .onFocusChanged { state ->
                     val next = state.isFocused
+                    if (!next) longPressState?.cancel()
                     if (isFocusedState.value != next) {
                         isFocusedState.value = next
                         currentOnFocusedChange(next)
                     }
                 }
+                .then(
+                    if (longPressState != null && longPressScope != null) {
+                        Modifier.onPreviewKeyEvent { ev ->
+                            when {
+                                isTvSelectKey(ev.key) -> when (ev.type) {
+                                    KeyEventType.KeyDown -> longPressState.onSelectKeyDown(longPressScope) {
+                                        currentOnLongClick?.invoke()
+                                    }
+                                    KeyEventType.KeyUp -> longPressState.onSelectKeyUp {
+                                        currentOnClick()
+                                    }
+                                    else -> false
+                                }
+                                isTvCancelLongPressKey(ev.key) -> {
+                                    longPressState.cancel()
+                                    false
+                                }
+                                else -> false
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
                 .then(if (!hasOuterOffset) Modifier.clip(shape) else Modifier)
                 .drawBehind {
@@ -197,6 +317,17 @@ fun FocusableSurface(
         // Keeps GPU-composited scale + crisp focus ring with structurally invariant modifier chain.
         var isFocused by remember { mutableStateOf(false) }
         val currentOnFocusedChange by rememberUpdatedState(onFocusedChange)
+        val currentOnClick by rememberUpdatedState(onClick)
+        val currentOnLongClick by rememberUpdatedState(onLongClick)
+        val longPressScope = if (onLongClick != null) rememberCoroutineScope() else null
+        val longPressState = remember(onLongClick != null) {
+            if (onLongClick != null) TvLongPressState() else null
+        }
+        if (longPressState != null) {
+            DisposableEffect(longPressState) {
+                onDispose { longPressState.cancel() }
+            }
+        }
         val bg = if (isFocused) focusedContainerColor else containerColor
         val s = if (isFocused) scaleOnFocus.coerceAtLeast(1.04f) else 1f
         val focusRingDp = if (focusedBorder.width < 3.dp) 3.dp else focusedBorder.width
@@ -214,11 +345,36 @@ fun FocusableSurface(
                 .background(bg)
                 .onFocusChanged { state ->
                     val next = state.isFocused
+                    if (!next) longPressState?.cancel()
                     if (isFocused != next) {
                         isFocused = next
                         currentOnFocusedChange(next)
                     }
                 }
+                .then(
+                    if (longPressState != null && longPressScope != null) {
+                        Modifier.onPreviewKeyEvent { ev ->
+                            when {
+                                isTvSelectKey(ev.key) -> when (ev.type) {
+                                    KeyEventType.KeyDown -> longPressState.onSelectKeyDown(longPressScope) {
+                                        currentOnLongClick?.invoke()
+                                    }
+                                    KeyEventType.KeyUp -> longPressState.onSelectKeyUp {
+                                        currentOnClick()
+                                    }
+                                    else -> false
+                                }
+                                isTvCancelLongPressKey(ev.key) -> {
+                                    longPressState.cancel()
+                                    false
+                                }
+                                else -> false
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
                 .drawWithContent {
                     drawContent()

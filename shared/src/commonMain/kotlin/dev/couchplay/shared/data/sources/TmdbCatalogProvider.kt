@@ -1827,6 +1827,31 @@ class TmdbCatalogProvider(
                 fallbackAddon.getCatalogPage("tmdb.top", type, genreChip?.elfhostedName, 0)
             }.getOrDefault(emptyList())
         }
+        // Secondary fallback to Cloudflare-cached Cinemeta catalog when Cloud TMDB is unavailable
+        // and tmdb.elfhosted.com is rate-limited or unreachable (prevents empty Discover on Android TV).
+        if (raw.isEmpty()) {
+            val cinemetaGenre = genreChip?.elfhostedName
+            raw = runCatching {
+                cinemetaAddon.getCatalogPage("top", type, cinemetaGenre, skip)
+            }.getOrDefault(emptyList())
+            if (raw.isEmpty() && skip > 0) {
+                raw = runCatching {
+                    cinemetaAddon.getCatalogPage("top", type, cinemetaGenre, 0)
+                }.getOrDefault(emptyList())
+            }
+            if (raw.isEmpty() && cinemetaGenre != null) {
+                val unfiltered = runCatching {
+                    cinemetaAddon.getCatalogPage("top", type, null, 0)
+                }.getOrDefault(emptyList())
+                val needle = cinemetaGenre.lowercase()
+                raw = unfiltered.filter { item ->
+                    item.genres.any { g ->
+                        val low = g.lowercase()
+                        low == needle || low.contains(needle) || needle.contains(low)
+                    }
+                }
+            }
+        }
         return sortItemsLocally(raw, sortOption)
     }
 

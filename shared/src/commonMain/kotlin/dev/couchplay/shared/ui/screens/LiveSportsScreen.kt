@@ -50,7 +50,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.sources.LiveSportsProvider
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.StreamSource
@@ -60,11 +59,11 @@ import dev.couchplay.shared.ui.components.CrtWarpBackground
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
+import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvDialogWrapper
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
-import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -485,7 +484,6 @@ fun LiveSportEventCard(
     modifier: Modifier = Modifier,
 ) {
     val art = event.backdropUrl ?: event.posterUrl
-    val model = rememberOptimizedImageModel(art, tvWidthPx = 480, tvHeightPx = 270)
 
     FocusableSurface(
         onClick = onClick,
@@ -500,10 +498,12 @@ fun LiveSportEventCard(
         scaleOnFocus = 1.03f,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (model != null) {
-                AsyncImage(
-                    model = model,
+            if (!art.isNullOrBlank()) {
+                ResilientCardImage(
+                    url = art,
                     contentDescription = event.title,
+                    tvWidthPx = 480,
+                    tvHeightPx = 270,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )

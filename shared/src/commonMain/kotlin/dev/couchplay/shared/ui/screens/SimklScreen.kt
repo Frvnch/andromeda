@@ -419,45 +419,20 @@ fun SimklScreen(
                 .padding(start = 44.dp, end = 44.dp, top = if (isTv) 72.dp else 80.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp),
         ) {
-            // Top Row: Library Title + 3 Live Simkl API Stat Cards + Sync Button (SPEC §9.2)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = strings.libraryTitle,
-                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp),
-                        color = Color.White,
-                    )
-                    if (simklConfig.username.isNotBlank()) {
-                        Text(
-                            text = "Simkl · ${simklConfig.username}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = CouchColors.TextSecondary,
-                        )
-                    }
-                }
-                TvActionButton(
-                    label = "Sync",
-                    leadingIcon = Icons.Rounded.Refresh,
-                    compact = true,
-                    modifier = if (isTv) {
-                        Modifier
-                            .focusProperties { down = firstStatusPillFocus }
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
-                                    navCoordinator.focusTopNav()
-                                } else {
-                                    false
-                                }
-                            }
-                    } else {
-                        Modifier
-                    },
-                    onClick = onSyncNow,
+            // Top Row: Library Title (broken standalone top-right Sync button removed — use Row 3 Sync action)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = strings.libraryTitle,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp),
+                    color = Color.White,
                 )
+                if (simklConfig.username.isNotBlank()) {
+                    Text(
+                        text = "Simkl · ${simklConfig.username}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CouchColors.TextSecondary,
+                    )
+                }
             }
 
             // Strictly 3 Simkl API Stat Cards
@@ -638,7 +613,10 @@ fun SimklScreen(
                 }
             }
 
-            // Row 3 — Search Input (Click-to-Edit on TV) + Sources Pill + Sort Dropdown
+            // Row 3 — Search Input (Click-to-Edit on TV) + Sync Action + Sort Dropdown
+            val syncBtnFocus = remember { FocusRequester() }
+            val sortBtnFocus = remember { FocusRequester() }
+            val isSyncing = syncStatus == SimklSyncStatus.SYNCING
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -670,12 +648,26 @@ fun SimklScreen(
                     placeholder = strings.librarySearchPlaceholder,
                     modifier = Modifier
                         .weight(1f)
-                        .focusRequester(filterRowFocus),
+                        .focusRequester(filterRowFocus)
+                        .then(
+                            if (isTv) Modifier.focusProperties { right = syncBtnFocus } else Modifier,
+                        ),
                 )
                 TvActionButton(
-                    label = "Sources: Simkl",
+                    label = if (isSyncing) strings.librarySyncingBtn else strings.librarySyncBtn,
+                    leadingIcon = Icons.Rounded.Refresh,
                     compact = true,
-                    onClick = onSyncNow,
+                    modifier = if (isTv) {
+                        Modifier
+                            .focusRequester(syncBtnFocus)
+                            .focusProperties {
+                                left = filterRowFocus
+                                right = sortBtnFocus
+                            }
+                    } else {
+                        Modifier
+                    },
+                    onClick = { if (!isSyncing) onSyncNow() },
                 )
                 val sortLabel = when (sortMode) {
                     LibrarySortMode.DEFAULT -> when (statusFilter) {
@@ -691,6 +683,13 @@ fun SimklScreen(
                     label = sortLabel,
                     leadingIcon = Icons.AutoMirrored.Rounded.Sort,
                     compact = true,
+                    modifier = if (isTv) {
+                        Modifier
+                            .focusRequester(sortBtnFocus)
+                            .focusProperties { left = syncBtnFocus }
+                    } else {
+                        Modifier
+                    },
                     onClick = {
                         val all = LibrarySortMode.entries
                         val next = all[(all.indexOf(sortMode) + 1) % all.size]

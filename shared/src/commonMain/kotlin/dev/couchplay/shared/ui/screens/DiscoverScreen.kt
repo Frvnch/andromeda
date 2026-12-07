@@ -66,7 +66,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.sources.BrandEntity
 import dev.couchplay.shared.data.sources.DiscoverMediaFilter
 import dev.couchplay.shared.data.sources.DiscoverSortOption
@@ -80,14 +79,15 @@ import dev.couchplay.shared.ui.NavTab
 import dev.couchplay.shared.ui.components.BrandLogoImage
 import dev.couchplay.shared.ui.components.CrtWarpBackground
 import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalCardQuickActions
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
 import dev.couchplay.shared.ui.components.LocalWatchedIndex
+import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.SegmentedPillRow
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
-import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -109,6 +109,7 @@ fun DiscoverScreen(
     brandLogos: Map<String, String> = emptyMap(),
     loading: Boolean,
     onFilterChanged: (DiscoverMediaFilter, DiscoverSortOption, Int?) -> Unit,
+    onEnsureLoaded: () -> Unit = {},
     onLoadNextPage: () -> Unit,
     onOpenBrand: (BrandEntity) -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
@@ -134,6 +135,19 @@ fun DiscoverScreen(
     val sortOption = uiState.sortOption
     val selectedGenreId = uiState.selectedGenreId
     val isBrandsMode = mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS
+
+    // Guarantee Discover automatically triggers an initial load if mounted with empty items
+    // (e.g., after preference change, profile switch, or settings reset) without looping offline.
+    var autoLoadRequestedForKey by remember { mutableStateOf<String?>(null) }
+    val filterLoadKey = "${mediaFilter.name}:${sortOption.name}:${selectedGenreId ?: "all"}"
+    LaunchedEffect(filterLoadKey, isBrandsMode, items.isEmpty(), loading) {
+        if (!isBrandsMode && items.isEmpty() && !loading && autoLoadRequestedForKey != filterLoadKey) {
+            autoLoadRequestedForKey = filterLoadKey
+            onEnsureLoaded()
+        } else if (items.isNotEmpty() && autoLoadRequestedForKey == filterLoadKey) {
+            autoLoadRequestedForKey = null
+        }
+    }
 
     val pageKey = "tab_${NavTab.DISCOVER.name}"
     val pendingFocusKey = rememberPendingFocusKeyFor(pageKey)
@@ -405,7 +419,40 @@ fun DiscoverScreen(
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
                 }
                 items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No titles matched this filter.", color = CouchColors.TextSecondary)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(strings.discoverNoResults, color = CouchColors.TextSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TvActionButton(
+                                label = strings.retryBtn,
+                                primary = true,
+                                compact = true,
+                                onClick = {
+                                    autoLoadRequestedForKey = null
+                                    triggerReload(mediaFilter, sortOption, selectedGenreId)
+                                },
+                            )
+                            if (mediaFilter != DiscoverMediaFilter.ALL ||
+                                sortOption != DiscoverSortOption.MOST_POPULAR ||
+                                selectedGenreId != null
+                            ) {
+                                TvActionButton(
+                                    label = strings.discoverResetFilters,
+                                    compact = true,
+                                    onClick = {
+                                        autoLoadRequestedForKey = null
+                                        triggerReload(
+                                            nextFilter = DiscoverMediaFilter.ALL,
+                                            nextSort = DiscoverSortOption.MOST_POPULAR,
+                                            nextGenre = null,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
                 else -> {
                     val gridState = rememberPersistentLazyGridState(key = pageKey, itemCount = items.size)
@@ -531,9 +578,17 @@ fun VerticalDiscoverPosterCard(
     focusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
+    val isTv = LocalIsTvDevice.current
+    val quickActions = LocalCardQuickActions.current
+    val effectiveFocusRequester = focusRequester ?: if (isTv && quickActions != null) remember(item.id) { FocusRequester() } else null
     val isWatched = LocalWatchedIndex.current.isWatched(item)
-    val art = item.posterUrl ?: item.backdropUrl
-    val model = rememberOptimizedImageModel(art, tvWidthPx = 340, tvHeightPx = 510)
+    var posterFailed by remember(item.id, item.posterUrl) { mutableStateOf(false) }
+    var backdropFailed by remember(item.id, item.backdropUrl) { mutableStateOf(false) }
+    val art = when {
+        !posterFailed && !item.posterUrl.isNullOrBlank() -> item.posterUrl
+        !backdropFailed && !item.backdropUrl.isNullOrBlank() -> item.backdropUrl
+        else -> null
+    }
     var cardFocused by remember { mutableStateOf(false) }
 
     Column(
@@ -547,25 +602,62 @@ fun VerticalDiscoverPosterCard(
         ) {
             FocusableSurface(
                 onClick = onClick,
+                onLongClick = if (isTv && quickActions != null) {
+                    {
+                        quickActions.open(
+                            item = item,
+                            returnFocusRequester = effectiveFocusRequester,
+                            onRemoveFromCurrentlyWatching = null,
+                        )
+                    }
+                } else {
+                    null
+                },
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+                    .then(if (effectiveFocusRequester != null) Modifier.focusRequester(effectiveFocusRequester) else Modifier),
                 shape = RoundedCornerShape(12.dp),
                 containerColor = Color(0xFF151722),
                 focusedContainerColor = Color(0xFF1E2130),
                 border = BorderStroke(1.dp, Color(0x14FFFFFF)),
-                focusedBorder = BorderStroke(if (LocalIsTvDevice.current) 3.dp else 2.5.dp, Color.White),
+                focusedBorder = BorderStroke(if (isTv) 3.dp else 2.5.dp, Color.White),
                 scaleOnFocus = 1.045f,
+                recomposeContentOnFocus = false,
                 onFocusedChange = { cardFocused = it },
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (model != null) {
-                        AsyncImage(
-                            model = model,
+                    if (art != null) {
+                        ResilientCardImage(
+                            url = art,
                             contentDescription = item.title,
+                            tvWidthPx = 340,
+                            tvHeightPx = 510,
                             contentScale = ContentScale.Crop,
+                            onFinalError = {
+                                if (!posterFailed && art == item.posterUrl) {
+                                    posterFailed = true
+                                } else {
+                                    backdropFailed = true
+                                }
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF181C2A))
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = CouchColors.TextPrimary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     // Top-left badge: #1..#N playlist rank for Favorites, or unified dark/gold NEW SEASON / UNRELEASED pill
                     when {

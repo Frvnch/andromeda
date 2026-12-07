@@ -63,9 +63,13 @@ import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
 import dev.couchplay.shared.ui.components.AppPlatform
+import dev.couchplay.shared.ui.components.CardQuickActionsController
+import dev.couchplay.shared.ui.components.CardQuickActionsModal
+import dev.couchplay.shared.ui.components.CardQuickActionsRequest
 import dev.couchplay.shared.ui.components.DesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.FocusTrapRegistry
 import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalCardQuickActions
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
@@ -160,9 +164,13 @@ fun CouchPlayApp(
 
         var showProfileSwitcher by remember { mutableStateOf(false) }
         var showNotifications by remember { mutableStateOf(false) }
+        var activeQuickActions by remember { mutableStateOf<CardQuickActionsRequest?>(null) }
 
         val profileBtnFocus = remember { FocusRequester() }
         val notificationsBtnFocus = remember { FocusRequester() }
+        val cardQuickActionsController = remember {
+            CardQuickActionsController { req -> activeQuickActions = req }
+        }
 
         LaunchedEffect(statusBanner) {
             if (statusBanner != null) {
@@ -216,6 +224,7 @@ fun CouchPlayApp(
             LocalBringIntoViewSpec provides effectiveBringIntoViewSpec,
             LocalTvBrowseNavCoordinator provides tvNavCoordinator,
             LocalPlaybackReturnFocus provides playbackReturnFocus,
+            LocalCardQuickActions provides if (isTvDevice) cardQuickActionsController else null,
         ) {
             val backgroundFocusBlocked = focusTrapRegistry.hasRootBlockingOverlay || onboardingUi.active
             val isAuthenticated = allProfiles.isNotEmpty() &&
@@ -600,6 +609,43 @@ fun CouchPlayApp(
                     )
                 }
 
+                activeQuickActions?.let { req ->
+                    // Observe Simkl lists reactively only while the quick-actions modal is visible
+                    val modalLibraryBundle by controller.simklLibraryBundle.collectAsState()
+                    val modalPlanToWatch by controller.simklPlanToWatch.collectAsState()
+                    val isWatched = remember(watchedIndex, req.item) {
+                        watchedIndex.isWatched(req.item)
+                    }
+                    val isInWatchlist = remember(modalLibraryBundle, modalPlanToWatch, req.item) {
+                        controller.isItemInWatchlist(req.item)
+                    }
+                    val isInFavorites = remember(modalLibraryBundle, req.item) {
+                        controller.isItemInFavorites(req.item)
+                    }
+                    CardQuickActionsModal(
+                        request = req,
+                        simklConnected = profileState.simkl.connected,
+                        isWatched = isWatched,
+                        isInWatchlist = isInWatchlist,
+                        isInFavorites = isInFavorites,
+                        onToggleWatched = { markWatched ->
+                            controller.toggleItemWatched(req.item, markWatched = markWatched)
+                        },
+                        onToggleWatchlist = {
+                            controller.toggleItemWatchlist(req.item)
+                        },
+                        onToggleFavorite = {
+                            controller.toggleItemFavorite(req.item)
+                        },
+                        onOpenDetails = {
+                            controller.openDetail(req.item)
+                        },
+                        onDismiss = {
+                            activeQuickActions = null
+                        },
+                    )
+                }
+
                 statusBanner?.let { msg ->
                     Box(
                         modifier = Modifier
@@ -827,6 +873,7 @@ private fun BrowseTabHost(
                 brandLogos = brandLogos,
                 loading = discoverLoading,
                 onFilterChanged = { f, s, g -> controller.loadDiscover(f, s, g, page = 1, append = false) },
+                onEnsureLoaded = { controller.ensureDiscoverLoaded() },
                 onLoadNextPage = { controller.loadNextDiscoverPage() },
                 onOpenBrand = { controller.openBrandCatalog(it) },
                 onOpenDetail = { controller.openDetail(it) },

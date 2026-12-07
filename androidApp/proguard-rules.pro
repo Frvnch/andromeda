@@ -28,6 +28,7 @@
 -dontwarn coil3.**
 -keep class okhttp3.** { *; }
 -dontwarn okhttp3.**
+-keep class okio.** { *; }
 -dontwarn okio.**
 -dontwarn org.slf4j.**
 -dontwarn java.lang.invoke.**

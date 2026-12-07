@@ -964,6 +964,17 @@ class CouchPlayController(
         ContentCategory.ANIMATION -> NavTab.HOME
     }
 
+    private var discoverRequestSeq: Long = 0L
+
+    fun ensureDiscoverLoaded() {
+        val ui = _discoverUiState.value
+        if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
+            ensureBrandLogosLoaded()
+        } else if (_discoverItems.value.isEmpty() && !_discoverLoading.value) {
+            loadDiscover(ui.mediaFilter, ui.sortOption, ui.selectedGenreId, page = 1, append = false)
+        }
+    }
+
     fun loadDiscover(
         mediaFilter: DiscoverMediaFilter,
         sortOption: DiscoverSortOption,
@@ -991,36 +1002,46 @@ class CouchPlayController(
         }
 
         if (mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
+            discoverRequestSeq++
             discoverJob?.cancel()
             _discoverLoading.value = false
             ensureBrandLogosLoaded()
             return
         }
 
+        val reqSeq = ++discoverRequestSeq
         discoverJob?.cancel()
+        if (!append) {
+            // Set synchronously before coroutine dispatch so Discover never flashes "No titles matched this filter."
+            _discoverLoading.value = true
+            if (filterChanged) _discoverItems.value = emptyList()
+        }
         discoverJob = scope.launch {
-            if (!append) {
-                _discoverLoading.value = true
-                if (filterChanged) _discoverItems.value = emptyList()
+            try {
+                val prefs = activeProfileState.value.preferences
+                val baseUrl = store.cloudBaseUrl.value
+                val fetched = runCatching {
+                    tmdbCatalog.loadDiscoverCatalog(
+                        mediaFilter = mediaFilter,
+                        sortOption = sortOption,
+                        genreId = genreId,
+                        page = page,
+                        cloudBaseUrl = baseUrl,
+                        prefs = prefs,
+                    )
+                }.getOrDefault(emptyList())
+                if (discoverRequestSeq == reqSeq) {
+                    _discoverItems.value = if (append) {
+                        (_discoverItems.value + fetched).distinctBy { "${it.type}:${it.canonicalKey()}" }
+                    } else {
+                        fetched
+                    }
+                }
+            } finally {
+                if (discoverRequestSeq == reqSeq) {
+                    _discoverLoading.value = false
+                }
             }
-            val prefs = activeProfileState.value.preferences
-            val baseUrl = store.cloudBaseUrl.value
-            val fetched = runCatching {
-                tmdbCatalog.loadDiscoverCatalog(
-                    mediaFilter = mediaFilter,
-                    sortOption = sortOption,
-                    genreId = genreId,
-                    page = page,
-                    cloudBaseUrl = baseUrl,
-                    prefs = prefs,
-                )
-            }.getOrDefault(emptyList())
-            _discoverItems.value = if (append) {
-                (_discoverItems.value + fetched).distinctBy { "${it.type}:${it.canonicalKey()}" }
-            } else {
-                fetched
-            }
-            _discoverLoading.value = false
         }
     }
 
@@ -1143,6 +1164,9 @@ class CouchPlayController(
             }
             scheduleCloudBackup()
             refreshHome()
+            if (_selectedTab.value == NavTab.DISCOVER) {
+                ensureDiscoverLoaded()
+            }
         }
     }
 
@@ -1156,6 +1180,9 @@ class CouchPlayController(
             scheduleCloudBackup()
             _statusBanner.value = "All settings restored to defaults"
             refreshHome()
+            if (_selectedTab.value == NavTab.DISCOVER) {
+                ensureDiscoverLoaded()
+            }
         }
     }
 
@@ -3284,7 +3311,53 @@ class CouchPlayController(
             } else {
                 store.removeProgress(item.canonicalKey())
                 scheduleCloudBackup()
-                _statusBanner.value = "Removed \"${item.title}\" from local watched history"
+                val simklConnected = activeProfileState.value.simkl.connected
+                val synced = if (simklConnected) simklManager.unmarkWatched(item) else false
+                _statusBanner.value = if (synced) {
+                    "Marked \"${item.title}\" as unwatched (synced to Simkl)"
+                } else {
+                    "Marked \"${item.title}\" as unwatched"
+                }
+            }
+        }
+    }
+
+    fun isItemInWatchlist(item: MediaItem): Boolean = simklManager.isInWatchlist(item)
+
+    fun isItemInFavorites(item: MediaItem): Boolean = simklManager.isInFavorites(item)
+
+    fun toggleItemWatchlist(item: MediaItem) {
+        val add = !simklManager.isInWatchlist(item)
+        scope.launch {
+            val simklConnected = activeProfileState.value.simkl.connected
+            if (!simklConnected) {
+                _statusBanner.value = "Connect Simkl in Settings → Connections to sync your watchlist"
+                return@launch
+            }
+            val synced = simklManager.toggleWatchlist(item, add = add)
+            _statusBanner.value = when {
+                add && synced -> "Added \"${item.title}\" to Watchlist (Simkl)"
+                add -> "Added \"${item.title}\" to Watchlist (offline)"
+                synced -> "Removed \"${item.title}\" from Watchlist (Simkl)"
+                else -> "Removed \"${item.title}\" from Watchlist (offline)"
+            }
+        }
+    }
+
+    fun toggleItemFavorite(item: MediaItem) {
+        val add = !simklManager.isInFavorites(item)
+        scope.launch {
+            val simklConnected = activeProfileState.value.simkl.connected
+            if (!simklConnected) {
+                _statusBanner.value = "Connect Simkl in Settings → Connections to sync favorites"
+                return@launch
+            }
+            val synced = simklManager.toggleFavorite(item, add = add)
+            _statusBanner.value = when {
+                add && synced -> "Added \"${item.title}\" to Favorites (Simkl)"
+                add -> "Added \"${item.title}\" to Favorites (offline)"
+                synced -> "Removed \"${item.title}\" from Favorites (Simkl)"
+                else -> "Removed \"${item.title}\" from Favorites (offline)"
             }
         }
     }

@@ -3,17 +3,31 @@ package dev.couchplay.shared.ui.components
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
+import coil3.compose.rememberAsyncImagePainter
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.size.Precision
@@ -278,7 +292,11 @@ fun buildOptimizedImageRequest(
     isTv: Boolean,
 ): ImageRequest {
     val resolvedUrl = if (isTv) optimizeTmdbUrlForTv(url, tvWidthPx) else url
-    val builder = ImageRequest.Builder(platformContext).data(resolvedUrl)
+    val builder = ImageRequest.Builder(platformContext)
+        .data(resolvedUrl)
+        .memoryCachePolicy(CachePolicy.ENABLED)
+        .diskCachePolicy(CachePolicy.ENABLED)
+        .networkCachePolicy(CachePolicy.ENABLED)
     if (isTv) {
         builder.size(tvWidthPx, tvHeightPx).precision(Precision.INEXACT)
     }
@@ -326,4 +344,62 @@ fun rememberOptimizedImageModel(
             isTv = true,
         )
     }
+}
+
+/**
+ * Lazy-list / TV-resilient card thumbnail image:
+ * - Downsamples TMDB URLs (`w342` / `w500`) and constrains decoded dimensions in TV mode.
+ * - Restarts any Coil 3.0.4 painter left `Empty` after LazyRow/LazyColumn/LazyVerticalGrid
+ *   prefetch cancellation (#3379) so cards revealed by scrolling always load cleanly.
+ * - Automatically retries once on transient network/socket error before invoking [onFinalError].
+ */
+@Composable
+fun ResilientCardImage(
+    url: String,
+    contentDescription: String?,
+    tvWidthPx: Int,
+    tvHeightPx: Int,
+    contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
+    onFinalError: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    var retryCount by remember(url) { mutableIntStateOf(0) }
+    var reportedFinalError by remember(url) { mutableStateOf(false) }
+    val currentOnFinalError by rememberUpdatedState(onFinalError)
+    val model = rememberOptimizedImageModel(url, tvWidthPx = tvWidthPx, tvHeightPx = tvHeightPx)
+    val painter = rememberAsyncImagePainter(model = model)
+    val state by painter.state.collectAsState()
+
+    LaunchedEffect(model, painter) {
+        withFrameNanos { }
+        if (painter.state.value is AsyncImagePainter.State.Empty) {
+            painter.restart()
+        }
+        delay(150L)
+        if (painter.state.value is AsyncImagePainter.State.Empty) {
+            painter.restart()
+        }
+    }
+
+    LaunchedEffect(state, url) {
+        if (state is AsyncImagePainter.State.Error) {
+            if (retryCount < 1) {
+                delay(350L)
+                retryCount++
+                painter.restart()
+            } else if (!reportedFinalError) {
+                reportedFinalError = true
+                currentOnFinalError()
+            }
+        }
+    }
+
+    Image(
+        painter = painter,
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        alignment = alignment,
+        modifier = modifier,
+    )
 }
