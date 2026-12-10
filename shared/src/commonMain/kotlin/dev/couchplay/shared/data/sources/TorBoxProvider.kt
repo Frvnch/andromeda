@@ -610,7 +610,10 @@ class TorBoxProvider(
             }
         }
 
-        fun rankStreams(streams: List<StreamSource>): List<StreamSource> {
+        fun rankStreams(
+            streams: List<StreamSource>,
+            preferredLanguage: String = "en",
+        ): List<StreamSource> {
             fun qualityRank(tag: String): Int = when (StreamMetadataParser.normalizeQuality(tag)) {
                 "4K" -> 4
                 "1080p" -> 3
@@ -629,6 +632,7 @@ class TorBoxProvider(
                 .sortedWith(
                     compareByDescending<StreamSource> { it.isDirectPlayable }
                         .thenByDescending { isInstantCachedStream(it) }
+                        .thenBy { StreamMetadataParser.languagePreferenceRank(it, preferredLanguage) }
                         .thenByDescending { qualityRank(it.qualityTag) }
                         .thenBy { tierBitrateFitPenalty(it.qualityTag, it.sizeTag) }
                         .thenBy { providerRank(it) }
@@ -645,8 +649,9 @@ class TorBoxProvider(
             perTierLimit: Int = 6,
             maxTotal: Int = 24,
             pinnedStreamId: String? = null,
+            preferredLanguage: String = "en",
         ): List<StreamSource> {
-            val direct = rankStreams(streams.filter { it.isDirectPlayable })
+            val direct = rankStreams(streams.filter { it.isDirectPlayable }, preferredLanguage = preferredLanguage)
             if (direct.isEmpty()) return emptyList()
 
             val byTier = LinkedHashMap<String, MutableList<StreamSource>>()

@@ -2,6 +2,7 @@ package dev.couchplay.shared.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,32 +44,46 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.couchplay.shared.data.sources.AvailableLanguagesInfo
 import dev.couchplay.shared.data.sources.StreamMetadataParser
 import dev.couchplay.shared.model.Episode
+import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
+import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
+import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalPlaybackReturnFocus
 import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.TvActionButton
@@ -80,8 +95,10 @@ import dev.couchplay.shared.ui.components.liquidGlassSurface
 import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.theme.CouchColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun DetailScreen(
     detail: MediaDetail,
@@ -90,6 +107,9 @@ fun DetailScreen(
     streamsLoading: Boolean,
     torBoxUnavailable: Boolean = false,
     preferredQuality: String = "1080p",
+    preferredLanguage: String = "en",
+    availableLanguages: AvailableLanguagesInfo = AvailableLanguagesInfo(),
+    allProgress: List<WatchProgress> = emptyList(),
     getProgress: (String, Int, Int) -> WatchProgress?,
     onPlayPrimary: (season: Int, episode: Int, episodeTitle: String) -> Unit,
     onPlayTrailer: (youtubeId: String, title: String) -> Unit,
@@ -101,10 +121,31 @@ fun DetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
+    val isTv = LocalIsTvDevice.current
+    val watchedIndex = LocalWatchedIndex.current
+    val focusTrapRegistry = LocalFocusTrapRegistry.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val isOverlayBlocking = focusTrapRegistry.hasRootBlockingOverlay
     val item = detail.item
-    var selectedSeasonNum by remember(detail.seasons) {
-        mutableIntStateOf(detail.seasons.firstOrNull()?.number ?: 1)
+
+    val progressResolution = remember(detail, allProgress, watchedIndex) {
+        ShowProgressResolver.resolve(
+            detail = detail,
+            allProgress = allProgress,
+            watchedIndex = watchedIndex,
+        )
     }
+
+    var userPickedSeason by remember(item.canonicalKey()) { mutableStateOf(false) }
+    var selectedSeasonNum by remember(item.canonicalKey()) {
+        mutableIntStateOf(progressResolution.activeSeasonNumber)
+    }
+    LaunchedEffect(progressResolution.activeSeasonNumber, detail.seasons.size) {
+        if (!userPickedSeason && detail.seasons.isNotEmpty()) {
+            selectedSeasonNum = progressResolution.activeSeasonNumber
+        }
+    }
+
     var showStreamPicker by remember { mutableStateOf(false) }
     var pendingStreamSeason by remember { mutableIntStateOf(0) }
     var pendingStreamEpisode by remember { mutableIntStateOf(0) }
@@ -112,18 +153,50 @@ fun DetailScreen(
     var logoFailed by remember(item.logoUrl) { mutableStateOf(false) }
 
     val primaryFocus = remember { FocusRequester() }
+    val backBtnFocus = remember { FocusRequester() }
     val serversBtnFocus = remember { FocusRequester() }
+    val activeSeasonFocus = remember { FocusRequester() }
+    val firstEpisodeFocus = remember { FocusRequester() }
     val playbackReturnFocus = LocalPlaybackReturnFocus.current
     val detailListState = rememberLazyListState()
+    val seasonListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(item.canonicalKey()) {
+
+    var initialFocusApplied by remember(item.canonicalKey()) { mutableStateOf(false) }
+    var heroRowHasFocus by remember(item.canonicalKey()) { mutableStateOf(false) }
+
+    // Deterministically focus the primary Play/Resume button once any opening overlay/dialog has
+    // fully released focus and the Activity window is active (fixes Long-Press -> "View Details").
+    LaunchedEffect(item.canonicalKey(), isOverlayBlocking, windowFocused) {
+        if (isOverlayBlocking || !windowFocused || initialFocusApplied) return@LaunchedEffect
         runCatching { detailListState.scrollToItem(0, 0) }
-        runCatching { primaryFocus.requestFocus() }
+        withFrameNanos { }
+        val granted = runCatching { primaryFocus.requestFocus(); true }.getOrDefault(false)
+        if (!granted || !heroRowHasFocus) {
+            delay(65L)
+            if (!heroRowHasFocus && !focusTrapRegistry.hasRootBlockingOverlay) {
+                runCatching { primaryFocus.requestFocus() }
+            }
+        }
+        if (!heroRowHasFocus) {
+            delay(140L)
+            if (!heroRowHasFocus && !focusTrapRegistry.hasRootBlockingOverlay) {
+                runCatching { primaryFocus.requestFocus() }
+            }
+        }
+        initialFocusApplied = true
+    }
+
+    // Keep the auto-selected season pill scrolled into view (e.g. Season 3 / Season 5)
+    LaunchedEffect(selectedSeasonNum, detail.seasons.size) {
+        val idx = detail.seasons.indexOfFirst { it.number == selectedSeasonNum }
+        if (idx > 0) {
+            runCatching { seasonListState.scrollToItem(idx) }
+        }
     }
 
     val selectedSeason = detail.seasons.firstOrNull { it.number == selectedSeasonNum }
         ?: detail.seasons.firstOrNull()
-    val firstEp = selectedSeason?.episodes?.firstOrNull()
     val primaryTrailer = detail.trailers.firstOrNull()
         ?: item.trailerYoutubeId?.let { dev.couchplay.shared.model.TrailerInfo(it, "${item.title} — Trailer") }
 
@@ -246,7 +319,12 @@ fun DetailScreen(
                             Spacer(Modifier.height(10.dp))
                         }
 
-                        InlineHeroMetadata(item = item)
+                        InlineHeroMetadata(
+                            item = item,
+                            isWatchedOverride = progressResolution.isFullyWatched,
+                            availableLanguagesBadge = availableLanguages.badgeLabel,
+                            hasVfq = availableLanguages.hasVfq,
+                        )
 
                         if (item.overview.isNotBlank()) {
                             Spacer(Modifier.height(10.dp))
@@ -280,24 +358,27 @@ fun DetailScreen(
                         Spacer(Modifier.height(18.dp))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.onFocusChanged { state ->
-                                if (state.hasFocus &&
-                                    (detailListState.firstVisibleItemIndex > 0 || detailListState.firstVisibleItemScrollOffset > 0)
-                                ) {
-                                    scope.launch { detailListState.scrollToItem(0, 0) }
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .onFocusChanged { state ->
+                                    heroRowHasFocus = state.hasFocus
+                                    if (state.hasFocus &&
+                                        (detailListState.firstVisibleItemIndex > 0 || detailListState.firstVisibleItemScrollOffset > 0)
+                                    ) {
+                                        scope.launch { detailListState.scrollToItem(0, 0) }
+                                    }
                                 }
-                            },
+                                .focusProperties {
+                                    up = backBtnFocus
+                                    if (detail.seasons.isNotEmpty()) {
+                                        down = activeSeasonFocus
+                                    }
+                                },
                         ) {
-                            val playS = if (item.type == MediaType.SERIES) firstEp?.season ?: 1 else 0
-                            val playE = if (item.type == MediaType.SERIES) firstEp?.episode ?: 1 else 0
-                            val playEpTitle = firstEp?.title ?: ""
-                            val saved = getProgress(item.canonicalKey(), playS, playE)
-                            val primaryLabel = when {
-                                saved != null && !saved.completed && saved.positionMs > 5_000L ->
-                                    if (item.type == MediaType.SERIES) "Resume S$playS E$playE" else "Resume"
-                                item.type == MediaType.SERIES && firstEp != null -> "Play S${firstEp.season} E${firstEp.episode}"
-                                else -> "Play"
-                            }
+                            val playS = if (item.type == MediaType.SERIES) progressResolution.targetSeason else 0
+                            val playE = if (item.type == MediaType.SERIES) progressResolution.targetEpisode else 0
+                            val playEpTitle = if (item.type == MediaType.SERIES) progressResolution.targetEpisodeTitle else ""
+                            val primaryLabel = progressResolution.primaryButtonLabel(item.type, strings.isFrench)
 
                             if (item.isUnreleased && primaryTrailer != null) {
                                 TvActionButton(
@@ -349,7 +430,7 @@ fun DetailScreen(
                                 }
                                 if (primaryTrailer != null) {
                                     TvActionButton(
-                                        label = "Trailer",
+                                        label = strings.heroTrailer,
                                         primary = false,
                                         leadingIcon = Icons.Rounded.PlayCircleOutline,
                                         onClick = { onPlayTrailer(primaryTrailer.youtubeId, "${item.title} — ${primaryTrailer.title}") },
@@ -357,7 +438,7 @@ fun DetailScreen(
                                     )
                                 }
                                 TvActionButton(
-                                    label = "Servers",
+                                    label = if (strings.isFrench) "Serveurs" else "Servers",
                                     primary = false,
                                     leadingIcon = Icons.Rounded.Tune,
                                     modifier = Modifier
@@ -377,22 +458,35 @@ fun DetailScreen(
                                         showStreamPicker = true
                                     },
                                 )
+                                // Watched status pill beside Play / Trailer / Servers:
+                                // - Android TV: manual "Mark Watched" pill is removed (episodes/movies auto-mark at 90%).
+                                //   Only show a crisp green Watched badge when 100% watched.
+                                // - Desktop: Movies retain manual toggle; TV Shows ONLY display the Watched badge
+                                //   when 100% of aired episodes across all regular seasons are watched.
                                 if (!item.isUnreleased) {
-                                    val watchedIndex = LocalWatchedIndex.current
-                                    val isWatched = watchedIndex.isWatched(item) || saved?.completed == true
-                                    TvActionButton(
-                                        label = if (isWatched) "Watched ✓" else "Mark Watched",
-                                        primary = false,
-                                        leadingIcon = Icons.Rounded.CheckCircle,
-                                        onClick = {
-                                            onToggleWatched(
-                                                !isWatched,
-                                                if (item.type == MediaType.SERIES) playS else 0,
-                                                if (item.type == MediaType.SERIES) playE else 0,
-                                                if (item.type == MediaType.SERIES) playEpTitle else "",
-                                            )
-                                        },
-                                    )
+                                    val fullyWatched = progressResolution.isFullyWatched
+                                    if (isTv) {
+                                        if (fullyWatched) {
+                                            DetailWatchedStatusPill(isFrench = strings.isFrench)
+                                        }
+                                    } else if (item.type == MediaType.SERIES) {
+                                        if (fullyWatched) {
+                                            DetailWatchedStatusPill(isFrench = strings.isFrench)
+                                        }
+                                    } else {
+                                        TvActionButton(
+                                            label = if (fullyWatched) {
+                                                if (strings.isFrench) "Vu ✓" else "Watched ✓"
+                                            } else {
+                                                if (strings.isFrench) "Marquer vu" else "Mark Watched"
+                                            },
+                                            primary = false,
+                                            leadingIcon = Icons.Rounded.CheckCircle,
+                                            onClick = {
+                                                onToggleWatched(!fullyWatched, 0, 0, "")
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -429,22 +523,36 @@ fun DetailScreen(
             if (detail.seasons.isNotEmpty()) {
                 item(key = "seasons_bar") {
                     Column(modifier = Modifier.padding(horizontal = 48.dp, vertical = 12.dp)) {
-                        Text("Episodes", style = MaterialTheme.typography.titleLarge)
+                        Text(if (strings.isFrench) "Épisodes" else "Episodes", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         val axisLock = LocalDesktopScrollAxisLock.current
-                        val seasonListState = rememberLazyListState()
                         LazyRow(
                             state = seasonListState,
                             userScrollEnabled = !axisLock.enabled,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fluidHorizontalWheelScroll(seasonListState, axisLock),
+                            modifier = Modifier
+                                .fluidHorizontalWheelScroll(seasonListState, axisLock)
+                                .focusProperties {
+                                    up = primaryFocus
+                                    if (selectedSeason?.episodes?.isNotEmpty() == true) {
+                                        down = firstEpisodeFocus
+                                    }
+                                },
                         ) {
                             items(detail.seasons, key = { it.number }) { s ->
+                                val isSelected = s.number == selectedSeasonNum
+                                val isSeasonWatched = s.number in progressResolution.watchedSeasonNumbers
                                 TvActionButton(
                                     label = s.name,
-                                    primary = s.number == selectedSeasonNum,
+                                    primary = isSelected,
+                                    trailingIcon = if (isSeasonWatched) Icons.Rounded.CheckCircle else null,
+                                    trailingIconTint = CouchColors.WatchedEmerald,
                                     compact = true,
-                                    onClick = { selectedSeasonNum = s.number },
+                                    modifier = if (isSelected) Modifier.focusRequester(activeSeasonFocus) else Modifier,
+                                    onClick = {
+                                        userPickedSeason = true
+                                        selectedSeasonNum = s.number
+                                    },
                                 )
                             }
                         }
@@ -453,11 +561,21 @@ fun DetailScreen(
 
                 selectedSeason?.let { season ->
                     items(season.episodes, key = { it.id }) { ep ->
-                        val epProg = getProgress(item.canonicalKey(), ep.season, ep.episode)
+                        val isFirstEp = ep.id == season.episodes.firstOrNull()?.id
+                        val epProg = allProgress.firstOrNull {
+                            ShowProgressResolver.matchesProgress(it, item) &&
+                                it.season == ep.season &&
+                                it.episode == ep.episode
+                        } ?: getProgress(item.canonicalKey(), ep.season, ep.episode)
+                        val epWatched = EpisodeKey(ep.season, ep.episode) in progressResolution.watchedEpisodeKeys ||
+                            epProg?.completed == true
                         Box(modifier = Modifier.padding(horizontal = 48.dp, vertical = 5.dp)) {
                             EpisodeRow(
                                 episode = ep,
                                 progress = epProg,
+                                isWatched = epWatched,
+                                firstEpisodeFocusRequester = if (isFirstEp) firstEpisodeFocus else null,
+                                upFocusRequester = if (isFirstEp) activeSeasonFocus else null,
                                 onPlay = { onPlayPrimary(ep.season, ep.episode, ep.title) },
                                 onPickStreams = {
                                     pendingStreamSeason = ep.season
@@ -473,7 +591,7 @@ fun DetailScreen(
             }
         }
 
-        // Top-left floating circular Liquid Glass Back button
+        // Top-left floating circular Liquid Glass Back button with deterministic ArrowDown -> Play routing
         TvIconCircleButton(
             icon = Icons.Rounded.ArrowBackIosNew,
             contentDescription = "Back",
@@ -481,7 +599,26 @@ fun DetailScreen(
             sizeDp = 40,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 32.dp + topStartInset, top = 16.dp),
+                .padding(start = 32.dp + topStartInset, top = 16.dp)
+                .focusRequester(backBtnFocus)
+                .focusProperties {
+                    down = primaryFocus
+                    right = primaryFocus
+                }
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                        scope.launch {
+                            if (detailListState.firstVisibleItemIndex > 0 || detailListState.firstVisibleItemScrollOffset > 0) {
+                                detailListState.scrollToItem(0, 0)
+                                withFrameNanos { }
+                            }
+                            runCatching { primaryFocus.requestFocus() }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                },
         )
 
         if (showStreamPicker) {
@@ -493,6 +630,8 @@ fun DetailScreen(
                 },
                 streams = streams,
                 loading = streamsLoading,
+                preferredQuality = preferredQuality,
+                preferredLanguage = preferredLanguage,
                 onSelect = { st ->
                     showStreamPicker = false
                     playbackReturnFocus.requester = serversBtnFocus
@@ -506,14 +645,43 @@ fun DetailScreen(
 }
 
 @Composable
+private fun DetailWatchedStatusPill(isFrench: Boolean) {
+    Row(
+        modifier = Modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0x2430D158))
+            .border(1.dp, Color(0x7030D158), RoundedCornerShape(22.dp))
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.CheckCircle,
+            contentDescription = null,
+            tint = CouchColors.WatchedEmerald,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = if (isFrench) "Vu" else "Watched",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = CouchColors.WatchedEmerald,
+        )
+    }
+}
+
+@Composable
 private fun EpisodeRow(
     episode: Episode,
     progress: WatchProgress?,
+    isWatched: Boolean,
+    firstEpisodeFocusRequester: FocusRequester? = null,
+    upFocusRequester: FocusRequester? = null,
     onPlay: () -> Unit,
     onPickStreams: () -> Unit,
 ) {
     val playbackReturnFocus = LocalPlaybackReturnFocus.current
-    val epFocus = remember(episode.id) { FocusRequester() }
+    val epFocus = firstEpisodeFocusRequester ?: remember(episode.id) { FocusRequester() }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -526,7 +694,14 @@ private fun EpisodeRow(
             },
             modifier = Modifier
                 .weight(1f)
-                .focusRequester(epFocus),
+                .focusRequester(epFocus)
+                .then(
+                    if (upFocusRequester != null) {
+                        Modifier.focusProperties { up = upFocusRequester }
+                    } else {
+                        Modifier
+                    },
+                ),
             shape = RoundedCornerShape(14.dp),
             containerColor = Color(0xDE14161F),
             focusedContainerColor = CouchColors.SurfaceElevated,
@@ -568,7 +743,7 @@ private fun EpisodeRow(
                         }
                     }
 
-                    if (progress != null && !progress.completed && progress.positionMs > 5_000L) {
+                    if (!isWatched && progress != null && !progress.completed && progress.positionMs > 5_000L) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -604,7 +779,7 @@ private fun EpisodeRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (progress?.completed == true) {
+                        if (isWatched) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = "Watched",
@@ -641,13 +816,17 @@ fun StreamPickerModal(
     title: String,
     streams: List<StreamSource>,
     loading: Boolean,
+    preferredQuality: String = "1080p",
+    preferredLanguage: String = "en",
     onSelect: (StreamSource) -> Unit,
     onClose: () -> Unit,
     returnFocusRequester: FocusRequester? = null,
 ) {
     val closeFocus = remember { FocusRequester() }
     val firstStreamFocus = remember { FocusRequester() }
-    val serverGroups = remember(streams) { StreamMetadataParser.groupStreamsByServer(streams) }
+    val serverGroups = remember(streams, preferredLanguage) {
+        StreamMetadataParser.groupStreamsByServer(streams, preferredLanguage = preferredLanguage)
+    }
     val initialTarget = if (!loading && serverGroups.isNotEmpty()) firstStreamFocus else closeFocus
 
     TvDialogWrapper(
@@ -733,7 +912,7 @@ fun StreamPickerModal(
                     ) {
                         items(serverGroups, key = { it.groupKey }) { group ->
                             val isFirst = group.groupKey == serverGroups.firstOrNull()?.groupKey
-                            val chosen = group.bestVariantFor("1080p")
+                            val chosen = group.bestVariantFor(preferredQuality)
                             FocusableSurface(
                                 onClick = { onSelect(chosen) },
                                 modifier = if (isFirst) Modifier.focusRequester(firstStreamFocus) else Modifier,

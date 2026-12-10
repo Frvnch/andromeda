@@ -187,6 +187,32 @@ data class CatalogRow(
 )
 
 @Serializable
+data class EpisodeKey(
+    val season: Int,
+    val episode: Int,
+) : Comparable<EpisodeKey> {
+    override fun compareTo(other: EpisodeKey): Int =
+        compareValuesBy(this, other, { it.season }, { it.episode })
+}
+
+@Serializable
+data class ShowWatchedHistory(
+    val simklId: Long? = null,
+    val imdbId: String? = null,
+    val tmdbId: String? = null,
+    val canonicalId: String? = null,
+    val title: String = "",
+    val year: Int? = null,
+    val watchedEpisodes: Set<EpisodeKey> = emptySet(),
+    val allAiredCompleted: Boolean = false,
+    val lastSeason: Int = 0,
+    val lastEpisode: Int = 0,
+    val nextSeason: Int = 0,
+    val nextEpisode: Int = 0,
+    val lastWatchedAt: String = "",
+)
+
+@Serializable
 data class WatchedTitleRecord(
     val type: MediaType,
     val title: String,
@@ -215,7 +241,127 @@ data class WatchedIndex(
     val showCanonicalIds: Set<String> = emptySet(),
     val showTitleYears: Set<String> = emptySet(),
     val showYearlessTitles: Set<String> = emptySet(),
+    val showHistories: List<ShowWatchedHistory> = emptyList(),
 ) {
+    fun showHistoryFor(item: MediaItem): ShowWatchedHistory? {
+        if (item.type != MediaType.SERIES || showHistories.isEmpty()) return null
+        val itemImdb = item.imdbId?.takeIf { it.startsWith("tt") } ?: item.id.takeIf { it.startsWith("tt") }
+        val itemTmdb = item.tmdbId?.takeIf { it.isNotBlank() }
+            ?: item.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
+        val itemSimkl = item.simklId?.takeIf { it > 0L }
+            ?: item.id.removePrefix("simkl_tv_").removePrefix("simkl_").toLongOrNull()?.takeIf { it > 0L }
+        val itemCanon = item.canonicalKey()
+        val itemNormTitle = normalizeTitleKey(item.title)
+
+        val matched = showHistories.filter { h ->
+            val hImdb = h.imdbId?.takeIf { it.startsWith("tt") } ?: h.canonicalId?.takeIf { it.startsWith("tt") }
+            val hTmdb = h.tmdbId?.takeIf { it.isNotBlank() }
+                ?: h.canonicalId?.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
+            val hSimkl = h.simklId?.takeIf { it > 0L }
+                ?: h.canonicalId?.removePrefix("simkl_tv_")?.removePrefix("simkl_")?.toLongOrNull()?.takeIf { it > 0L }
+            val hNorm = normalizeTitleKey(h.title)
+            when {
+                itemImdb != null && hImdb != null && itemImdb.equals(hImdb, ignoreCase = true) -> true
+                itemTmdb != null && hTmdb != null && itemTmdb == hTmdb -> true
+                itemSimkl != null && hSimkl != null && itemSimkl == hSimkl -> true
+                !h.canonicalId.isNullOrBlank() && (h.canonicalId == item.id || h.canonicalId == itemCanon) -> true
+                itemNormTitle.isNotBlank() && hNorm.isNotBlank() && itemNormTitle == hNorm -> {
+                    val iy = item.year
+                    val hy = h.year
+                    if (iy != null && hy != null && iy > 1900 && hy > 1900) {
+                        kotlin.math.abs(iy - hy) <= 1
+                    } else {
+                        itemNormTitle.length >= 4
+                    }
+                }
+                else -> false
+            }
+        }
+        if (matched.isEmpty()) return null
+        if (matched.size == 1) return matched.first()
+
+        val mergedEps = LinkedHashSet<EpisodeKey>()
+        var allCompleted = false
+        var bestLastS = 0
+        var bestLastE = 0
+        var bestNextS = 0
+        var bestNextE = 0
+        var bestLastAt = ""
+        var simklId: Long? = null
+        var imdbId: String? = null
+        var tmdbId: String? = null
+        var canonId: String? = null
+        var title = ""
+        var year: Int? = null
+
+        for (h in matched) {
+            mergedEps.addAll(h.watchedEpisodes)
+            if (h.allAiredCompleted) allCompleted = true
+            if (h.lastSeason > bestLastS || (h.lastSeason == bestLastS && h.lastEpisode > bestLastE)) {
+                bestLastS = h.lastSeason
+                bestLastE = h.lastEpisode
+            }
+            if (h.nextSeason > 0 && h.nextEpisode > 0 &&
+                (bestNextS == 0 || h.lastWatchedAt >= bestLastAt)
+            ) {
+                bestNextS = h.nextSeason
+                bestNextE = h.nextEpisode
+            }
+            if (h.lastWatchedAt > bestLastAt) bestLastAt = h.lastWatchedAt
+            if (simklId == null && h.simklId != null && h.simklId > 0L) simklId = h.simklId
+            if (imdbId == null && !h.imdbId.isNullOrBlank()) imdbId = h.imdbId
+            if (tmdbId == null && !h.tmdbId.isNullOrBlank()) tmdbId = h.tmdbId
+            if (canonId == null && !h.canonicalId.isNullOrBlank()) canonId = h.canonicalId
+            if (title.isBlank() && h.title.isNotBlank()) title = h.title
+            if (year == null && h.year != null) year = h.year
+        }
+        return ShowWatchedHistory(
+            simklId = simklId,
+            imdbId = imdbId,
+            tmdbId = tmdbId,
+            canonicalId = canonId,
+            title = title,
+            year = year,
+            watchedEpisodes = mergedEps,
+            allAiredCompleted = allCompleted,
+            lastSeason = bestLastS,
+            lastEpisode = bestLastE,
+            nextSeason = bestNextS,
+            nextEpisode = bestNextE,
+            lastWatchedAt = bestLastAt,
+        )
+    }
+
+    fun watchedEpisodesFor(item: MediaItem): Set<EpisodeKey> =
+        showHistoryFor(item)?.watchedEpisodes.orEmpty()
+
+    fun isEpisodeWatched(
+        item: MediaItem,
+        season: Int,
+        episode: Int,
+        isUnaired: Boolean = false,
+    ): Boolean {
+        if (season <= 0 || episode <= 0) return false
+        val history = showHistoryFor(item) ?: return false
+        if (EpisodeKey(season, episode) in history.watchedEpisodes) return true
+        return history.allAiredCompleted && !isUnaired
+    }
+
+    fun withWatchedEpisode(item: MediaItem, season: Int, episode: Int): WatchedIndex {
+        if (item.type != MediaType.SERIES || season <= 0 || episode <= 0) return this
+        val record = ShowWatchedHistory(
+            simklId = item.simklId,
+            imdbId = item.imdbId,
+            tmdbId = item.tmdbId,
+            canonicalId = item.canonicalKey(),
+            title = item.title,
+            year = item.year,
+            watchedEpisodes = setOf(EpisodeKey(season, episode)),
+            lastSeason = season,
+            lastEpisode = episode,
+        )
+        return copy(showHistories = mergeShowHistories(showHistories, listOf(record)))
+    }
     fun isWatched(item: MediaItem): Boolean {
         if (item.isUnreleased) return false
         val isSeries = item.type == MediaType.SERIES
@@ -270,6 +416,7 @@ data class WatchedIndex(
         showCanonicalIds = showCanonicalIds + other.showCanonicalIds,
         showTitleYears = showTitleYears + other.showTitleYears,
         showYearlessTitles = showYearlessTitles + other.showYearlessTitles,
+        showHistories = mergeShowHistories(showHistories, other.showHistories),
     )
 
     fun without(item: MediaItem): WatchedIndex {
@@ -296,6 +443,17 @@ data class WatchedIndex(
                 showCanonicalIds = showCanonicalIds - canonKeys,
                 showTitleYears = showTitleYears - tyKeys,
                 showYearlessTitles = if (normTitle.isNotBlank()) showYearlessTitles - normTitle else showYearlessTitles,
+                showHistories = showHistories.filterNot { h ->
+                    val hImdb = h.imdbId?.takeIf { it.startsWith("tt") }
+                    val hTmdb = h.tmdbId?.takeIf { it.isNotBlank() }
+                    val hSimkl = h.simklId?.takeIf { it > 0L }
+                    val hNorm = normalizeTitleKey(h.title)
+                    (imdb != null && hImdb != null && imdb.equals(hImdb, ignoreCase = true)) ||
+                        (tmdb != null && hTmdb != null && tmdb == hTmdb) ||
+                        (simkl != null && hSimkl != null && simkl == hSimkl) ||
+                        (!h.canonicalId.isNullOrBlank() && h.canonicalId in canonKeys) ||
+                        (normTitle.isNotBlank() && hNorm == normTitle)
+                },
             )
         } else {
             copy(
@@ -315,7 +473,61 @@ data class WatchedIndex(
         fun normalizeTitleKey(title: String?): String =
             (title ?: "").lowercase().replace(Regex("[^a-z0-9]"), "")
 
-        fun fromRecords(records: Iterable<WatchedTitleRecord>): WatchedIndex {
+        fun mergeShowHistories(
+            first: List<ShowWatchedHistory>,
+            second: List<ShowWatchedHistory>,
+        ): List<ShowWatchedHistory> {
+            if (first.isEmpty()) return second
+            if (second.isEmpty()) return first
+            val byKey = LinkedHashMap<String, ShowWatchedHistory>()
+            fun keyFor(h: ShowWatchedHistory): String = when {
+                !h.imdbId.isNullOrBlank() -> "imdb:${h.imdbId.lowercase()}"
+                h.simklId != null && h.simklId > 0L -> "simkl:${h.simklId}"
+                !h.tmdbId.isNullOrBlank() -> "tmdb:${h.tmdbId}"
+                !h.canonicalId.isNullOrBlank() -> "cid:${h.canonicalId.lowercase()}"
+                else -> "title:${normalizeTitleKey(h.title)}:${h.year ?: 0}"
+            }
+            fun insert(h: ShowWatchedHistory) {
+                val k = keyFor(h)
+                val prev = byKey[k]
+                if (prev == null) {
+                    byKey[k] = h
+                } else {
+                    val useHForNext = h.nextSeason > 0 && h.nextEpisode > 0 &&
+                        (prev.nextSeason == 0 || h.lastWatchedAt >= prev.lastWatchedAt)
+                    val maxLast = if (h.lastSeason > prev.lastSeason ||
+                        (h.lastSeason == prev.lastSeason && h.lastEpisode > prev.lastEpisode)
+                    ) {
+                        h.lastSeason to h.lastEpisode
+                    } else {
+                        prev.lastSeason to prev.lastEpisode
+                    }
+                    byKey[k] = ShowWatchedHistory(
+                        simklId = prev.simklId ?: h.simklId,
+                        imdbId = prev.imdbId ?: h.imdbId,
+                        tmdbId = prev.tmdbId ?: h.tmdbId,
+                        canonicalId = prev.canonicalId ?: h.canonicalId,
+                        title = prev.title.ifBlank { h.title },
+                        year = prev.year ?: h.year,
+                        watchedEpisodes = prev.watchedEpisodes + h.watchedEpisodes,
+                        allAiredCompleted = prev.allAiredCompleted || h.allAiredCompleted,
+                        lastSeason = maxLast.first,
+                        lastEpisode = maxLast.second,
+                        nextSeason = if (useHForNext) h.nextSeason else prev.nextSeason,
+                        nextEpisode = if (useHForNext) h.nextEpisode else prev.nextEpisode,
+                        lastWatchedAt = maxOf(prev.lastWatchedAt, h.lastWatchedAt),
+                    )
+                }
+            }
+            first.forEach(::insert)
+            second.forEach(::insert)
+            return byKey.values.toList()
+        }
+
+        fun fromRecords(
+            records: Iterable<WatchedTitleRecord>,
+            showHistories: List<ShowWatchedHistory> = emptyList(),
+        ): WatchedIndex {
             val mImdb = HashSet<String>()
             val mTmdb = HashSet<String>()
             val mSimkl = HashSet<Long>()
@@ -372,6 +584,7 @@ data class WatchedIndex(
                 showCanonicalIds = sCanon,
                 showTitleYears = sTY,
                 showYearlessTitles = sYL,
+                showHistories = showHistories,
             )
         }
     }

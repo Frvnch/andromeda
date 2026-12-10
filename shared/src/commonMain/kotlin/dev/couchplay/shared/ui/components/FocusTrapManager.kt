@@ -153,6 +153,7 @@ fun FocusTrappedOverlay(
     dismissible: Boolean = true,
     dismissOnClickOutside: Boolean = true,
     returnFocusRequester: FocusRequester? = null,
+    shouldRestoreFocus: () -> Boolean = { true },
     useNativeTvDialog: Boolean = true,
     blocksAppRoot: Boolean = true,
     onBackPressed: (() -> Boolean)? = null,
@@ -164,6 +165,7 @@ fun FocusTrappedOverlay(
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
     val currentOnBackPressed by rememberUpdatedState(onBackPressed)
     val currentReturnFocus by rememberUpdatedState(returnFocusRequester)
+    val currentShouldRestoreFocus by rememberUpdatedState(shouldRestoreFocus)
     val entryId = remember(overlayId) { registry.nextOverlayId(overlayId) }
 
     DisposableEffect(entryId, dismissible, blocksAppRoot) {
@@ -180,10 +182,12 @@ fun FocusTrappedOverlay(
         onDispose {
             val popped = registry.popOverlay(entryId)
             val target = popped?.returnFocusRequester ?: currentReturnFocus
-            if (target != null && !registry.hasActiveOverlay) {
+            if (currentShouldRestoreFocus() && target != null && !registry.hasActiveOverlay) {
                 restoreScope.launch {
                     delay(32L)
-                    runCatching { target.requestFocus() }
+                    if (currentShouldRestoreFocus() && !registry.hasActiveOverlay) {
+                        runCatching { target.requestFocus() }
+                    }
                 }
             }
         }

@@ -146,6 +146,92 @@ private data class LibrarySection(
     val items: List<MediaItem>,
 )
 
+private fun MediaItem.isLibraryDocumentary(): Boolean =
+    isDocumentary || genres.any { it.equals("Documentary", ignoreCase = true) }
+
+internal fun filterLibraryItemsByType(
+    items: List<MediaItem>,
+    typeFilter: LibraryTypeFilter,
+    showDocPill: Boolean,
+): List<MediaItem> = when (typeFilter) {
+    LibraryTypeFilter.MOVIES -> items.filter {
+        it.type == MediaType.MOVIE && !it.isAnime && (!showDocPill || !it.isLibraryDocumentary())
+    }
+    LibraryTypeFilter.TV_SHOWS -> items.filter {
+        it.type == MediaType.SERIES && !it.isAnime && (!showDocPill || !it.isLibraryDocumentary())
+    }
+    LibraryTypeFilter.ANIME -> items.filter { it.isAnime }
+    LibraryTypeFilter.DOCUMENTARIES -> items.filter { it.isLibraryDocumentary() }
+}
+
+/**
+ * Smart Default Library Tab resolver:
+ * - Never lands on an empty tab (e.g. empty Movies / Films) when another enabled tab (e.g. TV Shows) has items.
+ * - Within Watchlist/Watched, skips empty media type tabs in order: Movies -> TV Shows -> Anime -> Documentaries.
+ * - If the default status tab itself has 0 items across all types (and user hasn't explicitly chosen a status tab),
+ *   falls back to the first non-empty status tab (Watchlist -> Watched -> Favorites -> Upcoming) and its first non-empty type.
+ */
+internal fun resolveSmartDefaultLibrarySelection(
+    currentStatus: LibraryStatusFilter,
+    currentType: LibraryTypeFilter,
+    watchlistItems: List<MediaItem>,
+    watchedItems: List<MediaItem>,
+    favoritesItems: List<MediaItem>,
+    upcomingItems: List<MediaItem>,
+    showAnimePill: Boolean,
+    showDocPill: Boolean,
+    allowStatusSwitch: Boolean = true,
+): Pair<LibraryStatusFilter, LibraryTypeFilter> {
+    val enabledTypes = buildList {
+        add(LibraryTypeFilter.MOVIES)
+        add(LibraryTypeFilter.TV_SHOWS)
+        if (showAnimePill) add(LibraryTypeFilter.ANIME)
+        if (showDocPill) add(LibraryTypeFilter.DOCUMENTARIES)
+    }
+    val safeType = if (currentType in enabledTypes) currentType else LibraryTypeFilter.MOVIES
+
+    fun baseFor(status: LibraryStatusFilter): List<MediaItem> = when (status) {
+        LibraryStatusFilter.WATCHLIST -> watchlistItems
+        LibraryStatusFilter.WATCHED -> watchedItems
+        LibraryStatusFilter.FAVORITES -> favoritesItems
+        LibraryStatusFilter.UPCOMING -> upcomingItems
+    }
+
+    fun isDivided(status: LibraryStatusFilter): Boolean =
+        status == LibraryStatusFilter.FAVORITES || status == LibraryStatusFilter.UPCOMING
+
+    fun firstNonEmptyTypeFor(status: LibraryStatusFilter): LibraryTypeFilter? {
+        val base = baseFor(status)
+        if (base.isEmpty()) return null
+        if (isDivided(status)) return safeType
+        if (filterLibraryItemsByType(base, safeType, showDocPill).isNotEmpty()) return safeType
+        return enabledTypes.firstOrNull { t -> filterLibraryItemsByType(base, t, showDocPill).isNotEmpty() }
+    }
+
+    // 1. Keep current status if its current type or another enabled type has items
+    firstNonEmptyTypeFor(currentStatus)?.let { pickedType ->
+        return currentStatus to pickedType
+    }
+
+    // 2. If entire current status is empty and status auto-switch is allowed, pick first non-empty status tab
+    if (allowStatusSwitch) {
+        val statusOrder = listOf(
+            LibraryStatusFilter.WATCHLIST,
+            LibraryStatusFilter.WATCHED,
+            LibraryStatusFilter.FAVORITES,
+            LibraryStatusFilter.UPCOMING,
+        )
+        for (st in statusOrder) {
+            if (st == currentStatus) continue
+            firstNonEmptyTypeFor(st)?.let { pickedType ->
+                return st to pickedType
+            }
+        }
+    }
+
+    return currentStatus to safeType
+}
+
 /**
  * Library Tab:
  * - Disconnected state routes straight to Settings > Connections.
@@ -327,8 +413,44 @@ fun SimklScreen(
         val isDividedStatus = statusFilter == LibraryStatusFilter.FAVORITES ||
             statusFilter == LibraryStatusFilter.UPCOMING
 
-        fun MediaItem.isDocumentaryItem(): Boolean =
-            isDocumentary || genres.any { it.equals("Documentary", ignoreCase = true) }
+        fun MediaItem.isDocumentaryItem(): Boolean = isLibraryDocumentary()
+
+        // Smart default tab: skip empty Movies/Films (or empty status tab) automatically when another Library tab has items.
+        LaunchedEffect(
+            watchlistCombined,
+            libraryBundle.watched,
+            favoritesCombined,
+            upcomingFromLibrary,
+            statusFilter,
+            effectiveTypeFilter,
+            uiState.userSelectedStatus,
+            uiState.userSelectedType,
+            searchText,
+            showAnimePill,
+            showDocPill,
+        ) {
+            if (searchText.isNotBlank()) return@LaunchedEffect
+            if (uiState.userSelectedType) return@LaunchedEffect
+            val (nextStatus, nextType) = resolveSmartDefaultLibrarySelection(
+                currentStatus = statusFilter,
+                currentType = effectiveTypeFilter,
+                watchlistItems = watchlistCombined,
+                watchedItems = libraryBundle.watched,
+                favoritesItems = favoritesCombined,
+                upcomingItems = upcomingFromLibrary,
+                showAnimePill = showAnimePill,
+                showDocPill = showDocPill,
+                allowStatusSwitch = !uiState.userSelectedStatus,
+            )
+            if (nextStatus != statusFilter || nextType != typeFilter) {
+                onUpdateUiState {
+                    it.copy(
+                        statusFilter = nextStatus,
+                        typeFilter = nextType,
+                    )
+                }
+            }
+        }
 
         val displayedItems = remember(
             statusFilter,
@@ -351,16 +473,7 @@ fun SimklScreen(
             val typed = if (isDividedStatus) {
                 base
             } else {
-                when (effectiveTypeFilter) {
-                    LibraryTypeFilter.MOVIES -> base.filter {
-                        it.type == MediaType.MOVIE && !it.isAnime && (!showDocPill || !it.isDocumentaryItem())
-                    }
-                    LibraryTypeFilter.TV_SHOWS -> base.filter {
-                        it.type == MediaType.SERIES && !it.isAnime && (!showDocPill || !it.isDocumentaryItem())
-                    }
-                    LibraryTypeFilter.ANIME -> base.filter { it.isAnime }
-                    LibraryTypeFilter.DOCUMENTARIES -> base.filter { it.isDocumentaryItem() }
-                }
+                filterLibraryItemsByType(base, effectiveTypeFilter, showDocPill)
             }
             val q = searchText.trim().lowercase()
             val queried = if (q.isEmpty()) typed else typed.filter { it.title.lowercase().contains(q) }
@@ -511,7 +624,15 @@ fun SimklScreen(
                         selected = statusFilter == LibraryStatusFilter.WATCHLIST,
                         selectedBg = Color(0xFFD97706),
                         modifier = Modifier.focusRequester(firstStatusPillFocus),
-                        onClick = { onUpdateUiState { it.copy(statusFilter = LibraryStatusFilter.WATCHLIST) } },
+                        onClick = {
+                            onUpdateUiState {
+                                it.copy(
+                                    statusFilter = LibraryStatusFilter.WATCHLIST,
+                                    userSelectedStatus = true,
+                                    userSelectedType = false,
+                                )
+                            }
+                        },
                     )
                     LibraryFilterPill(
                         label = strings.filterWatched,
@@ -519,7 +640,15 @@ fun SimklScreen(
                         icon = Icons.Rounded.Check,
                         selected = statusFilter == LibraryStatusFilter.WATCHED,
                         selectedBg = Color(0xFF16A34A),
-                        onClick = { onUpdateUiState { it.copy(statusFilter = LibraryStatusFilter.WATCHED) } },
+                        onClick = {
+                            onUpdateUiState {
+                                it.copy(
+                                    statusFilter = LibraryStatusFilter.WATCHED,
+                                    userSelectedStatus = true,
+                                    userSelectedType = false,
+                                )
+                            }
+                        },
                     )
                     LibraryFilterPill(
                         label = strings.filterFavorites,
@@ -527,7 +656,15 @@ fun SimklScreen(
                         icon = Icons.Rounded.Favorite,
                         selected = statusFilter == LibraryStatusFilter.FAVORITES,
                         selectedBg = Color(0xFFE11D48),
-                        onClick = { onUpdateUiState { it.copy(statusFilter = LibraryStatusFilter.FAVORITES) } },
+                        onClick = {
+                            onUpdateUiState {
+                                it.copy(
+                                    statusFilter = LibraryStatusFilter.FAVORITES,
+                                    userSelectedStatus = true,
+                                    userSelectedType = false,
+                                )
+                            }
+                        },
                     )
                     LibraryFilterPill(
                         label = strings.filterUpcoming,
@@ -540,7 +677,15 @@ fun SimklScreen(
                             .focusProperties {
                                 if (typeRowEnabled) right = moviesFocusRequester
                             },
-                        onClick = { onUpdateUiState { it.copy(statusFilter = LibraryStatusFilter.UPCOMING) } },
+                        onClick = {
+                            onUpdateUiState {
+                                it.copy(
+                                    statusFilter = LibraryStatusFilter.UPCOMING,
+                                    userSelectedStatus = true,
+                                    userSelectedType = false,
+                                )
+                            }
+                        },
                     )
                 }
 
@@ -574,7 +719,11 @@ fun SimklScreen(
                         } else {
                             Modifier
                         },
-                        onClick = { onUpdateUiState { it.copy(typeFilter = LibraryTypeFilter.MOVIES) } },
+                        onClick = {
+                            onUpdateUiState {
+                                it.copy(typeFilter = LibraryTypeFilter.MOVIES, userSelectedType = true)
+                            }
+                        },
                     )
                     LibraryFilterPill(
                         label = strings.discoverTvShows,
@@ -584,7 +733,11 @@ fun SimklScreen(
                         selected = typeRowEnabled && typeFilter == LibraryTypeFilter.TV_SHOWS,
                         selectedBg = Color(0xFF3A3D4B),
                         enabled = typeRowEnabled,
-                        onClick = { onUpdateUiState { it.copy(typeFilter = LibraryTypeFilter.TV_SHOWS) } },
+                        onClick = {
+                            onUpdateUiState {
+                                it.copy(typeFilter = LibraryTypeFilter.TV_SHOWS, userSelectedType = true)
+                            }
+                        },
                     )
                     if (showAnimePill) {
                         LibraryFilterPill(
@@ -595,7 +748,11 @@ fun SimklScreen(
                             selected = typeRowEnabled && typeFilter == LibraryTypeFilter.ANIME,
                             selectedBg = Color(0xFF3A3D4B),
                             enabled = typeRowEnabled,
-                            onClick = { onUpdateUiState { it.copy(typeFilter = LibraryTypeFilter.ANIME) } },
+                            onClick = {
+                                onUpdateUiState {
+                                    it.copy(typeFilter = LibraryTypeFilter.ANIME, userSelectedType = true)
+                                }
+                            },
                         )
                     }
                     if (showDocPill) {
@@ -607,7 +764,11 @@ fun SimklScreen(
                             selected = typeRowEnabled && typeFilter == LibraryTypeFilter.DOCUMENTARIES,
                             selectedBg = Color(0xFF3A3D4B),
                             enabled = typeRowEnabled,
-                            onClick = { onUpdateUiState { it.copy(typeFilter = LibraryTypeFilter.DOCUMENTARIES) } },
+                            onClick = {
+                                onUpdateUiState {
+                                    it.copy(typeFilter = LibraryTypeFilter.DOCUMENTARIES, userSelectedType = true)
+                                }
+                            },
                         )
                     }
                 }

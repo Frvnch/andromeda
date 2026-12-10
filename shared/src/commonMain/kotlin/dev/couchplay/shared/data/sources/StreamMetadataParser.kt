@@ -1,7 +1,23 @@
 package dev.couchplay.shared.data.sources
 
+import dev.couchplay.shared.model.AudioLanguageFilter
+import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.StreamServerGroup
 import dev.couchplay.shared.model.StreamSource
+
+data class AvailableLanguagesInfo(
+    val hasEnglish: Boolean = false,
+    val hasFrench: Boolean = false,
+    val hasVfq: Boolean = false,
+) {
+    val badgeLabel: String?
+        get() = when {
+            hasEnglish && hasFrench -> "EN • FR"
+            hasFrench -> "FR"
+            hasEnglish -> "EN"
+            else -> null
+        }
+}
 
 /**
  * Parses raw TorBox / Torrentio / Comet / Stremio Live Sports stream metadata into clean,
@@ -112,14 +128,20 @@ object StreamMetadataParser {
 
     /**
      * Groups enriched streams by server family/profile and deduplicates quality variants
-     * (4K, 1080p, 720p, 480p, 360p) into clean `StreamServerGroup` entries for the Servers tab.
+     * (4K, 1080p, 720p, 480p, 360p) into clean `StreamServerGroup` entries for the Servers tab,
+     * sorted so servers matching [preferredLanguage] (VFQ -> French -> Multi when French is preferred)
+     * appear at the top.
      */
-    fun groupStreamsByServer(streams: List<StreamSource>): List<StreamServerGroup> {
+    fun groupStreamsByServer(
+        streams: List<StreamSource>,
+        preferredLanguage: String = "en",
+    ): List<StreamServerGroup> {
         val enriched = streams.mapIndexed { idx, s ->
             if (s.displayServerName.isBlank()) enrichStream(s, idx) else s
         }
+        val ranked = TorBoxProvider.rankStreams(enriched, preferredLanguage = preferredLanguage)
         val buckets = LinkedHashMap<String, MutableList<StreamSource>>()
-        for (s in enriched) {
+        for (s in ranked) {
             val key = s.serverGroupKey.ifBlank { s.id }
             buckets.getOrPut(key) { ArrayList() }.add(s)
         }
@@ -164,35 +186,163 @@ object StreamMetadataParser {
     fun pickBestStreamForPreferredQuality(
         streams: List<StreamSource>,
         preferredQuality: String,
+        preferredLanguage: String = "en",
     ): StreamSource? {
         if (streams.isEmpty()) return null
         val enriched = streams.mapIndexed { idx, s ->
             if (s.displayServerName.isBlank()) enrichStream(s, idx) else s
         }
         val cached = enriched.filter { it.isCached || TorBoxProvider.isInstantCachedStream(it) }.ifEmpty { enriched }
-        val ranked = TorBoxProvider.rankStreams(cached)
+        val ranked = TorBoxProvider.rankStreams(cached, preferredLanguage = preferredLanguage)
+        if (ranked.isEmpty()) return streams.first()
+
+        // Always honor the best available preferred-language tier first (e.g., VFQ -> French -> Multi -> EN
+        // when French is preferred), then choose the best matching quality inside that tier.
+        val bestLangTier = ranked.minOf { languagePreferenceRank(it, preferredLanguage) }
+        val langTierPool = ranked.filter { languagePreferenceRank(it, preferredLanguage) == bestLangTier }
+            .ifEmpty { ranked }
 
         val pref = preferredQuality.trim()
         if (pref.isEmpty() || pref.equals("Auto", ignoreCase = true) || pref.startsWith("Auto", ignoreCase = true)) {
-            return ranked.firstOrNull() ?: streams.first()
+            return langTierPool.firstOrNull() ?: ranked.first()
         }
 
         val normalizedPref = normalizeQuality(pref).ifBlank { pref }
         val targetIdx = QUALITY_ORDER.indexOfFirst { it.equals(normalizedPref, ignoreCase = true) }
         if (targetIdx >= 0) {
-            ranked.firstOrNull { normalizeQuality(it.qualityTag).equals(normalizedPref, ignoreCase = true) }
+            langTierPool.firstOrNull { normalizeQuality(it.qualityTag).equals(normalizedPref, ignoreCase = true) }
                 ?.let { return it }
             // Fallback to next lower resolution first (better for slower internet), then higher
             for (i in (targetIdx + 1) until QUALITY_ORDER.size) {
                 val q = QUALITY_ORDER[i]
-                ranked.firstOrNull { normalizeQuality(it.qualityTag).equals(q, ignoreCase = true) }?.let { return it }
+                langTierPool.firstOrNull { normalizeQuality(it.qualityTag).equals(q, ignoreCase = true) }?.let { return it }
             }
             for (i in (targetIdx - 1) downTo 0) {
                 val q = QUALITY_ORDER[i]
-                ranked.firstOrNull { normalizeQuality(it.qualityTag).equals(q, ignoreCase = true) }?.let { return it }
+                langTierPool.firstOrNull { normalizeQuality(it.qualityTag).equals(q, ignoreCase = true) }?.let { return it }
             }
         }
-        return ranked.firstOrNull() ?: streams.first()
+        return langTierPool.firstOrNull() ?: ranked.first()
+    }
+
+    private data class ParsedAudioSignals(
+        val isVfq: Boolean = false,
+        val isFrench: Boolean = false,
+        val isMulti: Boolean = false,
+        val isEnglish: Boolean = false,
+        val isOtherExplicit: Boolean = false,
+    )
+
+    private fun parseAudioSignals(text: String): ParsedAudioSignals {
+        val u = text.uppercase()
+        // Strip VOSTFR before checking French audio tags because VOSTFR means original audio + French subtitles.
+        val audioText = u.replace(Regex("\\bVOSTFR\\b"), " ")
+        val isMulti = Regex("\\b(MULTI|DUAL[ ._-]?AUDIO)\\b").containsMatchIn(audioText)
+        val isVfq = text.contains("🇨🇦") ||
+            Regex("(?<![A-Z0-9])(VFQ|FR[._-]?CA|FR[._-]?QC|QC|QUEBEC|QUEBECOIS|QUEBECOISE)(?![A-Z0-9])")
+                .containsMatchIn(audioText)
+        val isFrench = isVfq || text.contains("🇫🇷") ||
+            Regex("(?<![A-Z0-9])(TRUEFRENCH|VFF|VFI|VF2|VF|FRENCH|FRANCAIS|FR[._-]?FR|FR)(?![A-Z0-9])")
+                .containsMatchIn(audioText)
+        val isEnglish = text.contains("🇺🇸") || text.contains("🇬🇧") ||
+            Regex("(?<![A-Z0-9])(ENGLISH|ENG|EN)(?![A-Z0-9])").containsMatchIn(audioText)
+        val isOtherExplicit = text.contains("🇪🇸") || text.contains("🇲🇽") || text.contains("🇯🇵") ||
+            Regex("(?<![A-Z0-9])(SPANISH|LATINO|ESP|JAPANESE|JPN|JP|GERMAN|ITALIAN|RUSSIAN|HINDI|KOREAN)(?![A-Z0-9])")
+                .containsMatchIn(audioText)
+        return ParsedAudioSignals(
+            isVfq = isVfq,
+            isFrench = isFrench,
+            isMulti = isMulti,
+            isEnglish = isEnglish,
+            isOtherExplicit = isOtherExplicit && !isEnglish && !isFrench && !isMulti,
+        )
+    }
+
+    /**
+     * Ranks a stream's audio compatibility with the user's preferred content language (lower = better).
+     * - French preferred:
+     *   0 = VFQ (`VFQ`, `FR-CA`, `QC`, including `MULTI · VFQ`)
+     *   1 = Other French (`TRUEFRENCH`, `VFF`, `FRENCH`, `FR`, including `MULTI · FR`)
+     *   2 = `MULTI` / `DUAL AUDIO`
+     *   3 = English / untagged default
+     *   4 = Other non-EN/FR
+     * - English preferred:
+     *   0 = English / `MULTI` / untagged
+     *   1 = French-only dub
+     *   2 = Other non-EN/FR
+     */
+    fun languagePreferenceRank(stream: StreamSource, preferredLanguage: String?): Int {
+        val raw = listOf(stream.audioLanguage, stream.title, stream.description)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        val sig = parseAudioSignals(raw)
+        val preferFrench = AudioLanguageFilter.isFrenchPreference(preferredLanguage)
+        return if (preferFrench) {
+            when {
+                sig.isVfq -> 0
+                sig.isFrench -> 1
+                sig.isMulti -> 2
+                sig.isOtherExplicit -> 4
+                else -> 3
+            }
+        } else {
+            when {
+                sig.isMulti || sig.isEnglish -> 0
+                sig.isFrench -> 1
+                sig.isOtherExplicit -> 2
+                else -> 0
+            }
+        }
+    }
+
+    /**
+     * Detects available EN / FR (and VFQ) audio languages across fetched streams so Details pages
+     * can display crisp `EN`, `FR`, or `EN • FR` badges before playback starts.
+     */
+    fun detectAvailableLanguages(
+        streams: List<StreamSource>,
+        item: MediaItem? = null,
+    ): AvailableLanguagesInfo {
+        val pool = streams.filter { it.isDirectPlayable }.ifEmpty { streams }
+        if (pool.isEmpty()) return AvailableLanguagesInfo()
+
+        var hasEn = false
+        var hasFr = false
+        var hasVfq = false
+
+        for (s in pool) {
+            val raw = listOf(s.audioLanguage, s.title, s.description)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            val sig = parseAudioSignals(raw)
+            if (sig.isVfq) {
+                hasVfq = true
+                hasFr = true
+            }
+            if (sig.isFrench) {
+                hasFr = true
+            }
+            if (sig.isMulti) {
+                hasEn = true
+                // MULTI releases on French/North American debrid trackers carry French alongside English
+                // (unless it's explicitly marked Japanese-only anime without French tags).
+                if (sig.isFrench || item?.isAnime != true) {
+                    hasFr = true
+                }
+            }
+            if (sig.isEnglish) {
+                hasEn = true
+            }
+            if (!sig.isFrench && !sig.isMulti && !sig.isOtherExplicit) {
+                // Standard untagged release defaults to original language (English unless explicitly French-original)
+                if (item?.originalLanguage.equals("fr", ignoreCase = true)) {
+                    hasFr = true
+                } else {
+                    hasEn = true
+                }
+            }
+        }
+        return AvailableLanguagesInfo(hasEnglish = hasEn, hasFrench = hasFr, hasVfq = hasVfq)
     }
 
     /**
@@ -302,20 +452,19 @@ object StreamMetadataParser {
     }
 
     private fun extractAudioLanguage(text: String): String {
+        val sig = parseAudioSignals(text)
         val u = text.uppercase()
-        val hasMulti = Regex("\\b(MULTI|DUAL[ ._-]?AUDIO)\\b").containsMatchIn(u)
-        val hasFr = text.contains("🇫🇷") || text.contains("🇨🇦") ||
-            Regex("\\b(FRENCH|TRUEFRENCH|VFF|VFQ|VFI|VOSTFR|FR)\\b").containsMatchIn(u)
-        val hasEn = text.contains("🇺🇸") || text.contains("🇬🇧") ||
-            Regex("\\b(ENGLISH|ENG|EN)\\b").containsMatchIn(u)
         val hasEs = text.contains("🇪🇸") || text.contains("🇲🇽") ||
             Regex("\\b(SPANISH|LATINO|ESP)\\b").containsMatchIn(u)
         val hasJa = text.contains("🇯🇵") || Regex("\\b(JAPANESE|JPN|JP)\\b").containsMatchIn(u)
 
         return when {
-            hasMulti || (hasEn && hasFr) -> "Multi"
-            hasFr -> "FR"
-            hasEn -> "EN"
+            sig.isVfq && (sig.isMulti || sig.isEnglish) -> "Multi · VFQ"
+            sig.isVfq -> "VFQ"
+            sig.isMulti && sig.isFrench && !sig.isEnglish -> "Multi · FR"
+            sig.isMulti || (sig.isEnglish && sig.isFrench) -> "Multi"
+            sig.isFrench -> "FR"
+            sig.isEnglish -> "EN"
             hasEs -> "ES"
             hasJa -> "JA"
             else -> "EN"

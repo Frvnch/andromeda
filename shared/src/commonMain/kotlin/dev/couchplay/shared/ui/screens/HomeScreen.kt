@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -72,6 +73,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
@@ -79,6 +81,7 @@ import dev.couchplay.shared.data.simkl.SimklClient
 import dev.couchplay.shared.data.simkl.SimklPlanToWatch
 import dev.couchplay.shared.data.simkl.SimklWatchingShow
 import dev.couchplay.shared.data.sources.DiscoverSortOption
+import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.MediaItem
@@ -605,8 +608,22 @@ fun HomeScreen(
                                             onClick = {
                                                 viewStateStore.saveScrollPosition(pageKey, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
                                                 viewStateStore.recordClickedCard(pageKey, cardKey)
-                                                playbackReturnFocus.requester = cardFocus
-                                                onResumeProgress(entry.progress)
+                                                if (entry.progress.mediaType == MediaType.SERIES) {
+                                                    val showItem = MediaItem(
+                                                        id = entry.progress.canonicalId,
+                                                        sourceId = entry.progress.sourceId.ifBlank { LocalProfileStore.BUILTIN_TMDB_SOURCE_ID },
+                                                        type = MediaType.SERIES,
+                                                        title = entry.progress.title,
+                                                        posterUrl = entry.progress.posterUrl,
+                                                        backdropUrl = entry.progress.backdropUrl,
+                                                        imdbId = entry.progress.imdbId ?: entry.progress.canonicalId.takeIf { it.startsWith("tt") },
+                                                        tmdbId = entry.progress.tmdbId ?: entry.progress.canonicalId.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:"),
+                                                    )
+                                                    onOpenDetail(showItem)
+                                                } else {
+                                                    playbackReturnFocus.requester = cardFocus
+                                                    onResumeProgress(entry.progress)
+                                                }
                                             },
                                             onRemove = { onRemoveContinueWatching(entry.progress) },
                                         )
@@ -1096,7 +1113,12 @@ private fun HeroShowcaseOverlay(
 }
 
 @Composable
-fun InlineHeroMetadata(item: MediaItem) {
+fun InlineHeroMetadata(
+    item: MediaItem,
+    isWatchedOverride: Boolean? = null,
+    availableLanguagesBadge: String? = null,
+    hasVfq: Boolean = false,
+) {
     val parts = buildList {
         add(if (item.type == MediaType.SERIES) "TV Show" else "Movie")
         item.year?.let { add(it.toString()) }
@@ -1110,7 +1132,7 @@ fun InlineHeroMetadata(item: MediaItem) {
         }
     }
 
-    val isWatched = LocalWatchedIndex.current.isWatched(item)
+    val isWatched = isWatchedOverride ?: LocalWatchedIndex.current.isWatched(item)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1125,6 +1147,26 @@ fun InlineHeroMetadata(item: MediaItem) {
         }
         if (item.rating != null && item.rating > 0.0) {
             ImdbRatingBadge(item.rating)
+            Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
+        }
+        if (!availableLanguagesBadge.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(0x28FFFFFF))
+                    .border(0.75.dp, Color(0x40FFFFFF), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (hasVfq && availableLanguagesBadge.contains("FR")) "$availableLanguagesBadge · VFQ" else availableLanguagesBadge,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.4.sp,
+                    lineHeight = 12.sp,
+                )
+            }
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         }
         Text(

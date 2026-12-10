@@ -2,6 +2,7 @@ package dev.couchplay.shared.data.storage
 
 import dev.couchplay.shared.data.cloud.CloudProfileSnapshot
 import dev.couchplay.shared.data.update.UpdateCheckPersistence
+import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaSourceConfig
 import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.ProfileDataState
@@ -59,6 +60,9 @@ interface SyncRepository {
     suspend fun removeProgress(canonicalId: String, season: Int = 0, episode: Int = 0)
     fun getContinueWatching(): List<WatchProgress>
     fun getProgressFor(canonicalId: String, season: Int = 0, episode: Int = 0): WatchProgress?
+    fun getProgressForItem(item: MediaItem, season: Int = 0, episode: Int = 0): WatchProgress? =
+        getProgressFor(item.canonicalKey(), season, episode)
+    fun getAllProgressForItem(item: MediaItem): List<WatchProgress> = emptyList()
 
     suspend fun updatePlayerSettings(settings: PlayerSettings)
     suspend fun updateUserPreferences(preferences: UserPreferences)

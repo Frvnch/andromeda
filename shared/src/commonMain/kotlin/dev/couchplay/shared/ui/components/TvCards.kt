@@ -705,6 +705,8 @@ fun TvActionButton(
     label: String,
     primary: Boolean = false,
     leadingIcon: ImageVector? = null,
+    trailingIcon: ImageVector? = null,
+    trailingIconTint: Color? = null,
     compact: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -757,6 +759,15 @@ fun TvActionButton(
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
+            if (trailingIcon != null) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    imageVector = trailingIcon,
+                    contentDescription = null,
+                    tint = trailingIconTint ?: fg,
+                    modifier = Modifier.size(if (compact) 15.dp else 17.dp),
+                )
+            }
         }
     }
 }

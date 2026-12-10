@@ -31,7 +31,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -263,6 +266,7 @@ fun CardQuickActionsModal(
 ) {
     val strings = LocalAppStrings.current
     val keyGate = remember(request) { QuickActionsKeyGate() }
+    var suppressReturnFocus by remember(request) { mutableStateOf(false) }
     DisposableEffect(request) {
         onDispose { TvSelectHoldTracker.markReleased() }
     }
@@ -292,6 +296,7 @@ fun CardQuickActionsModal(
         onDismissRequest = onDismiss,
         overlayId = "card_quick_actions",
         returnFocusRequester = request.returnFocusRequester,
+        shouldRestoreFocus = { !suppressReturnFocus },
     ) {
         if (actionFocusRequesters.isNotEmpty()) {
             TvModalFocusEffect(focusRequester = actionFocusRequesters.first(), key = request)
@@ -396,7 +401,9 @@ fun CardQuickActionsModal(
                                     onDismiss()
                                 }
                                 CardQuickActionId.OPEN_DETAILS -> {
-                                    onDismiss()
+                                    // Suppress restoring focus to the old Browse card and dismiss
+                                    // the Focus Trap cleanly BEFORE navigating to Details.
+                                    suppressReturnFocus = true
                                     onOpenDetails()
                                 }
                             }

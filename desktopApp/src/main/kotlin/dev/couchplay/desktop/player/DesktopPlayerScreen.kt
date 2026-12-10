@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
+import dev.couchplay.shared.model.AudioLanguageFilter
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
@@ -57,6 +58,7 @@ fun DesktopPlayerScreen(
     episodeTitle: String,
     startPositionMs: Long,
     playerSettings: PlayerSettings,
+    preferredLanguage: String = "en",
     simklConfig: SimklProfileConfig,
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
@@ -75,6 +77,7 @@ fun DesktopPlayerScreen(
     var embedFailedMsg by remember { mutableStateOf<String?>(null) }
 
     var simklTriggered by remember(stream.id, season, episode) { mutableStateOf(false) }
+    var autoWatched90Triggered by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
     var simklCandidate by remember(stream.id, season, episode) { mutableStateOf<SimklCandidate?>(null) }
     var simklPillVisible by remember { mutableStateOf(false) }
     var simklCountdownFrac by remember { mutableFloatStateOf(1f) }
@@ -89,6 +92,7 @@ fun DesktopPlayerScreen(
 
     val listener = remember(stream.id, season, episode) {
         var tickSaveCounter = 0
+        var wasPlaying = true
         object : NativePlayerListener {
             override fun onReady(audioTracks: List<NativeTrackInfo>, subTracks: List<NativeTrackInfo>) {
                 onFirstFrameRendered()
@@ -101,12 +105,25 @@ fun DesktopPlayerScreen(
                     onFirstFrameRendered()
                     accumulatedPlayMs += 1000L
                     tickSaveCounter++
-                    if (tickSaveCounter % 15 == 0 && durMs > 0L) {
+                    if (tickSaveCounter % 10 == 0 && durMs > 0L) {
                         onSaveProgress(posMs, durMs, activeStreamUrl)
                     }
+                } else if (wasPlaying && durMs > 0L) {
+                    // Persist exact playback timestamp immediately upon pause
+                    onSaveProgress(posMs, durMs, activeStreamUrl)
+                }
+                wasPlaying = playing
+
+                // Auto-mark watched (local + cloud + Simkl) once playback reaches 90% of total duration
+                if (!stream.isLive && !autoWatched90Triggered &&
+                    durMs >= 30_000L && (posMs.toFloat() / durMs.toFloat()) >= 0.90f
+                ) {
+                    autoWatched90Triggered = true
+                    simklTriggered = true
+                    onSaveProgress(posMs, durMs, activeStreamUrl)
                 }
 
-                if (simklConfig.enabled && simklConfig.connected && !simklTriggered &&
+                if (simklConfig.enabled && simklConfig.connected && !simklTriggered && !autoWatched90Triggered &&
                     durMs >= 180_000L && !autoPlayVisible &&
                     SimklClient.shouldTriggerCompletionPrompt(posMs, durMs, accumulatedPlayMs, simklConfig.thresholdPct)
                 ) {
@@ -287,7 +304,12 @@ fun DesktopPlayerScreen(
         }
 
         if (!MacEmbeddedNativeBridge.isMacOs()) {
-            val launchedName = launchExternalWindowsOrLinuxPlayer(stream.url, item.title)
+            val launchedName = launchExternalWindowsOrLinuxPlayer(
+                url = stream.url,
+                title = item.title,
+                startPositionMs = startPositionMs,
+                preferredLanguage = preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
+            )
             embedFailedMsg = if (launchedName != null) {
                 "Playing in $launchedName. Close the player window when finished."
             } else {
@@ -316,6 +338,7 @@ fun DesktopPlayerScreen(
                 isLive = stream.isLive,
                 accentColorHex = playerSettings.accentColorHex,
                 preferredQuality = playerSettings.preferredQuality,
+                preferredAudioLang = preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
                 suggestionsWhenPaused = playerSettings.suggestionsWhenPaused,
             )
             if (!attached) {
@@ -420,23 +443,44 @@ fun DesktopTrailerScreen(
     }
 }
 
-private fun launchExternalWindowsOrLinuxPlayer(url: String, title: String): String? {
+private fun launchExternalWindowsOrLinuxPlayer(
+    url: String,
+    title: String,
+    startPositionMs: Long = 0L,
+    preferredLanguage: String = "en",
+): String? {
     val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+    val mpvAlang = "--alang=${AudioLanguageFilter.mpvAlangOption(preferredLanguage)}"
+    val vlcAlang = if (AudioLanguageFilter.isFrenchPreference(preferredLanguage)) "fr-CA,fr,fre,fra,en" else "en,eng,fr"
+    val startSec = (startPositionMs / 1000L).coerceAtLeast(0L)
+    val mpvArgs = buildList {
+        add("--force-window=yes")
+        add("--title=$title")
+        add(mpvAlang)
+        if (startSec > 5L) add("--start=+$startSec")
+        add(url)
+    }
+    val vlcArgs = buildList {
+        add("--meta-title=$title")
+        add("--audio-language=$vlcAlang")
+        if (startSec > 5L) add("--start-time=$startSec")
+        add(url)
+    }
     val candidates: List<Pair<String, List<String>>> = if (isWindows) {
         val pf = System.getenv("ProgramFiles") ?: "C:\\Program Files"
         val pf86 = System.getenv("ProgramFiles(x86)") ?: "C:\\Program Files (x86)"
         val localAppData = System.getenv("LOCALAPPDATA") ?: ""
         listOf(
-            "mpv" to listOf("mpv.exe", "--force-window=yes", "--title=$title", url),
-            "mpv" to listOf("$localAppData\\Microsoft\\WinGet\\Links\\mpv.exe", "--force-window=yes", "--title=$title", url),
-            "VLC" to listOf("$pf\\VideoLAN\\VLC\\vlc.exe", "--meta-title=$title", url),
-            "VLC" to listOf("$pf86\\VideoLAN\\VLC\\vlc.exe", "--meta-title=$title", url),
-            "VLC" to listOf("vlc.exe", "--meta-title=$title", url),
+            "mpv" to (listOf("mpv.exe") + mpvArgs),
+            "mpv" to (listOf("$localAppData\\Microsoft\\WinGet\\Links\\mpv.exe") + mpvArgs),
+            "VLC" to (listOf("$pf\\VideoLAN\\VLC\\vlc.exe") + vlcArgs),
+            "VLC" to (listOf("$pf86\\VideoLAN\\VLC\\vlc.exe") + vlcArgs),
+            "VLC" to (listOf("vlc.exe") + vlcArgs),
         )
     } else {
         listOf(
-            "mpv" to listOf("mpv", "--force-window=yes", "--title=$title", url),
-            "VLC" to listOf("vlc", url),
+            "mpv" to (listOf("mpv") + mpvArgs),
+            "VLC" to (listOf("vlc") + vlcArgs),
         )
     }
     for ((name, cmd) in candidates) {

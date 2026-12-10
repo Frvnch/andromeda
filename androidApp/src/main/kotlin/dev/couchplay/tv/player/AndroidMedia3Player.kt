@@ -122,7 +122,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import dev.couchplay.shared.data.simkl.SimklCandidate
-import dev.couchplay.shared.data.simkl.SimklClient
+import dev.couchplay.shared.model.AudioLanguageFilter
 import dev.couchplay.shared.model.ClassifiedSubtitle
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.MediaDetail
@@ -144,7 +144,6 @@ import dev.couchplay.shared.ui.components.PlayerHudControlId
 import dev.couchplay.shared.ui.components.PlayerHudFocusAction
 import dev.couchplay.shared.ui.components.PlayerSeekAccelerator
 import dev.couchplay.shared.ui.components.SegmentedPillRow
-import dev.couchplay.shared.ui.components.SimklDynamicIslandPill
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
@@ -230,6 +229,7 @@ fun AndroidMedia3Player(
     episodeTitle: String,
     startPositionMs: Long,
     playerSettings: PlayerSettings,
+    preferredLanguage: String = "en",
     simklConfig: SimklProfileConfig,
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
@@ -263,13 +263,10 @@ fun AndroidMedia3Player(
     var subtitleTracks by remember { mutableStateOf<List<TrackUiItem>>(emptyList()) }
     var subtitlesDisabled by remember { mutableStateOf(false) }
     var userExplicitlyDisabledSubtitles by remember { mutableStateOf(false) }
+    val autoAudioAppliedStreamRef = remember { AtomicReference<String?>(null) }
 
-    var simklTriggeredForSession by remember(stream.id, season, episode) { mutableStateOf(false) }
-    var simklCandidate by remember(stream.id, season, episode) { mutableStateOf<SimklCandidate?>(null) }
-    var simklPillVisible by remember { mutableStateOf(false) }
-    var simklCountdownFrac by remember { mutableFloatStateOf(1f) }
-    var simklConfirmed by remember { mutableStateOf(false) }
-    var simklConfirmedMsg by remember { mutableStateOf("") }
+    // Automatically mark watched once playback reaches 90% of total duration (guarded per session).
+    var autoWatchedTriggeredForSession by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
 
     val nextEpisode = remember(detail, season, episode) {
         findNextEpisode(detail, season, episode)
@@ -277,8 +274,6 @@ fun AndroidMedia3Player(
     var autoPlayDismissed by remember(stream.id, season, episode) { mutableStateOf(false) }
     var autoPlayVisible by remember { mutableStateOf(false) }
     var autoPlaySecondsLeft by remember { mutableIntStateOf(playerSettings.autoPlayCountdownSec) }
-
-    var accumulatedPlayMs by remember(stream.id, season, episode) { mutableLongStateOf(0L) }
     val rootFocus = remember { FocusRequester() }
     val hudFocusRequesters = remember {
         PlayerHudControlId.entries.associateWith { FocusRequester() }
@@ -322,6 +317,7 @@ fun AndroidMedia3Player(
     val latestOnSwitchStream by rememberUpdatedState(onSwitchStream)
     val latestNextEpisode by rememberUpdatedState(nextEpisode)
     val latestPlayerSettings by rememberUpdatedState(playerSettings)
+    val latestPreferredLanguage by rememberUpdatedState(preferredLanguage)
     val latestAutoPlayDismissed by rememberUpdatedState(autoPlayDismissed)
     val latestOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
     val launchOverlayBlocking = focusTrapRegistry.hasRootBlockingOverlay
@@ -378,8 +374,11 @@ fun AndroidMedia3Player(
             .build()
             .apply {
                 val allowedSubLangs = SubtitleLanguageFilter.preferredTextLanguagesFor(playerSettings.preferredSubLang)
+                val preferredAudioLangs = AudioLanguageFilter.preferredAudioLanguageCodes(
+                    preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
+                )
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setPreferredAudioLanguage(playerSettings.preferredAudioLang)
+                    .setPreferredAudioLanguages(*preferredAudioLangs.toTypedArray())
                     .setPreferredTextLanguages(*allowedSubLangs.toTypedArray())
                     .build()
                 playbackParameters = PlaybackParameters(playerSettings.defaultSpeed)
@@ -447,6 +446,7 @@ fun AndroidMedia3Player(
 
     LaunchedEffect(stream.url, externalSubtitles) {
         connectedStreamUrlRef.set(null)
+        autoAudioAppliedStreamRef.set(null)
         playerError = null
         isBuffering = true
         currentHeadersRef.set(stream.headers)
@@ -476,7 +476,12 @@ fun AndroidMedia3Player(
             .build()
 
         exoPlayer.stop()
+        val preferredAudioLangs = AudioLanguageFilter.preferredAudioLanguageCodes(
+            preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
+        )
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setPreferredAudioLanguages(*preferredAudioLangs.toTypedArray())
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, userExplicitlyDisabledSubtitles)
             .build()
@@ -534,17 +539,46 @@ fun AndroidMedia3Player(
                     }
                 }
                 val nextEp = latestNextEpisode
-                if (state == Player.STATE_ENDED && nextEp != null &&
-                    latestPlayerSettings.autoPlayNext && !latestAutoPlayDismissed
-                ) {
-                    autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
-                    autoPlayVisible = true
+                if (state == Player.STATE_ENDED) {
+                    val dur = exoPlayer.duration.coerceAtLeast(0L)
+                    if (dur > 0L) {
+                        latestOnSaveProgress(dur, dur, latestStream.url)
+                    }
+                    if (nextEp != null && latestPlayerSettings.autoPlayNext && !latestAutoPlayDismissed) {
+                        autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
+                        autoPlayVisible = true
+                    }
                 }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                audioTracks = extractTracks(tracks, C.TRACK_TYPE_AUDIO)
+                val effectivePrefLang = latestPreferredLanguage.ifBlank { latestPlayerSettings.preferredAudioLang }
+                audioTracks = extractAudioTracks(tracks, effectivePrefLang)
                 subtitleTracks = extractSubtitleTracks(tracks)
+
+                // Automatically pre-select the best matching audio track once per stream load
+                // (preferring VFQ / fr-CA first when French is preferred, then standard French; or English).
+                val curStreamKey = latestStream.id
+                if (autoAudioAppliedStreamRef.get() != curStreamKey) {
+                    val rawAudioCandidates = collectRawAudioCandidates(tracks)
+                    if (rawAudioCandidates.isNotEmpty()) {
+                        autoAudioAppliedStreamRef.set(curStreamKey)
+                        val preferredCandidate = AudioLanguageFilter.pickPreferredAudioTrack(
+                            tracks = rawAudioCandidates,
+                            preferredLanguage = effectivePrefLang,
+                            languageOf = { it.language },
+                            labelOf = { it.label },
+                        )
+                        if (preferredCandidate != null && !preferredCandidate.selected) {
+                            val group = tracks.groups.getOrNull(preferredCandidate.groupIndex)?.mediaTrackGroup
+                            if (group != null) {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                                    .setOverrideForType(TrackSelectionOverride(group, preferredCandidate.trackIndex))
+                                    .build()
+                            }
+                        }
+                    }
+                }
                 val hasDisallowedSelectedSubtitle = tracks.groups.any { group ->
                     group.type == C.TRACK_TYPE_TEXT && (0 until group.length).any { tIdx ->
                         if (!group.isTrackSelected(tIdx)) return@any false
@@ -613,61 +647,26 @@ fun AndroidMedia3Player(
             currentPosMs = pos
             durationMs = dur
             if (exoPlayer.isPlaying) {
-                accumulatedPlayMs += 1000L
                 tickCount++
-                if (tickCount % 15 == 0 && dur > 0L) latestOnSaveProgress(pos, dur, latestStream.url)
+                if (tickCount % 10 == 0 && dur > 0L) latestOnSaveProgress(pos, dur, latestStream.url)
             }
 
-            if (simklConfig.enabled && simklConfig.connected && !simklTriggeredForSession &&
-                dur >= 180_000L && !autoPlayVisible &&
-                SimklClient.shouldTriggerCompletionPrompt(pos, dur, accumulatedPlayMs, simklConfig.thresholdPct)
+            // Auto-mark watched (local + cloud + Simkl) once playback reaches 90% of total duration
+            if (!latestStream.isLive && !autoWatchedTriggeredForSession &&
+                dur >= 30_000L && (pos.toFloat() / dur.toFloat()) >= 0.90f
             ) {
-                simklTriggeredForSession = true
-                scope.launch {
-                    val cand = onResolveSimklCandidate(item, season, episode, episodeTitle)
-                    if (cand != null) {
-                        if (simklConfig.autoMark) {
-                            val (ok, msg) = onConfirmSimklMark(cand)
-                            simklCandidate = cand
-                            simklConfirmed = ok
-                            simklConfirmedMsg = msg
-                            simklPillVisible = true
-                        } else {
-                            simklCandidate = cand
-                            simklConfirmed = false
-                            simklCountdownFrac = 1f
-                            simklPillVisible = true
-                        }
-                    }
-                }
+                autoWatchedTriggeredForSession = true
+                latestOnSaveProgress(pos, dur, latestStream.url)
             }
 
             if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed &&
                 !autoPlayVisible && dur > 120_000L && (dur - pos) in 1L..15_000L
             ) {
-                simklPillVisible = false
                 hudVisible = false
                 activeSheet = PlayerSheet.NONE
                 autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
                 autoPlayVisible = true
             }
-        }
-    }
-
-    LaunchedEffect(simklPillVisible, simklConfirmed) {
-        if (!simklPillVisible) return@LaunchedEffect
-        if (simklConfirmed) {
-            delay(2600L)
-            simklPillVisible = false
-        } else {
-            val totalMs = (simklConfig.autoDismissSec.coerceIn(8, 60)) * 1000L
-            var rem = totalMs
-            while (rem > 0L && simklPillVisible && !simklConfirmed) {
-                simklCountdownFrac = rem.toFloat() / totalMs.toFloat()
-                delay(100L)
-                rem -= 100L
-            }
-            if (!simklConfirmed) simklPillVisible = false
         }
     }
 
@@ -691,6 +690,7 @@ fun AndroidMedia3Player(
         val clampedTarget = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
         exoPlayer.seekTo(clampedTarget)
         currentPosMs = clampedTarget
+        if (dur > 0L) latestOnSaveProgress(clampedTarget, dur, latestStream.url)
         seekPreview = SeekPreviewState(
             icon = if (direction < 0) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
             deltaLabel = step.badgeLabel,
@@ -724,8 +724,8 @@ fun AndroidMedia3Player(
         hudInteractionTick++
     }
 
-    // Unified Back priority inside Video Player (submenu -> AutoPlay -> Simkl pill -> HUD -> Details)
-    DisposableEffect(focusTrapRegistry, activeSheet, autoPlayVisible, simklPillVisible, hudVisible) {
+    // Unified Back priority inside Video Player (submenu -> AutoPlay -> HUD -> Details)
+    DisposableEffect(focusTrapRegistry, activeSheet, autoPlayVisible, hudVisible) {
         val handler: () -> Boolean = {
             when {
                 activeSheet != PlayerSheet.NONE -> {
@@ -735,10 +735,6 @@ fun AndroidMedia3Player(
                 autoPlayVisible -> {
                     autoPlayDismissed = true
                     autoPlayVisible = false
-                    true
-                }
-                simklPillVisible && !simklConfirmed -> {
-                    simklPillVisible = false
                     true
                 }
                 hudVisible -> {
@@ -878,25 +874,6 @@ fun AndroidMedia3Player(
                 // Reset HUD auto-hide inactivity timer on every remote key while HUD is open
                 if (hudVisible && activeSheet == PlayerSheet.NONE) {
                     hudInteractionTick++
-                }
-
-                if (simklPillVisible && !simklConfirmed && activeSheet == PlayerSheet.NONE) {
-                    if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
-                        val cand = simklCandidate
-                        if (cand != null) {
-                            scope.launch {
-                                val (ok, msg) = onConfirmSimklMark(cand)
-                                simklConfirmed = ok
-                                simklConfirmedMsg = msg
-                            }
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    if (isBackKey) {
-                        focusRefs.consumedBackKeyCode = code
-                        simklPillVisible = false
-                        return@onPreviewKeyEvent true
-                    }
                 }
 
                 if (isBackKey) {
@@ -1099,27 +1076,6 @@ fun AndroidMedia3Player(
                 }
             }
         }
-
-        SimklDynamicIslandPill(
-            visible = simklPillVisible,
-            candidate = simklCandidate,
-            countdownFraction = simklCountdownFrac,
-            confirmed = simklConfirmed,
-            confirmedMessage = simklConfirmedMsg,
-            onClickConfirm = {
-                val cand = simklCandidate
-                if (cand != null) {
-                    scope.launch {
-                        val (ok, msg) = onConfirmSimklMark(cand)
-                        simklConfirmed = ok
-                        simklConfirmedMsg = msg
-                    }
-                }
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 24.dp, end = 28.dp),
-        )
 
         AutoPlayNextOverlay(
             visible = autoPlayVisible,
@@ -1427,6 +1383,7 @@ fun AndroidMedia3Player(
                 currentSpeed = currentSpeed,
                 allStreams = allStreams,
                 currentStream = stream,
+                preferredLanguage = preferredLanguage,
                 detail = detail,
                 currentSeason = season,
                 currentEpisode = episode,
@@ -1706,6 +1663,7 @@ private fun PlayerSideSheet(
     currentSpeed: Float,
     allStreams: List<StreamSource>,
     currentStream: StreamSource,
+    preferredLanguage: String = "en",
     detail: MediaDetail?,
     currentSeason: Int,
     currentEpisode: Int,
@@ -1724,7 +1682,9 @@ private fun PlayerSideSheet(
     val sheetListState = rememberLazyListState()
 
     val playableStreams = remember(allStreams) { allStreams.filter { it.isDirectPlayable } }
-    val serverGroups = remember(playableStreams) { StreamMetadataParser.groupStreamsByServer(playableStreams) }
+    val serverGroups = remember(playableStreams, preferredLanguage) {
+        StreamMetadataParser.groupStreamsByServer(playableStreams, preferredLanguage = preferredLanguage)
+    }
     val qualityVariants = remember(playableStreams, currentStream.id) {
         StreamMetadataParser.buildQualityTierOptions(playableStreams, currentStream)
     }
@@ -2181,35 +2141,94 @@ private fun extractSubtitleTracks(tracks: Tracks): List<TrackUiItem> {
     }
 }
 
+private data class RawExoAudioCandidate(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val language: String?,
+    val label: String?,
+    val channelCount: Int,
+    val codecs: String?,
+    val selected: Boolean,
+)
+
 @OptIn(UnstableApi::class)
-private fun extractTracks(tracks: Tracks, trackType: Int): List<TrackUiItem> {
-    val out = ArrayList<TrackUiItem>()
+private fun collectRawAudioCandidates(tracks: Tracks): List<RawExoAudioCandidate> {
+    val out = ArrayList<RawExoAudioCandidate>()
     for ((gIdx, group) in tracks.groups.withIndex()) {
-        if (group.type != trackType) continue
+        if (group.type != C.TRACK_TYPE_AUDIO) continue
         for (tIdx in 0 until group.length) {
             if (!group.isTrackSupported(tIdx)) continue
             val fmt = group.getTrackFormat(tIdx)
-            val lang = fmt.language?.uppercase() ?: "UND"
-            val labelPart = fmt.label?.takeIf { it.isNotBlank() } ?: lang
-            val extra = buildList {
-                if (fmt.channelCount > 0 && trackType == C.TRACK_TYPE_AUDIO) {
-                    add(if (fmt.channelCount >= 6) "5.1" else "${fmt.channelCount}ch")
-                }
-                fmt.codecs?.takeIf { it.isNotBlank() }?.let { add(it) }
-            }.joinToString(" · ")
-            val fullLabel = if (extra.isNotBlank()) "$labelPart ($extra)" else labelPart
             out.add(
-                TrackUiItem(
-                    id = "${trackType}_${gIdx}_$tIdx",
-                    label = fullLabel,
-                    selected = group.isTrackSelected(tIdx),
+                RawExoAudioCandidate(
                     groupIndex = gIdx,
                     trackIndex = tIdx,
+                    language = fmt.language,
+                    label = fmt.label,
+                    channelCount = fmt.channelCount,
+                    codecs = fmt.codecs,
+                    selected = group.isTrackSelected(tIdx),
                 ),
             )
         }
     }
     return out
+}
+
+@OptIn(UnstableApi::class)
+private fun extractAudioTracks(tracks: Tracks, preferredLanguage: String): List<TrackUiItem> {
+    val raw = collectRawAudioCandidates(tracks)
+    val filtered = AudioLanguageFilter.filterAndSortAudioTracks(
+        tracks = raw,
+        preferredLanguage = preferredLanguage,
+        languageOf = { it.language },
+        labelOf = { it.label },
+        isSelected = { it.selected },
+    )
+    return filtered.map { cand ->
+        val classified = AudioLanguageFilter.classifyAudioTrack(
+            language = cand.language,
+            label = cand.label,
+        )
+        val baseLabel = when {
+            !cand.label.isNullOrBlank() -> {
+                val clsName = classified?.cleanLanguageLabel
+                if (clsName != null && !cand.label.contains(clsName, ignoreCase = true) &&
+                    !cand.label.contains("French", ignoreCase = true) &&
+                    !cand.label.contains("Français", ignoreCase = true) &&
+                    !cand.label.contains("English", ignoreCase = true)
+                ) {
+                    "$clsName · ${cand.label}"
+                } else {
+                    cand.label
+                }
+            }
+            classified != null -> classified.cleanLanguageLabel
+            !cand.language.isNullOrBlank() -> cand.language.uppercase()
+            else -> "Default Audio"
+        }
+        val extra = buildList {
+            if (cand.channelCount > 0) {
+                add(
+                    when {
+                        cand.channelCount >= 8 -> "7.1"
+                        cand.channelCount >= 6 -> "5.1"
+                        cand.channelCount == 2 -> "2.0"
+                        else -> "${cand.channelCount}ch"
+                    },
+                )
+            }
+            cand.codecs?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }.joinToString(" · ")
+        val fullLabel = if (extra.isNotBlank()) "$baseLabel ($extra)" else baseLabel
+        TrackUiItem(
+            id = "${C.TRACK_TYPE_AUDIO}_${cand.groupIndex}_${cand.trackIndex}",
+            label = fullLabel,
+            selected = cand.selected,
+            groupIndex = cand.groupIndex,
+            trackIndex = cand.trackIndex,
+        )
+    }
 }
 
 private fun findNextEpisode(detail: MediaDetail?, season: Int, episode: Int): Episode? {

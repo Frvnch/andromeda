@@ -1,8 +1,10 @@
 package dev.couchplay.shared.data.simkl
 
 import dev.couchplay.shared.data.storage.LocalProfileStore
+import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.ShowWatchedHistory
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
 import dev.couchplay.shared.platform.createPlatformHttpClient
@@ -192,6 +194,7 @@ data class SimklUnifiedSyncResult(
     val planToWatch: SimklPlanToWatch = SimklPlanToWatch(),
     val completedIndex: WatchedIndex = WatchedIndex.EMPTY,
     val library: SimklLibraryBundle = SimklLibraryBundle(),
+    val showWatchedHistories: List<ShowWatchedHistory> = emptyList(),
 )
 
 data class SimklTrackedItem(
@@ -1849,6 +1852,129 @@ class SimklClient(
         parseUnifiedAllItemsJson(resp.body)
     }
 
+    suspend fun fetchShowsEpisodeHistory(
+        clientId: String,
+        accessToken: String,
+    ): List<ShowWatchedHistory> = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext emptyList()
+        coroutineScope {
+            val showsDef = async {
+                val url = "$API_BASE/sync/all-items/shows?extended=full&episode_watched_at=yes&allow_rewatch=yes&client_id=${urlEncode(clientId)}"
+                val resp = executeHttp("GET", url, null, null, clientId, accessToken)
+                if (!resp.ioError && resp.code in 200..299) parseShowWatchedHistoriesJson(resp.body, "shows") else emptyList()
+            }
+            val animeDef = async {
+                val url = "$API_BASE/sync/all-items/anime?extended=full&episode_watched_at=yes&allow_rewatch=yes&client_id=${urlEncode(clientId)}"
+                val resp = executeHttp("GET", url, null, null, clientId, accessToken)
+                if (!resp.ioError && resp.code in 200..299) parseShowWatchedHistoriesJson(resp.body, "anime") else emptyList()
+            }
+            WatchedIndex.mergeShowHistories(showsDef.await(), animeDef.await())
+        }
+    }
+
+    internal fun parseShowWatchedHistoriesJson(
+        body: String,
+        arrayKey: String = "shows",
+    ): List<ShowWatchedHistory> {
+        if (body.isBlank()) return emptyList()
+        return try {
+            val root = json.parseToJsonElement(body).jsonObject
+            val arr = root[arrayKey]?.jsonArray ?: return emptyList()
+            val out = ArrayList<ShowWatchedHistory>(arr.size)
+            for (el in arr) {
+                val entry = el as? JsonObject ?: continue
+                val status = entry["status"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val show = (entry["show"] as? JsonObject) ?: continue
+                val idsObj = show["ids"] as? JsonObject
+                val sid = idsObj?.get("simkl")?.jsonPrimitive?.longOrNull
+                    ?: idsObj?.get("simkl_id")?.jsonPrimitive?.longOrNull
+                    ?: 0L
+                val imdbId = idsObj?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+                val tmdbId = idsObj?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val title = show["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (title.isBlank() && sid <= 0L && imdbId == null && tmdbId == null) continue
+                val year = show["year"]?.jsonPrimitive?.intOrNull?.takeIf { it > 1900 }
+                val lastWatchedAt = entry["last_watched_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+                val watchedEps = LinkedHashSet<EpisodeKey>()
+                // Standard Simkl seasons[].episodes[] structure
+                val seasonsArr = entry["seasons"] as? JsonArray
+                if (seasonsArr != null) {
+                    for (sEl in seasonsArr) {
+                        val sObj = sEl as? JsonObject ?: continue
+                        val sn = sObj["number"]?.jsonPrimitive?.intOrNull
+                            ?: if (arrayKey == "anime") 1 else 0
+                        if (sn <= 0) continue
+                        val epsArr = sObj["episodes"] as? JsonArray ?: continue
+                        for (eEl in epsArr) {
+                            val en = when (eEl) {
+                                is JsonObject -> eEl["number"]?.jsonPrimitive?.intOrNull ?: 0
+                                else -> runCatching { eEl.jsonPrimitive.intOrNull ?: 0 }.getOrDefault(0)
+                            }
+                            if (en > 0) {
+                                watchedEps.add(EpisodeKey(sn, en))
+                            }
+                        }
+                    }
+                }
+                // Some Simkl anime entries list watched episodes flat under top-level "episodes"
+                val flatEpsArr = entry["episodes"] as? JsonArray
+                if (flatEpsArr != null) {
+                    for (eEl in flatEpsArr) {
+                        val en = when (eEl) {
+                            is JsonObject -> eEl["number"]?.jsonPrimitive?.intOrNull ?: 0
+                            else -> runCatching { eEl.jsonPrimitive.intOrNull ?: 0 }.getOrDefault(0)
+                        }
+                        if (en > 0) {
+                            watchedEps.add(EpisodeKey(1, en))
+                        }
+                    }
+                }
+
+                val (parsedLastS, parsedLastE) = parseSimklSe(entry["last_watched"]?.jsonPrimitive?.contentOrNull)
+                val maxEpKey = watchedEps.maxOrNull()
+                val lastS = if (parsedLastS > 0) parsedLastS else (maxEpKey?.season ?: 0)
+                val lastE = if (parsedLastS > 0) parsedLastE else (maxEpKey?.episode ?: 0)
+
+                val rawNextStr = entry["next_to_watch"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val hasExplicitNullNext = entry.containsKey("next_to_watch") && rawNextStr.isEmpty()
+                val (nextS, nextE) = parseSimklSe(rawNextStr)
+
+                val watchedCount = entry["watched_episodes_count"]?.jsonPrimitive?.intOrNull ?: watchedEps.size
+                val totalCount = entry["total_episodes_count"]?.jsonPrimitive?.intOrNull ?: 0
+                val notAiredCount = entry["not_aired_episodes_count"]?.jsonPrimitive?.intOrNull ?: 0
+                val airedCount = (totalCount - notAiredCount).coerceAtLeast(0)
+
+                val allAiredCompleted = status == "completed" ||
+                    (status == "watching" && hasExplicitNullNext && watchedCount > 0 && (airedCount == 0 || watchedCount >= airedCount))
+
+                if (watchedEps.isEmpty() && !allAiredCompleted && lastS <= 0 && nextS <= 0) continue
+
+                val canon = imdbId ?: tmdbId?.let { "tmdb:$it" } ?: if (sid > 0L) "simkl_$sid" else null
+                out.add(
+                    ShowWatchedHistory(
+                        simklId = sid.takeIf { it > 0L },
+                        imdbId = imdbId,
+                        tmdbId = tmdbId,
+                        canonicalId = canon,
+                        title = title,
+                        year = year,
+                        watchedEpisodes = watchedEps,
+                        allAiredCompleted = allAiredCompleted,
+                        lastSeason = lastS,
+                        lastEpisode = lastE,
+                        nextSeason = nextS,
+                        nextEpisode = nextE,
+                        lastWatchedAt = lastWatchedAt,
+                    ),
+                )
+            }
+            WatchedIndex.mergeShowHistories(emptyList(), out)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     internal fun parseUnifiedAllItemsJson(body: String): SimklUnifiedSyncResult {
         if (body.isBlank()) return SimklUnifiedSyncResult(success = true, httpStatus = 200)
         return try {
@@ -1877,13 +2003,20 @@ class SimklClient(
                 .distinctBy { it.canonicalKey() }
             val planToWatch = SimklPlanToWatch(movies = ptwMovies, shows = ptwShows)
 
-            // Extract Completed WatchedIndex
+            // Extract Completed WatchedIndex + per-episode watched histories across shows & anime
+            val showWatchedHistories = WatchedIndex.mergeShowHistories(
+                parseShowWatchedHistoriesJson(body, "shows"),
+                parseShowWatchedHistoriesJson(body, "anime"),
+            )
             val completedRecords = buildList {
                 addAll(parseCompletedItemsJson(body, "movies", "movie", MediaType.MOVIE))
                 addAll(parseCompletedItemsJson(body, "shows", "show", MediaType.SERIES))
                 addAll(parseCompletedItemsJson(body, "anime", "show", MediaType.SERIES))
             }
-            val completedIndex = WatchedIndex.fromRecords(completedRecords)
+            val completedIndex = WatchedIndex.fromRecords(
+                records = completedRecords,
+                showHistories = showWatchedHistories,
+            )
 
             val statusPriority = mapOf("watching" to 0, "plantowatch" to 1, "completed" to 2)
             val trackedCandidates = allEntries
@@ -1912,6 +2045,7 @@ class SimklClient(
                     episodesCount = epCount,
                     trackedUpcomingCandidates = trackedCandidates,
                 ),
+                showWatchedHistories = showWatchedHistories,
             )
         } catch (t: Throwable) {
             SimklUnifiedSyncResult(
@@ -2912,6 +3046,7 @@ class SimklClient(
         base: WatchedIndex,
         library: SimklLibraryBundle,
         watchingShows: List<SimklWatchingShow>,
+        showHistories: List<ShowWatchedHistory> = emptyList(),
     ): WatchedIndex {
         val extra = ArrayList<WatchedTitleRecord>(library.watched.size + watchingShows.size)
         for (item in library.watched) {
@@ -2942,7 +3077,7 @@ class SimklClient(
                 )
             }
         }
-        return base + WatchedIndex.fromRecords(extra)
+        return base + WatchedIndex.fromRecords(extra, showHistories = showHistories)
     }
 
     internal fun filterOutWatched(items: List<MediaItem>, watchedIndex: WatchedIndex): List<MediaItem> =

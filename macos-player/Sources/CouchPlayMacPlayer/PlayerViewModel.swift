@@ -135,6 +135,7 @@ struct EmbeddedPlayerConfig: Codable {
     var isLive: Bool = false
     var accentColorHex: String = "#E50914"
     var preferredQuality: String = "1080p"
+    var preferredAudioLang: String = "en"
     var suggestionsWhenPaused: Bool = true
 
     init() {}
@@ -163,6 +164,7 @@ struct EmbeddedPlayerConfig: Codable {
         isLive = try c.decodeIfPresent(Bool.self, forKey: .isLive) ?? false
         accentColorHex = try c.decodeIfPresent(String.self, forKey: .accentColorHex) ?? "#E50914"
         preferredQuality = try c.decodeIfPresent(String.self, forKey: .preferredQuality) ?? "1080p"
+        preferredAudioLang = try c.decodeIfPresent(String.self, forKey: .preferredAudioLang) ?? "en"
         suggestionsWhenPaused = try c.decodeIfPresent(Bool.self, forKey: .suggestionsWhenPaused) ?? true
     }
 }
@@ -181,6 +183,7 @@ private struct ProbedAudioStream {
     let codecName: String
     let channels: Int
     let label: String
+    let classified: ClassifiedAudioTrack?
 }
 
 private struct ProbedSubStream {
@@ -601,6 +604,14 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 self.scheduleHudHide()
             } else {
                 self.revealHud(autoHide: false)
+                if self.durationSec > 0 {
+                    self.emitJson([
+                        "type": "tick",
+                        "posMs": Int64(self.positionSec * 1000.0),
+                        "durMs": Int64(self.durationSec * 1000.0),
+                        "playing": false,
+                    ])
+                }
             }
             self.notifyState()
         }
@@ -656,7 +667,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             speed: speed,
             subSize: subSize,
             subColorHex: subColorHex,
-            subBgOpacity: subBgOpacity
+            subBgOpacity: subBgOpacity,
+            preferredAudioLang: config.preferredAudioLang
         )
         if !started {
             cancelServerWatchdogs()
@@ -1283,7 +1295,21 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                             self.durationSec = info.durationSec
                         }
                         if !info.audioStreams.isEmpty {
-                            self.audioTracks = info.audioStreams.map {
+                            let preferFrench = isFrenchAudioPreference(self.config.preferredAudioLang)
+                            let desiredLang: AllowedAudioLanguage = preferFrench ? .french : .english
+                            let allowed = info.audioStreams
+                                .filter { $0.classified != nil }
+                                .sorted { a, b in
+                                    let ra = audioTrackSortRank(a.classified!, preferFrench: preferFrench)
+                                    let rb = audioTrackSortRank(b.classified!, preferFrench: preferFrench)
+                                    if ra != rb { return ra < rb }
+                                    return a.ordinal < b.ordinal
+                                }
+                            if let preferred = allowed.first(where: { $0.classified?.language == desiredLang }) {
+                                self.selectedAudioOrdinal = preferred.ordinal
+                            }
+                            let displayList = allowed.isEmpty ? [info.audioStreams[0]] : allowed
+                            self.audioTracks = displayList.map {
                                 TrackOption(id: $0.ordinal, label: $0.label, selected: $0.ordinal == self.selectedAudioOrdinal)
                             }
                         }
@@ -1519,16 +1545,18 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                     }
                 }()
                 let codecPretty = cName.uppercased()
+                let classifiedAudio = classifyAudioTrack(language: langRaw, label: nil, title: titleRaw)
                 let baseName = !titleRaw.isEmpty
                     ? (langLabel.isEmpty || titleRaw.lowercased().contains(langLabel.lowercased()) ? titleRaw : "\(langLabel) · \(titleRaw)")
-                    : (!langLabel.isEmpty ? langLabel : "Track \(audioList.count + 1)")
+                    : (classifiedAudio?.cleanLanguageLabel ?? (!langLabel.isEmpty ? langLabel : "Track \(audioList.count + 1)"))
                 let fullLabel = "\(baseName) (\(codecPretty) \(chLabel))"
                 audioList.append(ProbedAudioStream(
                     ordinal: audioList.count,
                     streamIndex: sIdx,
                     codecName: cName,
                     channels: channels,
-                    label: fullLabel
+                    label: fullLabel,
+                    classified: classifiedAudio
                 ))
             } else if cType == "subtitle" && textSubCodecs.contains(cName.lowercased()) {
                 let langRaw = (tags["language"] as? String) ?? (tags["LANGUAGE"] as? String) ?? ""
@@ -2100,24 +2128,64 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             let legGroup = try? await item.asset.loadMediaSelectionGroup(for: .legible)
             await MainActor.run {
                 guard !self.isCleanedUp else { return }
-                var audioOut: [TrackOption] = []
-                var audioPayload: [[String: Any]] = []
+                struct AvAudioCandidate {
+                    let index: Int
+                    let label: String
+                    let selected: Bool
+                    let classified: ClassifiedAudioTrack?
+                    let option: AVMediaSelectionOption?
+                }
+                var rawAvAudio: [AvAudioCandidate] = []
                 if let group = audGroup, !group.options.isEmpty {
+                    let currentSelectedOpt = item.currentMediaSelection.selectedMediaOption(in: group)
                     for (idx, opt) in group.options.enumerated() {
-                        let sel = (item.currentMediaSelection.selectedMediaOption(in: group) == opt) || (idx == 0 && item.currentMediaSelection.selectedMediaOption(in: group) == nil)
-                        let lbl = opt.displayName.isEmpty ? "Audio Track \(idx + 1)" : opt.displayName
-                        audioOut.append(TrackOption(id: idx, label: lbl, selected: sel))
-                        audioPayload.append(["index": idx, "label": lbl, "selected": sel])
+                        let lang = opt.extendedLanguageTag ?? opt.locale?.identifier ?? ""
+                        let sel = (currentSelectedOpt == opt) || (idx == 0 && currentSelectedOpt == nil)
+                        let cls = classifyAudioTrack(language: lang, label: opt.displayName)
+                        let lbl = opt.displayName.isEmpty ? (cls?.cleanLanguageLabel ?? "Audio Track \(idx + 1)") : opt.displayName
+                        rawAvAudio.append(AvAudioCandidate(index: idx, label: lbl, selected: sel, classified: cls, option: opt))
                     }
                 } else {
                     let avAudio = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
                     for (idx, tr) in avAudio.enumerated() {
                         let lang = tr.assetTrack?.languageCode ?? ""
-                        let nice = self.friendlyLanguageName(lang)
+                        let cls = classifyAudioTrack(language: lang, label: nil)
+                        let nice = cls?.cleanLanguageLabel ?? self.friendlyLanguageName(lang)
                         let lbl = nice.isEmpty ? "Audio Track \(idx + 1)" : nice
-                        audioOut.append(TrackOption(id: idx, label: lbl, selected: tr.isEnabled || idx == 0))
-                        audioPayload.append(["index": idx, "label": lbl, "selected": tr.isEnabled || idx == 0])
+                        rawAvAudio.append(AvAudioCandidate(index: idx, label: lbl, selected: tr.isEnabled || idx == 0, classified: cls, option: nil))
                     }
+                }
+                let preferFrench = isFrenchAudioPreference(self.config.preferredAudioLang)
+                let desiredLang: AllowedAudioLanguage = preferFrench ? .french : .english
+                let allowedAvAudio = rawAvAudio
+                    .filter { $0.classified != nil }
+                    .sorted { a, b in
+                        let ra = audioTrackSortRank(a.classified!, preferFrench: preferFrench)
+                        let rb = audioTrackSortRank(b.classified!, preferFrench: preferFrench)
+                        if ra != rb { return ra < rb }
+                        return a.index < b.index
+                    }
+                var autoSelectedIdx: Int? = nil
+                if let group = audGroup, let best = allowedAvAudio.first(where: { $0.classified?.language == desiredLang }), let opt = best.option {
+                    if !best.selected {
+                        item.select(opt, in: group)
+                    }
+                    autoSelectedIdx = best.index
+                }
+                let filteredAvAudio: [AvAudioCandidate]
+                if !allowedAvAudio.isEmpty {
+                    filteredAvAudio = allowedAvAudio
+                } else if let fallback = rawAvAudio.first(where: { $0.selected }) ?? rawAvAudio.first {
+                    filteredAvAudio = [fallback]
+                } else {
+                    filteredAvAudio = []
+                }
+                var audioOut: [TrackOption] = filteredAvAudio.map { cand in
+                    let isSel = autoSelectedIdx != nil ? (cand.index == autoSelectedIdx) : cand.selected
+                    return TrackOption(id: cand.index, label: cand.label, selected: isSel)
+                }
+                var audioPayload: [[String: Any]] = audioOut.map {
+                    ["index": $0.id, "label": $0.label, "selected": $0.selected]
                 }
                 if audioOut.isEmpty {
                     audioOut = [TrackOption(id: 0, label: "Default Audio", selected: true)]

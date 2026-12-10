@@ -227,6 +227,7 @@ fun TvDialogWrapper(
     dismissible: Boolean = true,
     dismissOnClickOutside: Boolean = true,
     returnFocusRequester: FocusRequester? = null,
+    shouldRestoreFocus: () -> Boolean = { true },
     content: @Composable () -> Unit,
 ) {
     FocusTrappedOverlay(
@@ -235,6 +236,7 @@ fun TvDialogWrapper(
         dismissible = dismissible,
         dismissOnClickOutside = dismissOnClickOutside,
         returnFocusRequester = returnFocusRequester,
+        shouldRestoreFocus = shouldRestoreFocus,
         content = content,
     )
 }

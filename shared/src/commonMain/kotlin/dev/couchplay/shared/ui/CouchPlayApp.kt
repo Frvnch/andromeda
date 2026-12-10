@@ -57,8 +57,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaDetail
+import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.ShowWatchedHistory
 import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
@@ -155,7 +158,25 @@ fun CouchPlayApp(
                         canonicalId = wp.canonicalId,
                     )
                 }
-            simklCompletedIndex + WatchedIndex.fromRecords(localCompleted)
+            val localShowHistories = profileState.progress
+                .filter { it.completed && it.mediaType == MediaType.SERIES && it.season > 0 && it.episode > 0 }
+                .groupBy { it.canonicalId }
+                .values
+                .map { eps ->
+                    val rep = eps.first()
+                    val epSet = eps.map { EpisodeKey(it.season, it.episode) }.toSet()
+                    val maxEp = epSet.maxOrNull()
+                    ShowWatchedHistory(
+                        imdbId = rep.imdbId ?: rep.canonicalId.takeIf { it.startsWith("tt") },
+                        tmdbId = rep.tmdbId ?: rep.canonicalId.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:"),
+                        canonicalId = rep.canonicalId,
+                        title = rep.title,
+                        watchedEpisodes = epSet,
+                        lastSeason = maxEp?.season ?: 0,
+                        lastEpisode = maxEp?.episode ?: 0,
+                    )
+                }
+            simklCompletedIndex + WatchedIndex.fromRecords(localCompleted, localShowHistories)
         }
 
         val unreadNotifCount = remember(simklReleaseNotifications, readNotificationIds) {
@@ -165,6 +186,18 @@ fun CouchPlayApp(
         var showProfileSwitcher by remember { mutableStateOf(false) }
         var showNotifications by remember { mutableStateOf(false) }
         var activeQuickActions by remember { mutableStateOf<CardQuickActionsRequest?>(null) }
+        var pendingQuickActionDetail by remember { mutableStateOf<MediaItem?>(null) }
+
+        // Tear down CardQuickActionsModal & its Focus Trap BEFORE mounting DetailScreen so
+        // D-pad focus is never blocked or stranded on the Details page's Back arrow.
+        LaunchedEffect(pendingQuickActionDetail, activeQuickActions, focusTrapRegistry.hasRootBlockingOverlay) {
+            val targetItem = pendingQuickActionDetail ?: return@LaunchedEffect
+            if (activeQuickActions == null && !focusTrapRegistry.hasRootBlockingOverlay) {
+                withFrameNanos { }
+                pendingQuickActionDetail = null
+                controller.openDetail(targetItem)
+            }
+        }
 
         val profileBtnFocus = remember { FocusRequester() }
         val notificationsBtnFocus = remember { FocusRequester() }
@@ -269,6 +302,8 @@ fun CouchPlayApp(
                                     dest = dest,
                                     controller = controller,
                                     preferredQuality = profileState.playerSettings.preferredQuality,
+                                    preferredLanguage = profileState.preferences.contentLanguage,
+                                    allProgress = profileState.progress,
                                     topStartInset = topStartInset,
                                 )
                             }
@@ -638,7 +673,8 @@ fun CouchPlayApp(
                             controller.toggleItemFavorite(req.item)
                         },
                         onOpenDetails = {
-                            controller.openDetail(req.item)
+                            pendingQuickActionDetail = req.item
+                            activeQuickActions = null
                         },
                         onDismiss = {
                             activeQuickActions = null
@@ -730,11 +766,14 @@ private fun DetailDestinationHost(
     dest: AppDestination.Detail,
     controller: CouchPlayController,
     preferredQuality: String,
+    preferredLanguage: String,
+    allProgress: List<dev.couchplay.shared.model.WatchProgress>,
     topStartInset: androidx.compose.ui.unit.Dp,
 ) {
     val detailState by controller.detailState.collectAsState()
     val detailLoading by controller.detailLoading.collectAsState()
     val detailTorBoxUnavailable by controller.detailTorBoxUnavailable.collectAsState()
+    val detailAvailableLanguages by controller.detailAvailableLanguages.collectAsState()
     val loadedStreams by controller.loadedStreams.collectAsState()
     val streamsLoading by controller.streamsLoading.collectAsState()
 
@@ -753,6 +792,9 @@ private fun DetailDestinationHost(
                 streamsLoading = streamsLoading,
                 torBoxUnavailable = detailTorBoxUnavailable,
                 preferredQuality = preferredQuality,
+                preferredLanguage = preferredLanguage,
+                availableLanguages = detailAvailableLanguages,
+                allProgress = allProgress,
                 getProgress = { cid, s, e -> controller.getProgressFor(cid, s, e) },
                 onPlayPrimary = { s, e, epTitle ->
                     controller.playItemWithBestOrPicker(

@@ -2,8 +2,10 @@ package dev.couchplay.shared.data.simkl
 
 import dev.couchplay.shared.data.cloud.CloudSimklSecrets
 import dev.couchplay.shared.data.storage.SyncRepository
+import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.ShowWatchedHistory
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
 import dev.couchplay.shared.platform.KeyValueSecretStore
@@ -41,6 +43,7 @@ private data class ProfileSimklCache(
     val stats: SimklUserStats = SimklUserStats(),
     val recMovies: List<MediaItem> = emptyList(),
     val recShows: List<MediaItem> = emptyList(),
+    val showHistories: List<ShowWatchedHistory> = emptyList(),
     val lastSyncedAtMs: Long = 0L,
 )
 
@@ -180,6 +183,7 @@ class SimklManager(
             base = WatchedIndex.EMPTY,
             library = bundle,
             watchingShows = cached.shows,
+            showHistories = cached.showHistories,
         )
         if (cached.recMovies.isNotEmpty() || cached.recShows.isNotEmpty()) {
             _recommendations.value = SimklRecommendations(
@@ -489,6 +493,16 @@ class SimklManager(
             val shows = unified.watchingShows
             val ptw = unified.planToWatch
             val completedIndex = unified.completedIndex
+            val needsEpisodeFallback = shows.any { it.watchedEpisodesCount > 0 } &&
+                unified.showWatchedHistories.all { it.watchedEpisodes.isEmpty() }
+            val showHistories = if (needsEpisodeFallback) {
+                val fetched = runCatching {
+                    client.fetchShowsEpisodeHistory(cid, effectiveToken)
+                }.getOrDefault(emptyList())
+                WatchedIndex.mergeShowHistories(unified.showWatchedHistories, fetched)
+            } else {
+                unified.showWatchedHistories
+            }
 
             // Fetch userId ONCE, then load stats + real Favorites playlists in parallel
             val knownUserId = runCatching { client.fetchUserId(cid, effectiveToken) }.getOrNull()
@@ -540,6 +554,7 @@ class SimklManager(
                 base = completedIndex + WatchedIndex.fromRecords(caughtUpRecords),
                 library = library,
                 watchingShows = shows,
+                showHistories = showHistories,
             )
             _completedWatchedIndex.value = fullWatchedIndex
             _watchingShows.value = shows
@@ -582,6 +597,7 @@ class SimklManager(
                 library = calendarLibrary,
                 stats = effectiveStats,
                 recs = _recommendations.value,
+                showHistories = fullWatchedIndex.showHistories,
             )
 
             // Dynamic upcoming resolution across plantowatch, watching, and completed (bounded & cached to protect quota)
@@ -727,6 +743,20 @@ class SimklManager(
                         ),
                     ),
                 )
+            } else if (candidate.season > 0 && candidate.episode > 0) {
+                _completedWatchedIndex.value = _completedWatchedIndex.value + WatchedIndex(
+                    showHistories = listOf(
+                        ShowWatchedHistory(
+                            simklId = candidate.simklId.takeIf { it > 0L },
+                            canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
+                            title = candidate.title,
+                            year = candidate.year.takeIf { it > 1900 },
+                            watchedEpisodes = setOf(EpisodeKey(candidate.season, candidate.episode)),
+                            lastSeason = candidate.season,
+                            lastEpisode = candidate.episode,
+                        ),
+                    ),
+                )
             }
         } else if (result.status == SimklMarkStatus.OK) {
             markDedupe(candidate.dedupeKey())
@@ -738,6 +768,20 @@ class SimklManager(
                             title = candidate.title,
                             year = candidate.year.takeIf { it > 1900 },
                             canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
+                        ),
+                    ),
+                )
+            } else if (candidate.season > 0 && candidate.episode > 0) {
+                _completedWatchedIndex.value = _completedWatchedIndex.value + WatchedIndex(
+                    showHistories = listOf(
+                        ShowWatchedHistory(
+                            simklId = candidate.simklId.takeIf { it > 0L },
+                            canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
+                            title = candidate.title,
+                            year = candidate.year.takeIf { it > 1900 },
+                            watchedEpisodes = setOf(EpisodeKey(candidate.season, candidate.episode)),
+                            lastSeason = candidate.season,
+                            lastEpisode = candidate.episode,
                         ),
                     ),
                 )
@@ -957,6 +1001,7 @@ class SimklManager(
         library: SimklLibraryBundle = _libraryBundle.value,
         stats: SimklUserStats = _userStats.value,
         recs: SimklRecommendations = _recommendations.value,
+        showHistories: List<ShowWatchedHistory> = _completedWatchedIndex.value.showHistories,
     ) {
         val pid = activeProfileId()
         runCatching {
@@ -977,6 +1022,7 @@ class SimklManager(
                         stats = stats,
                         recMovies = recs.movies,
                         recShows = recs.shows,
+                        showHistories = showHistories,
                         lastSyncedAtMs = currentTimeMillis(),
                     ),
                 ),

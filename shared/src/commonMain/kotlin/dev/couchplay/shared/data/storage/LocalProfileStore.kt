@@ -4,10 +4,12 @@ import dev.couchplay.shared.data.cloud.CloudAccountClient
 import dev.couchplay.shared.data.cloud.CloudProfileSnapshot
 import dev.couchplay.shared.data.update.UpdateCheckPersistence
 import dev.couchplay.shared.model.AppStoreRoot
+import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaSourceConfig
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.ProfileDataState
+import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.SourceType
 import dev.couchplay.shared.model.UserPreferences
@@ -308,8 +310,10 @@ class LocalProfileStore(
                         } else {
                             state.preferences
                         },
-                        progress = if (snapshot.progress.isNotEmpty() && (forceOverwrite || state.progress.isEmpty())) {
+                        progress = if (forceOverwrite) {
                             snapshot.progress
+                        } else if (snapshot.progress.isNotEmpty()) {
+                            mergeWatchProgressLists(state.progress, snapshot.progress)
                         } else {
                             state.progress
                         },
@@ -468,7 +472,7 @@ class LocalProfileStore(
                 val filtered = state.progress.filterNot { it.itemProgressKey() == key }
                 val updatedList = (listOf(stamped) + filtered)
                     .sortedByDescending { it.updatedAtMs }
-                    .take(200)
+                    .take(1000)
                 state.copy(progress = updatedList)
             }
         }
@@ -509,6 +513,43 @@ class LocalProfileStore(
         } else {
             list.firstOrNull { it.canonicalId == canonicalId }
         }
+    }
+
+    override fun getProgressForItem(item: MediaItem, season: Int, episode: Int): WatchProgress? {
+        val list = _activeProfileState.value.progress
+        val matches = list.filter { ShowProgressResolver.matchesProgress(it, item) }
+        return if (item.type == MediaType.SERIES && season > 0 && episode > 0) {
+            matches.firstOrNull { it.season == season && it.episode == episode }
+        } else {
+            matches.firstOrNull()
+        }
+    }
+
+    override fun getAllProgressForItem(item: MediaItem): List<WatchProgress> =
+        _activeProfileState.value.progress.filter { ShowProgressResolver.matchesProgress(it, item) }
+
+    private fun mergeWatchProgressLists(
+        local: List<WatchProgress>,
+        remote: List<WatchProgress>,
+    ): List<WatchProgress> {
+        val merged = LinkedHashMap<String, WatchProgress>()
+        for (wp in (local + remote)) {
+            val key = wp.itemProgressKey()
+            val prev = merged[key]
+            if (prev == null) {
+                merged[key] = wp
+            } else {
+                val newer = if (wp.updatedAtMs >= prev.updatedAtMs) wp else prev
+                merged[key] = newer.copy(
+                    completed = prev.completed || wp.completed,
+                    imdbId = newer.imdbId ?: prev.imdbId ?: wp.imdbId,
+                    tmdbId = newer.tmdbId ?: prev.tmdbId ?: wp.tmdbId,
+                )
+            }
+        }
+        return merged.values
+            .sortedByDescending { it.updatedAtMs }
+            .take(1000)
     }
 
     override suspend fun updatePlayerSettings(settings: PlayerSettings) {

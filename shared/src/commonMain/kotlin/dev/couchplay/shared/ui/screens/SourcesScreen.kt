@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,11 +58,12 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.model.MediaSourceConfig
 import dev.couchplay.shared.model.SourceType
+import dev.couchplay.shared.platform.rememberPlatformImeController
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.RegisterTvTextEditBackHandler
 import dev.couchplay.shared.ui.components.SegmentedPillRow
@@ -77,8 +80,10 @@ import dev.couchplay.shared.ui.components.TvDialogWrapper
 import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.groupedSurface
+import dev.couchplay.shared.ui.components.isTvSelectKey
 import dev.couchplay.shared.ui.components.liquidGlassSurface
 import dev.couchplay.shared.ui.theme.CouchColors
+import kotlinx.coroutines.delay
 
 private enum class StandaloneSourceTab { TORBOX, STREMIO, JELLYFIN }
 
@@ -494,26 +499,48 @@ fun TvTextField(
     // Moving focus onto this box never opens the soft keyboard until OK/Center is clicked.
     var isEditing by remember { mutableStateOf(false) }
     var containerFocused by remember { mutableStateOf(false) }
+    var selectDownArmed by remember { mutableStateOf(false) }
     var hadInputFocus by remember(isEditing) { mutableStateOf(false) }
+    var imeSettled by remember(isEditing) { mutableStateOf(false) }
     var restoreContainerFocus by remember { mutableStateOf(false) }
+    var tvFieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (tvFieldValue.text != value) {
+        tvFieldValue = TextFieldValue(value, TextRange(value.length))
+    }
     val containerFocus = remember { FocusRequester() }
     val inputFocus = remember { FocusRequester() }
     val interactionSource = remember { MutableInteractionSource() }
-    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeController = rememberPlatformImeController()
 
     RegisterTvTextEditBackHandler(isEditing = isEditing) {
+        imeController.hideSoftKeyboard()
         restoreContainerFocus = true
         isEditing = false
     }
 
     LaunchedEffect(isEditing) {
         if (isEditing) {
+            tvFieldValue = TextFieldValue(value, TextRange(value.length))
+            withFrameNanos { }
             runCatching { inputFocus.requestFocus() }
-            keyboardController?.show()
+            withFrameNanos { }
+            imeController.showSoftKeyboard()
+            delay(120L)
+            if (isEditing) {
+                runCatching { inputFocus.requestFocus() }
+                imeController.showSoftKeyboard()
+            }
+            delay(280L)
+            if (isEditing) {
+                imeSettled = true
+            }
         } else {
-            keyboardController?.hide()
+            imeController.hideSoftKeyboard()
             if (restoreContainerFocus) {
                 restoreContainerFocus = false
+                withFrameNanos { }
+                runCatching { containerFocus.requestFocus() }
+                delay(55L)
                 runCatching { containerFocus.requestFocus() }
             }
         }
@@ -537,7 +564,26 @@ fun TvTextField(
                 if (!isEditing) {
                     Modifier
                         .focusRequester(containerFocus)
-                        .onFocusChanged { containerFocused = it.isFocused }
+                        .onFocusChanged {
+                            containerFocused = it.isFocused
+                            if (!it.isFocused) selectDownArmed = false
+                        }
+                        .onPreviewKeyEvent { ev ->
+                            if (!isTvSelectKey(ev.key)) return@onPreviewKeyEvent false
+                            when (ev.type) {
+                                KeyEventType.KeyDown -> {
+                                    selectDownArmed = true
+                                    true
+                                }
+                                KeyEventType.KeyUp -> {
+                                    val shouldOpen = selectDownArmed
+                                    selectDownArmed = false
+                                    if (shouldOpen) isEditing = true
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
                         .clickable(interactionSource = interactionSource, indication = null) {
                             isEditing = true
                         }
@@ -590,8 +636,13 @@ fun TvTextField(
                 Text(placeholder, color = CouchColors.TextMuted, fontSize = 13.5.sp)
             }
             BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
+                value = tvFieldValue,
+                onValueChange = { nextVal ->
+                    tvFieldValue = nextVal
+                    if (nextVal.text != value) {
+                        onValueChange(nextVal.text)
+                    }
+                },
                 singleLine = true,
                 visualTransformation = if (isPassword) PasswordVisualTransformation('*') else VisualTransformation.None,
                 textStyle = TextStyle(color = CouchColors.TextPrimary, fontSize = 14.sp),
@@ -599,6 +650,7 @@ fun TvTextField(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(
                     onDone = {
+                        imeController.hideSoftKeyboard()
                         restoreContainerFocus = true
                         isEditing = false
                     },
@@ -609,14 +661,17 @@ fun TvTextField(
                     .onFocusChanged { state ->
                         if (state.isFocused) {
                             hadInputFocus = true
-                        } else if (hadInputFocus) {
+                            imeController.showSoftKeyboard()
+                        } else if (hadInputFocus && imeSettled) {
+                            restoreContainerFocus = true
                             isEditing = false
-                            keyboardController?.hide()
+                            imeController.hideSoftKeyboard()
                         }
                     }
                     .onPreviewKeyEvent { ev ->
                         if (ev.key == Key.Back || ev.key == Key.Escape) {
                             if (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) {
+                                imeController.hideSoftKeyboard()
                                 restoreContainerFocus = true
                                 isEditing = false
                             }

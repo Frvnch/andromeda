@@ -190,6 +190,7 @@ class MainActivity : ComponentActivity() {
                             episodeTitle = dest.episodeTitle,
                             startPositionMs = dest.startPositionMs,
                             playerSettings = profileState.playerSettings,
+                            preferredLanguage = profileState.preferences.contentLanguage,
                             simklConfig = profileState.simkl,
                             onUpdateSettings = { controller.updatePlayerSettings(it) },
                             onSaveProgress = { pos, dur, url ->

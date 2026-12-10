@@ -150,6 +150,7 @@ class EmbeddedMacPlayerSession(
         isLive: Boolean = false,
         accentColorHex: String = "#E50914",
         preferredQuality: String = "1080p",
+        preferredAudioLang: String = "en",
         suggestionsWhenPaused: Boolean = true,
     ): Boolean {
         if (!MacEmbeddedNativeBridge.ensureLoaded()) return false
@@ -174,6 +175,7 @@ class EmbeddedMacPlayerSession(
             put("isLive", isLive)
             put("accentColorHex", accentColorHex)
             put("preferredQuality", preferredQuality)
+            put("preferredAudioLang", preferredAudioLang)
             put("suggestionsWhenPaused", suggestionsWhenPaused)
             putJsonObject("headers") {
                 headers.forEach { (k, v) -> put(k, v) }
@@ -194,6 +196,7 @@ class EmbeddedMacPlayerSession(
                     perTierLimit = 6,
                     maxTotal = 24,
                     pinnedStreamId = streamId,
+                    preferredLanguage = preferredAudioLang,
                 )
                 balancedStreams.forEach { st ->
                     addJsonObject {

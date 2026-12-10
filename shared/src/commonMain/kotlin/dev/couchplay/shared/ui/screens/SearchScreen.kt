@@ -45,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,16 +60,18 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.platform.rememberPlatformImeController
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
 import dev.couchplay.shared.ui.components.CrtWarpBackground
@@ -79,6 +82,7 @@ import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
 import dev.couchplay.shared.ui.components.PosterCard
 import dev.couchplay.shared.ui.components.RegisterTvTextEditBackHandler
 import dev.couchplay.shared.ui.components.SegmentedPillRow
+import dev.couchplay.shared.ui.components.isTvSelectKey
 import dev.couchplay.shared.ui.components.liquidGlassSurface
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
@@ -86,6 +90,7 @@ import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
 import dev.couchplay.shared.ui.rememberPersistentLazyGridState
 import dev.couchplay.shared.ui.rememberPersistentLazyListState
 import dev.couchplay.shared.ui.theme.CouchColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -115,13 +120,20 @@ fun SearchScreen(
     // Android TV Click-to-Edit state (unused on Mac Desktop)
     var tvEditing by remember { mutableStateOf(false) }
     var tvHadInputFocus by remember(tvEditing) { mutableStateOf(false) }
+    var tvImeSettled by remember(tvEditing) { mutableStateOf(false) }
+    var tvSelectDownArmed by remember { mutableStateOf(false) }
     var tvRestoreContainerFocus by remember { mutableStateOf(false) }
     var tvMoveToResultsAfterEdit by remember { mutableStateOf(false) }
+    var tvFocusResultsWhenReady by remember { mutableStateOf(false) }
+    var tvFieldValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+    if (tvFieldValue.text != query) {
+        tvFieldValue = TextFieldValue(query, TextRange(query.length))
+    }
     val tvSearchBoxFocus = remember { FocusRequester() }
     val tvInputFocus = remember { FocusRequester() }
     val firstResultOrRowFocus = remember { FocusRequester() }
     val tvSearchInteraction = remember { MutableInteractionSource() }
-    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeController = rememberPlatformImeController()
 
     if (isTv) {
         DisposableEffect(navCoordinator, tvSearchBoxFocus) {
@@ -133,24 +145,63 @@ fun SearchScreen(
             }
         }
         RegisterTvTextEditBackHandler(isEditing = tvEditing) {
+            imeController.hideSoftKeyboard()
             tvRestoreContainerFocus = true
             tvEditing = false
         }
         LaunchedEffect(tvEditing) {
             if (tvEditing) {
+                tvFocusResultsWhenReady = false
+                tvFieldValue = TextFieldValue(query, TextRange(query.length))
+                // Wait for BasicTextField to attach to the composition tree before requesting focus & IME.
+                withFrameNanos { }
                 runCatching { tvInputFocus.requestFocus() }
-                keyboardController?.show()
+                withFrameNanos { }
+                imeController.showSoftKeyboard()
+                delay(120L)
+                if (tvEditing) {
+                    runCatching { tvInputFocus.requestFocus() }
+                    imeController.showSoftKeyboard()
+                }
+                delay(280L)
+                if (tvEditing) {
+                    tvImeSettled = true
+                }
             } else {
-                keyboardController?.hide()
+                imeController.hideSoftKeyboard()
                 if (tvMoveToResultsAfterEdit) {
                     tvMoveToResultsAfterEdit = false
+                    withFrameNanos { }
                     val moved = runCatching { firstResultOrRowFocus.requestFocus(); true }.getOrDefault(false)
                     if (!moved) {
-                        runCatching { tvSearchBoxFocus.requestFocus() }
+                        delay(60L)
+                        val retried = runCatching { firstResultOrRowFocus.requestFocus(); true }.getOrDefault(false)
+                        if (!retried) {
+                            runCatching { tvSearchBoxFocus.requestFocus() }
+                            if (query.trim().length >= 2) {
+                                tvFocusResultsWhenReady = true
+                            }
+                        }
                     }
                 } else if (tvRestoreContainerFocus) {
                     tvRestoreContainerFocus = false
+                    withFrameNanos { }
                     runCatching { tvSearchBoxFocus.requestFocus() }
+                    delay(55L)
+                    runCatching { tvSearchBoxFocus.requestFocus() }
+                }
+            }
+        }
+        LaunchedEffect(tvFocusResultsWhenReady, loading, results.size, tvEditing) {
+            if (tvFocusResultsWhenReady && !tvEditing && !loading) {
+                tvFocusResultsWhenReady = false
+                if (results.isNotEmpty()) {
+                    withFrameNanos { }
+                    val moved = runCatching { firstResultOrRowFocus.requestFocus(); true }.getOrDefault(false)
+                    if (!moved) {
+                        delay(60L)
+                        runCatching { firstResultOrRowFocus.requestFocus() }
+                    }
                 }
             }
         }
@@ -276,16 +327,42 @@ fun SearchScreen(
                                 .clip(RoundedCornerShape(24.dp))
                                 .background(if (tvEditing) Color(0xFF181C28) else Color(0xFF12141C))
                                 .border(searchBorderWidth, searchBorderColor, RoundedCornerShape(24.dp))
-                                .focusRequester(tvSearchBoxFocus)
-                                .focusProperties { canFocus = !tvEditing }
-                                .onFocusChanged { inputFocused = it.isFocused }
-                                .clickable(
-                                    enabled = !tvEditing,
-                                    interactionSource = tvSearchInteraction,
-                                    indication = null,
-                                ) {
-                                    tvEditing = true
-                                }
+                                .then(
+                                    if (!tvEditing) {
+                                        Modifier
+                                            .focusRequester(tvSearchBoxFocus)
+                                            .onFocusChanged {
+                                                inputFocused = it.isFocused
+                                                if (!it.isFocused) tvSelectDownArmed = false
+                                            }
+                                            .onPreviewKeyEvent { ev ->
+                                                if (!isTvSelectKey(ev.key)) return@onPreviewKeyEvent false
+                                                when (ev.type) {
+                                                    KeyEventType.KeyDown -> {
+                                                        tvSelectDownArmed = true
+                                                        true
+                                                    }
+                                                    KeyEventType.KeyUp -> {
+                                                        val shouldOpen = tvSelectDownArmed
+                                                        tvSelectDownArmed = false
+                                                        if (shouldOpen) {
+                                                            tvEditing = true
+                                                        }
+                                                        true
+                                                    }
+                                                    else -> false
+                                                }
+                                            }
+                                            .clickable(
+                                                interactionSource = tvSearchInteraction,
+                                                indication = null,
+                                            ) {
+                                                tvEditing = true
+                                            }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -340,21 +417,38 @@ fun SearchScreen(
                                         )
                                     }
                                     BasicTextField(
-                                        value = query,
-                                        onValueChange = { onQueryChange(it, filterType) },
+                                        value = tvFieldValue,
+                                        onValueChange = { nextVal ->
+                                            tvFieldValue = nextVal
+                                            if (nextVal.text != query) {
+                                                onQueryChange(nextVal.text, filterType)
+                                            }
+                                        },
                                         singleLine = true,
                                         textStyle = TextStyle(color = CouchColors.TextPrimary, fontSize = 14.5.sp),
                                         cursorBrush = SolidColor(Color.White),
                                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                         keyboardActions = KeyboardActions(
                                             onSearch = {
-                                                onQueryChange(query, filterType)
-                                                tvRestoreContainerFocus = true
+                                                val submitted = tvFieldValue.text
+                                                onQueryChange(submitted, filterType)
+                                                imeController.hideSoftKeyboard()
+                                                if (submitted.trim().length >= 2) {
+                                                    tvMoveToResultsAfterEdit = true
+                                                } else {
+                                                    tvRestoreContainerFocus = true
+                                                }
                                                 tvEditing = false
                                             },
                                             onDone = {
-                                                onQueryChange(query, filterType)
-                                                tvRestoreContainerFocus = true
+                                                val submitted = tvFieldValue.text
+                                                onQueryChange(submitted, filterType)
+                                                imeController.hideSoftKeyboard()
+                                                if (submitted.trim().length >= 2) {
+                                                    tvMoveToResultsAfterEdit = true
+                                                } else {
+                                                    tvRestoreContainerFocus = true
+                                                }
                                                 tvEditing = false
                                             },
                                         ),
@@ -364,19 +458,23 @@ fun SearchScreen(
                                             .onFocusChanged { state ->
                                                 if (state.isFocused) {
                                                     tvHadInputFocus = true
-                                                } else if (tvHadInputFocus) {
+                                                    imeController.showSoftKeyboard()
+                                                } else if (tvHadInputFocus && tvImeSettled) {
+                                                    tvRestoreContainerFocus = true
                                                     tvEditing = false
-                                                    keyboardController?.hide()
+                                                    imeController.hideSoftKeyboard()
                                                 }
                                             }
                                             .onPreviewKeyEvent { ev ->
                                                 if (ev.key == Key.Back || ev.key == Key.Escape) {
                                                     if (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) {
+                                                        imeController.hideSoftKeyboard()
                                                         tvRestoreContainerFocus = true
                                                         tvEditing = false
                                                     }
                                                     true
                                                 } else if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                                    imeController.hideSoftKeyboard()
                                                     tvMoveToResultsAfterEdit = true
                                                     tvEditing = false
                                                     true

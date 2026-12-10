@@ -381,3 +381,125 @@ func filterAndSortExternalSubtitles(
         )
     }
 }
+
+// MARK: - Strict English & French Audio Track Allowlist + VFQ Priority (1:1 mirror of AudioLanguageFilter.kt)
+
+enum AllowedAudioLanguage: Int, Equatable {
+    case english = 0
+    case french = 1
+
+    var displayName: String {
+        switch self {
+        case .english: return "English"
+        case .french: return "French"
+        }
+    }
+}
+
+struct ClassifiedAudioTrack: Equatable {
+    let language: AllowedAudioLanguage
+    let isVfq: Bool
+
+    var cleanLanguageLabel: String {
+        if language == .french && isVfq {
+            return "French (VFQ)"
+        }
+        return language.displayName
+    }
+}
+
+private let audioEnglishLabelRegex = try! NSRegularExpression(
+    pattern: "(?<![a-z0-9])(english|anglais|en-us|en-gb|en-ca)(?![a-z0-9])"
+)
+private let audioFrenchLabelRegex = try! NSRegularExpression(
+    pattern: "(?<![a-z0-9])(french|francais|quebecois|quebecoise|truefrench|vff|vfq|vfi|vf2|vf|fr-ca|fr-qc|fr-fr)(?![a-z0-9])"
+)
+private let audioVfqLabelRegex = try! NSRegularExpression(
+    pattern: "(?<![a-z0-9])(vfq|fr-ca|fr-qc|qc|quebec|quebecois|quebecoise|canada|canadian|canadien|canadienne)(?![a-z0-9])"
+)
+
+func isFrenchAudioPreference(_ preferredLanguage: String?) -> Bool {
+    let norm = normalizeSubtitleCode(preferredLanguage ?? "")
+    guard !norm.isEmpty else { return false }
+    return isFrenchCode(norm) || regexMatches(audioFrenchLabelRegex, in: norm)
+}
+
+func mpvAlangOption(for preferredLanguage: String?) -> String {
+    if isFrenchAudioPreference(preferredLanguage) {
+        return "fr-ca,fr-CA,fr-qc,fr,fre,fra,en,eng"
+    }
+    return "en,eng,fr,fre,fra"
+}
+
+func classifyAudioTrack(
+    language: String?,
+    label: String? = nil,
+    title: String? = nil
+) -> ClassifiedAudioTrack? {
+    let rawLang = (language ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalizedCode = normalizeSubtitleCode(rawLang)
+
+    let resolvedLang: AllowedAudioLanguage
+    if !unknownSubtitleLangCodes.contains(normalizedCode) {
+        if isEnglishCode(normalizedCode) {
+            resolvedLang = .english
+        } else if isFrenchCode(normalizedCode) {
+            resolvedLang = .french
+        } else if regexMatches(audioEnglishLabelRegex, in: foldSubtitleAsciiLower(rawLang)) {
+            resolvedLang = .english
+        } else if regexMatches(audioFrenchLabelRegex, in: foldSubtitleAsciiLower(rawLang)) {
+            resolvedLang = .french
+        } else {
+            return nil
+        }
+    } else {
+        let parts = [label, title]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return nil }
+        var detected: AllowedAudioLanguage? = nil
+        for part in parts {
+            let code = normalizeSubtitleCode(part)
+            if isEnglishCode(code) { detected = .english; break }
+            if isFrenchCode(code) { detected = .french; break }
+        }
+        if detected == nil {
+            let combined = foldSubtitleAsciiLower(parts.joined(separator: " "))
+            if regexMatches(audioFrenchLabelRegex, in: combined) {
+                detected = .french
+            } else if regexMatches(audioEnglishLabelRegex, in: combined) {
+                detected = .english
+            }
+        }
+        guard let found = detected else { return nil }
+        resolvedLang = found
+    }
+
+    let combinedMeta = foldSubtitleAsciiLower(
+        [rawLang, label, title]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    )
+
+    let isVfq = resolvedLang == .french && (
+        isCanadianFrenchCode(normalizedCode)
+            || isCanadianFrenchCode(normalizeSubtitleCode(label ?? ""))
+            || isCanadianFrenchCode(normalizeSubtitleCode(title ?? ""))
+            || regexMatches(audioVfqLabelRegex, in: combinedMeta)
+    )
+
+    return ClassifiedAudioTrack(language: resolvedLang, isVfq: isVfq)
+}
+
+func audioTrackSortRank(_ classified: ClassifiedAudioTrack, preferFrench: Bool) -> Int {
+    if preferFrench {
+        if classified.language == .french && classified.isVfq { return 0 }
+        if classified.language == .french { return 1 }
+        return 2
+    } else {
+        if classified.language == .english { return 0 }
+        if classified.language == .french && classified.isVfq { return 1 }
+        return 2
+    }
+}

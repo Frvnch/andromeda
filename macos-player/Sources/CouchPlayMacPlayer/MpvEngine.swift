@@ -631,6 +631,8 @@ final class MpvEngine {
     private var lastObservedPos: Double = 0
     private var lastObservedDur: Double = 0
     private var lastWarnLog: String = ""
+    private var preferredAudioLang: String = "en"
+    private var didAutoSelectAudioForCurrentFile: Bool = false
 
     // Callbacks (always delivered on main queue)
     var onFileLoaded: (() -> Void)?
@@ -656,8 +658,11 @@ final class MpvEngine {
         speed: Float,
         subSize: Float,
         subColorHex: String,
-        subBgOpacity: Float
+        subBgOpacity: Float,
+        preferredAudioLang: String = "en"
     ) -> Bool {
+        self.preferredAudioLang = preferredAudioLang
+        self.didAutoSelectAudioForCurrentFile = false
         // CRITICAL: Compose Desktop / Skiko / AWT sets macOS process locale (e.g. en_CA / fr_CA).
         // libmpv's mpv_create() returns NULL unless LC_NUMERIC is explicitly reset to "C"!
         setlocale(LC_NUMERIC, "C")
@@ -690,6 +695,7 @@ final class MpvEngine {
         setOpt("tone-mapping", "auto")
         setOpt("sub-auto", "no")
         setOpt("sid", "no")
+        setOpt("alang", mpvAlangOption(for: preferredAudioLang))
         setOpt("slang", "en,eng,fr,fre,fra")
         setOpt("sub-font", "Helvetica Neue")
         setOpt("sub-border-size", "2.2")
@@ -770,6 +776,7 @@ final class MpvEngine {
             return
         }
         hasFileLoaded = false
+        didAutoSelectAudioForCurrentFile = false
         lastObservedPos = 0
         lastObservedDur = 0
         lastWarnLog = ""
@@ -1031,6 +1038,14 @@ final class MpvEngine {
             return
         }
 
+        struct MpvAudioCandidate {
+            let id: Int
+            let selected: Bool
+            let label: String
+            let classified: ClassifiedAudioTrack?
+            let order: Int
+        }
+
         struct MpvSubCandidate {
             let id: Int
             let selected: Bool
@@ -1038,7 +1053,8 @@ final class MpvEngine {
             let order: Int
         }
 
-        var audioOut: [TrackOption] = []
+        var rawAudioCandidates: [MpvAudioCandidate] = []
+        var audioOrder = 0
         var subCandidates: [MpvSubCandidate] = []
         var subOrder = 0
         var hasDisallowedSelectedSub = false
@@ -1056,6 +1072,7 @@ final class MpvEngine {
 
             let niceLang = mpvFriendlyLanguage(lang)
             if tType == "audio" {
+                let classified = classifyAudioTrack(language: lang, label: nil, title: title)
                 let chLabel: String = {
                     switch channels {
                     case 1: return "Mono"
@@ -1067,15 +1084,29 @@ final class MpvEngine {
                 }()
                 let baseName: String
                 if !title.isEmpty {
-                    baseName = (niceLang.isEmpty || title.lowercased().contains(niceLang.lowercased()))
+                    let clsPrefix = classified?.cleanLanguageLabel ?? niceLang
+                    baseName = (clsPrefix.isEmpty || title.lowercased().contains(clsPrefix.lowercased()) ||
+                        title.lowercased().contains("french") || title.lowercased().contains("français") ||
+                        title.lowercased().contains("english"))
                         ? title
-                        : "\(niceLang) · \(title)"
+                        : "\(clsPrefix) · \(title)"
+                } else if let cls = classified {
+                    baseName = cls.cleanLanguageLabel
                 } else {
                     baseName = !niceLang.isEmpty ? niceLang : "Audio Track \(tId)"
                 }
                 let meta = [codec.uppercased(), chLabel].filter { !$0.isEmpty }.joined(separator: " ")
                 let full = meta.isEmpty ? baseName : "\(baseName) (\(meta))"
-                audioOut.append(TrackOption(id: tId, label: full, selected: selected))
+                rawAudioCandidates.append(
+                    MpvAudioCandidate(
+                        id: tId,
+                        selected: selected,
+                        label: full,
+                        classified: classified,
+                        order: audioOrder
+                    )
+                )
+                audioOrder += 1
             } else if tType == "sub" {
                 let external = (tr["external"] as? Bool) ?? false
                 if external { continue }
@@ -1104,6 +1135,47 @@ final class MpvEngine {
         if hasDisallowedSelectedSub {
             // Never allow mpv to keep a non-English / non-French subtitle track enabled.
             setPropString("sid", "no")
+        }
+
+        // Strict EN / FR audio track filter (graceful fallback to default/selected track if zero EN/FR tracks exist)
+        let preferFrench = isFrenchAudioPreference(preferredAudioLang)
+        let allowedAudio = rawAudioCandidates
+            .filter { $0.classified != nil }
+            .sorted { a, b in
+                let ra = audioTrackSortRank(a.classified!, preferFrench: preferFrench)
+                let rb = audioTrackSortRank(b.classified!, preferFrench: preferFrench)
+                if ra != rb { return ra < rb }
+                return a.order < b.order
+            }
+
+        var autoPickedId: Int? = nil
+        stateLock.lock()
+        let shouldAutoPick = !didAutoSelectAudioForCurrentFile && !allowedAudio.isEmpty
+        if shouldAutoPick {
+            didAutoSelectAudioForCurrentFile = true
+        }
+        stateLock.unlock()
+
+        if shouldAutoPick {
+            let desiredLang: AllowedAudioLanguage = preferFrench ? .french : .english
+            if let best = allowedAudio.first(where: { $0.classified?.language == desiredLang }) {
+                if !best.selected {
+                    setPropString("aid", "\(best.id)")
+                }
+                autoPickedId = best.id
+            }
+        }
+
+        let audioOut: [TrackOption]
+        if !allowedAudio.isEmpty {
+            audioOut = allowedAudio.map { cand in
+                let isSel = autoPickedId != nil ? (cand.id == autoPickedId) : cand.selected
+                return TrackOption(id: cand.id, label: cand.label, selected: isSel)
+            }
+        } else if let fallback = rawAudioCandidates.first(where: { $0.selected }) ?? rawAudioCandidates.first {
+            audioOut = [TrackOption(id: fallback.id, label: fallback.label, selected: true)]
+        } else {
+            audioOut = []
         }
 
         let sortedSubs = subCandidates.sorted { a, b in

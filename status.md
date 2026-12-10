@@ -1,16 +1,23 @@
-# Andromeda (CouchPlay) Status
+# Andromeda Project Status
 
-**Last updated:** 2026-12-06  
-**Live Release:** `v1.1.0` (Build `7`)  
-**Platforms:** macOS (Compose Desktop), Windows (Compose Desktop + NSIS), Chromecast / Android TV
+**Last updated:** 2026-12-08
+**Repo:** `CouchPlay/` (Kotlin Multiplatform: Android TV, macOS, Windows)
+
+## Current State
+Android TV + global features implemented and committed locally (unpushed). `:shared:desktopTest`, `:desktopApp:test`, `:desktopApp:compileKotlin`, `:androidApp:assembleDebug` and the macOS Swift player (`build-mac-native.sh`) all build and pass. Not yet pushed or released. No ADB device was connected, so the APK was not installed (debug APK: `androidApp/build/outputs/apk/debug/androidApp-debug.apk`).
 
 ## Just Achieved
-- **Android TV Long-Press Simkl Quick-Actions Menu:** Added deterministic 500ms OK/Select long-press detection (`TvLongPressState`) in `FocusableSurface.kt`, focus-trapped zero-blur `CardQuickActionsModal.kt` + `LocalCardQuickActions` across all card types (`PosterCard`, `ContinueWatchingCard`, `CurrentlyWatchingCard`, `VerticalDiscoverPosterCard`), full Simkl Watchlist/Watched/Unwatched/Favorites mutations (`SimklClient.kt`, `SimklManager.kt`, `CouchPlayController.kt`, `WatchedIndex.without`), and exact Mac/PC Currently Watching rule (shows "Remove from Currently Watching" ONLY for local items, NOT Simkl-synced shows).
-- **Library Sync Cleanup (Android TV, macOS, Windows/PC):** Removed unreachable top-right `Sync` button in `SimklScreen.kt` and renamed the working Row 3 `"Sources: Simkl"` button to localized **`Sync`** / **`Synchroniser`** with live syncing label and D-pad Left/Right focus wiring.
-- **Discover Empty-State Fix:** Fixed synchronous loading-state race + monotonic `discoverRequestSeq` in `CouchPlayController.kt`, added auto-load safeguard and Retry/Reset controls in `DiscoverScreen.kt`, fixed singular `"genre"` parsing in `StremioAddonProvider.kt`, and added Cinemeta fallback in `TmdbCatalogProvider.fetchFallbackDiscover`.
-- **Android TV Offscreen Thumbnail Loading Fix:** Switched Android Coil 3 image loading to native `coil-network-okhttp:3.0.4` with a tuned singleton `OkHttpClient` (`maxRequestsPerHost = 16`, 20s call timeout, connection pool) and `allowHardware(false)` + `allowRgb565(true)` in `AndroidImageLoaderInit.kt`, plus `ResilientCardImage` in `TvPlatformUi.kt` (guards against Coil #3379 lazy-prefetch `Empty` state and retries transient errors once).
-- **Verified & Built:** All Kotlin Multiplatform compiles & unit tests (including `TvFixesAndQuickActionsTest`) passed; signed release APK built at `dist/Andromeda-TV.apk` (11.8 MB, SHA-256 `0281ba81ded24179151860d8bf479e609aa3f784df1f4a0e0cdcac85218e1cde`).
+- **Android TV Search keyboard:** new `PlatformImeController` (native `InputMethodManager.showSoftInput`), OK/Select handled on KeyUp, `TextFieldValue` input, manifest `stateHidden`. Submit/Back hides IME and moves focus to results or the search box. Same fix applied to `TvTextField`.
+- **Auto-watched at 90%** in the player, with once-per-session guard and a Simkl sync. The Android player's manual Simkl "Mark Watched" pill is removed, and so is the details-page "Mark Watched" pill on TV.
+- **Long-press → See Details:** the quick-actions focus trap now tears down first, its return-focus is suppressed, and Details focuses Play/Resume once overlays clear. Back arrow `ArrowDown` routes to Play, then seasons, then episodes.
+- **Currently Watching → Show Details** for series on all platforms.
+- **Resume & dynamic CTA:** new `ShowProgressResolver` gives `Resume Sx Ex` / `Play Sx Ex` (FR: `Reprendre` / `Lire`) and auto-selects the active season.
+- **Simkl episode-level sync:** per-episode watched history is parsed, merged, cached and persisted. Episode checkmarks come from Simkl and local progress. The show-level Watched badge appears only at 100% of aired regular episodes. A season checkmark shows on fully watched seasons.
+- **Library smart default tab** skips empty Movies / empty status tabs.
+- **Audio:** EN/FR-only filter (`AudioLanguageFilter`) with graceful fallback, VFQ-first auto-select (Android, mpv, AVPlayer, Windows mpv/VLC args).
+- **Stream ranking** by preferred language (VFQ → FR → MULTI → EN), plus **EN/FR/EN • FR badges** on Details.
 
 ## Next Steps
-1. Install `dist/Andromeda-TV.apk` on Chromecast / Android TV (via ADB once connected) to verify on-device.
-2. Run `/release-andromeda` to cut and publish the next release (`v1.1.1`, Build `8`) across macOS, Windows, and Android TV.
+1. Connect the Android TV over ADB and run `adb install -r` on the APK, then verify on device.
+2. Manually verify Search keyboard, long-press → Details focus and VFQ auto-select on real hardware.
+3. Push and release via `./scripts/release.sh patch` once all remaining changes are complete and verified on TV.

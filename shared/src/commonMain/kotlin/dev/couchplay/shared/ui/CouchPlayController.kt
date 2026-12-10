@@ -19,6 +19,7 @@ import dev.couchplay.shared.data.simkl.SimklSyncStatus
 import dev.couchplay.shared.data.simkl.SimklUserStats
 import dev.couchplay.shared.data.simkl.SimklWatchingShow
 import dev.couchplay.shared.data.sources.AniListProvider
+import dev.couchplay.shared.data.sources.AvailableLanguagesInfo
 import dev.couchplay.shared.data.sources.BrandEntity
 import dev.couchplay.shared.data.sources.BrandMediaFilter
 import dev.couchplay.shared.data.sources.DiscoverMediaFilter
@@ -43,12 +44,15 @@ import dev.couchplay.shared.data.update.UpdateInstallPhase
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.Episode
+import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaSourceConfig
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.ProfileDataState
+import dev.couchplay.shared.model.ShowProgressResolver
+import dev.couchplay.shared.model.ShowWatchedHistory
 import dev.couchplay.shared.model.SourceType
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleLanguageFilter
@@ -57,6 +61,7 @@ import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.model.WatchedIndex
+import dev.couchplay.shared.model.WatchedTitleRecord
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import dev.couchplay.shared.platform.KeyValueSecretStore
@@ -175,6 +180,8 @@ data class LibraryUiState(
     val typeFilter: LibraryTypeFilter = LibraryTypeFilter.MOVIES,
     val searchText: String = "",
     val sortMode: LibrarySortMode = LibrarySortMode.DEFAULT,
+    val userSelectedStatus: Boolean = false,
+    val userSelectedType: Boolean = false,
 )
 
 data class DiscoverUiState(
@@ -365,6 +372,12 @@ class CouchPlayController(
     private val _detailTorBoxUnavailable = MutableStateFlow(false)
     val detailTorBoxUnavailable: StateFlow<Boolean> = _detailTorBoxUnavailable.asStateFlow()
 
+    private val _detailAvailableLanguages = MutableStateFlow(AvailableLanguagesInfo())
+    val detailAvailableLanguages: StateFlow<AvailableLanguagesInfo> = _detailAvailableLanguages.asStateFlow()
+
+    private var playbackSessionSeq: Long = 0L
+    private val autoMarkedWatchedSessions = HashSet<String>()
+
     private val categoryPageCounters = HashMap<String, Int>()
     private var activeDiscoverPage = 1
     private val destinationBackStack = ArrayDeque<AppDestination>()
@@ -512,14 +525,21 @@ class CouchPlayController(
             NavTab.ANIME -> loadCategoryTab(ContentCategory.ANIME)
             NavTab.DOCUMENTARY -> loadCategoryTab(ContentCategory.DOCUMENTARY)
             NavTab.LIVE_SPORTS -> if (_liveSportsSnapshot.value.allEvents.isEmpty()) refreshLiveSports()
-            NavTab.SIMKL -> if (activeProfileState.value.simkl.connected &&
-                simklLibraryBundle.value.watchlist.isEmpty() &&
-                simklLibraryBundle.value.watched.isEmpty() &&
-                simklManager.syncStatus.value != SimklSyncStatus.SYNCING &&
-                simklManager.syncStatus.value != SimklSyncStatus.RATE_LIMITED &&
-                simklManager.syncStatus.value != SimklSyncStatus.AUTH_EXPIRED
-            ) {
-                scope.launch { simklManager.syncWatchingNow() }
+            NavTab.SIMKL -> {
+                // Re-allow smart default tab selection when entering Library so empty tabs are skipped automatically
+                _libraryUiState.value = _libraryUiState.value.copy(
+                    userSelectedStatus = false,
+                    userSelectedType = false,
+                )
+                if (activeProfileState.value.simkl.connected &&
+                    simklLibraryBundle.value.watchlist.isEmpty() &&
+                    simklLibraryBundle.value.watched.isEmpty() &&
+                    simklManager.syncStatus.value != SimklSyncStatus.SYNCING &&
+                    simklManager.syncStatus.value != SimklSyncStatus.RATE_LIMITED &&
+                    simklManager.syncStatus.value != SimklSyncStatus.AUTH_EXPIRED
+                ) {
+                    scope.launch { simklManager.syncWatchingNow() }
+                }
             }
             NavTab.SEARCH -> {
                 if (_preSearchRows.value.isEmpty() && !_preSearchLoading.value) refreshPreSearch()
@@ -1144,7 +1164,18 @@ class CouchPlayController(
 
     fun updateUserPreferences(prefs: UserPreferences) {
         scope.launch {
+            val prevLang = activeProfileState.value.preferences.contentLanguage
             store.updateUserPreferences(prefs)
+            if (!prefs.contentLanguage.equals(prevLang, ignoreCase = true)) {
+                val iso3 = if (prefs.contentLanguage.equals("fr", ignoreCase = true)) "fre" else "eng"
+                val curPlayer = activeProfileState.value.playerSettings
+                store.updatePlayerSettings(
+                    curPlayer.copy(
+                        preferredAudioLang = iso3,
+                        preferredSubLang = iso3,
+                    ),
+                )
+            }
             val curTab = _selectedTab.value
             val hidden = (curTab == NavTab.MOVIES && !prefs.isCategoryEnabled(ContentCategory.MOVIES)) ||
                 (curTab == NavTab.SHOWS && !prefs.isCategoryEnabled(ContentCategory.TV_SERIES)) ||
@@ -1307,6 +1338,7 @@ class CouchPlayController(
         _loadedStreams.value = emptyList()
         _detailTorBoxChecked.value = false
         _detailTorBoxUnavailable.value = false
+        _detailAvailableLanguages.value = AvailableLanguagesInfo()
         _destination.value = AppDestination.Detail(item)
         scope.launch {
             _detailLoading.value = true
@@ -1314,18 +1346,41 @@ class CouchPlayController(
             _detailState.value = loaded
             _detailLoading.value = false
 
-            if (hasActiveTorBox()) {
+            val sources = activeProfileState.value.sources
+            val hasStreamSources = hasActiveTorBox() || sources.any {
+                it.enabled && (it.type == SourceType.JELLYFIN || (it.type == SourceType.STREMIO_ADDON && !LocalProfileStore.isBuiltInCatalogSource(it)))
+            }
+            if (hasStreamSources) {
                 _streamsLoading.value = true
-                val firstEp = loaded.seasons.firstOrNull { it.episodes.isNotEmpty() }?.episodes?.firstOrNull()
-                val s = if (loaded.item.type == MediaType.SERIES) (firstEp?.season ?: 1) else 0
-                val e = if (loaded.item.type == MediaType.SERIES) (firstEp?.episode ?: 1) else 0
-                val streams = runCatching {
-                    sourceManager.loadStreams(activeProfileState.value.sources, loaded.item, s, e)
+                val resolvedProgress = ShowProgressResolver.resolve(
+                    detail = loaded,
+                    allProgress = activeProfileState.value.progress,
+                    watchedIndex = combinedWatchedIndex(),
+                )
+                val firstEp = loaded.seasons.firstOrNull { it.number > 0 && it.episodes.isNotEmpty() }?.episodes?.firstOrNull()
+                    ?: loaded.seasons.firstOrNull { it.episodes.isNotEmpty() }?.episodes?.firstOrNull()
+                val s = if (loaded.item.type == MediaType.SERIES) {
+                    resolvedProgress.targetSeason.takeIf { it > 0 } ?: (firstEp?.season ?: 1)
+                } else {
+                    0
+                }
+                val e = if (loaded.item.type == MediaType.SERIES) {
+                    resolvedProgress.targetEpisode.takeIf { it > 0 } ?: (firstEp?.episode ?: 1)
+                } else {
+                    0
+                }
+                val preferredLang = activeProfileState.value.preferences.contentLanguage
+                val rawStreams = runCatching {
+                    sourceManager.loadStreams(sources, loaded.item, s, e)
                 }.getOrDefault(emptyList())
+                val rankedStreams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
                 if (_detailState.value?.item?.canonicalKey() == loaded.item.canonicalKey()) {
-                    _loadedStreams.value = streams
-                    _detailTorBoxChecked.value = true
-                    _detailTorBoxUnavailable.value = streams.none { it.isDirectPlayable }
+                    _loadedStreams.value = rankedStreams
+                    _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(rankedStreams, loaded.item)
+                    if (hasActiveTorBox()) {
+                        _detailTorBoxChecked.value = true
+                        _detailTorBoxUnavailable.value = rankedStreams.none { it.isDirectPlayable }
+                    }
                 }
                 _streamsLoading.value = false
             }
@@ -1473,12 +1528,18 @@ class CouchPlayController(
     fun fetchStreamsFor(item: MediaItem, season: Int, episode: Int) {
         scope.launch {
             _streamsLoading.value = true
-            _loadedStreams.value = sourceManager.loadStreams(
+            val preferredLang = activeProfileState.value.preferences.contentLanguage
+            val rawStreams = sourceManager.loadStreams(
                 configs = activeProfileState.value.sources,
                 item = item,
                 season = season,
                 episode = episode,
             )
+            val ranked = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
+            _loadedStreams.value = ranked
+            if (_detailState.value?.item?.canonicalKey() == item.canonicalKey() && ranked.isNotEmpty()) {
+                _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(ranked, item)
+            }
             _streamsLoading.value = false
         }
     }
@@ -1591,12 +1652,17 @@ class CouchPlayController(
             )
         }
 
-        val streams = sourceManager.loadStreams(sources, resolvedItem, resolvedSeason, resolvedEpisode)
+        val preferredLang = activeProfileState.value.preferences.contentLanguage
+        val rawStreams = sourceManager.loadStreams(sources, resolvedItem, resolvedSeason, resolvedEpisode)
+        val streams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
         if (!isLaunchStillCurrent(reqId)) {
             _streamsLoading.value = false
             return
         }
         _loadedStreams.value = streams
+        if (_detailState.value?.item?.canonicalKey() == resolvedItem.canonicalKey() && streams.isNotEmpty()) {
+            _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(streams, resolvedItem)
+        }
         _streamsLoading.value = false
 
         val playableStreams = streams.filter { it.isDirectPlayable }
@@ -1640,9 +1706,17 @@ class CouchPlayController(
         } else {
             playableStreams
         }
+        val hwCandidateStreams = if (deviceMaxVideoQuality == "1080p") {
+            candidateStreams.filterNot {
+                StreamMetadataParser.normalizeQuality(it.qualityTag).equals("4K", ignoreCase = true)
+            }.ifEmpty { candidateStreams }
+        } else {
+            candidateStreams
+        }
         var rawBest = StreamMetadataParser.pickBestStreamForPreferredQuality(
-            candidateStreams,
-            effectivePreferredQ,
+            streams = hwCandidateStreams,
+            preferredQuality = effectivePreferredQ,
+            preferredLanguage = preferredLang,
         )
         // Optional TorBox 4K -> 1080p/720p transcode fallback ONLY when a title genuinely returns ONLY 4K streams
         // and the user or 1080p hardware device (e.g. Chromecast HD) requested 1080p or 720p.
@@ -1713,7 +1787,7 @@ class CouchPlayController(
         val savedPos = if (startPositionMs > 0L) {
             startPositionMs
         } else {
-            store.getProgressFor(resolvedItem.canonicalKey(), resolvedSeason, resolvedEpisode)?.let {
+            store.getProgressForItem(resolvedItem, resolvedSeason, resolvedEpisode)?.let {
                 if (!it.completed && it.positionMs > 5_000L) it.positionMs else 0L
             } ?: 0L
         }
@@ -1724,6 +1798,7 @@ class CouchPlayController(
             }
         ) return
 
+        playbackSessionSeq++
         _destination.value = AppDestination.Player(
             item = resolvedItem,
             detail = resolvedDetail,
@@ -1796,7 +1871,7 @@ class CouchPlayController(
                 if (reqId != null && !isLaunchStillCurrent(reqId)) return@launch
                 val effectiveStream = maybeProxyStream(stream)
                 val pos = if (stream.isLive) 0L else {
-                    startPositionMs ?: store.getProgressFor(item.canonicalKey(), season, episode)?.let {
+                    startPositionMs ?: store.getProgressForItem(item, season, episode)?.let {
                         if (!it.completed && it.positionMs > 5_000L) it.positionMs else 0L
                     } ?: 0L
                 }
@@ -1805,6 +1880,9 @@ class CouchPlayController(
                             st.copy(stage = PlaybackLaunchStage.BUFFERING_VIDEO, qualityLabel = chosenQuality)
                         }
                     ) return@launch
+                }
+                if (!alreadyInPlayer) {
+                    playbackSessionSeq++
                 }
                 _destination.value = AppDestination.Player(
                     item = item,
@@ -1926,8 +2004,11 @@ class CouchPlayController(
         streamUrl: String,
     ) {
         if (durationMs <= 0L) return
-        val pct = positionMs.toFloat() / durationMs.toFloat()
-        val completed = pct >= 0.90f || (durationMs > 120_000L && (durationMs - positionMs) <= 45_000L)
+        val clampedPos = positionMs.coerceIn(0L, durationMs)
+        val pct = clampedPos.toFloat() / durationMs.toFloat()
+        val reachedThreshold = durationMs >= 30_000L && pct >= 0.90f
+        val existing = store.getProgressForItem(item, season, episode)
+        val completed = reachedThreshold || (existing?.completed == true)
         scope.launch {
             store.upsertProgress(
                 WatchProgress(
@@ -1939,7 +2020,7 @@ class CouchPlayController(
                     episode = episode,
                     posterUrl = item.posterUrl,
                     backdropUrl = item.backdropUrl,
-                    positionMs = positionMs,
+                    positionMs = clampedPos,
                     durationMs = durationMs,
                     completed = completed,
                     sourceId = item.sourceId,
@@ -1950,11 +2031,67 @@ class CouchPlayController(
             )
             scheduleCloudBackup()
         }
+        if (reachedThreshold) {
+            val sessionKey = "${playbackSessionSeq}:${item.canonicalKey()}:S${season}E${episode}"
+            if (autoMarkedWatchedSessions.add(sessionKey)) {
+                scope.launch {
+                    autoMarkWatchedAtThreshold(item, season, episode, episodeTitle)
+                }
+            }
+        }
+    }
+
+    private suspend fun autoMarkWatchedAtThreshold(
+        item: MediaItem,
+        season: Int,
+        episode: Int,
+        episodeTitle: String,
+    ) {
+        val simkl = activeProfileState.value.simkl
+        if (!simkl.connected) return
+        val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle) ?: return
+        simklManager.markWatched(candidate)
+    }
+
+    fun combinedWatchedIndex(): WatchedIndex {
+        val progress = activeProfileState.value.progress
+        val localCompletedMovies = progress
+            .filter { it.completed && it.mediaType == MediaType.MOVIE }
+            .map { wp ->
+                WatchedTitleRecord(
+                    type = MediaType.MOVIE,
+                    title = wp.title,
+                    imdbId = wp.imdbId ?: wp.canonicalId.takeIf { it.startsWith("tt") },
+                    tmdbId = wp.tmdbId,
+                    canonicalId = wp.canonicalId,
+                )
+            }
+        val localShowHistories = progress
+            .filter { it.completed && it.mediaType == MediaType.SERIES && it.season > 0 && it.episode > 0 }
+            .groupBy { it.canonicalId }
+            .values
+            .map { eps ->
+                val rep = eps.first()
+                val epSet = eps.map { EpisodeKey(it.season, it.episode) }.toSet()
+                val maxEp = epSet.maxOrNull()
+                ShowWatchedHistory(
+                    imdbId = rep.imdbId ?: rep.canonicalId.takeIf { it.startsWith("tt") },
+                    tmdbId = rep.tmdbId ?: rep.canonicalId.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:"),
+                    canonicalId = rep.canonicalId,
+                    title = rep.title,
+                    watchedEpisodes = epSet,
+                    lastSeason = maxEp?.season ?: 0,
+                    lastEpisode = maxEp?.episode ?: 0,
+                )
+            }
+        return simklCompletedIndex.value + WatchedIndex.fromRecords(localCompletedMovies, localShowHistories)
     }
 
     fun getContinueWatching(): List<WatchProgress> = store.getContinueWatching()
     fun getProgressFor(canonicalId: String, season: Int = 0, episode: Int = 0): WatchProgress? =
         store.getProgressFor(canonicalId, season, episode)
+    fun getProgressForItem(item: MediaItem, season: Int = 0, episode: Int = 0): WatchProgress? =
+        store.getProgressForItem(item, season, episode)
 
     fun removeLocalFromCurrentlyWatching(wp: WatchProgress) {
         scope.launch {
