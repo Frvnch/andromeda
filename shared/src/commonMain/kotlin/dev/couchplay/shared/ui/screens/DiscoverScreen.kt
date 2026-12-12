@@ -108,7 +108,7 @@ fun DiscoverScreen(
     items: List<MediaItem>,
     brandLogos: Map<String, String> = emptyMap(),
     loading: Boolean,
-    onFilterChanged: (DiscoverMediaFilter, DiscoverSortOption, Int?) -> Unit,
+    onFilterChanged: (DiscoverMediaFilter, DiscoverSortOption, Int?, Boolean) -> Unit,
     onEnsureLoaded: () -> Unit = {},
     onLoadNextPage: () -> Unit,
     onOpenBrand: (BrandEntity) -> Unit,
@@ -134,12 +134,14 @@ fun DiscoverScreen(
     val mediaFilter = uiState.mediaFilter
     val sortOption = uiState.sortOption
     val selectedGenreId = uiState.selectedGenreId
+    val quebecOnly = uiState.quebecOnly
     val isBrandsMode = mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS
+    val showQuebecFilter = mediaFilter == DiscoverMediaFilter.MOVIES || mediaFilter == DiscoverMediaFilter.ALL
 
     // Guarantee Discover automatically triggers an initial load if mounted with empty items
     // (e.g., after preference change, profile switch, or settings reset) without looping offline.
     var autoLoadRequestedForKey by remember { mutableStateOf<String?>(null) }
-    val filterLoadKey = "${mediaFilter.name}:${sortOption.name}:${selectedGenreId ?: "all"}"
+    val filterLoadKey = "${mediaFilter.name}:${sortOption.name}:${selectedGenreId ?: "all"}:$quebecOnly"
     LaunchedEffect(filterLoadKey, isBrandsMode, items.isEmpty(), loading) {
         if (!isBrandsMode && items.isEmpty() && !loading && autoLoadRequestedForKey != filterLoadKey) {
             autoLoadRequestedForKey = filterLoadKey
@@ -158,8 +160,10 @@ fun DiscoverScreen(
         nextFilter: DiscoverMediaFilter = mediaFilter,
         nextSort: DiscoverSortOption = sortOption,
         nextGenre: Int? = selectedGenreId,
+        nextQuebec: Boolean = quebecOnly,
     ) {
-        onFilterChanged(nextFilter, nextSort, nextGenre)
+        val effectiveQuebec = nextQuebec && nextFilter == DiscoverMediaFilter.MOVIES
+        onFilterChanged(nextFilter, nextSort, nextGenre, effectiveQuebec)
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -314,9 +318,24 @@ fun DiscoverScreen(
                     item(key = "genre_all") {
                         GenreChipButton(
                             label = strings.discoverAllGenres,
-                            selected = selectedGenreId == null,
-                            onClick = { triggerReload(nextGenre = null) },
+                            selected = selectedGenreId == null && !quebecOnly,
+                            onClick = { triggerReload(nextGenre = null, nextQuebec = false) },
                         )
+                    }
+                    if (showQuebecFilter) {
+                        item(key = "filter_quebec_films") {
+                            GenreChipButton(
+                                label = strings.discoverQuebecFilms,
+                                selected = quebecOnly,
+                                onClick = {
+                                    if (quebecOnly) {
+                                        triggerReload(nextFilter = DiscoverMediaFilter.MOVIES, nextQuebec = false)
+                                    } else {
+                                        triggerReload(nextFilter = DiscoverMediaFilter.MOVIES, nextQuebec = true)
+                                    }
+                                },
+                            )
+                        }
                     }
                     items(TmdbCatalogProvider.DISCOVER_GENRES, key = { it.id }) { g ->
                         GenreChipButton(
@@ -436,7 +455,8 @@ fun DiscoverScreen(
                             )
                             if (mediaFilter != DiscoverMediaFilter.ALL ||
                                 sortOption != DiscoverSortOption.MOST_POPULAR ||
-                                selectedGenreId != null
+                                selectedGenreId != null ||
+                                quebecOnly
                             ) {
                                 TvActionButton(
                                     label = strings.discoverResetFilters,
@@ -447,6 +467,7 @@ fun DiscoverScreen(
                                             nextFilter = DiscoverMediaFilter.ALL,
                                             nextSort = DiscoverSortOption.MOST_POPULAR,
                                             nextGenre = null,
+                                            nextQuebec = false,
                                         )
                                     },
                                 )
@@ -475,7 +496,7 @@ fun DiscoverScreen(
                             else navCoordinator.onScrolledBelowTop?.invoke()
                         }
                     }
-                    LaunchedEffect(mediaFilter, sortOption, selectedGenreId) {
+                    LaunchedEffect(mediaFilter, sortOption, selectedGenreId, quebecOnly) {
                         val saved = viewStateStore.getScrollPosition(pageKey)
                         if (saved.index == 0 && saved.offset == 0 &&
                             (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)
@@ -608,6 +629,18 @@ fun VerticalDiscoverPosterCard(
                             item = item,
                             returnFocusRequester = effectiveFocusRequester,
                             onRemoveFromCurrentlyWatching = null,
+                        )
+                    }
+                } else {
+                    null
+                },
+                onSecondaryClick = if (!isTv && quickActions != null && !item.isLiveEvent) {
+                    { anchorPx ->
+                        quickActions.open(
+                            item = item,
+                            returnFocusRequester = null,
+                            onRemoveFromCurrentlyWatching = null,
+                            anchorPositionPx = anchorPx,
                         )
                     }
                 } else {

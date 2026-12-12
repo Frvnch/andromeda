@@ -10,6 +10,7 @@ data class ShowProgressResolution(
     val resumePositionMs: Long = 0L,
     val activeSeasonNumber: Int = 1,
     val isFullyWatched: Boolean = false,
+    val isRewatching: Boolean = false,
     val watchedSeasonNumbers: Set<Int> = emptySet(),
     val watchedEpisodeKeys: Set<EpisodeKey> = emptySet(),
 ) {
@@ -81,8 +82,21 @@ object ShowProgressResolver {
             .sortedByDescending { it.updatedAtMs }
 
         if (item.type == MediaType.MOVIE) {
-            val completedLocal = matchingProgress.any { it.completed }
+            val completedLocal = matchingProgress.any { it.completed || it.previouslyWatched }
+            val activeRewatch = matchingProgress.firstOrNull { it.isRewatch && !it.completed }
             val isFullyWatched = !item.isUnreleased && (watchedIndex.isWatched(item) || completedLocal)
+            if (activeRewatch != null) {
+                return ShowProgressResolution(
+                    targetSeason = 0,
+                    targetEpisode = 0,
+                    targetEpisodeTitle = "",
+                    isResume = activeRewatch.positionMs > 5_000L,
+                    resumePositionMs = activeRewatch.positionMs,
+                    activeSeasonNumber = 0,
+                    isFullyWatched = isFullyWatched,
+                    isRewatching = true,
+                )
+            }
             val activeInProgress = matchingProgress.firstOrNull { !it.completed && it.positionMs > 5_000L }
                 ?.takeIf { !isFullyWatched }
             return ShowProgressResolution(
@@ -93,6 +107,7 @@ object ShowProgressResolver {
                 resumePositionMs = activeInProgress?.positionMs ?: 0L,
                 activeSeasonNumber = 0,
                 isFullyWatched = isFullyWatched,
+                isRewatching = false,
             )
         }
 
@@ -101,7 +116,7 @@ object ShowProgressResolver {
         val rawWatched = LinkedHashSet<EpisodeKey>()
         rawWatched.addAll(watchedIndex.watchedEpisodesFor(item))
         for (wp in matchingProgress) {
-            if (wp.completed && wp.season > 0 && wp.episode > 0) {
+            if ((wp.completed || wp.previouslyWatched) && wp.season > 0 && wp.episode > 0) {
                 rawWatched.add(EpisodeKey(wp.season, wp.episode))
             }
         }
@@ -169,6 +184,29 @@ object ShowProgressResolver {
         fun clampSeasonNumber(preferred: Int): Int {
             if (detail.seasons.isEmpty()) return preferred.coerceAtLeast(1)
             return if (detail.seasons.any { it.number == preferred }) preferred else defaultSeasonNum
+        }
+
+        // Priority 0: Active Rewatch session takes precedence over Simkl/local watched completion
+        // so Simkl sync never overwrites an active rewatch back to "finished".
+        val activeRewatchRow = matchingProgress
+            .filter { it.isRewatch && !it.completed && it.season > 0 && it.episode > 0 }
+            .maxByOrNull { it.updatedAtMs }
+        if (activeRewatchRow != null) {
+            val matchedEp = allRegularEps.firstOrNull {
+                it.season == activeRewatchRow.season && it.episode == activeRewatchRow.episode
+            }
+            return ShowProgressResolution(
+                targetSeason = activeRewatchRow.season,
+                targetEpisode = activeRewatchRow.episode,
+                targetEpisodeTitle = matchedEp?.title?.takeIf { it.isNotBlank() } ?: activeRewatchRow.episodeTitle,
+                isResume = activeRewatchRow.positionMs > 5_000L,
+                resumePositionMs = activeRewatchRow.positionMs,
+                activeSeasonNumber = clampSeasonNumber(activeRewatchRow.season),
+                isFullyWatched = isFullyWatched,
+                isRewatching = true,
+                watchedSeasonNumbers = watchedSeasonNumbers,
+                watchedEpisodeKeys = watchedKeys,
+            )
         }
 
         // Priority 1: Mid-episode in progress (< 90%) -> Resume Sx Ex & auto-select that season

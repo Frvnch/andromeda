@@ -40,6 +40,7 @@ swiftc -emit-library \
   -framework Cocoa \
   -framework AVFoundation \
   -framework AVKit \
+  -framework MediaPlayer \
   -framework WebKit \
   -framework QuartzCore \
   -framework OpenGL

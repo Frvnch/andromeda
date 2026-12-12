@@ -69,6 +69,7 @@ import dev.couchplay.shared.ui.components.AppPlatform
 import dev.couchplay.shared.ui.components.CardQuickActionsController
 import dev.couchplay.shared.ui.components.CardQuickActionsModal
 import dev.couchplay.shared.ui.components.CardQuickActionsRequest
+import dev.couchplay.shared.ui.components.DesktopCardContextMenu
 import dev.couchplay.shared.ui.components.DesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.FocusTrapRegistry
 import dev.couchplay.shared.ui.components.FocusableSurface
@@ -188,6 +189,12 @@ fun CouchPlayApp(
         var activeQuickActions by remember { mutableStateOf<CardQuickActionsRequest?>(null) }
         var pendingQuickActionDetail by remember { mutableStateOf<MediaItem?>(null) }
 
+        LaunchedEffect(destination, selectedTab) {
+            if (activeQuickActions != null) {
+                activeQuickActions = null
+            }
+        }
+
         // Tear down CardQuickActionsModal & its Focus Trap BEFORE mounting DetailScreen so
         // D-pad focus is never blocked or stranded on the Details page's Back arrow.
         LaunchedEffect(pendingQuickActionDetail, activeQuickActions, focusTrapRegistry.hasRootBlockingOverlay) {
@@ -257,7 +264,7 @@ fun CouchPlayApp(
             LocalBringIntoViewSpec provides effectiveBringIntoViewSpec,
             LocalTvBrowseNavCoordinator provides tvNavCoordinator,
             LocalPlaybackReturnFocus provides playbackReturnFocus,
-            LocalCardQuickActions provides if (isTvDevice) cardQuickActionsController else null,
+            LocalCardQuickActions provides cardQuickActionsController,
         ) {
             val backgroundFocusBlocked = focusTrapRegistry.hasRootBlockingOverlay || onboardingUi.active
             val isAuthenticated = allProfiles.isNotEmpty() &&
@@ -658,7 +665,7 @@ fun CouchPlayApp(
                 }
 
                 activeQuickActions?.let { req ->
-                    // Observe Simkl lists reactively only while the quick-actions modal is visible
+                    // Observe Simkl lists reactively only while the quick-actions menu is visible
                     val modalLibraryBundle by controller.simklLibraryBundle.collectAsState()
                     val modalPlanToWatch by controller.simklPlanToWatch.collectAsState()
                     val isWatched = remember(watchedIndex, req.item) {
@@ -670,29 +677,61 @@ fun CouchPlayApp(
                     val isInFavorites = remember(modalLibraryBundle, req.item) {
                         controller.isItemInFavorites(req.item)
                     }
-                    CardQuickActionsModal(
-                        request = req,
-                        simklConnected = profileState.simkl.connected,
-                        isWatched = isWatched,
-                        isInWatchlist = isInWatchlist,
-                        isInFavorites = isInFavorites,
-                        onToggleWatched = { markWatched ->
-                            controller.toggleItemWatched(req.item, markWatched = markWatched)
-                        },
-                        onToggleWatchlist = {
-                            controller.toggleItemWatchlist(req.item)
-                        },
-                        onToggleFavorite = {
-                            controller.toggleItemFavorite(req.item)
-                        },
-                        onOpenDetails = {
-                            pendingQuickActionDetail = req.item
-                            activeQuickActions = null
-                        },
-                        onDismiss = {
-                            activeQuickActions = null
-                        },
-                    )
+                    if (!isTvDevice && req.anchorPositionPx != null) {
+                        DesktopCardContextMenu(
+                            request = req,
+                            simklConnected = profileState.simkl.connected,
+                            isWatched = isWatched,
+                            isInWatchlist = isInWatchlist,
+                            isInFavorites = isInFavorites,
+                            onToggleWatched = { markWatched ->
+                                controller.toggleItemWatched(req.item, markWatched = markWatched)
+                            },
+                            onRewatch = {
+                                controller.startRewatch(req.item)
+                            },
+                            onToggleWatchlist = {
+                                controller.toggleItemWatchlist(req.item)
+                            },
+                            onToggleFavorite = {
+                                controller.toggleItemFavorite(req.item)
+                            },
+                            onOpenDetails = {
+                                activeQuickActions = null
+                                controller.openDetail(req.item)
+                            },
+                            onDismiss = {
+                                activeQuickActions = null
+                            },
+                        )
+                    } else {
+                        CardQuickActionsModal(
+                            request = req,
+                            simklConnected = profileState.simkl.connected,
+                            isWatched = isWatched,
+                            isInWatchlist = isInWatchlist,
+                            isInFavorites = isInFavorites,
+                            onToggleWatched = { markWatched ->
+                                controller.toggleItemWatched(req.item, markWatched = markWatched)
+                            },
+                            onRewatch = {
+                                controller.startRewatch(req.item)
+                            },
+                            onToggleWatchlist = {
+                                controller.toggleItemWatchlist(req.item)
+                            },
+                            onToggleFavorite = {
+                                controller.toggleItemFavorite(req.item)
+                            },
+                            onOpenDetails = {
+                                pendingQuickActionDetail = req.item
+                                activeQuickActions = null
+                            },
+                            onDismiss = {
+                                activeQuickActions = null
+                            },
+                        )
+                    }
                 }
 
                 statusBanner?.let { msg ->
@@ -842,6 +881,9 @@ private fun DetailDestinationHost(
                         episodeTitle = epTitle,
                     )
                 },
+                onStartRewatch = {
+                    controller.startRewatch(activeDetail.item, activeDetail)
+                },
                 onBack = { controller.navigateBack() },
                 topStartInset = topStartInset,
                 modifier = Modifier.fillMaxSize(),
@@ -922,7 +964,16 @@ private fun BrowseTabHost(
                 items = discoverItems,
                 brandLogos = brandLogos,
                 loading = discoverLoading,
-                onFilterChanged = { f, s, g -> controller.loadDiscover(f, s, g, page = 1, append = false) },
+                onFilterChanged = { f, s, g, qc ->
+                    controller.loadDiscover(
+                        mediaFilter = f,
+                        sortOption = s,
+                        genreId = g,
+                        quebecOnly = qc,
+                        page = 1,
+                        append = false,
+                    )
+                },
                 onEnsureLoaded = { controller.ensureDiscoverLoaded() },
                 onLoadNextPage = { controller.loadNextDiscoverPage() },
                 onOpenBrand = { controller.openBrandCatalog(it) },

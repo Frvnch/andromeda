@@ -493,6 +493,32 @@ class LocalProfileStore(
         }
     }
 
+    override suspend fun clearRewatch(canonicalId: String) {
+        val now = currentTimeMillis()
+        mutex.withLock {
+            updateActiveProfileLocked { state ->
+                val updated = state.progress.mapNotNull { wp ->
+                    if (wp.canonicalId == canonicalId && wp.isRewatch && !wp.completed) {
+                        if (wp.previouslyWatched) {
+                            wp.copy(
+                                isRewatch = false,
+                                completed = true,
+                                positionMs = wp.durationMs.coerceAtLeast(1_000L),
+                                durationMs = wp.durationMs.coerceAtLeast(1_000L),
+                                updatedAtMs = now,
+                            )
+                        } else {
+                            null
+                        }
+                    } else {
+                        wp
+                    }
+                }
+                state.copy(progress = updated)
+            }
+        }
+    }
+
     override fun getContinueWatching(): List<WatchProgress> {
         val all = _activeProfileState.value.progress
         val seenSeries = HashSet<String>()
@@ -500,7 +526,7 @@ class LocalProfileStore(
         for (p in all.sortedByDescending { it.updatedAtMs }) {
             if (isLiveSportsProgress(p)) continue
             if (p.completed) continue
-            if (p.positionMs < 5_000L) continue
+            if (!p.isRewatch && p.positionMs < 5_000L) continue
             if (p.mediaType == MediaType.SERIES) {
                 if (!seenSeries.add(p.canonicalId)) continue
             }
@@ -544,9 +570,21 @@ class LocalProfileStore(
             if (prev == null) {
                 merged[key] = wp
             } else {
-                val newer = if (wp.updatedAtMs >= prev.updatedAtMs) wp else prev
+                val (newer, older) = if (wp.updatedAtMs >= prev.updatedAtMs) wp to prev else prev to wp
+                val keepActiveRewatch = newer.isRewatch &&
+                    !newer.completed &&
+                    newer.rewatchStartedAtMs > 0L &&
+                    newer.rewatchStartedAtMs >= older.updatedAtMs
+                val mergedCompleted = if (keepActiveRewatch) false else (prev.completed || wp.completed)
+                val mergedPreviouslyWatched = prev.previouslyWatched ||
+                    wp.previouslyWatched ||
+                    prev.completed ||
+                    wp.completed
                 merged[key] = newer.copy(
-                    completed = prev.completed || wp.completed,
+                    completed = mergedCompleted,
+                    isRewatch = if (mergedCompleted) false else newer.isRewatch,
+                    rewatchStartedAtMs = maxOf(prev.rewatchStartedAtMs, wp.rewatchStartedAtMs),
+                    previouslyWatched = mergedPreviouslyWatched,
                     imdbId = newer.imdbId ?: prev.imdbId ?: wp.imdbId,
                     tmdbId = newer.tmdbId ?: prev.tmdbId ?: wp.tmdbId,
                 )

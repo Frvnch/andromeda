@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -116,6 +117,7 @@ fun DetailScreen(
     onFetchStreams: (season: Int, episode: Int) -> Unit,
     onPickStream: (stream: StreamSource, season: Int, episode: Int, episodeTitle: String) -> Unit,
     onToggleWatched: (markWatched: Boolean, season: Int, episode: Int, episodeTitle: String) -> Unit = { _, _, _, _ -> },
+    onStartRewatch: () -> Unit = {},
     onBack: () -> Unit,
     topStartInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -458,13 +460,26 @@ fun DetailScreen(
                                         showStreamPicker = true
                                     },
                                 )
-                                // Watched status pill beside Play / Trailer / Servers:
+                                // Watched status pill + Rewatch button beside Play / Trailer / Servers:
                                 // - Android TV: manual "Mark Watched" pill is removed (episodes/movies auto-mark at 90%).
                                 //   Only show a crisp green Watched badge when 100% watched.
                                 // - Desktop: Movies retain manual toggle; TV Shows ONLY display the Watched badge
                                 //   when 100% of aired episodes across all regular seasons are watched.
+                                // - Whenever already watched and not yet in an active rewatch, offer a D-pad-focusable
+                                //   "Rewatch" / "Revoir" button.
                                 if (!item.isUnreleased) {
                                     val fullyWatched = progressResolution.isFullyWatched
+                                    if (fullyWatched && !progressResolution.isRewatching) {
+                                        TvActionButton(
+                                            label = strings.rewatchBtn,
+                                            primary = false,
+                                            leadingIcon = Icons.Rounded.Replay,
+                                            onClick = {
+                                                userPickedSeason = false
+                                                onStartRewatch()
+                                            },
+                                        )
+                                    }
                                     if (isTv) {
                                         if (fullyWatched) {
                                             DetailWatchedStatusPill(isFrench = strings.isFrench)

@@ -55,6 +55,7 @@ import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.platform.formatOneDecimal
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 
 val LocalWatchedIndex = staticCompositionLocalOf { WatchedIndex.EMPTY }
@@ -125,6 +126,18 @@ fun PosterCard(
                             item = item,
                             returnFocusRequester = effectiveFocusRequester,
                             onRemoveFromCurrentlyWatching = onRemove,
+                        )
+                    }
+                } else {
+                    null
+                },
+                onSecondaryClick = if (!isTv && quickActions != null && !item.isLiveEvent) {
+                    { anchorPx ->
+                        quickActions.open(
+                            item = item,
+                            returnFocusRequester = null,
+                            onRemoveFromCurrentlyWatching = onRemove,
+                            anchorPositionPx = anchorPx,
                         )
                     }
                 } else {
@@ -495,14 +508,21 @@ fun ContinueWatchingCard(
     focusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
+    val strings = LocalAppStrings.current
     val remainMin = ((progress.durationMs - progress.positionMs).coerceAtLeast(0L) / 60_000L)
     val sub = buildString {
         if (progress.mediaType == MediaType.SERIES && progress.season > 0 && progress.episode > 0) {
             append("S${progress.season} E${progress.episode}")
             if (progress.episodeTitle.isNotBlank()) append(" · ${progress.episodeTitle}")
-            if (remainMin > 0) append(" · ${remainMin}m left")
+            if (remainMin > 0) {
+                append(" · ${remainMin}m left")
+            } else if (progress.isRewatch && progress.positionMs <= 0L) {
+                append(" · ${strings.rewatchStartLabel}")
+            }
         } else if (remainMin > 0) {
             append("${remainMin}m remaining")
+        } else if (progress.isRewatch && progress.positionMs <= 0L) {
+            append(strings.rewatchStartLabel)
         } else {
             append("Resume")
         }
@@ -524,8 +544,12 @@ fun ContinueWatchingCard(
         subtitle = sub,
         backdropUrl = progress.backdropUrl,
         posterUrl = progress.posterUrl,
-        progressFraction = progress.progressFraction(),
-        badgeLabel = null,
+        progressFraction = if (progress.positionMs > 0L && progress.durationMs > 0L) {
+            progress.progressFraction()
+        } else {
+            null
+        },
+        badgeLabel = if (progress.isRewatch) strings.rewatchBadge else null,
         mediaItem = mediaItem,
         onClick = onClick,
         onRemove = onRemove,
@@ -573,6 +597,18 @@ fun CurrentlyWatchingCard(
                         item = mediaItem,
                         returnFocusRequester = effectiveFocusRequester,
                         onRemoveFromCurrentlyWatching = onRemove,
+                    )
+                }
+            } else {
+                null
+            },
+            onSecondaryClick = if (!isTv && quickActions != null && mediaItem != null && !mediaItem.isLiveEvent) {
+                { anchorPx ->
+                    quickActions.open(
+                        item = mediaItem,
+                        returnFocusRequester = null,
+                        onRemoveFromCurrentlyWatching = onRemove,
+                        anchorPositionPx = anchorPx,
                     )
                 }
             } else {

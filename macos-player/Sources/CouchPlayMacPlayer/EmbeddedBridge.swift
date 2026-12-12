@@ -78,6 +78,10 @@ final class TrailerRootView: NSView, WKNavigationDelegate {
         ])
 
         let safeYt = youtubeId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        let safeJsTitle = title
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: " ")
         let html = """
         <!doctype html>
         <html>
@@ -85,8 +89,23 @@ final class TrailerRootView: NSView, WKNavigationDelegate {
         <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}
         iframe{width:100%;height:100%;border:0}</style></head>
         <body>
-        <iframe src="https://www.youtube-nocookie.com/embed/\(safeYt)?autoplay=1&rel=0&modestbranding=1&playsinline=1"
+        <iframe id="yt" src="https://www.youtube-nocookie.com/embed/\(safeYt)?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1"
           allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
+        <script>
+        (function(){
+          if (!('mediaSession' in navigator)) return;
+          try {
+            navigator.mediaSession.metadata = new MediaMetadata({ title: "\(safeJsTitle)", artist: "Andromeda" });
+            var send = function(fn){
+              var f = document.getElementById('yt');
+              if (f && f.contentWindow) f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: fn, args: [] }), '*');
+            };
+            navigator.mediaSession.setActionHandler('play', function(){ send('playVideo'); });
+            navigator.mediaSession.setActionHandler('pause', function(){ send('pauseVideo'); });
+            navigator.mediaSession.setActionHandler('stop', function(){ send('stopVideo'); });
+          } catch (e) {}
+        })();
+        </script>
         </body></html>
         """
         webView.loadHTMLString(html, baseURL: URL(string: "https://www.youtube-nocookie.com"))

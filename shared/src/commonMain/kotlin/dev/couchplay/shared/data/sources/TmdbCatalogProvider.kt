@@ -1352,11 +1352,13 @@ class TmdbCatalogProvider(
         page: Int,
         cloudBaseUrl: String,
         prefs: UserPreferences,
+        quebecOnly: Boolean = false,
     ): List<MediaItem> = withContext(Dispatchers.Default) {
         val lang = prefs.tmdbLanguageTag()
         val p = page.coerceAtLeast(1).toString()
         val genreChip = genreId?.let { id -> DISCOVER_GENRES.firstOrNull { it.id == id } }
         val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION) && genreId != 16
+        val effectiveQuebec = quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES
 
         val items = when (mediaFilter) {
             DiscoverMediaFilter.MOVIES -> fetchDiscoverSingleType(
@@ -1367,6 +1369,7 @@ class TmdbCatalogProvider(
                 page = p,
                 lang = lang,
                 excludeAnim = excludeAnim,
+                quebecOnly = effectiveQuebec,
             )
             DiscoverMediaFilter.TV_SHOWS -> fetchDiscoverSingleType(
                 cloudBaseUrl = cloudBaseUrl,
@@ -1724,8 +1727,11 @@ class TmdbCatalogProvider(
         lang: String,
         excludeAnim: Boolean,
         fallbackCatalogId: String = "tmdb.top",
+        quebecOnly: Boolean = false,
     ): List<MediaItem> {
+        val isQuebecMovies = quebecOnly && type == MediaType.MOVIE
         val path = when {
+            isQuebecMovies -> "/discover/movie"
             sortOption == DiscoverSortOption.TRENDING && genreChip == null ->
                 if (type == MediaType.SERIES) "/trending/tv/week" else "/trending/movie/week"
             type == MediaType.SERIES -> "/discover/tv"
@@ -1735,7 +1741,19 @@ class TmdbCatalogProvider(
             put("language", lang)
             put("page", page)
             if (path.startsWith("/discover/")) {
-                applyDiscoverSortParams(this, type, sortOption, isScoped = genreChip != null)
+                applyDiscoverSortParams(this, type, sortOption, isScoped = genreChip != null || isQuebecMovies)
+                if (isQuebecMovies) {
+                    put("with_origin_country", "CA")
+                    put("with_original_language", "fr")
+                    // Surface well-known Quebec films first with a sensible vote threshold tailored to Quebec cinema
+                    when (sortOption) {
+                        DiscoverSortOption.MOST_POPULAR -> put("vote_count.gte", "20")
+                        DiscoverSortOption.TOP_RATED -> put("vote_count.gte", "50")
+                        DiscoverSortOption.TRENDING -> put("vote_count.gte", "10")
+                        DiscoverSortOption.NEWEST -> put("vote_count.gte", "5")
+                        DiscoverSortOption.TITLE_AZ -> put("vote_count.gte", "15")
+                    }
+                }
                 if (genreChip != null) put("with_genres", genreChip.id.toString())
                 if (excludeAnim) put("without_genres", "16")
             }
@@ -1746,10 +1764,15 @@ class TmdbCatalogProvider(
             params.remove("air_date.gte")
             v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
         }
-        return if (v3.isNotEmpty()) {
-            v3
-        } else {
-            fetchFallbackDiscover(type, genreChip, page.toIntOrNull() ?: 1, sortOption, fallbackCatalogId)
+        if (v3.isEmpty() && isQuebecMovies && params.containsKey("vote_count.gte")) {
+            params.remove("vote_count.gte")
+            params.remove("primary_release_date.gte")
+            v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
+        }
+        return when {
+            v3.isNotEmpty() -> v3
+            isQuebecMovies -> emptyList()
+            else -> fetchFallbackDiscover(type, genreChip, page.toIntOrNull() ?: 1, sortOption, fallbackCatalogId)
         }
     }
 

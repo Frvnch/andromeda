@@ -191,6 +191,7 @@ data class DiscoverUiState(
     val mediaFilter: DiscoverMediaFilter = DiscoverMediaFilter.ALL,
     val sortOption: DiscoverSortOption = DiscoverSortOption.MOST_POPULAR,
     val selectedGenreId: Int? = null,
+    val quebecOnly: Boolean = false,
 )
 
 enum class CategoryGridSource {
@@ -530,7 +531,14 @@ class CouchPlayController(
                 if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
                     ensureBrandLogosLoaded()
                 } else if (_discoverItems.value.isEmpty()) {
-                    loadDiscover(ui.mediaFilter, ui.sortOption, ui.selectedGenreId, page = 1, append = false)
+                    loadDiscover(
+                        mediaFilter = ui.mediaFilter,
+                        sortOption = ui.sortOption,
+                        genreId = ui.selectedGenreId,
+                        quebecOnly = ui.quebecOnly,
+                        page = 1,
+                        append = false,
+                    )
                 }
             }
             NavTab.MOVIES -> loadCategoryTab(ContentCategory.MOVIES)
@@ -1024,7 +1032,14 @@ class CouchPlayController(
         if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
             ensureBrandLogosLoaded()
         } else if (_discoverItems.value.isEmpty() && !_discoverLoading.value) {
-            loadDiscover(ui.mediaFilter, ui.sortOption, ui.selectedGenreId, page = 1, append = false)
+            loadDiscover(
+                mediaFilter = ui.mediaFilter,
+                sortOption = ui.sortOption,
+                genreId = ui.selectedGenreId,
+                quebecOnly = ui.quebecOnly,
+                page = 1,
+                append = false,
+            )
         }
     }
 
@@ -1032,18 +1047,22 @@ class CouchPlayController(
         mediaFilter: DiscoverMediaFilter,
         sortOption: DiscoverSortOption,
         genreId: Int?,
+        quebecOnly: Boolean = false,
         page: Int = 1,
         append: Boolean = false,
     ) {
+        val effectiveQuebec = quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES
         val prevUi = _discoverUiState.value
         val filterChanged = prevUi.mediaFilter != mediaFilter ||
             prevUi.sortOption != sortOption ||
-            prevUi.selectedGenreId != genreId
+            prevUi.selectedGenreId != genreId ||
+            prevUi.quebecOnly != effectiveQuebec
 
         _discoverUiState.value = DiscoverUiState(
             mediaFilter = mediaFilter,
             sortOption = sortOption,
             selectedGenreId = genreId,
+            quebecOnly = effectiveQuebec,
         )
         if (!append) {
             activeDiscoverPage = 1
@@ -1081,6 +1100,7 @@ class CouchPlayController(
                         page = page,
                         cloudBaseUrl = baseUrl,
                         prefs = prefs,
+                        quebecOnly = effectiveQuebec,
                     )
                 }.getOrDefault(emptyList())
                 if (discoverRequestSeq == reqSeq) {
@@ -1105,6 +1125,7 @@ class CouchPlayController(
             mediaFilter = ui.mediaFilter,
             sortOption = ui.sortOption,
             genreId = ui.selectedGenreId,
+            quebecOnly = ui.quebecOnly,
             page = activeDiscoverPage + 1,
             append = true,
         )
@@ -2037,28 +2058,103 @@ class CouchPlayController(
         val clampedPos = positionMs.coerceIn(0L, durationMs)
         val pct = clampedPos.toFloat() / durationMs.toFloat()
         val reachedThreshold = durationMs >= 30_000L && pct >= 0.90f
+        val allItemProgress = store.getAllProgressForItem(item)
         val existing = store.getProgressForItem(item, season, episode)
-        val completed = reachedThreshold || (existing?.completed == true)
+        val activeRewatchRows = allItemProgress.filter { it.isRewatch && !it.completed }
+        val activeRewatchStart = activeRewatchRows.maxOfOrNull { it.rewatchStartedAtMs } ?: 0L
+        val inRewatchSession = (existing?.isRewatch == true && !existing.completed) || activeRewatchStart > 0L
+        val effectiveRewatchStart = if (inRewatchSession) {
+            existing?.rewatchStartedAtMs?.takeIf { it > 0L } ?: activeRewatchStart.takeIf { it > 0L } ?: currentTimeMillis()
+        } else {
+            0L
+        }
+        val completed = if (inRewatchSession) {
+            reachedThreshold
+        } else {
+            reachedThreshold || (existing?.completed == true)
+        }
+        val previouslyWatched = (existing?.previouslyWatched == true) ||
+            (existing?.completed == true) ||
+            inRewatchSession
+        val stillRewatchingThisRow = inRewatchSession && !reachedThreshold
+        val canonicalKey = existing?.canonicalId ?: activeRewatchRows.firstOrNull()?.canonicalId ?: item.canonicalKey()
         scope.launch {
+            // If rewatching a TV show and user started a different episode than the queued rewatch seed,
+            // retire the stale uncompleted seed row so Continue Watching tracks only the active episode.
+            if (inRewatchSession && item.type == MediaType.SERIES && season > 0 && episode > 0) {
+                for (row in activeRewatchRows) {
+                    if (row.season != season || row.episode != episode) {
+                        if (row.previouslyWatched) {
+                            store.upsertProgress(
+                                row.copy(
+                                    isRewatch = false,
+                                    completed = true,
+                                    positionMs = row.durationMs.coerceAtLeast(1_000L),
+                                    durationMs = row.durationMs.coerceAtLeast(1_000L),
+                                ),
+                            )
+                        } else {
+                            store.removeProgress(row.canonicalId, row.season, row.episode)
+                        }
+                    }
+                }
+            }
+
             store.upsertProgress(
                 WatchProgress(
-                    canonicalId = item.canonicalKey(),
+                    canonicalId = canonicalKey,
                     mediaType = item.type,
                     title = item.title,
                     episodeTitle = episodeTitle,
                     season = season,
                     episode = episode,
-                    posterUrl = item.posterUrl,
-                    backdropUrl = item.backdropUrl,
+                    posterUrl = item.posterUrl ?: existing?.posterUrl,
+                    backdropUrl = item.backdropUrl ?: existing?.backdropUrl,
                     positionMs = clampedPos,
                     durationMs = durationMs,
                     completed = completed,
+                    isRewatch = stillRewatchingThisRow,
+                    rewatchStartedAtMs = effectiveRewatchStart,
+                    previouslyWatched = previouslyWatched,
                     sourceId = item.sourceId,
                     streamUrlHint = streamUrl,
-                    imdbId = item.imdbId,
-                    tmdbId = item.tmdbId,
+                    imdbId = item.imdbId ?: existing?.imdbId,
+                    tmdbId = item.tmdbId ?: existing?.tmdbId,
                 ),
             )
+
+            // When an episode finishes (>= 90%) during an active TV show rewatch, advance the rewatch
+            // session cleanly to the next aired regular episode (or complete the rewatch after the finale).
+            if (inRewatchSession && reachedThreshold && item.type == MediaType.SERIES && season > 0 && episode > 0) {
+                val activeDetail = _detailState.value?.takeIf {
+                    it.item.canonicalKey() == item.canonicalKey() && it.seasons.isNotEmpty()
+                }
+                val nextEp = activeDetail?.let { findNextAiredRegularEpisode(it, season, episode) }
+                if (nextEp != null) {
+                    val existingNext = store.getProgressForItem(item, nextEp.season, nextEp.episode)
+                    store.upsertProgress(
+                        WatchProgress(
+                            canonicalId = canonicalKey,
+                            mediaType = MediaType.SERIES,
+                            title = item.title,
+                            episodeTitle = nextEp.title,
+                            season = nextEp.season,
+                            episode = nextEp.episode,
+                            posterUrl = item.posterUrl ?: existingNext?.posterUrl,
+                            backdropUrl = item.backdropUrl ?: existingNext?.backdropUrl,
+                            positionMs = 0L,
+                            durationMs = 0L,
+                            completed = false,
+                            isRewatch = true,
+                            rewatchStartedAtMs = effectiveRewatchStart,
+                            previouslyWatched = true,
+                            sourceId = item.sourceId,
+                            imdbId = item.imdbId ?: existingNext?.imdbId,
+                            tmdbId = item.tmdbId ?: existingNext?.tmdbId,
+                        ),
+                    )
+                }
+            }
             scheduleCloudBackup()
         }
         if (reachedThreshold) {
@@ -2067,6 +2163,98 @@ class CouchPlayController(
                 scope.launch {
                     autoMarkWatchedAtThreshold(item, season, episode, episodeTitle)
                 }
+            }
+        }
+    }
+
+    private fun findNextAiredRegularEpisode(detail: MediaDetail, currentSeason: Int, currentEpisode: Int): Episode? {
+        val ordered = detail.seasons
+            .filter { it.number > 0 }
+            .sortedBy { it.number }
+            .flatMap { s -> s.episodes.sortedBy { it.episode } }
+            .filter { !ShowProgressResolver.isEpisodeUnaired(it.released) }
+        val curKey = EpisodeKey(currentSeason, currentEpisode)
+        return ordered.firstOrNull { EpisodeKey(it.season, it.episode) > curKey }
+    }
+
+    /**
+     * Starts a fresh Rewatch session for an already-watched movie or TV show without wiping out
+     * prior Simkl or local watched history:
+     * - Movies: resets active playback position to 0:00 and re-adds to Continue Watching with a Rewatch badge.
+     * - TV Shows: targets Season 1 Episode 1 (Play S1 E1) and advances episode-by-episode through rewatch.
+     */
+    fun startRewatch(item: MediaItem, detail: MediaDetail? = null) {
+        if (item.isLiveEvent || item.isUnreleased || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return
+        val isFr = activeProfileState.value.preferences.uiLanguage.equals("fr", ignoreCase = true)
+        val now = currentTimeMillis()
+        scope.launch {
+            val canonical = item.canonicalKey()
+            store.clearRewatch(canonical)
+            if (item.type == MediaType.MOVIE) {
+                val existing = store.getProgressForItem(item, 0, 0)
+                store.upsertProgress(
+                    WatchProgress(
+                        canonicalId = existing?.canonicalId ?: canonical,
+                        mediaType = MediaType.MOVIE,
+                        title = item.title,
+                        posterUrl = item.posterUrl ?: existing?.posterUrl,
+                        backdropUrl = item.backdropUrl ?: existing?.backdropUrl,
+                        positionMs = 0L,
+                        durationMs = existing?.durationMs ?: 0L,
+                        completed = false,
+                        isRewatch = true,
+                        rewatchStartedAtMs = now,
+                        previouslyWatched = true,
+                        sourceId = item.sourceId.ifBlank { existing?.sourceId.orEmpty() },
+                        imdbId = item.imdbId ?: existing?.imdbId,
+                        tmdbId = item.tmdbId ?: existing?.tmdbId,
+                        updatedAtMs = now,
+                    ),
+                )
+            } else {
+                val resolvedDetail = detail?.takeIf { it.seasons.isNotEmpty() }
+                    ?: _detailState.value?.takeIf { it.item.canonicalKey() == canonical && it.seasons.isNotEmpty() }
+                val firstEp = resolvedDetail?.seasons
+                    ?.filter { it.number > 0 && it.episodes.isNotEmpty() }
+                    ?.minByOrNull { it.number }
+                    ?.episodes
+                    ?.minByOrNull { it.episode }
+                    ?: resolvedDetail?.seasons
+                        ?.firstOrNull { it.episodes.isNotEmpty() }
+                        ?.episodes
+                        ?.minByOrNull { it.episode }
+                val targetS = firstEp?.season ?: 1
+                val targetE = firstEp?.episode ?: 1
+                val targetTitle = firstEp?.title ?: ""
+                val existingEp = store.getProgressForItem(item, targetS, targetE)
+                store.upsertProgress(
+                    WatchProgress(
+                        canonicalId = existingEp?.canonicalId ?: canonical,
+                        mediaType = MediaType.SERIES,
+                        title = item.title,
+                        episodeTitle = targetTitle,
+                        season = targetS,
+                        episode = targetE,
+                        posterUrl = item.posterUrl ?: existingEp?.posterUrl,
+                        backdropUrl = item.backdropUrl ?: existingEp?.backdropUrl,
+                        positionMs = 0L,
+                        durationMs = 0L,
+                        completed = false,
+                        isRewatch = true,
+                        rewatchStartedAtMs = now,
+                        previouslyWatched = true,
+                        sourceId = item.sourceId.ifBlank { existingEp?.sourceId.orEmpty() },
+                        imdbId = item.imdbId ?: existingEp?.imdbId,
+                        tmdbId = item.tmdbId ?: existingEp?.tmdbId,
+                        updatedAtMs = now,
+                    ),
+                )
+            }
+            scheduleCloudBackup()
+            _statusBanner.value = if (isFr) {
+                "« ${item.title} » ajouté à En cours de lecture (Revoir)"
+            } else {
+                "Added \"${item.title}\" to Continue Watching (Rewatch)"
             }
         }
     }
@@ -2087,7 +2275,7 @@ class CouchPlayController(
     fun combinedWatchedIndex(): WatchedIndex {
         val progress = activeProfileState.value.progress.filterNot { LocalProfileStore.isLiveSportsProgress(it) }
         val localCompletedMovies = progress
-            .filter { it.completed && it.mediaType == MediaType.MOVIE }
+            .filter { (it.completed || it.previouslyWatched) && it.mediaType == MediaType.MOVIE }
             .map { wp ->
                 WatchedTitleRecord(
                     type = MediaType.MOVIE,
@@ -2098,7 +2286,7 @@ class CouchPlayController(
                 )
             }
         val localShowHistories = progress
-            .filter { it.completed && it.mediaType == MediaType.SERIES && it.season > 0 && it.episode > 0 }
+            .filter { (it.completed || it.previouslyWatched) && it.mediaType == MediaType.SERIES && it.season > 0 && it.episode > 0 }
             .groupBy { it.canonicalId }
             .values
             .map { eps ->
@@ -2126,7 +2314,11 @@ class CouchPlayController(
 
     fun removeLocalFromCurrentlyWatching(wp: WatchProgress) {
         scope.launch {
-            store.removeProgress(wp.canonicalId)
+            if (wp.isRewatch) {
+                store.clearRewatch(wp.canonicalId)
+            } else {
+                store.removeProgress(wp.canonicalId)
+            }
             scheduleCloudBackup()
             _statusBanner.value = "Removed \"${wp.title}\" from Currently Watching"
         }
@@ -3464,6 +3656,8 @@ class CouchPlayController(
                         positionMs = 1_000L,
                         durationMs = 1_000L,
                         completed = true,
+                        isRewatch = false,
+                        previouslyWatched = true,
                     ),
                 )
                 scheduleCloudBackup()

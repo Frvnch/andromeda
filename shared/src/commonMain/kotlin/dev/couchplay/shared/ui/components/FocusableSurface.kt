@@ -49,6 +49,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -184,6 +192,7 @@ fun FocusableSurface(
     contentAlignment: Alignment = Alignment.Center,
     onFocusedChange: (Boolean) -> Unit = {},
     onLongClick: (() -> Unit)? = null,
+    onSecondaryClick: ((Offset) -> Unit)? = null,
     content: @Composable BoxScope.(isHighlighted: Boolean) -> Unit,
 ) {
     if (!enabled) {
@@ -474,9 +483,19 @@ fun FocusableSurface(
         1.0f to Color.Transparent,
     )
 
+    val currentOnSecondaryClick by rememberUpdatedState(onSecondaryClick)
+    var desktopCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
     Box(
         contentAlignment = contentAlignment,
         modifier = modifier
+            .then(
+                if (onSecondaryClick != null) {
+                    Modifier.onGloballyPositioned { desktopCoords = it }
+                } else {
+                    Modifier
+                },
+            )
             .then(if (scale != 1f) Modifier.scale(scale) else Modifier)
             .clip(shape)
             .background(bg)
@@ -485,6 +504,33 @@ fun FocusableSurface(
             .then(if (activeBorder != null) Modifier.border(activeBorder, shape) else Modifier)
             .hoverable(interactionSource)
             .focusable(interactionSource = interactionSource)
+            .then(
+                if (onSecondaryClick != null) {
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.type == PointerEventType.Press) {
+                                    val isSecondary = event.buttons.isSecondaryPressed ||
+                                        (event.buttons.isPrimaryPressed && event.keyboardModifiers.isCtrlPressed)
+                                    if (isSecondary) {
+                                        val firstChange = event.changes.firstOrNull()
+                                        if (firstChange != null) {
+                                            event.changes.forEach { it.consume() }
+                                            val rootPos = desktopCoords?.takeIf { it.isAttached }
+                                                ?.localToRoot(firstChange.position)
+                                                ?: firstChange.position
+                                            currentOnSecondaryClick?.invoke(rootPos)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown &&
                     (ev.key == Key.Enter || ev.key == Key.NumPadEnter ||

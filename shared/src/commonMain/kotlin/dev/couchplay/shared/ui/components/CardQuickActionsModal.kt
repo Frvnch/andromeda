@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,9 +43,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -50,10 +55,19 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.platform.currentTimeMillis
@@ -64,6 +78,7 @@ import dev.couchplay.shared.ui.theme.CouchColors
 
 enum class CardQuickActionId {
     TOGGLE_WATCHED,
+    REWATCH,
     TOGGLE_WATCHLIST,
     TOGGLE_FAVORITE,
     REMOVE_FROM_CURRENTLY_WATCHING,
@@ -187,6 +202,14 @@ internal fun buildCardQuickActions(
                 active = isWatched,
             ),
         )
+        if (isWatched) {
+            add(
+                CardQuickActionSpec(
+                    id = CardQuickActionId.REWATCH,
+                    label = strings.quickActionsRewatch,
+                ),
+            )
+        }
     }
     add(
         CardQuickActionSpec(
@@ -223,6 +246,7 @@ data class CardQuickActionsRequest(
     val item: MediaItem,
     val returnFocusRequester: FocusRequester?,
     val onRemoveFromCurrentlyWatching: (() -> Unit)? = null,
+    val anchorPositionPx: Offset? = null,
 )
 
 class CardQuickActionsController(
@@ -232,12 +256,14 @@ class CardQuickActionsController(
         item: MediaItem,
         returnFocusRequester: FocusRequester?,
         onRemoveFromCurrentlyWatching: (() -> Unit)? = null,
+        anchorPositionPx: Offset? = null,
     ) {
         onOpen(
             CardQuickActionsRequest(
                 item = item,
                 returnFocusRequester = returnFocusRequester,
                 onRemoveFromCurrentlyWatching = onRemoveFromCurrentlyWatching,
+                anchorPositionPx = anchorPositionPx,
             ),
         )
     }
@@ -259,6 +285,7 @@ fun CardQuickActionsModal(
     isInWatchlist: Boolean,
     isInFavorites: Boolean,
     onToggleWatched: (markWatched: Boolean) -> Unit,
+    onRewatch: () -> Unit = {},
     onToggleWatchlist: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenDetails: () -> Unit,
@@ -356,6 +383,8 @@ fun CardQuickActionsModal(
                         CardQuickActionId.TOGGLE_WATCHED ->
                             (if (action.active) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline) to
                                 (if (action.active) CouchColors.WatchedEmerald else Color.White)
+                        CardQuickActionId.REWATCH ->
+                            Icons.Rounded.Replay to CouchColors.AccentStarlight
                         CardQuickActionId.TOGGLE_WATCHLIST ->
                             (if (action.active) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd) to
                                 (if (action.active) CouchColors.AccentStarlight else Color.White)
@@ -386,6 +415,10 @@ fun CardQuickActionsModal(
                             when (action.id) {
                                 CardQuickActionId.TOGGLE_WATCHED -> {
                                     onToggleWatched(!isWatched)
+                                    onDismiss()
+                                }
+                                CardQuickActionId.REWATCH -> {
+                                    onRewatch()
                                     onDismiss()
                                 }
                                 CardQuickActionId.TOGGLE_WATCHLIST -> {
@@ -428,6 +461,278 @@ fun CardQuickActionsModal(
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
             }
+        }
+    }
+}
+
+/**
+ * macOS & Windows cursor-anchored right-click context menu for media cards.
+ * Shares the exact action builder, toggle states, and EN/FR labels with Android TV's
+ * [CardQuickActionsModal], clamps automatically inside the window bounds, and dismisses
+ * cleanly on outside click, scroll, action selection, or Escape.
+ */
+@Composable
+fun DesktopCardContextMenu(
+    request: CardQuickActionsRequest,
+    simklConnected: Boolean,
+    isWatched: Boolean,
+    isInWatchlist: Boolean,
+    isInFavorites: Boolean,
+    onToggleWatched: (markWatched: Boolean) -> Unit,
+    onRewatch: () -> Unit,
+    onToggleWatchlist: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenDetails: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val density = LocalDensity.current
+    val focusTrapRegistry = LocalFocusTrapRegistry.current
+    val overlayId = remember(request) { focusTrapRegistry.nextOverlayId("desktop_card_menu") }
+
+    DisposableEffect(focusTrapRegistry, overlayId) {
+        focusTrapRegistry.pushOverlay(
+            OverlayTrapEntry(
+                id = overlayId,
+                dismissible = true,
+                onDismiss = onDismiss,
+                returnFocusRequester = null,
+                blocksAppRoot = false,
+            ),
+        )
+        onDispose {
+            focusTrapRegistry.popOverlay(overlayId)
+        }
+    }
+
+    val actions = remember(
+        isWatched,
+        isInWatchlist,
+        isInFavorites,
+        request.onRemoveFromCurrentlyWatching != null,
+        request.item.isUnreleased,
+        strings,
+    ) {
+        buildCardQuickActions(
+            isWatched = isWatched,
+            isInWatchlist = isInWatchlist,
+            isInFavorites = isInFavorites,
+            canRemoveFromCurrentlyWatching = request.onRemoveFromCurrentlyWatching != null,
+            isUnreleased = request.item.isUnreleased,
+            strings = strings,
+        )
+    }
+
+    val fallbackWidthPx = with(density) { 268.dp.roundToPx() }
+    val fallbackHeightPx = with(density) { (76 + actions.size * 44).dp.roundToPx() }
+    var menuSize by remember(request) { mutableStateOf(IntSize(fallbackWidthPx, fallbackHeightPx)) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(90f)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Escape || ev.key == Key.Back)) {
+                    onDismiss()
+                    true
+                } else {
+                    false
+                }
+            }
+            .pointerInput(request) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        if (ev.type == PointerEventType.Scroll) {
+                            onDismiss()
+                        }
+                    }
+                }
+            },
+    ) {
+        val viewportWidthPx = constraints.maxWidth
+        val viewportHeightPx = constraints.maxHeight
+        val padPx = with(density) { 12.dp.roundToPx() }
+        val anchor = request.anchorPositionPx ?: Offset(viewportWidthPx * 0.5f, viewportHeightPx * 0.5f)
+        val clampedX = anchor.x.roundToInt()
+            .coerceIn(padPx, (viewportWidthPx - menuSize.width - padPx).coerceAtLeast(padPx))
+        val clampedY = anchor.y.roundToInt()
+            .coerceIn(padPx, (viewportHeightPx - menuSize.height - padPx).coerceAtLeast(padPx))
+
+        // Full-viewport transparent backdrop behind the menu card: clicking anywhere outside dismisses immediately.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(request) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Main)
+                            if (ev.type == PointerEventType.Press) {
+                                ev.changes.forEach { it.consume() }
+                                onDismiss()
+                            }
+                        }
+                    }
+                },
+        )
+
+        Column(
+            modifier = Modifier
+                .offset { IntOffset(clampedX, clampedY) }
+                .width(268.dp)
+                .onSizeChanged { measured ->
+                    if (measured.width > 0 && measured.height > 0) {
+                        menuSize = measured
+                    }
+                }
+                .shadow(24.dp, RoundedCornerShape(14.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xF5141724))
+                .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(14.dp))
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = request.item.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle = buildString {
+                    append(if (request.item.type == MediaType.SERIES) strings.discoverTvShows else strings.discoverMovies)
+                    request.item.year?.let { append(" · $it") }
+                    if (simklConnected) append(" · Simkl")
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    color = CouchColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            HorizontalDivider(
+                color = Color(0x1CFFFFFF),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+
+            actions.forEach { action ->
+                val (icon, tint) = when (action.id) {
+                    CardQuickActionId.TOGGLE_WATCHED ->
+                        (if (action.active) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline) to
+                            (if (action.active) CouchColors.WatchedEmerald else Color.White)
+                    CardQuickActionId.REWATCH ->
+                        Icons.Rounded.Replay to CouchColors.AccentStarlight
+                    CardQuickActionId.TOGGLE_WATCHLIST ->
+                        (if (action.active) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd) to
+                            (if (action.active) CouchColors.AccentStarlight else Color.White)
+                    CardQuickActionId.TOGGLE_FAVORITE ->
+                        (if (action.active) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) to
+                            (if (action.active) Color(0xFFFF4D6D) else Color.White)
+                    CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING ->
+                        Icons.Rounded.DeleteOutline to Color(0xFFFF6B6B)
+                    CardQuickActionId.OPEN_DETAILS ->
+                        Icons.Rounded.Info to Color.White
+                }
+                DesktopContextMenuRow(
+                    label = action.label,
+                    icon = icon,
+                    iconTint = tint,
+                    destructive = action.destructive,
+                    onClick = {
+                        when (action.id) {
+                            CardQuickActionId.TOGGLE_WATCHED -> {
+                                onToggleWatched(!isWatched)
+                                onDismiss()
+                            }
+                            CardQuickActionId.REWATCH -> {
+                                onRewatch()
+                                onDismiss()
+                            }
+                            CardQuickActionId.TOGGLE_WATCHLIST -> {
+                                onToggleWatchlist()
+                                onDismiss()
+                            }
+                            CardQuickActionId.TOGGLE_FAVORITE -> {
+                                onToggleFavorite()
+                                onDismiss()
+                            }
+                            CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING -> {
+                                request.onRemoveFromCurrentlyWatching?.invoke()
+                                onDismiss()
+                            }
+                            CardQuickActionId.OPEN_DETAILS -> {
+                                onOpenDetails()
+                            }
+                        }
+                    },
+                )
+            }
+
+            if (!simklConnected) {
+                Text(
+                    text = strings.quickActionsSimklConnectHint,
+                    color = CouchColors.TextMuted,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopContextMenuRow(
+    label: String,
+    icon: ImageVector,
+    iconTint: Color,
+    destructive: Boolean,
+    onClick: () -> Unit,
+) {
+    FocusableSurface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(9.dp),
+        containerColor = Color.Transparent,
+        focusedContainerColor = if (destructive) Color(0x38FF453A) else Color(0x28FFFFFF),
+        border = null,
+        focusedBorder = BorderStroke(1.dp, if (destructive) Color(0x66FF453A) else Color(0x33FFFFFF)),
+        scaleOnFocus = 1.0f,
+        showGlassSheen = false,
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = if (destructive) Color(0xFFFFB4B0) else Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

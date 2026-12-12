@@ -338,6 +338,33 @@ internal fun WindowsEmbeddedPlayerScreen(
         }
     }
 
+    // Register Windows hardware headphone / media-key bridge (Bluetooth AVRCP Play/Pause & Stop)
+    DisposableEffect(engine) {
+        val bridge = WindowsMediaKeyBridge(
+            onPlayPause = {
+                val st = engine.state.value
+                val willPause = st.playing
+                engine.togglePlayPause()
+                if (willPause && st.durationMs > 0L) {
+                    onSaveProgress(st.positionMs, st.durationMs, stream.url)
+                }
+                wakeControls()
+            },
+            onStop = {
+                engine.setPaused(true)
+                val st = engine.state.value
+                if (st.durationMs > 0L) {
+                    onSaveProgress(st.positionMs, st.durationMs, stream.url)
+                }
+                wakeControls()
+            },
+        )
+        bridge.start()
+        onDispose {
+            bridge.dispose()
+        }
+    }
+
     // Register Escape / Back priority: close drawer -> exit fullscreen -> save progress & exit player
     DisposableEffect(focusTrapRegistry, engine) {
         focusTrapRegistry.activePlayerBackHandler = {
@@ -607,7 +634,17 @@ internal fun WindowsEmbeddedPlayerScreen(
                                     SwingUtilities.invokeLater {
                                         wakeControls()
                                         when (e.keyCode) {
-                                            KeyEvent.VK_SPACE, KeyEvent.VK_K -> engine.togglePlayPause()
+                                            KeyEvent.VK_SPACE,
+                                            KeyEvent.VK_K,
+                                            WindowsMediaKeyBridge.VK_MEDIA_PLAY_PAUSE,
+                                            -> engine.togglePlayPause()
+                                            WindowsMediaKeyBridge.VK_MEDIA_STOP -> {
+                                                engine.setPaused(true)
+                                                val st = engine.state.value
+                                                if (st.durationMs > 0L) {
+                                                    onSaveProgress(st.positionMs, st.durationMs, stream.url)
+                                                }
+                                            }
                                             KeyEvent.VK_LEFT -> if (!stream.isLive) engine.seekBy(-10.0)
                                             KeyEvent.VK_RIGHT -> if (!stream.isLive) engine.seekBy(10.0)
                                             KeyEvent.VK_UP -> engine.setVolume(engine.state.value.volume + 5)

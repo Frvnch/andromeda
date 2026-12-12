@@ -1,9 +1,18 @@
 package dev.couchplay.tv.player
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
+import android.media.AudioManager
 import android.media.MediaCodecList
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import android.util.TypedValue
 import android.view.KeyEvent
@@ -724,6 +733,223 @@ fun AndroidMedia3Player(
         hudInteractionTick++
     }
 
+    // Hardware Bluetooth / wired headphone controls:
+    // 1. Activate an Android MediaSession while the video player is active so Bluetooth AVRCP
+    //    headphone presses route directly to Andromeda instead of waking a background music app.
+    // 2. Listen for AudioManager.ACTION_AUDIO_BECOMING_NOISY so disconnecting headphones pauses
+    //    playback immediately instead of blasting audio through TV speakers.
+    val mediaSessionRef = remember { mutableStateOf<MediaSession?>(null) }
+
+    fun updateAndroidMediaSessionState(
+        session: MediaSession?,
+        playing: Boolean,
+        bufferingNow: Boolean,
+        posMs: Long,
+        speed: Float,
+    ) {
+        if (session == null) return
+        val actions = PlaybackState.ACTION_PLAY or
+            PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE or
+            PlaybackState.ACTION_STOP or
+            PlaybackState.ACTION_SEEK_TO or
+            PlaybackState.ACTION_FAST_FORWARD or
+            PlaybackState.ACTION_REWIND
+        val pbState = when {
+            bufferingNow -> PlaybackState.STATE_BUFFERING
+            playing -> PlaybackState.STATE_PLAYING
+            else -> PlaybackState.STATE_PAUSED
+        }
+        val stateObj = PlaybackState.Builder()
+            .setActions(actions)
+            .setState(pbState, posMs.coerceAtLeast(0L), if (playing) speed else 0f)
+            .build()
+        runCatching { session.setPlaybackState(stateObj) }
+    }
+
+    fun pauseAndPersistFromHardwareControl() {
+        if (exoPlayer.isPlaying) {
+            exoPlayer.pause()
+        }
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        if (dur > 0L) {
+            latestOnSaveProgress(exoPlayer.currentPosition.coerceAtLeast(0L), dur, latestStream.url)
+        }
+        hudVisible = true
+        hudInteractionTick++
+        updateAndroidMediaSessionState(
+            session = mediaSessionRef.value,
+            playing = false,
+            bufferingNow = isBuffering,
+            posMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            speed = currentSpeed,
+        )
+    }
+
+    DisposableEffect(context, exoPlayer) {
+        val session = runCatching {
+            MediaSession(context, "AndromedaTvPlayer").apply {
+                setCallback(
+                    object : MediaSession.Callback() {
+                        override fun onPlay() {
+                            exoPlayer.play()
+                            hudVisible = true
+                            hudInteractionTick++
+                            updateAndroidMediaSessionState(
+                                session = this@apply,
+                                playing = true,
+                                bufferingNow = isBuffering,
+                                posMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                                speed = currentSpeed,
+                            )
+                        }
+
+                        override fun onPause() {
+                            pauseAndPersistFromHardwareControl()
+                        }
+
+                        override fun onStop() {
+                            pauseAndPersistFromHardwareControl()
+                        }
+
+                        override fun onSeekTo(pos: Long) {
+                            if (!latestStream.isLive) {
+                                exoPlayer.seekTo(pos.coerceAtLeast(0L))
+                                currentPosMs = pos.coerceAtLeast(0L)
+                            }
+                        }
+
+                        override fun onFastForward() {
+                            performAcceleratedSeek(+1)
+                        }
+
+                        override fun onRewind() {
+                            performAcceleratedSeek(-1)
+                        }
+
+                        override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                            val ev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                mediaButtonIntent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                            } ?: return super.onMediaButtonEvent(mediaButtonIntent)
+
+                            if (ev.action != KeyEvent.ACTION_DOWN || ev.repeatCount > 0) {
+                                return when (ev.keyCode) {
+                                    KeyEvent.KEYCODE_HEADSETHOOK,
+                                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                                    KeyEvent.KEYCODE_MEDIA_PAUSE,
+                                    KeyEvent.KEYCODE_MEDIA_PLAY,
+                                    KeyEvent.KEYCODE_MEDIA_STOP,
+                                    -> true
+                                    else -> super.onMediaButtonEvent(mediaButtonIntent)
+                                }
+                            }
+                            return when (ev.keyCode) {
+                                KeyEvent.KEYCODE_HEADSETHOOK,
+                                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                                -> {
+                                    if (exoPlayer.isPlaying) {
+                                        pauseAndPersistFromHardwareControl()
+                                    } else {
+                                        onPlay()
+                                    }
+                                    true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                                    pauseAndPersistFromHardwareControl()
+                                    true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                    onPlay()
+                                    true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_STOP -> {
+                                    pauseAndPersistFromHardwareControl()
+                                    true
+                                }
+                                else -> super.onMediaButtonEvent(mediaButtonIntent)
+                            }
+                        }
+                    },
+                )
+                isActive = true
+            }
+        }.getOrNull()
+        mediaSessionRef.value = session
+        updateAndroidMediaSessionState(
+            session = session,
+            playing = exoPlayer.isPlaying,
+            bufferingNow = isBuffering,
+            posMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            speed = currentSpeed,
+        )
+
+        val noisyReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                    Log.i(PLAYER_LOG_TAG, "Audio becoming noisy (headphones disconnected) — pausing playback")
+                    pauseAndPersistFromHardwareControl()
+                }
+            }
+        }
+        val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        val noisyRegistered = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(noisyReceiver, noisyFilter)
+            }
+            true
+        }.getOrDefault(false)
+
+        onDispose {
+            if (noisyRegistered) {
+                runCatching { context.unregisterReceiver(noisyReceiver) }
+            }
+            mediaSessionRef.value = null
+            session?.let { s ->
+                runCatching {
+                    s.setPlaybackState(
+                        PlaybackState.Builder()
+                            .setState(PlaybackState.STATE_STOPPED, 0L, 0f)
+                            .build(),
+                    )
+                    s.isActive = false
+                    s.setCallback(null)
+                    s.release()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(mediaSessionRef.value, item.title, season, episode, episodeTitle, durationMs) {
+        val session = mediaSessionRef.value ?: return@LaunchedEffect
+        val subtitle = if (season > 0 && episode > 0) {
+            "S$season E$episode${if (episodeTitle.isNotBlank()) " · $episodeTitle" else ""}"
+        } else {
+            item.year?.toString().orEmpty()
+        }
+        val meta = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, item.title)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, subtitle)
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs.coerceAtLeast(0L))
+            .build()
+        runCatching { session.setMetadata(meta) }
+    }
+
+    LaunchedEffect(mediaSessionRef.value, isPlaying, isBuffering, currentSpeed, durationMs) {
+        updateAndroidMediaSessionState(
+            session = mediaSessionRef.value,
+            playing = isPlaying,
+            bufferingNow = isBuffering,
+            posMs = currentPosMs,
+            speed = currentSpeed,
+        )
+    }
+
     // Unified Back priority inside Video Player (submenu -> AutoPlay -> HUD -> Details)
     DisposableEffect(focusTrapRegistry, activeSheet, autoPlayVisible, hudVisible) {
         val handler: () -> Boolean = {
@@ -897,8 +1123,20 @@ fun AndroidMedia3Player(
                             true
                         }
                     }
-                } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
-                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_HEADSETHOOK) {
+                    if (exoPlayer.isPlaying) {
+                        pauseAndPersistFromHardwareControl()
+                    } else {
+                        exoPlayer.play()
+                        hudVisible = true
+                        hudInteractionTick++
+                    }
+                    true
+                } else if (code == KeyEvent.KEYCODE_MEDIA_PAUSE || code == KeyEvent.KEYCODE_MEDIA_STOP) {
+                    pauseAndPersistFromHardwareControl()
+                    true
+                } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY) {
+                    exoPlayer.play()
                     hudVisible = true
                     hudInteractionTick++
                     true

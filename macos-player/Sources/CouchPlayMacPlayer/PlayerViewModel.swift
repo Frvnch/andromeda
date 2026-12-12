@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import Cocoa
 import Foundation
+import MediaPlayer
 
 struct TrackOption: Identifiable, Equatable {
     let id: Int
@@ -322,6 +323,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     private var didSeekInitial = false
     private var readyEmitted = false
     private var endedEmitted = false
+    private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
 
     init(config: EmbeddedPlayerConfig) {
         self.config = config
@@ -346,12 +348,14 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func start() {
+        setupRemoteMediaCommands()
         if !config.subUrl.isEmpty,
            externalSubtitles.contains(where: { $0.url == config.subUrl }) {
             loadExternalSubtitles(urlStr: config.subUrl)
         }
         if isMpvActive, let glLayer = mpvLayerRef, startMpvPlayback(layer: glLayer) {
             scheduleHudHide()
+            updateNowPlayingInfo()
             notifyState()
             return
         }
@@ -360,6 +364,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         onRequireAvPlayerFallback?()
         prepareAndPlay()
         scheduleHudHide()
+        updateNowPlayingInfo()
         notifyState()
     }
 
@@ -594,6 +599,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         engine.onDurationChanged = { [weak self] dur in
             guard let self, !self.isCleanedUp else { return }
             self.durationSec = dur
+            self.updateNowPlayingInfo()
             self.notifyState()
         }
 
@@ -613,6 +619,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                     ])
                 }
             }
+            self.updateNowPlayingInfo()
             self.notifyState()
         }
 
@@ -741,6 +748,149 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: work)
     }
 
+    func pausePlayback() {
+        if let mpv = mpvEngine {
+            if isPlaying {
+                isPlaying = false
+                mpv.setPaused(true)
+            }
+            showToast(symbol: "pause.fill", text: "Paused")
+            revealHud(autoHide: false)
+            updateNowPlayingInfo()
+            notifyState()
+            return
+        }
+        if player.rate > 0.01 || isPlaying {
+            player.pause()
+            isPlaying = false
+        }
+        showToast(symbol: "pause.fill", text: "Paused")
+        revealHud(autoHide: false)
+        updateNowPlayingInfo()
+        notifyState()
+    }
+
+    func playPlayback() {
+        if let mpv = mpvEngine {
+            if endedEmitted {
+                endedEmitted = false
+                isPlaying = true
+                isBuffering = true
+                mpv.replayFromStart()
+                showToast(symbol: "play.fill", text: "Replaying")
+                revealHud(autoHide: true)
+                updateNowPlayingInfo()
+                notifyState()
+                return
+            }
+            if !isPlaying {
+                isPlaying = true
+                mpv.setPaused(false)
+            }
+            showToast(symbol: "play.fill", text: "Playing")
+            revealHud(autoHide: true)
+            updateNowPlayingInfo()
+            notifyState()
+            return
+        }
+        player.play()
+        if abs(speed - 1.0) > 0.01 { player.rate = speed }
+        isPlaying = true
+        showToast(symbol: "play.fill", text: "Playing")
+        revealHud(autoHide: true)
+        updateNowPlayingInfo()
+        notifyState()
+    }
+
+    func stopPlayback() {
+        pausePlayback()
+        emitJson([
+            "type": "tick",
+            "posMs": Int64(max(0, positionSec) * 1000.0),
+            "durMs": Int64(max(0, durationSec) * 1000.0),
+            "playing": false,
+        ])
+    }
+
+    private func setupRemoteMediaCommands() {
+        teardownRemoteMediaCommands()
+        let center = MPRemoteCommandCenter.shared()
+
+        center.togglePlayPauseCommand.isEnabled = true
+        let toggleTok = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.togglePlayPause() }
+            return .success
+        }
+        remoteCommandTokens.append((center.togglePlayPauseCommand, toggleTok))
+
+        center.pauseCommand.isEnabled = true
+        let pauseTok = center.pauseCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.pausePlayback() }
+            return .success
+        }
+        remoteCommandTokens.append((center.pauseCommand, pauseTok))
+
+        center.playCommand.isEnabled = true
+        let playTok = center.playCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.playPlayback() }
+            return .success
+        }
+        remoteCommandTokens.append((center.playCommand, playTok))
+
+        center.stopCommand.isEnabled = true
+        let stopTok = center.stopCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.stopPlayback() }
+            return .success
+        }
+        remoteCommandTokens.append((center.stopCommand, stopTok))
+
+        center.skipForwardCommand.isEnabled = !config.isLive
+        center.skipForwardCommand.preferredIntervals = [10]
+        let fwdTok = center.skipForwardCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.seekRelative(seconds: 10) }
+            return .success
+        }
+        remoteCommandTokens.append((center.skipForwardCommand, fwdTok))
+
+        center.skipBackwardCommand.isEnabled = !config.isLive
+        center.skipBackwardCommand.preferredIntervals = [10]
+        let backTok = center.skipBackwardCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.seekRelative(seconds: -10) }
+            return .success
+        }
+        remoteCommandTokens.append((center.skipBackwardCommand, backTok))
+
+        updateNowPlayingInfo()
+    }
+
+    private func updateNowPlayingInfo() {
+        let infoCenter = MPNowPlayingInfoCenter.default()
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title.isEmpty ? "Andromeda" : title,
+            MPMediaItemPropertyArtist: subtitle.isEmpty ? "Andromeda" : subtitle,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0.0, positionSec),
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(speed) : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(speed),
+            MPNowPlayingInfoPropertyIsLiveStream: config.isLive,
+        ]
+        if durationSec > 0 && !config.isLive {
+            info[MPMediaItemPropertyPlaybackDuration] = durationSec
+        }
+        infoCenter.nowPlayingInfo = info
+        infoCenter.playbackState = isPlaying ? .playing : .paused
+    }
+
+    private func teardownRemoteMediaCommands() {
+        for (cmd, token) in remoteCommandTokens {
+            cmd.removeTarget(token)
+            cmd.isEnabled = false
+        }
+        remoteCommandTokens.removeAll()
+        let infoCenter = MPNowPlayingInfoCenter.default()
+        infoCenter.playbackState = .stopped
+        infoCenter.nowPlayingInfo = nil
+    }
+
     func togglePlayPause() {
         if let mpv = mpvEngine {
             if endedEmitted {
@@ -750,6 +900,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 mpv.replayFromStart()
                 showToast(symbol: "play.fill", text: "Replaying")
                 revealHud(autoHide: true)
+                updateNowPlayingInfo()
                 notifyState()
                 return
             }
@@ -758,6 +909,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             mpv.setPaused(!nextPlaying)
             showToast(symbol: nextPlaying ? "play.fill" : "pause.fill", text: nextPlaying ? "Playing" : "Paused")
             revealHud(autoHide: nextPlaying)
+            updateNowPlayingInfo()
             notifyState()
             return
         }
@@ -773,6 +925,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             showToast(symbol: "play.fill", text: "Playing")
             revealHud(autoHide: true)
         }
+        updateNowPlayingInfo()
         notifyState()
     }
 
@@ -2358,6 +2511,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
     func cleanup() {
         isCleanedUp = true
+        teardownRemoteMediaCommands()
         remuxGeneration += 1
         serverAttemptGen += 1
         cancelServerWatchdogs()
