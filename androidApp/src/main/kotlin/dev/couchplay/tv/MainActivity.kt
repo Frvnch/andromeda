@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
         val stateStore = AndroidFileStore(File(filesDir, "couchplay_state.json"))
         val secretStore = AndroidSecureStore(this)
         val simklCache = AndroidFileStore(File(cacheDir, "simkl_watching_cache.json"))
+        val espnTeamsCache = AndroidFileStore(File(cacheDir, "espn_teams_cache.json"))
         val (deviceMaxVideoQuality, deviceSupportsDolbyVision) = detectAndroidVideoCapabilities()
         androidUpdater = AndroidAppUpdater(applicationContext)
         androidUpdater.setActivityLauncher { settingsIntent ->
@@ -110,6 +111,7 @@ class MainActivity : ComponentActivity() {
             stateFileStore = stateStore,
             secretStore = secretStore,
             simklCacheStore = simklCache,
+            espnTeamsCacheStore = espnTeamsCache,
             deviceMaxVideoQuality = deviceMaxVideoQuality,
             deviceSupportsDolbyVision = deviceSupportsDolbyVision,
             platformUpdater = androidUpdater,
@@ -207,15 +209,17 @@ class MainActivity : ComponentActivity() {
                             simklConfig = profileState.simkl,
                             onUpdateSettings = { controller.updatePlayerSettings(it) },
                             onSaveProgress = { pos, dur, url ->
-                                controller.saveWatchProgress(
-                                    item = dest.item,
-                                    season = dest.season,
-                                    episode = dest.episode,
-                                    episodeTitle = dest.episodeTitle,
-                                    positionMs = pos,
-                                    durationMs = dur,
-                                    streamUrl = url,
-                                )
+                                if (!dest.item.isLiveEvent && !dest.stream.isLive) {
+                                    controller.saveWatchProgress(
+                                        item = dest.item,
+                                        season = dest.season,
+                                        episode = dest.episode,
+                                        episodeTitle = dest.episodeTitle,
+                                        positionMs = pos,
+                                        durationMs = dur,
+                                        streamUrl = url,
+                                    )
+                                }
                             },
                             onSwitchStream = { newStream, pos ->
                                 controller.startPlaybackWithStream(
@@ -233,7 +237,8 @@ class MainActivity : ComponentActivity() {
                                 dest.detail?.let { controller.playEpisode(it, ep) }
                             },
                             onResolveSimklCandidate = { mItem, s, e, epTitle ->
-                                controller.resolveSimklForPrompt(mItem, s, e, epTitle)
+                                if (mItem.isLiveEvent || dest.stream.isLive) null
+                                else controller.resolveSimklForPrompt(mItem, s, e, epTitle)
                             },
                             onConfirmSimklMark = { cand ->
                                 val res = controller.markSimklWatched(cand)

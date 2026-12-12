@@ -878,15 +878,11 @@ private fun BrowseTabHost(
             val simklWatchingShows by controller.simklWatchingShows.collectAsState()
             val simklPlanToWatch by controller.simklPlanToWatch.collectAsState()
             val simklRecommendations by controller.simklRecommendations.collectAsState()
-            val liveSportsSnapshot by controller.liveSportsSnapshot.collectAsState()
             val filteredRecommendations = remember(simklRecommendations, watchedIndex, profileState.preferences) {
                 dev.couchplay.shared.data.sources.TmdbCatalogProvider.filterByPreferences(
                     simklRecommendations.combined.filterNot { watchedIndex.isWatched(it) },
                     profileState.preferences,
                 )
-            }
-            val liveSportsNow = remember(liveSportsSnapshot) {
-                liveSportsSnapshot.liveNowFor(dev.couchplay.shared.data.sources.LiveSportsProvider.ALL_SPORTS_ID)
             }
             HomeScreen(
                 rows = homeRows,
@@ -896,7 +892,6 @@ private fun BrowseTabHost(
                 simklWatchingShows = simklWatchingShows,
                 simklPlanToWatch = simklPlanToWatch,
                 simklRecommendations = filteredRecommendations,
-                liveSportsNow = liveSportsNow,
                 preferences = profileState.preferences,
                 isDesktop = isDesktopMode,
                 loading = homeLoading,
@@ -960,13 +955,17 @@ private fun BrowseTabHost(
             val liveSportsSelectedSportId by controller.liveSportsSelectedSportId.collectAsState()
             val liveSportsSnapshot by controller.liveSportsSnapshot.collectAsState()
             val liveSportsLoading by controller.liveSportsLoading.collectAsState()
+            val espnTeams by controller.espnTeams.collectAsState()
             LiveSportsScreen(
                 snapshot = liveSportsSnapshot,
+                preferences = profileState.preferences,
+                espnTeams = espnTeams,
                 selectedSportIdState = liveSportsSelectedSportId,
                 onSelectSportId = { controller.setLiveSportsSelectedSportId(it) },
                 loading = liveSportsLoading,
                 canAccessAdmin = canAccessAdmin,
                 onRefresh = { controller.refreshLiveSports() },
+                onOpenLiveSportsSettings = { controller.openSettingsSection("LIVE_SPORTS") },
                 onOpenAdminSettings = { controller.openSettingsSection("ADMIN") },
                 onFetchEventStreams = { ev -> controller.fetchLiveEventStreams(ev) },
                 onPlayLiveStream = { ev, chosen, all ->
@@ -1029,6 +1028,8 @@ private fun BrowseTabHost(
             val simklAuthUi by controller.simklAuthUi.collectAsState()
             val adminUi by controller.adminUi.collectAsState()
             val updateUi by controller.updateUi.collectAsState()
+            val espnTeams by controller.espnTeams.collectAsState()
+            val espnTeamsLoading by controller.espnTeamsLoading.collectAsState()
             val settingsInitialSection by controller.settingsInitialSection.collectAsState()
             SettingsScreen(
                 profileState = profileState,
@@ -1037,6 +1038,9 @@ private fun BrowseTabHost(
                 initialSimklClientId = controller.getSimklClientId(),
                 adminUi = adminUi,
                 updateUi = updateUi,
+                espnTeams = espnTeams,
+                espnTeamsLoading = espnTeamsLoading,
+                onRefreshEspnTeams = { controller.ensureEspnTeamsLoaded(forceRefresh = true) },
                 canAccessAdmin = canAccessAdmin,
                 hasActiveTorBox = controller.hasActiveTorBox(),
                 initialCategoryKey = settingsInitialSection,

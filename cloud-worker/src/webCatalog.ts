@@ -1077,20 +1077,23 @@ export async function loadDetailedMeta(
 
 // ── Live Sports Engine (Stremio Sports Add-ons configured in Admin) ───────────
 
-const CANONICAL_SPORTS = ["Hockey", "Basketball", "Football", "Soccer", "Motorsport", "MMA & Boxing", "Baseball", "Tennis"];
+const CANONICAL_SPORTS = ["Hockey", "Basketball", "Football", "Motorsports", "MMA & Boxing", "Baseball", "Tennis", "Soccer"];
+const REPLAY_VOD_RE = /\b(replays?|re-?runs?|rebroadcasts?|full\s+(match|game|event|fight|race)\s+replay|(match|game|event|fight|race)\s+replay|highlights?|extended\s+highlights|condensed\s+(game|match)|vod|on[\s-]?demand|archived?|recaps?|encore|classic\s+(match|game|fight|race))\b/i;
+const NON_SPORTS_CHANNEL_RE = /\b(cnn|bbc\s*news|fox\s*news|msnbc|sky\s*news|cnbc|bloomberg|al\s*jazeera|euronews|france\s*24|hbo|showtime|netflix|disney\s*channel|cartoon\s*network|nickelodeon|mtv|discovery\s*channel|history\s*channel|national\s*geographic|24\/7\s*channel)\b/i;
+const AMERICAN_FOOTBALL_RE = /\b(american\s*football|nfl|ncaaf|ncaa\s*football|college\s*football|cfb|cfl|ufl|xfl|super\s*bowl|gridiron|redzone|red\s*zone)\b/i;
 
-function normalizeSportName(raw: string): string {
+function normalizeSportName(raw: string): string | null {
   const s = raw.trim().toLowerCase();
-  if (/hockey|nhl/.test(s)) return "Hockey";
-  if (/basket|nba|wnba/.test(s)) return "Basketball";
-  if (/nfl|american football|ncaa football|cfb/.test(s)) return "Football";
-  if (/soccer|premier league|champions league|mls|la liga|serie a|bundesliga|fifa|uefa|football/.test(s)) return "Soccer";
-  if (/f1|formula|nascar|motogp|indycar|motorsport|racing/.test(s)) return "Motorsport";
-  if (/ufc|mma|boxing|fight|bellator|wwe/.test(s)) return "MMA & Boxing";
-  if (/baseball|mlb/.test(s)) return "Baseball";
-  if (/tennis|atp|wta|wimbledon/.test(s)) return "Tennis";
-  if (/golf|pga/.test(s)) return "Golf";
-  return raw.trim() ? raw.trim().replace(/\b\w/g, (c) => c.toUpperCase()) : "Sports";
+  if (!s) return null;
+  if (AMERICAN_FOOTBALL_RE.test(s)) return "Football";
+  if (/\b(hockey|nhl|ahl|khl|iihf|pwhl|stanley\s*cup)\b/.test(s)) return "Hockey";
+  if (/\b(basketball|nba|wnba|ncaab|ncaam|ncaaw|euroleague|fiba|march\s*madness)\b/.test(s)) return "Basketball";
+  if (/\b(motorsports?|f1|formula\s*1|formula\s*one|formula\s*2|formula\s*3|formula\s*e|nascar|motogp|moto2|moto3|indycar|wrc|wec|le\s*mans|superbike|wsbk|imsa|supercars|grand\s*prix|auto\s*racing|motor\s*racing)\b/.test(s)) return "Motorsports";
+  if (/\b(ufc|mma|boxing|bellator|pfl|bkfc|one\s*championship|cage\s*warriors|fight\s*night|mixed\s*martial\s*arts|combat\s*sports)\b/.test(s)) return "MMA & Boxing";
+  if (/\b(baseball|mlb|milb|npb|kbo|world\s*series|college\s*baseball)\b/.test(s)) return "Baseball";
+  if (/\b(tennis|atp|wta|wimbledon|roland\s*garros|french\s*open|australian\s*open|davis\s*cup)\b/.test(s)) return "Tennis";
+  if (s === "football" || /\b(soccer|football|premier\s*league|epl|champions\s*league|ucl|europa\s*league|conference\s*league|mls|la\s*liga|laliga|serie\s*a|bundesliga|ligue\s*1|ligue\s*2|uefa|fifa|fa\s*cup|carabao\s*cup|efl|eredivisie|primeira\s*liga|liga\s*mx|copa\s*america|copa\s*libertadores|world\s*cup|nwsl|wsl|concacaf)\b/.test(s)) return "Soccer";
+  return null;
 }
 
 function normalizeAddonBase(manifestUrl: string): string {
@@ -1112,13 +1115,14 @@ export async function loadLiveSportsSnapshot(addons: SportsAddonConfig[]): Promi
     active.slice(0, 4).map(async (addon) => {
       const base = normalizeAddonBase(addon.manifestUrl);
       const manifest = await fetchJsonWithTimeout<{ catalogs?: Array<Record<string, any>> }>(`${base}/manifest.json`, { headers: { Accept: "application/json" } }, 6500);
-      const catalogs = Array.isArray(manifest?.catalogs) ? manifest.catalogs.slice(0, 6) : [];
+      const catalogs = Array.isArray(manifest?.catalogs) ? manifest.catalogs.slice(0, 10) : [];
       await Promise.all(
         catalogs.map(async (cat) => {
           const cType = String(cat.type ?? "");
           const cId = String(cat.id ?? "");
           const cName = String(cat.name ?? cId);
           if (!cType || !cId) return;
+          if (REPLAY_VOD_RE.test(`${cId} ${cName}`)) return;
           const catUrl = `${base}/catalog/${encodeURIComponent(cType)}/${encodeURIComponent(cId)}.json`;
           const data = await fetchJsonWithTimeout<{ metas?: Array<Record<string, any>> }>(catUrl, { headers: { Accept: "application/json" } }, 6500);
           for (const m of data?.metas ?? []) {
@@ -1126,9 +1130,18 @@ export async function loadLiveSportsSnapshot(addons: SportsAddonConfig[]): Promi
             const name = String(m.name ?? "").trim();
             if (!rawId || !name) continue;
             const desc = String(m.description ?? "");
+            const releaseInfo = String(m.releaseInfo ?? "");
             const genres = Array.isArray(m.genres) ? (m.genres as string[]).map(String) : [];
-            const sport = normalizeSportName(genres[0] || `${name} ${cName}`);
-            const isLiveNow = /\blive\b|🔴|●\s*live|in progress|now playing/i.test(`${name} ${desc} ${String(m.releaseInfo ?? "")}`);
+            const status = String(m.status ?? "").toLowerCase();
+            if (m.isReplay === true || m.vod === true || m.isVod === true || m.isLive === false) continue;
+            if (["replay", "vod", "ended", "finished", "final", "archived"].includes(status)) continue;
+            if (REPLAY_VOD_RE.test(`${name} ${desc} ${releaseInfo} ${genres.join(" ")} ${rawId} ${cName}`)) continue;
+            if (NON_SPORTS_CHANNEL_RE.test(`${name} ${desc}`)) continue;
+            const sport = AMERICAN_FOOTBALL_RE.test(`${name} ${desc}`)
+              ? "Football"
+              : (genres.map((g) => normalizeSportName(g)).find(Boolean) ?? normalizeSportName(`${name} ${desc}`) ?? normalizeSportName(cName));
+            if (!sport) continue;
+            const isLiveNow = /\blive\b|🔴|●\s*live|in progress|now playing/i.test(`${name} ${desc} ${releaseInfo}`);
             allEvents.push({
               id: `sports::${addon.id}::${cType}::${rawId}`,
               type: "movie",
@@ -1167,7 +1180,8 @@ export async function loadLiveSportsSnapshot(addons: SportsAddonConfig[]): Promi
 
   const bySport = new Map<string, WebMediaItem[]>();
   for (const ev of events) {
-    const sp = ev.sportCategory || "Sports";
+    const sp = ev.sportCategory;
+    if (!sp || !CANONICAL_SPORTS.includes(sp)) continue;
     const list = bySport.get(sp) ?? [];
     list.push(ev);
     bySport.set(sp, list);
@@ -1178,17 +1192,8 @@ export async function loadLiveSportsSnapshot(addons: SportsAddonConfig[]): Promi
     const list = bySport.get(canon);
     if (list?.length) ordered.push({ id: canon, label: canon, liveCount: list.filter((e) => e.isLiveNow).length, totalCount: list.length });
   }
-  for (const [sp, list] of bySport.entries()) {
-    if (!ordered.some((p) => p.id === sp)) {
-      ordered.push({ id: sp, label: sp, liveCount: list.filter((e) => e.isLiveNow).length, totalCount: list.length });
-    }
-  }
 
-  const pills = [
-    { id: "ALL", label: "All Sports", liveCount: events.filter((e) => e.isLiveNow).length, totalCount: events.length },
-    ...ordered,
-  ];
-  return { configured: true, pills, events };
+  return { configured: true, pills: ordered, events };
 }
 
 export async function resolveSportsEventStreams(

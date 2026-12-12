@@ -31,6 +31,9 @@ data class UserPreferences(
     val preferencesCompleted: Boolean = false,
     /** Null inherits platform default (ON for Android TV / Chromecast, OFF for Mac desktop). */
     val reduceAnimations: Boolean? = null,
+    val enabledLiveSports: Set<String> = DEFAULT_ENABLED_LIVE_SPORTS,
+    val favoriteSportsCountry: String? = null,
+    val favoriteSportsTeamIds: Set<String> = emptySet(),
     val updatedAtMs: Long = currentTimeMillis(),
 ) {
     fun isCategoryEnabled(category: ContentCategory): Boolean = category in enabledCategories
@@ -39,7 +42,50 @@ data class UserPreferences(
 
     fun tmdbLanguageTag(): String = if (contentLanguage.equals("fr", ignoreCase = true)) "fr-CA" else "en-US"
 
+    fun normalizedEnabledLiveSports(): Set<String> =
+        enabledLiveSports.mapNotNull { raw ->
+            when {
+                raw.equals("Motorsport", ignoreCase = true) || raw.equals("Motorsports", ignoreCase = true) -> "Motorsports"
+                else -> ALLOWED_LIVE_SPORTS.firstOrNull { it.equals(raw, ignoreCase = true) }
+            }
+        }.toSet()
+
+    fun orderedEnabledLiveSports(): List<String> {
+        val enabled = normalizedEnabledLiveSports()
+        return ALLOWED_LIVE_SPORTS.filter { it in enabled }
+    }
+
     companion object {
+        const val SPORT_HOCKEY = "Hockey"
+        const val SPORT_BASKETBALL = "Basketball"
+        const val SPORT_FOOTBALL = "Football"
+        const val SPORT_MOTORSPORTS = "Motorsports"
+        const val SPORT_MMA_BOXING = "MMA & Boxing"
+        const val SPORT_BASEBALL = "Baseball"
+        const val SPORT_TENNIS = "Tennis"
+        const val SPORT_SOCCER = "Soccer"
+
+        val ALLOWED_LIVE_SPORTS = listOf(
+            SPORT_HOCKEY,
+            SPORT_BASKETBALL,
+            SPORT_FOOTBALL,
+            SPORT_MOTORSPORTS,
+            SPORT_MMA_BOXING,
+            SPORT_BASEBALL,
+            SPORT_TENNIS,
+            SPORT_SOCCER,
+        )
+
+        val TEAM_LIVE_SPORTS = setOf(
+            SPORT_HOCKEY,
+            SPORT_BASKETBALL,
+            SPORT_FOOTBALL,
+            SPORT_BASEBALL,
+            SPORT_SOCCER,
+        )
+
+        val DEFAULT_ENABLED_LIVE_SPORTS = ALLOWED_LIVE_SPORTS.toSet()
+
         const val ROW_CONTINUE_WATCHING = "home_continue_watching"
         const val ROW_SIMKL_RECOMMENDATIONS = "home_simkl_recommendations"
         const val ROW_LIVE_SPORTS_NOW = "home_live_sports_now"
@@ -56,7 +102,6 @@ data class UserPreferences(
         val DEFAULT_HOME_ROW_ORDER = listOf(
             ROW_CONTINUE_WATCHING,
             ROW_SIMKL_RECOMMENDATIONS,
-            ROW_LIVE_SPORTS_NOW,
             ROW_UPCOMING_AIRING,
             ROW_TRENDING_MOVIES,
             ROW_TRENDING_SERIES,

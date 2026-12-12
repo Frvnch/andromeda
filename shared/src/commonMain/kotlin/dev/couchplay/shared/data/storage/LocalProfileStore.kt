@@ -187,7 +187,7 @@ class LocalProfileStore(
                     profile = updatedProfile,
                     playerSettings = snapshot.playerSettings,
                     preferences = snapshot.preferences,
-                    progress = snapshot.progress,
+                    progress = snapshot.progress.filterNot { isLiveSportsProgress(it) },
                     simkl = snapshot.simkl,
                     sources = mergedSources,
                 )
@@ -223,7 +223,7 @@ class LocalProfileStore(
                     profile = updatedProfile,
                     playerSettings = snapshot.playerSettings,
                     preferences = snapshot.preferences,
-                    progress = snapshot.progress,
+                    progress = snapshot.progress.filterNot { isLiveSportsProgress(it) },
                     simkl = snapshot.simkl,
                     sources = mergedSources,
                 )
@@ -252,7 +252,7 @@ class LocalProfileStore(
                 profile = profile,
                 playerSettings = snapshot.playerSettings,
                 preferences = snapshot.preferences,
-                progress = snapshot.progress,
+                progress = snapshot.progress.filterNot { isLiveSportsProgress(it) },
                 simkl = snapshot.simkl,
                 sources = mergedSources,
             )
@@ -311,11 +311,11 @@ class LocalProfileStore(
                             state.preferences
                         },
                         progress = if (forceOverwrite) {
-                            snapshot.progress
+                            snapshot.progress.filterNot { isLiveSportsProgress(it) }
                         } else if (snapshot.progress.isNotEmpty()) {
                             mergeWatchProgressLists(state.progress, snapshot.progress)
                         } else {
-                            state.progress
+                            state.progress.filterNot { isLiveSportsProgress(it) }
                         },
                         simkl = if (forceOverwrite || snapshot.simkl.updatedAtMs > state.simkl.updatedAtMs) {
                             snapshot.simkl
@@ -464,12 +464,15 @@ class LocalProfileStore(
     }
 
     override suspend fun upsertProgress(progress: WatchProgress) {
+        if (isLiveSportsProgress(progress)) return
         val now = currentTimeMillis()
         val stamped = progress.copy(updatedAtMs = maxOf(progress.updatedAtMs, now))
         mutex.withLock {
             updateActiveProfileLocked { state ->
                 val key = stamped.itemProgressKey()
-                val filtered = state.progress.filterNot { it.itemProgressKey() == key }
+                val filtered = state.progress.filterNot {
+                    it.itemProgressKey() == key || isLiveSportsProgress(it)
+                }
                 val updatedList = (listOf(stamped) + filtered)
                     .sortedByDescending { it.updatedAtMs }
                     .take(1000)
@@ -495,6 +498,7 @@ class LocalProfileStore(
         val seenSeries = HashSet<String>()
         val result = ArrayList<WatchProgress>()
         for (p in all.sortedByDescending { it.updatedAtMs }) {
+            if (isLiveSportsProgress(p)) continue
             if (p.completed) continue
             if (p.positionMs < 5_000L) continue
             if (p.mediaType == MediaType.SERIES) {
@@ -534,6 +538,7 @@ class LocalProfileStore(
     ): List<WatchProgress> {
         val merged = LinkedHashMap<String, WatchProgress>()
         for (wp in (local + remote)) {
+            if (isLiveSportsProgress(wp)) continue
             val key = wp.itemProgressKey()
             val prev = merged[key]
             if (prev == null) {
@@ -720,8 +725,21 @@ class LocalProfileStore(
                 val others = withoutLegacy.filterNot { it.id == BUILTIN_TMDB_SOURCE_ID }
                 listOf(builtInTmdbSource(now)) + others.mapIndexed { idx, s -> s.copy(sortOrder = idx + 1) }
             }
+            val cleanedProgress = pState.progress.filterNot { isLiveSportsProgress(it) }
+            val cleanedHomeRows = pState.preferences.homeRowOrder.filterNot { it == UserPreferences.ROW_LIVE_SPORTS_NOW }
+            val cleanedPrefs = if (cleanedHomeRows != pState.preferences.homeRowOrder) {
+                changed = true
+                pState.preferences.copy(homeRowOrder = cleanedHomeRows)
+            } else {
+                pState.preferences
+            }
+            if (cleanedProgress.size != pState.progress.size) changed = true
             if (withoutLegacy.size != pState.sources.size) changed = true
-            if (rebuiltSources != pState.sources) pState.copy(sources = rebuiltSources) else pState
+            if (rebuiltSources != pState.sources || cleanedProgress.size != pState.progress.size || cleanedPrefs != pState.preferences) {
+                pState.copy(sources = rebuiltSources, progress = cleanedProgress, preferences = cleanedPrefs)
+            } else {
+                pState
+            }
         }
         return if (changed) store.copy(profiles = updatedProfiles) else store
     }
@@ -759,6 +777,15 @@ class LocalProfileStore(
         const val LEGACY_DEMO_SOURCE_ID = "src_demo"
         const val BUILTIN_TMDB_BASE_URL = "https://tmdb.elfhosted.com"
         const val BUILTIN_TMDB_URL = "$BUILTIN_TMDB_BASE_URL/manifest.json"
+
+        fun isLiveSportsCanonicalId(canonicalId: String): Boolean =
+            canonicalId.startsWith("sports::", ignoreCase = true) ||
+                canonicalId.startsWith("live_sport", ignoreCase = true)
+
+        fun isLiveSportsProgress(progress: WatchProgress): Boolean =
+            isLiveSportsCanonicalId(progress.canonicalId) ||
+                progress.streamUrlHint.contains("k=sports", ignoreCase = true) ||
+                progress.streamUrlHint.contains("sports::", ignoreCase = true)
 
         fun isBuiltInCatalogSource(source: MediaSourceConfig): Boolean =
             source.id == BUILTIN_TMDB_SOURCE_ID ||

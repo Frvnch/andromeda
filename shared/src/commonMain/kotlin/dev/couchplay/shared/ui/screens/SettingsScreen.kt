@@ -79,6 +79,7 @@ import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.cloud.AdminManagedUser
 import dev.couchplay.shared.data.cloud.AdminUiState
 import dev.couchplay.shared.data.simkl.SimklAuthUiState
+import dev.couchplay.shared.data.sources.EspnTeam
 import dev.couchplay.shared.data.update.AppUpdateUiState
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.PlayerSettings
@@ -119,6 +120,7 @@ private val PLAYER_ACCENT_SWATCHES = listOf(
 private enum class SettingsTab(val icon: ImageVector) {
     GENERAL(Icons.Rounded.Settings),
     HOME_PAGE(Icons.Rounded.Home),
+    LIVE_SPORTS(Icons.Rounded.SportsHockey),
     CONNECTIONS(Icons.Rounded.Sync),
     PLAYER(Icons.Rounded.PlayCircleOutline),
     ADMIN(Icons.Rounded.AdminPanelSettings),
@@ -135,7 +137,6 @@ private data class HomeRowDescriptor(
 private val ALL_HOME_ROW_DESCRIPTORS = listOf(
     HomeRowDescriptor(UserPreferences.ROW_CONTINUE_WATCHING, "Currently Watching", "En cours de lecture", "16:9 Landscape"),
     HomeRowDescriptor(UserPreferences.ROW_SIMKL_RECOMMENDATIONS, "Recommended For You (Simkl)", "Recommandé pour vous (Simkl)", "16:9 Landscape"),
-    HomeRowDescriptor(UserPreferences.ROW_LIVE_SPORTS_NOW, "Live Sports Now", "Sports en direct maintenant", "Live Event Cards", ContentCategory.LIVE_SPORTS),
     HomeRowDescriptor(UserPreferences.ROW_UPCOMING_AIRING, "Upcoming & Airing Next", "À venir & Prochains épisodes", "16:9 Landscape"),
     HomeRowDescriptor(UserPreferences.ROW_TRENDING_MOVIES, "Trending Movies", "Films tendances", "16:9 Landscape", ContentCategory.MOVIES),
     HomeRowDescriptor(UserPreferences.ROW_TRENDING_SERIES, "Trending TV Shows", "Séries TV tendances", "16:9 Landscape", ContentCategory.TV_SERIES),
@@ -159,6 +160,9 @@ fun SettingsScreen(
     initialSimklClientId: String,
     adminUi: AdminUiState = AdminUiState(),
     updateUi: AppUpdateUiState = AppUpdateUiState(),
+    espnTeams: List<EspnTeam> = emptyList(),
+    espnTeamsLoading: Boolean = false,
+    onRefreshEspnTeams: () -> Unit = {},
     canAccessAdmin: Boolean = false,
     hasActiveTorBox: Boolean = false,
     initialCategoryKey: String? = null,
@@ -226,6 +230,7 @@ fun SettingsScreen(
 
     var activeTab by remember(initialCategoryKey, canAccessAdmin) {
         val mapped = when (initialCategoryKey?.uppercase()) {
+            "LIVE_SPORTS", "SPORTS", "LIVESPORTS" -> SettingsTab.LIVE_SPORTS
             "SIMKL", "CONNECTIONS", "TRACKERS" -> SettingsTab.CONNECTIONS
             "HOME", "HOME_PAGE", "HOMEPAGE" -> SettingsTab.HOME_PAGE
             "PLAYER", "PLAYBACK" -> SettingsTab.PLAYER
@@ -259,6 +264,12 @@ fun SettingsScreen(
     var adminSportsUrlDraft by remember { mutableStateOf("") }
     var adminNewUsername by remember { mutableStateOf("") }
     var adminNewUserColor by remember { mutableStateOf(AVATAR_COLORS.first()) }
+
+    // Live Sports settings local state
+    var liveSportsTeamSearch by remember { mutableStateOf("") }
+    var liveSportsTeamSportFilter by remember { mutableStateOf<String?>(null) }
+    var liveSportsFocusedTeamCaption by remember { mutableStateOf<String?>(null) }
+    val liveSportsFirstTeamFocus = remember { FocusRequester() }
 
     DisposableEffect(Unit) {
         onDispose { onStopCompanion?.invoke() }
@@ -338,6 +349,7 @@ fun SettingsScreen(
                         val label = when (tab) {
                             SettingsTab.GENERAL -> strings.settingsGeneral
                             SettingsTab.HOME_PAGE -> strings.settingsHomePage
+                            SettingsTab.LIVE_SPORTS -> strings.settingsLiveSports
                             SettingsTab.CONNECTIONS -> strings.settingsConnections
                             SettingsTab.PLAYER -> strings.settingsPlayer
                             SettingsTab.ADMIN -> strings.settingsAdmin
@@ -793,6 +805,33 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+
+                        SettingsTab.LIVE_SPORTS -> {
+                            liveSportsSettingsItems(
+                                prefs = prefs,
+                                accentHex = playerSettings.accentColorHex,
+                                strings = strings,
+                                isTv = isTv,
+                                espnTeams = espnTeams,
+                                espnTeamsLoading = espnTeamsLoading,
+                                teamSearchQuery = liveSportsTeamSearch,
+                                selectedTeamSportFilter = liveSportsTeamSportFilter,
+                                focusedTeamCaption = liveSportsFocusedTeamCaption,
+                                firstTeamFocus = liveSportsFirstTeamFocus,
+                                onTeamSearchQueryChange = { liveSportsTeamSearch = it },
+                                onSelectTeamSportFilter = { liveSportsTeamSportFilter = it },
+                                onFocusedTeamCaptionChange = { liveSportsFocusedTeamCaption = it },
+                                onRefreshEspnTeams = onRefreshEspnTeams,
+                                onUpdatePreferences = onUpdatePreferences,
+                                toggleSwitch = { checked, onChecked, hex ->
+                                    TvToggleSwitch(
+                                        checked = checked,
+                                        onCheckedChange = onChecked,
+                                        accentHex = hex,
+                                    )
+                                },
+                            )
                         }
 
                         SettingsTab.CONNECTIONS -> {

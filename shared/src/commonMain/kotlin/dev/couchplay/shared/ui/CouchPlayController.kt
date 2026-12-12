@@ -24,6 +24,8 @@ import dev.couchplay.shared.data.sources.BrandEntity
 import dev.couchplay.shared.data.sources.BrandMediaFilter
 import dev.couchplay.shared.data.sources.DiscoverMediaFilter
 import dev.couchplay.shared.data.sources.DiscoverSortOption
+import dev.couchplay.shared.data.sources.EspnSportsDirectory
+import dev.couchplay.shared.data.sources.EspnTeam
 import dev.couchplay.shared.data.sources.JellyfinProvider
 import dev.couchplay.shared.data.sources.LiveSportsProvider
 import dev.couchplay.shared.data.sources.SourceManager
@@ -64,6 +66,7 @@ import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import dev.couchplay.shared.platform.InMemoryFileStore
 import dev.couchplay.shared.platform.KeyValueSecretStore
 import dev.couchplay.shared.platform.TextFileStore
 import dev.couchplay.shared.platform.currentTimeMillis
@@ -263,6 +266,7 @@ class CouchPlayController(
     stateFileStore: TextFileStore,
     val secretStore: KeyValueSecretStore,
     simklCacheStore: TextFileStore,
+    espnTeamsCacheStore: TextFileStore = InMemoryFileStore(),
     private val deviceMaxVideoQuality: String? = null,
     private val deviceSupportsDolbyVision: Boolean = true,
     private val platformUpdater: PlatformAppUpdater = NoOpPlatformAppUpdater,
@@ -276,6 +280,7 @@ class CouchPlayController(
     val tmdbCatalog = TmdbCatalogProvider(cloudClient = cloudClient)
     val aniListProvider = AniListProvider()
     val liveSportsProvider = LiveSportsProvider()
+    val espnSportsDirectory = EspnSportsDirectory(espnTeamsCacheStore)
     val simklManager = SimklManager(store, secretStore, simklCacheStore)
 
     val activeProfileState: StateFlow<ProfileDataState> = store.activeProfileState
@@ -339,6 +344,12 @@ class CouchPlayController(
 
     private val _liveSportsLoading = MutableStateFlow(false)
     val liveSportsLoading: StateFlow<Boolean> = _liveSportsLoading.asStateFlow()
+
+    private val _espnTeams = MutableStateFlow<List<EspnTeam>>(espnSportsDirectory.readCachedSnapshotImmediate())
+    val espnTeams: StateFlow<List<EspnTeam>> = _espnTeams.asStateFlow()
+
+    private val _espnTeamsLoading = MutableStateFlow(false)
+    val espnTeamsLoading: StateFlow<Boolean> = _espnTeamsLoading.asStateFlow()
 
     private val _preSearchItems = MutableStateFlow<List<MediaItem>>(emptyList())
     val preSearchItems: StateFlow<List<MediaItem>> = _preSearchItems.asStateFlow()
@@ -526,7 +537,10 @@ class CouchPlayController(
             NavTab.SHOWS -> loadCategoryTab(ContentCategory.TV_SERIES)
             NavTab.ANIME -> loadCategoryTab(ContentCategory.ANIME)
             NavTab.DOCUMENTARY -> loadCategoryTab(ContentCategory.DOCUMENTARY)
-            NavTab.LIVE_SPORTS -> if (_liveSportsSnapshot.value.allEvents.isEmpty()) refreshLiveSports()
+            NavTab.LIVE_SPORTS -> {
+                ensureEspnTeamsLoaded()
+                if (_liveSportsSnapshot.value.allEvents.isEmpty()) refreshLiveSports()
+            }
             NavTab.SIMKL -> {
                 // Re-allow smart default tab selection when entering Library so empty tabs are skipped automatically
                 _libraryUiState.value = _libraryUiState.value.copy(
@@ -546,7 +560,7 @@ class CouchPlayController(
             NavTab.SEARCH -> {
                 if (_preSearchRows.value.isEmpty() && !_preSearchLoading.value) refreshPreSearch()
             }
-            NavTab.SETTINGS -> Unit
+            NavTab.SETTINGS -> ensureEspnTeamsLoaded()
         }
     }
 
@@ -567,6 +581,20 @@ class CouchPlayController(
 
     fun setLiveSportsSelectedSportId(sportId: String) {
         _liveSportsSelectedSportId.value = sportId
+    }
+
+    fun ensureEspnTeamsLoaded(forceRefresh: Boolean = false) {
+        if (_espnTeamsLoading.value && !forceRefresh) return
+        if (!forceRefresh && _espnTeams.value.isNotEmpty()) return
+        scope.launch {
+            _espnTeamsLoading.value = true
+            val loaded = runCatching { espnSportsDirectory.loadTeams(forceRefresh = forceRefresh) }
+                .getOrDefault(_espnTeams.value)
+            if (loaded.isNotEmpty()) {
+                _espnTeams.value = loaded
+            }
+            _espnTeamsLoading.value = false
+        }
     }
 
     fun ensureBrandLogosLoaded() {
@@ -829,6 +857,9 @@ class CouchPlayController(
         _settingsInitialSection.value = sectionKey
         _selectedTab.value = NavTab.SETTINGS
         _destination.value = AppDestination.Browse
+        if (sectionKey.equals("LIVE_SPORTS", ignoreCase = true) || sectionKey.equals("SPORTS", ignoreCase = true)) {
+            ensureEspnTeamsLoaded()
+        }
     }
 
     fun refreshHome() {
@@ -1305,15 +1336,10 @@ class CouchPlayController(
                 val animeDef = async {
                     runCatching { aniListProvider.searchAnime(q, limit = 14) }.getOrDefault(emptyList())
                 }
-                val sportsDef = async {
-                    runCatching {
-                        liveSportsProvider.searchEvents(_runtimeSportsAddons.value, q)
-                    }.getOrDefault(emptyList())
-                }
                 val core = coreDef.await()
                 val anime = animeDef.await().filter { mediaType == null || it.type == mediaType }
-                val sports = if (mediaType == null) sportsDef.await() else emptyList()
-                (sports + core + anime).distinctBy { "${it.type}:${it.canonicalKey()}" }
+                // Strict Live Sports isolation: Live Sports never appears in global Search
+                (core + anime).filterNot { it.isLiveEvent }.distinctBy { "${it.type}:${it.canonicalKey()}" }
             }
             _searchResults.value = merged
             _searchLoading.value = false
@@ -2005,6 +2031,8 @@ class CouchPlayController(
         durationMs: Long,
         streamUrl: String,
     ) {
+        // Strict Live Sports isolation: never write progress, cloud backup, or Simkl history for Live Sports
+        if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return
         if (durationMs <= 0L) return
         val clampedPos = positionMs.coerceIn(0L, durationMs)
         val pct = clampedPos.toFloat() / durationMs.toFloat()
@@ -2049,6 +2077,7 @@ class CouchPlayController(
         episode: Int,
         episodeTitle: String,
     ) {
+        if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return
         val simkl = activeProfileState.value.simkl
         if (!simkl.connected) return
         val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle) ?: return
@@ -2056,7 +2085,7 @@ class CouchPlayController(
     }
 
     fun combinedWatchedIndex(): WatchedIndex {
-        val progress = activeProfileState.value.progress
+        val progress = activeProfileState.value.progress.filterNot { LocalProfileStore.isLiveSportsProgress(it) }
         val localCompletedMovies = progress
             .filter { it.completed && it.mediaType == MediaType.MOVIE }
             .map { wp ->
@@ -3399,7 +3428,10 @@ class CouchPlayController(
         season: Int,
         episode: Int,
         episodeTitle: String,
-    ): SimklCandidate? = simklManager.resolveForPrompt(item, season, episode, episodeTitle)
+    ): SimklCandidate? {
+        if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return null
+        return simklManager.resolveForPrompt(item, season, episode, episodeTitle)
+    }
 
     suspend fun markSimklWatched(candidate: SimklCandidate): SimklMarkResult =
         simklManager.markWatched(candidate)
@@ -3416,6 +3448,7 @@ class CouchPlayController(
         episode: Int = 0,
         episodeTitle: String = "",
     ) {
+        if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return
         scope.launch {
             if (markWatched) {
                 store.upsertProgress(

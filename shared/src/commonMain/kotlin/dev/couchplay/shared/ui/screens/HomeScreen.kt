@@ -707,33 +707,8 @@ fun HomeScreen(
                         }
                     }
 
-                    UserPreferences.ROW_LIVE_SPORTS_NOW -> if (
-                        preferences.isCategoryEnabled(ContentCategory.LIVE_SPORTS) && liveSportsNow.isNotEmpty()
-                    ) {
-                        item(key = "live_sports_now_shelf") {
-                            FluidShelfSection(
-                                title = strings.rowLiveSportsNow,
-                                subtitle = "● LIVE",
-                                axisLockDesktopScroll = isDesktop,
-                                shelfStateKey = "${pageKey}::live_sports_now_shelf",
-                                trailingAction = {
-                                    TvActionButton(
-                                        label = strings.moreBtn,
-                                        compact = true,
-                                        onClick = onOpenLiveSportsTab,
-                                    )
-                                },
-                            ) {
-                                items(liveSportsNow, key = { "live_${it.id}" }) { ev ->
-                                    LiveSportEventCard(
-                                        event = ev,
-                                        onClick = { onOpenDetail(ev) },
-                                        modifier = Modifier.width(288.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    // Strict Live Sports isolation: Live Sports ONLY appears inside the Live Sports tab.
+                    UserPreferences.ROW_LIVE_SPORTS_NOW -> Unit
 
                     UserPreferences.ROW_UPCOMING_AIRING -> if (comingSoonRow != null) {
                         emittedRowIds.add(comingSoonRow.id)

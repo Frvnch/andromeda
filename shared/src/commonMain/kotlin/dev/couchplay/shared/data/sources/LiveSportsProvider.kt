@@ -27,11 +27,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /**
- * Live Sports engine powered by Admin-configured Stremio Add-on(s) (SPEC §7 & §12.5):
- * - Reads sport catalogs & genres dynamically from each connected add-on's `manifest.json`.
- * - Maps events into clean sport pills (`All Sports`, `Hockey`, `Basketball`, `Football`,
- *   `Soccer`, `Motorsport`, `MMA & Boxing`, `Baseball`, `Tennis`, plus any add-on category).
- * - Splits events into `Live Now` (with live count badge per pill) & `Upcoming Today` (local TZ).
+ * Live Sports engine powered by Admin-configured Stremio Add-on(s):
+ * - Enforces the strict 8-sport whitelist: Hockey, Basketball, Football (American Football),
+ *   Motorsports, MMA & Boxing, Baseball, Tennis, and Soccer (upstream Football -> Soccer).
+ * - Filters out all non-sports live streams (news, TV channels, entertainment, misc) and
+ *   all replays / VODs / highlights / rebroadcasts.
  * - Queries `/stream/{type}/{id}.json` preserving `behaviorHints.proxyHeaders.request`
  *   (`Referer`, `User-Agent`) for playback & backend stream proxying.
  */
@@ -93,34 +93,19 @@ class LiveSportsProvider(
 
             val groupedBySport = LinkedHashMap<String, MutableList<MediaItem>>()
             for (ev in deduped) {
-                val sport = ev.sportCategory?.takeIf { it.isNotBlank() } ?: "Sports"
+                val sport = ev.sportCategory?.takeIf { it in ALLOWED_SPORTS_SET } ?: continue
                 groupedBySport.getOrPut(sport) { ArrayList() }.add(ev)
             }
 
             val orderedSports = buildList {
-                // Canonical order first, then any extra add-on categories
+                // Strictly emit ONLY the 8 whitelisted sports in canonical order
                 for (canonical in CANONICAL_SPORTS) {
-                    val matchKey = groupedBySport.keys.firstOrNull { it.equals(canonical, ignoreCase = true) }
-                    if (matchKey != null) {
-                        val list = groupedBySport[matchKey].orEmpty()
-                        if (list.isNotEmpty()) {
-                            add(
-                                SportCategoryPill(
-                                    id = matchKey,
-                                    label = matchKey,
-                                    liveCount = list.count { it.isLiveNow },
-                                    totalCount = list.size,
-                                ),
-                            )
-                        }
-                    }
-                }
-                for ((sport, list) in groupedBySport) {
-                    if (list.isNotEmpty() && none { it.id.equals(sport, ignoreCase = true) }) {
+                    val list = groupedBySport[canonical].orEmpty()
+                    if (list.isNotEmpty()) {
                         add(
                             SportCategoryPill(
-                                id = sport,
-                                label = sport,
+                                id = canonical,
+                                label = canonical,
                                 liveCount = list.count { it.isLiveNow },
                                 totalCount = list.size,
                             ),
@@ -129,17 +114,10 @@ class LiveSportsProvider(
                 }
             }
 
-            val allPill = SportCategoryPill(
-                id = ALL_SPORTS_ID,
-                label = "All Sports",
-                liveCount = deduped.count { it.isLiveNow },
-                totalCount = deduped.size,
-            )
-
             LiveSportsSnapshot(
                 configured = true,
-                pills = listOf(allPill) + orderedSports,
-                allEvents = deduped,
+                pills = orderedSports,
+                allEvents = deduped.filter { it.sportCategory in ALLOWED_SPORTS_SET },
             )
         }
 
@@ -169,11 +147,12 @@ class LiveSportsProvider(
         val catalogs = manifestObj["catalogs"]?.jsonArray ?: return emptyList()
 
         val allItems = ArrayList<MediaItem>()
-        for (catEl in catalogs.take(12)) {
+        for (catEl in catalogs.take(16)) {
             val cat = catEl.jsonObject
             val cType = cat["type"]?.jsonPrimitive?.contentOrNull ?: continue
             val cId = cat["id"]?.jsonPrimitive?.contentOrNull ?: continue
             val cName = cat["name"]?.jsonPrimitive?.contentOrNull ?: cId
+            if (isNonSportsOrReplayCatalog("$cId $cName $cType")) continue
 
             val genres = ArrayList<String>()
             cat["extra"]?.jsonArray?.forEach { ex ->
@@ -185,21 +164,27 @@ class LiveSportsProvider(
                 }
             }
 
-            if (genres.isNotEmpty() && genres.size <= 10) {
-                // Fetch each sport genre catalog so sport classification is exact
-                coroutineScope {
-                    genres.map { g ->
-                        async {
-                            val catUrl = "$baseUrl/catalog/${urlEncode(cType)}/${urlEncode(cId)}/genre=${urlEncode(g)}.json"
-                            val body = getText(catUrl) ?: return@async emptyList()
-                            parseSportsMetas(body, addon.id, baseUrl, cType, defaultSport = normalizeSportName(g))
-                        }
-                    }.awaitAll().flatten()
-                }.let { allItems.addAll(it) }
+            if (genres.isNotEmpty() && genres.size <= 16) {
+                // Only fetch genres that map to our 8 whitelisted sports (or generic live-event buckets)
+                val relevantGenres = genres.filter { g ->
+                    !isNonSportsOrReplayCatalog(g) &&
+                        (normalizeSportNameOrNull(g) != null || isGenericSportsBucket(g))
+                }
+                if (relevantGenres.isNotEmpty()) {
+                    coroutineScope {
+                        relevantGenres.map { g ->
+                            async {
+                                val catUrl = "$baseUrl/catalog/${urlEncode(cType)}/${urlEncode(cId)}/genre=${urlEncode(g)}.json"
+                                val body = getText(catUrl) ?: return@async emptyList()
+                                parseSportsMetas(body, addon.id, baseUrl, cType, catalogHint = g)
+                            }
+                        }.awaitAll().flatten()
+                    }.let { allItems.addAll(it) }
+                }
             } else {
                 val catUrl = "$baseUrl/catalog/${urlEncode(cType)}/${urlEncode(cId)}.json"
                 val body = getText(catUrl) ?: continue
-                allItems.addAll(parseSportsMetas(body, addon.id, baseUrl, cType, defaultSport = normalizeSportName(cName)))
+                allItems.addAll(parseSportsMetas(body, addon.id, baseUrl, cType, catalogHint = cName))
             }
         }
         return allItems
@@ -210,7 +195,7 @@ class LiveSportsProvider(
         addonId: String,
         baseUrl: String,
         stremioType: String,
-        defaultSport: String,
+        catalogHint: String,
     ): List<MediaItem> {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
         val metas = root["metas"]?.jsonArray ?: return emptyList()
@@ -221,16 +206,35 @@ class LiveSportsProvider(
             val rawId = m["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val name = m["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val desc = m["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val releaseInfo = m["releaseInfo"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val poster = m["poster"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("http") }
             val bg = m["background"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("http") }
             val genres = m["genres"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
 
-            val sport = genres.firstOrNull()?.let { normalizeSportName(it) }
-                ?: inferSportFromText("$name $desc $defaultSport")
+            // Strictly filter out replays, highlights, VODs, and non-sports TV/news/entertainment channels
+            if (isReplayOrVodMeta(m, name, desc, releaseInfo, genres, rawId, catalogHint)) {
+                return@mapNotNull null
+            }
+            if (isNonSportsChannel(name, desc, genres, catalogHint)) {
+                return@mapNotNull null
+            }
+
+            val sport = resolveAllowedSport(
+                genres = genres,
+                catalogHint = catalogHint,
+                title = name,
+                description = desc,
+            ) ?: return@mapNotNull null
+
             val startEpoch = parseStartEpochMs(m)
-            val isLiveNow = detectLiveStatus(name, desc, startEpoch, nowMs)
+            // Drop finished / stale events that started more than 6 hours ago
+            if (startEpoch != null && (nowMs - startEpoch) > 6L * 60L * 60L * 1000L) {
+                return@mapNotNull null
+            }
+
+            val isLiveNow = detectLiveStatus(name, desc, releaseInfo, startEpoch, nowMs)
             val startLabel = startEpoch?.let { formatEpochDateTime(it) }
-                ?: m["releaseInfo"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: releaseInfo.takeIf { it.isNotBlank() }
 
             val itemId = "sports::$addonId::$stremioType::$rawId"
             eventRefCache[itemId] = AddonEventRef(baseUrl, stremioType, rawId)
@@ -288,7 +292,9 @@ class LiveSportsProvider(
                 isLive = true,
                 isDirectPlayable = true,
             )
-            out.add(StreamMetadataParser.enrichLiveSportStream(rawSource, out.size))
+            if (!isReplayText("$sName $sTitle")) {
+                out.add(StreamMetadataParser.enrichLiveSportStream(rawSource, out.size))
+            }
         }
         return out
     }
@@ -302,8 +308,14 @@ class LiveSportsProvider(
         return null
     }
 
-    private fun detectLiveStatus(title: String, desc: String, startEpochMs: Long?, nowMs: Long): Boolean {
-        val text = "$title $desc"
+    private fun detectLiveStatus(
+        title: String,
+        desc: String,
+        releaseInfo: String,
+        startEpochMs: Long?,
+        nowMs: Long,
+    ): Boolean {
+        val text = "$title $desc $releaseInfo"
         if (Regex("\\b(LIVE|IN PROGRESS|NOW PLAYING|ON AIR)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
             text.contains("🔴")
         ) {
@@ -335,29 +347,138 @@ class LiveSportsProvider(
             "Hockey",
             "Basketball",
             "Football",
-            "Soccer",
-            "Motorsport",
+            "Motorsports",
             "MMA & Boxing",
             "Baseball",
             "Tennis",
+            "Soccer",
         )
 
-        fun normalizeSportName(raw: String): String {
+        val ALLOWED_SPORTS_SET: Set<String> = CANONICAL_SPORTS.toSet()
+
+        private val REPLAY_VOD_REGEX = Regex(
+            """\b(replays?|re-?runs?|rebroadcasts?|full\s+(match|game|event|fight|race)\s+replay|(match|game|event|fight|race)\s+replay|highlights?|extended\s+highlights|condensed\s+(game|match)|vod|on[\s-]?demand|archived?|recaps?|encore|classic\s+(match|game|fight|race))\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val NON_SPORTS_CATALOG_REGEX = Regex(
+            """\b(news|tv\s*channels?|live\s*tv|entertainment|movies?|cinema|series|shows?|kids?|music|documentary|lifestyle|drama|comedy|variety|radio|replays?|vod|highlights?|24/7|other|misc|miscellaneous|politics|weather|business)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val NON_SPORTS_CHANNEL_REGEX = Regex(
+            """\b(cnn|bbc\s*news|fox\s*news|msnbc|sky\s*news|cnbc|bloomberg|al\s*jazeera|euronews|france\s*24|lci|bfm\s*tv|tva\s*nouvelles|rdi|hbo|showtime|netflix|disney\s*channel|cartoon\s*network|nickelodeon|mtv|vh1|discovery\s*channel|history\s*channel|national\s*geographic|tlc|bravo|amc|syfy|lifetime|hallmark|24/7\s*channel)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val AMERICAN_FOOTBALL_SIGNAL_REGEX = Regex(
+            """\b(american\s*football|nfl|ncaaf|ncaa\s*football|college\s*football|cfb|cfl|ufl|xfl|super\s*bowl|gridiron|redzone|red\s*zone)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        fun isReplayText(text: String): Boolean =
+            text.isNotBlank() && REPLAY_VOD_REGEX.containsMatchIn(text)
+
+        fun isReplayOrVodMeta(
+            meta: JsonObject,
+            title: String,
+            desc: String,
+            releaseInfo: String,
+            genres: List<String>,
+            rawId: String,
+            catalogHint: String,
+        ): Boolean {
+            if (meta["isReplay"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)) return true
+            if (meta["vod"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)) return true
+            if (meta["isVod"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)) return true
+            if (meta["isLive"]?.jsonPrimitive?.contentOrNull.equals("false", ignoreCase = true)) return true
+            val status = meta["status"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+            if (status in setOf("replay", "vod", "ended", "finished", "final", "archived")) return true
+            val combined = "$title $desc $releaseInfo ${genres.joinToString(" ")} $rawId $catalogHint"
+            return isReplayText(combined)
+        }
+
+        fun isNonSportsOrReplayCatalog(label: String): Boolean {
+            val l = label.trim()
+            if (l.isEmpty()) return false
+            if (isReplayText(l)) return true
+            if (normalizeSportNameOrNull(l) != null) return false
+            return NON_SPORTS_CATALOG_REGEX.containsMatchIn(l)
+        }
+
+        private fun isGenericSportsBucket(label: String): Boolean {
+            val l = label.trim().lowercase()
+            return l in setOf("live", "sports", "live sports", "events", "live events", "all", "all sports", "today", "upcoming")
+        }
+
+        private fun isNonSportsChannel(
+            title: String,
+            desc: String,
+            genres: List<String>,
+            catalogHint: String,
+        ): Boolean {
+            val combined = "$title $desc"
+            if (NON_SPORTS_CHANNEL_REGEX.containsMatchIn(combined)) return true
+            val nonSportGenreHit = genres.any { g ->
+                normalizeSportNameOrNull(g) == null && NON_SPORTS_CATALOG_REGEX.containsMatchIn(g)
+            }
+            if (nonSportGenreHit && normalizeSportNameOrNull(combined) == null) return true
+            if (NON_SPORTS_CATALOG_REGEX.containsMatchIn(catalogHint) && normalizeSportNameOrNull(combined) == null) {
+                return true
+            }
+            return false
+        }
+
+        /**
+         * Resolves an event's sport strictly into one of the 8 allowed sports, or returns null
+         * so non-whitelisted sports and non-sports items are dropped completely.
+         *
+         * Upstream naming mapping:
+         * - Upstream "American Football" (and NFL/NCAAF/CFL/etc.) -> "Football"
+         * - Upstream "Football" (association football) -> "Soccer"
+         */
+        fun resolveAllowedSport(
+            genres: List<String>,
+            catalogHint: String,
+            title: String,
+            description: String,
+        ): String? {
+            val titleAndDesc = "$title $description"
+            // Explicit American Football cue in title/description overrides ambiguous upstream "Football" genre
+            if (AMERICAN_FOOTBALL_SIGNAL_REGEX.containsMatchIn(titleAndDesc)) {
+                return "Football"
+            }
+            for (g in genres) {
+                val mapped = normalizeSportNameOrNull(g)
+                if (mapped != null) return mapped
+            }
+            val fromTitle = normalizeSportNameOrNull(titleAndDesc)
+            if (fromTitle != null) return fromTitle
+            val fromCatalog = normalizeSportNameOrNull(catalogHint)
+            if (fromCatalog != null) return fromCatalog
+            return null
+        }
+
+        fun normalizeSportNameOrNull(raw: String): String? {
             val l = raw.trim().lowercase()
+            if (l.isBlank()) return null
             return when {
-                l.contains("nhl") || l.contains("hockey") -> "Hockey"
-                l.contains("nba") || l.contains("wnba") || l.contains("ncaa basketball") || l.contains("basketball") -> "Basketball"
-                l.contains("nfl") || l.contains("american football") || l.contains("cfb") || l == "football" -> "Football"
-                l.contains("soccer") || l.contains("premier league") || l.contains("champions league") || l.contains("mls") || l.contains("la liga") || l.contains("serie a") || l.contains("bundesliga") || l.contains("uefa") || l.contains("fifa") -> "Soccer"
-                l.contains("f1") || l.contains("formula") || l.contains("nascar") || l.contains("motogp") || l.contains("motorsport") || l.contains("racing") -> "Motorsport"
-                l.contains("ufc") || l.contains("mma") || l.contains("boxing") || l.contains("fight") || l.contains("wwe") -> "MMA & Boxing"
-                l.contains("mlb") || l.contains("baseball") -> "Baseball"
-                l.contains("atp") || l.contains("wta") || l.contains("tennis") -> "Tennis"
-                l.isBlank() || l == "live" || l == "sports" || l == "channels" || l == "events" -> "Sports"
-                else -> raw.trim().replaceFirstChar { it.uppercase() }
+                // American Football MUST be checked before upstream "Football" -> "Soccer"
+                AMERICAN_FOOTBALL_SIGNAL_REGEX.containsMatchIn(l) -> "Football"
+                Regex("""\b(hockey|nhl|ahl|khl|iihf|pwhl|whl|ohl|qmjhl|stanley\s*cup)\b""").containsMatchIn(l) -> "Hockey"
+                Regex("""\b(basketball|nba|wnba|ncaab|ncaam|ncaaw|euroleague|fiba|march\s*madness)\b""").containsMatchIn(l) -> "Basketball"
+                Regex("""\b(motorsports?|f1|formula\s*1|formula\s*one|formula\s*2|formula\s*3|formula\s*e|nascar|motogp|moto2|moto3|indycar|wrc|wec|le\s*mans|superbike|wsbk|imsa|supercars|grand\s*prix|auto\s*racing|motor\s*racing)\b""").containsMatchIn(l) -> "Motorsports"
+                Regex("""\b(ufc|mma|boxing|bellator|pfl|bkfc|one\s*championship|cage\s*warriors|fight\s*night|mixed\s*martial\s*arts|combat\s*sports)\b""").containsMatchIn(l) -> "MMA & Boxing"
+                Regex("""\b(baseball|mlb|milb|npb|kbo|world\s*series|college\s*baseball)\b""").containsMatchIn(l) -> "Baseball"
+                Regex("""\b(tennis|atp|wta|wimbledon|roland\s*garros|french\s*open|australian\s*open|davis\s*cup)\b""").containsMatchIn(l) -> "Tennis"
+                // Upstream "Football" (association football) -> "Soccer"
+                l == "football" ||
+                    Regex("""\b(soccer|football|premier\s*league|epl|champions\s*league|ucl|europa\s*league|conference\s*league|mls|la\s*liga|laliga|serie\s*a|bundesliga|ligue\s*1|ligue\s*2|uefa|fifa|fa\s*cup|carabao\s*cup|efl|eredivisie|primeira\s*liga|liga\s*mx|copa\s*america|copa\s*libertadores|world\s*cup|nwsl|wsl|concacaf|scottish\s*premiership)\b""").containsMatchIn(l) -> "Soccer"
+                else -> null
             }
         }
 
-        private fun inferSportFromText(text: String): String = normalizeSportName(text)
+        fun normalizeSportName(raw: String): String =
+            normalizeSportNameOrNull(raw) ?: ""
     }
 }

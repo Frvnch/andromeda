@@ -106,6 +106,7 @@ fun main(args: Array<String>) {
                 stateFileStore = DesktopFileStore(dataDir.resolve("couchplay_state.json")),
                 secretStore = DesktopSecureStore(dataDir.resolve("secrets.json")),
                 simklCacheStore = DesktopFileStore(dataDir.resolve("simkl_watching_cache.json")),
+                espnTeamsCacheStore = DesktopFileStore(dataDir.resolve("espn_teams_cache.json")),
                 platformUpdater = desktopUpdater,
             ).also { controllerHolder[0] = it }
         }
@@ -197,15 +198,17 @@ fun main(args: Array<String>) {
                         simklConfig = profileState.simkl,
                         onUpdateSettings = { controller.updatePlayerSettings(it) },
                         onSaveProgress = { pos, dur, url ->
-                            controller.saveWatchProgress(
-                                item = dest.item,
-                                season = dest.season,
-                                episode = dest.episode,
-                                episodeTitle = dest.episodeTitle,
-                                positionMs = pos,
-                                durationMs = dur,
-                                streamUrl = url,
-                            )
+                            if (!dest.item.isLiveEvent && !dest.stream.isLive) {
+                                controller.saveWatchProgress(
+                                    item = dest.item,
+                                    season = dest.season,
+                                    episode = dest.episode,
+                                    episodeTitle = dest.episodeTitle,
+                                    positionMs = pos,
+                                    durationMs = dur,
+                                    streamUrl = url,
+                                )
+                            }
                         },
                         onSwitchStream = { newStream, pos ->
                             controller.startPlaybackWithStream(
@@ -223,7 +226,8 @@ fun main(args: Array<String>) {
                             dest.detail?.let { controller.playEpisode(it, ep) }
                         },
                         onResolveSimklCandidate = { mItem, s, e, epTitle ->
-                            controller.resolveSimklForPrompt(mItem, s, e, epTitle)
+                            if (mItem.isLiveEvent || dest.stream.isLive) null
+                            else controller.resolveSimklForPrompt(mItem, s, e, epTitle)
                         },
                         onConfirmSimklMark = { cand ->
                             val res = controller.markSimklWatched(cand)
