@@ -105,6 +105,7 @@ import dev.couchplay.shared.ui.screens.BrandCatalogScreen
 import dev.couchplay.shared.ui.screens.CatalogScreen
 import dev.couchplay.shared.ui.screens.CategoryGridScreen
 import dev.couchplay.shared.ui.screens.DetailScreen
+import dev.couchplay.shared.ui.screens.EpisodeRatingsScreen
 import dev.couchplay.shared.ui.screens.DiscoverScreen
 import dev.couchplay.shared.ui.screens.HomeScreen
 import dev.couchplay.shared.ui.screens.LiveSportsScreen
@@ -310,6 +311,15 @@ fun CouchPlayApp(
                                     controller = controller,
                                     preferredQuality = profileState.playerSettings.preferredQuality,
                                     preferredLanguage = profileState.preferences.contentLanguage,
+                                    allProgress = profileState.progress,
+                                    topStartInset = topStartInset,
+                                )
+                            }
+
+                            is AppDestination.EpisodeRatings -> {
+                                EpisodeRatingsDestinationHost(
+                                    dest = dest,
+                                    controller = controller,
                                     allProgress = profileState.progress,
                                     topStartInset = topStartInset,
                                 )
@@ -824,6 +834,7 @@ private fun DetailDestinationHost(
 ) {
     val detailState by controller.detailState.collectAsState()
     val detailLoading by controller.detailLoading.collectAsState()
+    val detailReturnFocusTarget by controller.detailReturnFocusTarget.collectAsState()
     val detailTorBoxUnavailable by controller.detailTorBoxUnavailable.collectAsState()
     val detailAvailableLanguages by controller.detailAvailableLanguages.collectAsState()
     val loadedStreams by controller.loadedStreams.collectAsState()
@@ -884,11 +895,49 @@ private fun DetailDestinationHost(
                 onStartRewatch = {
                     controller.startRewatch(activeDetail.item, activeDetail)
                 },
+                onOpenEpisodeRatings = {
+                    controller.openEpisodeRatings(activeDetail)
+                },
+                returnFocusTarget = detailReturnFocusTarget,
+                onConsumeReturnFocusTarget = { controller.consumeDetailReturnFocusTarget() },
                 onBack = { controller.navigateBack() },
                 topStartInset = topStartInset,
                 modifier = Modifier.fillMaxSize(),
             )
         }
+    }
+}
+
+@Composable
+private fun EpisodeRatingsDestinationHost(
+    dest: AppDestination.EpisodeRatings,
+    controller: CouchPlayController,
+    allProgress: List<dev.couchplay.shared.model.WatchProgress>,
+    topStartInset: androidx.compose.ui.unit.Dp,
+) {
+    val ratings by controller.episodeRatingsState.collectAsState()
+    val loading by controller.episodeRatingsLoading.collectAsState()
+
+    key("episode_ratings_${dest.detail.item.canonicalKey()}") {
+        EpisodeRatingsScreen(
+            detail = dest.detail,
+            ratings = ratings,
+            loading = loading,
+            allProgress = allProgress,
+            onPlayEpisode = { s, e, epTitle ->
+                controller.playItemWithBestOrPicker(
+                    item = dest.detail.item,
+                    detail = dest.detail,
+                    season = s,
+                    episode = e,
+                    episodeTitle = epTitle,
+                )
+            },
+            onOpenExternalUrl = { url -> controller.openExternalUrl(url) },
+            onBack = { controller.navigateBack() },
+            topStartInset = topStartInset,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

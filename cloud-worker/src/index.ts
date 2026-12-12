@@ -59,6 +59,7 @@ export interface Env {
   ADMIN_PASSWORD: string;
   VAULT_ENCRYPTION_KEY: string;
   TMDB_API_KEY?: string;
+  SERIESGRAPH_API_KEY?: string;
   // Optional Twilio SMS secrets (if Admin prefers paid carrier SMS instead of free ntfy)
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
@@ -499,6 +500,243 @@ function hasTwilioConfig(env: Env): boolean {
       env.TWILIO_FROM_NUMBER?.trim() &&
       env.ADMIN_PHONE_NUMBER?.trim()
   );
+}
+
+const SERIESGRAPH_CACHE_TTL_SEC = 43200; // 12 hours (matches Series Graph API cache limit)
+
+interface NormalizedSeriesGraphEpisode {
+  season: number;
+  episode: number;
+  rating: number;
+  votes: number;
+}
+
+interface NormalizedSeriesGraphAttribution {
+  text: string;
+  icon: string;
+  url: string;
+  required: boolean;
+}
+
+interface SeriesGraphRatingsPayload {
+  ok: true;
+  tmdbId: number | null;
+  notFound: boolean;
+  showRating: number | null;
+  showVotes: number;
+  episodes: NormalizedSeriesGraphEpisode[];
+  seasons: Record<string, NormalizedSeriesGraphEpisode[]>;
+  attribution: NormalizedSeriesGraphAttribution | null;
+}
+
+function seriesGraphJsonResponse(payload: SeriesGraphRatingsPayload, cacheMaxAgeSec: number): Response {
+  const cacheControl = cacheMaxAgeSec > 0 ? `public, max-age=${cacheMaxAgeSec}` : "no-store";
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+      "Cache-Control": cacheControl,
+    },
+  });
+}
+
+function emptySeriesGraphPayload(tmdbId: number | null): SeriesGraphRatingsPayload {
+  return {
+    ok: true,
+    tmdbId,
+    notFound: true,
+    showRating: null,
+    showVotes: 0,
+    episodes: [],
+    seasons: {},
+    attribution: null,
+  };
+}
+
+async function resolveTmdbTvIdFromImdb(env: Env, imdbId: string): Promise<string | null> {
+  const tmdbVault = await getVaultTmdbKey(env);
+  if (!tmdbVault.apiKey) return null;
+  try {
+    const target = new URL(`https://api.themoviedb.org/3/find/${encodeURIComponent(imdbId)}`);
+    target.searchParams.set("external_source", "imdb_id");
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (tmdbVault.apiKey.length > 40 && tmdbVault.apiKey.includes(".")) {
+      headers["Authorization"] = `Bearer ${tmdbVault.apiKey}`;
+    } else {
+      target.searchParams.set("api_key", tmdbVault.apiKey);
+    }
+    const resp = await fetchWithTimeout(target.toString(), { method: "GET", headers }, 6000);
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { tv_results?: Array<{ id?: number }> };
+    const firstId = data.tv_results?.[0]?.id;
+    return typeof firstId === "number" && Number.isFinite(firstId) && firstId > 0 ? String(firstId) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function handleSeriesGraphTvRatings(
+  rawIdParam: string,
+  origin: string,
+  env: Env,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  const cleanedRaw = rawIdParam.trim().replace(/^tmdb:/i, "");
+  let resolvedTmdbId: string | null = null;
+  if (/^\d+$/.test(cleanedRaw)) {
+    resolvedTmdbId = cleanedRaw;
+  } else if (/^tt\d{5,10}$/i.test(cleanedRaw)) {
+    resolvedTmdbId = await resolveTmdbTvIdFromImdb(env, cleanedRaw.toLowerCase());
+  }
+
+  if (!resolvedTmdbId) {
+    return seriesGraphJsonResponse(emptySeriesGraphPayload(null), 0);
+  }
+
+  const numericTmdbId = Number.parseInt(resolvedTmdbId, 10);
+  const apiKey = (env.SERIESGRAPH_API_KEY ?? "").trim();
+  if (!apiKey) {
+    return seriesGraphJsonResponse(emptySeriesGraphPayload(numericTmdbId), 0);
+  }
+
+  const edgeCache =
+    typeof caches !== "undefined" ? (caches as unknown as { default?: Cache }).default : undefined;
+  const cacheKey = new Request(`${origin}/ratings/tv/${resolvedTmdbId}`, { method: "GET" });
+  if (edgeCache) {
+    const cached = await edgeCache.match(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  try {
+    const upstreamInit: RequestInit & { cf?: { cacheTtl?: number; cacheEverything?: boolean } } = {
+      method: "GET",
+      headers: {
+        "X-API-Key": apiKey,
+        Accept: "application/json",
+        "User-Agent": "Andromeda/2.0",
+      },
+      cf: {
+        cacheTtl: SERIESGRAPH_CACHE_TTL_SEC,
+        cacheEverything: true,
+      },
+    };
+    const upstreamResp = await fetchWithTimeout(
+      `https://api.seriesgraph.com/v1/shows/${encodeURIComponent(resolvedTmdbId)}/episodes`,
+      upstreamInit,
+      8000
+    );
+
+    if (upstreamResp.status === 404) {
+      return seriesGraphJsonResponse(emptySeriesGraphPayload(numericTmdbId), 1800);
+    }
+    if (!upstreamResp.ok) {
+      return seriesGraphJsonResponse(emptySeriesGraphPayload(numericTmdbId), 0);
+    }
+
+    const raw = (await upstreamResp.json()) as {
+      show?: { tmdb_id?: number; url?: string };
+      community?: { rating?: unknown; votes?: unknown };
+      episodes?: Array<Record<string, unknown>>;
+      seasons?: Array<{ season?: unknown; season_number?: unknown; episodes?: Array<Record<string, unknown>> }>;
+      attribution?: { text?: unknown; icon?: unknown; url?: unknown; required?: unknown };
+    };
+
+    const rawEpisodeRows: Array<Record<string, unknown>> = [];
+    if (Array.isArray(raw.episodes)) {
+      rawEpisodeRows.push(...raw.episodes);
+    } else if (Array.isArray(raw.seasons)) {
+      for (const s of raw.seasons) {
+        const sNum = Number(s.season ?? s.season_number ?? 0);
+        if (Array.isArray(s.episodes)) {
+          for (const ep of s.episodes) {
+            rawEpisodeRows.push({ season: sNum, ...ep });
+          }
+        }
+      }
+    }
+
+    const dedup = new Map<string, NormalizedSeriesGraphEpisode>();
+    for (const row of rawEpisodeRows) {
+      const season = Number(row.season ?? row.season_number ?? 0);
+      const episode = Number(row.episode ?? row.episode_number ?? 0);
+      const ratingRaw = row.rating ?? row.average_rating ?? row.score;
+      const rating = typeof ratingRaw === "number" ? ratingRaw : Number(ratingRaw);
+      const votesRaw = row.votes ?? row.vote_count ?? 0;
+      const votes = typeof votesRaw === "number" ? votesRaw : Number(votesRaw);
+      if (
+        !Number.isInteger(season) ||
+        season <= 0 ||
+        !Number.isInteger(episode) ||
+        episode <= 0 ||
+        !Number.isFinite(rating) ||
+        rating <= 0
+      ) {
+        continue;
+      }
+      dedup.set(`${season}:${episode}`, {
+        season,
+        episode,
+        rating: Math.round(rating * 100) / 100,
+        votes: Number.isFinite(votes) && votes > 0 ? Math.round(votes) : 0,
+      });
+    }
+
+    const episodes = Array.from(dedup.values()).sort((a, b) =>
+      a.season !== b.season ? a.season - b.season : a.episode - b.episode
+    );
+
+    const seasons: Record<string, NormalizedSeriesGraphEpisode[]> = {};
+    for (const ep of episodes) {
+      const key = String(ep.season);
+      if (!seasons[key]) seasons[key] = [];
+      seasons[key].push(ep);
+    }
+
+    const commRating = Number(raw.community?.rating);
+    const commVotes = Number(raw.community?.votes);
+    const attrRaw = raw.attribution;
+    const attrUrl =
+      typeof attrRaw?.url === "string" && attrRaw.url.trim()
+        ? attrRaw.url.trim()
+        : typeof raw.show?.url === "string" && raw.show.url.trim()
+          ? raw.show.url.trim()
+          : `https://seriesgraph.com/show/${resolvedTmdbId}`;
+    const attrIcon =
+      typeof attrRaw?.icon === "string" && attrRaw.icon.trim()
+        ? attrRaw.icon.trim()
+        : "https://seriesgraph.com/brand/series-graph-icon.png";
+    const attrText =
+      typeof attrRaw?.text === "string" && attrRaw.text.trim()
+        ? attrRaw.text.trim()
+        : "Series Graph";
+
+    const payload: SeriesGraphRatingsPayload = {
+      ok: true,
+      tmdbId: numericTmdbId,
+      notFound: episodes.length === 0,
+      showRating: Number.isFinite(commRating) && commRating > 0 ? Math.round(commRating * 100) / 100 : null,
+      showVotes: Number.isFinite(commVotes) && commVotes > 0 ? Math.round(commVotes) : 0,
+      episodes,
+      seasons,
+      attribution: {
+        text: attrText,
+        icon: attrIcon,
+        url: attrUrl,
+        required: attrRaw?.required !== false,
+      },
+    };
+
+    const response = seriesGraphJsonResponse(payload, SERIESGRAPH_CACHE_TTL_SEC);
+    if (edgeCache && episodes.length > 0) {
+      ctx?.waitUntil(edgeCache.put(cacheKey, response.clone()));
+    }
+    return response;
+  } catch {
+    return seriesGraphJsonResponse(emptySeriesGraphPayload(numericTmdbId), 0);
+  }
 }
 
 async function fetchWithTimeout(
@@ -1576,6 +1814,12 @@ export async function handleRequest(
         proxiedUrl: buildProxiedStreamUrl(url.origin, token),
         expiresInSec: 14400,
       });
+    }
+
+    // ── Series Graph Community Episode Ratings Proxy (12h Edge Cache) ────────
+    const seriesGraphMatch = /^\/(?:v1\/)?ratings\/tv\/([^/]+)$/.exec(path);
+    if (method === "GET" && seriesGraphMatch) {
+      return handleSeriesGraphTvRatings(decodeURIComponent(seriesGraphMatch[1]), url.origin, env, ctx);
     }
 
     // ── Batch IMDb Ratings Lookup (Daily Dataset Join on tt... IDs) ──────────

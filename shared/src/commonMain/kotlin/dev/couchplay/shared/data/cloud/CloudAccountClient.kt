@@ -885,6 +885,62 @@ class CloudAccountClient(
         }
     }
 
+    suspend fun fetchSeriesGraphRatings(
+        rawBaseUrl: String,
+        idParam: String,
+    ): SeriesGraphShowRatings = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl).ifBlank { DEFAULT_CLOUD_BASE_URL }
+        val cleanId = idParam.trim().removePrefix("tmdb:")
+        if (base.isBlank() || cleanId.isBlank()) {
+            return@withContext SeriesGraphShowRatings(notFound = true)
+        }
+        try {
+            val resp = http.get("$base/ratings/tv/$cleanId") {
+                header("Accept", "application/json")
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext SeriesGraphShowRatings(notFound = true)
+            }
+            val episodes = obj["episodes"]?.jsonArray?.mapNotNull { el ->
+                val epObj = el as? JsonObject ?: return@mapNotNull null
+                val season = epObj["season"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                val episode = epObj["episode"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                val rating = epObj["rating"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                val votes = epObj["votes"]?.jsonPrimitive?.intOrNull ?: 0
+                if (season <= 0 || episode <= 0 || rating <= 0.0) return@mapNotNull null
+                SeriesGraphEpisodeRating(
+                    season = season,
+                    episode = episode,
+                    rating = rating,
+                    votes = votes.coerceAtLeast(0),
+                )
+            }.orEmpty()
+            val attrObj = obj["attribution"] as? JsonObject
+            val attribution = attrObj?.let { a ->
+                val url = a["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val icon = a["icon"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val text = a["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Series Graph"
+                val required = a["required"]?.jsonPrimitive?.booleanOrNull ?: true
+                if (url.isNotBlank() || icon.isNotBlank()) {
+                    SeriesGraphAttribution(text = text, icon = icon, url = url, required = required)
+                } else {
+                    null
+                }
+            }
+            SeriesGraphShowRatings(
+                tmdbId = obj["tmdbId"]?.jsonPrimitive?.intOrNull,
+                notFound = obj["notFound"]?.jsonPrimitive?.booleanOrNull ?: episodes.isEmpty(),
+                showRating = obj["showRating"]?.jsonPrimitive?.doubleOrNull,
+                showVotes = obj["showVotes"]?.jsonPrimitive?.intOrNull ?: 0,
+                episodes = episodes,
+                attribution = attribution,
+            )
+        } catch (_: Throwable) {
+            SeriesGraphShowRatings(notFound = true)
+        }
+    }
+
     private fun parseObject(raw: String): JsonObject = runCatching {
         json.parseToJsonElement(raw.ifBlank { "{}" }).jsonObject
     }.getOrDefault(buildJsonObject { })

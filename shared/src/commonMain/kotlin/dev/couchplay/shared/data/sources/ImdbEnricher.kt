@@ -239,6 +239,7 @@ class ImdbEnricher(
         val m = imdbDetail?.item
         val mergedItem = b.copy(
             imdbId = b.imdbId ?: resolvedImdbId ?: m?.imdbId,
+            tmdbId = b.tmdbId?.takeIf { it.isNotBlank() } ?: m?.tmdbId?.takeIf { it.isNotBlank() },
             rating = b.rating?.takeIf { it > 0.0 } ?: m?.rating,
             year = b.year ?: m?.year,
             runtimeMinutes = b.runtimeMinutes ?: m?.runtimeMinutes,

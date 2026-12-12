@@ -4,6 +4,7 @@ import dev.couchplay.shared.data.cloud.AdminUiState
 import dev.couchplay.shared.data.cloud.CloudAccountClient
 import dev.couchplay.shared.data.cloud.CloudProfileSnapshot
 import dev.couchplay.shared.data.cloud.CloudSimklSecrets
+import dev.couchplay.shared.data.cloud.SeriesGraphShowRatings
 import dev.couchplay.shared.data.cloud.SportsAddonDto
 import dev.couchplay.shared.data.simkl.SimklAuthUiState
 import dev.couchplay.shared.data.simkl.SimklCandidate
@@ -244,6 +245,7 @@ sealed interface AppDestination {
     data class CategoryGrid(val spec: CategoryGridSpec) : AppDestination
     data class BrandCatalog(val brand: BrandEntity) : AppDestination
     data class Detail(val item: MediaItem) : AppDestination
+    data class EpisodeRatings(val detail: MediaDetail) : AppDestination
     data class Trailer(
         val item: MediaItem,
         val youtubeId: String,
@@ -430,6 +432,17 @@ class CouchPlayController(
     private val _detailLoading = MutableStateFlow(false)
     val detailLoading: StateFlow<Boolean> = _detailLoading.asStateFlow()
 
+    private val _detailReturnFocusTarget = MutableStateFlow<String?>(null)
+    val detailReturnFocusTarget: StateFlow<String?> = _detailReturnFocusTarget.asStateFlow()
+
+    private val _episodeRatingsState = MutableStateFlow<SeriesGraphShowRatings?>(null)
+    val episodeRatingsState: StateFlow<SeriesGraphShowRatings?> = _episodeRatingsState.asStateFlow()
+
+    private val _episodeRatingsLoading = MutableStateFlow(false)
+    val episodeRatingsLoading: StateFlow<Boolean> = _episodeRatingsLoading.asStateFlow()
+
+    private val episodeRatingsCache = LinkedHashMap<String, SeriesGraphShowRatings>()
+
     private val _streamsLoading = MutableStateFlow(false)
     val streamsLoading: StateFlow<Boolean> = _streamsLoading.asStateFlow()
 
@@ -480,6 +493,7 @@ class CouchPlayController(
     private var discoverJob: Job? = null
     private var brandCatalogJob: Job? = null
     private var categoryGridJob: Job? = null
+    private var episodeRatingsJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateInstallJob: Job? = null
     private var sessionDismissedUpdateCode: Int = 0
@@ -507,6 +521,7 @@ class CouchPlayController(
         is AppDestination.CategoryGrid -> "cat_grid_${dest.spec.id}"
         is AppDestination.BrandCatalog -> "brand_${dest.brand.id}"
         is AppDestination.Detail -> "detail_${dest.item.canonicalKey()}"
+        is AppDestination.EpisodeRatings -> "episode_ratings_${dest.detail.item.canonicalKey()}"
         is AppDestination.Trailer -> "trailer_${dest.youtubeId}"
         is AppDestination.Player -> "player_${dest.item.canonicalKey()}"
     }
@@ -1384,6 +1399,7 @@ class CouchPlayController(
             destinationBackStack.addLast(cur)
         }
         _detailState.value = MediaDetail(item = item)
+        _detailReturnFocusTarget.value = null
         _loadedStreams.value = emptyList()
         _detailTorBoxChecked.value = false
         _detailTorBoxUnavailable.value = false
@@ -1432,6 +1448,63 @@ class CouchPlayController(
                     }
                 }
                 _streamsLoading.value = false
+            }
+        }
+    }
+
+    fun consumeDetailReturnFocusTarget() {
+        _detailReturnFocusTarget.value = null
+    }
+
+    fun openExternalUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.isBlank()) return false
+        return runCatching { platformUpdater.openExternalUrl(clean) }.getOrDefault(false)
+    }
+
+    fun openEpisodeRatings(detail: MediaDetail) {
+        if (detail.item.type != MediaType.SERIES) return
+        val item = detail.item
+        val idParam = item.tmdbId?.takeIf { it.isNotBlank() }
+            ?: item.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
+            ?: item.imdbId?.takeIf { it.startsWith("tt") }
+            ?: item.id.takeIf { it.startsWith("tt") }
+            ?: ""
+        val cacheKey = idParam.ifBlank { item.canonicalKey() }
+
+        episodeRatingsJob?.cancel()
+        _destination.value = AppDestination.EpisodeRatings(detail)
+
+        val cached = episodeRatingsCache[cacheKey]
+        if (cached != null) {
+            _episodeRatingsState.value = cached
+            _episodeRatingsLoading.value = false
+            return
+        }
+
+        if (idParam.isBlank()) {
+            val empty = SeriesGraphShowRatings(notFound = true)
+            _episodeRatingsState.value = empty
+            _episodeRatingsLoading.value = false
+            return
+        }
+
+        _episodeRatingsState.value = null
+        _episodeRatingsLoading.value = true
+        episodeRatingsJob = scope.launch {
+            val result = cloudClient.fetchSeriesGraphRatings(
+                rawBaseUrl = cloudBaseUrl.value,
+                idParam = idParam,
+            )
+            if (!result.notFound || result.episodes.isNotEmpty()) {
+                episodeRatingsCache[cacheKey] = result
+            } else {
+                // Also cache clean notFound for this session so reopening is instant
+                episodeRatingsCache[cacheKey] = result
+            }
+            if ((_destination.value as? AppDestination.EpisodeRatings)?.detail?.item?.canonicalKey() == item.canonicalKey()) {
+                _episodeRatingsState.value = result
+                _episodeRatingsLoading.value = false
             }
         }
     }
@@ -2009,6 +2082,12 @@ class CouchPlayController(
                     _destination.value = prev
                     browseViewState.triggerFocusRestoreFor(pageKeyForDestination(prev))
                 }
+                true
+            }
+            is AppDestination.EpisodeRatings -> {
+                episodeRatingsJob?.cancel()
+                _detailReturnFocusTarget.value = "ratings"
+                _destination.value = AppDestination.Detail(cur.detail.item)
                 true
             }
             is AppDestination.Detail -> {

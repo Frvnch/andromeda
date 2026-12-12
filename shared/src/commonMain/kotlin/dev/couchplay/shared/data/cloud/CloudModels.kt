@@ -250,3 +250,33 @@ data class AdminUiState(
     val errorMessage: String = "",
     val statusMessage: String = "",
 )
+
+data class SeriesGraphEpisodeRating(
+    val season: Int,
+    val episode: Int,
+    val rating: Double,
+    val votes: Int = 0,
+)
+
+data class SeriesGraphAttribution(
+    val text: String = "Series Graph",
+    val icon: String = "",
+    val url: String = "",
+    val required: Boolean = true,
+)
+
+data class SeriesGraphShowRatings(
+    val tmdbId: Int? = null,
+    val notFound: Boolean = false,
+    val showRating: Double? = null,
+    val showVotes: Int = 0,
+    val episodes: List<SeriesGraphEpisodeRating> = emptyList(),
+    val attribution: SeriesGraphAttribution? = null,
+) {
+    private val lookupMap: Map<Long, SeriesGraphEpisodeRating> by lazy {
+        episodes.associateBy { (it.season.toLong() shl 32) or (it.episode.toLong() and 0xFFFFFFFFL) }
+    }
+
+    fun ratingFor(season: Int, episode: Int): SeriesGraphEpisodeRating? =
+        lookupMap[(season.toLong() shl 32) or (episode.toLong() and 0xFFFFFFFFL)]
+}

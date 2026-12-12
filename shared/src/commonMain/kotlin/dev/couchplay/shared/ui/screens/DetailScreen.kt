@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Replay
@@ -118,6 +119,9 @@ fun DetailScreen(
     onPickStream: (stream: StreamSource, season: Int, episode: Int, episodeTitle: String) -> Unit,
     onToggleWatched: (markWatched: Boolean, season: Int, episode: Int, episodeTitle: String) -> Unit = { _, _, _, _ -> },
     onStartRewatch: () -> Unit = {},
+    onOpenEpisodeRatings: () -> Unit = {},
+    returnFocusTarget: String? = null,
+    onConsumeReturnFocusTarget: () -> Unit = {},
     onBack: () -> Unit,
     topStartInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -157,6 +161,7 @@ fun DetailScreen(
     val primaryFocus = remember { FocusRequester() }
     val backBtnFocus = remember { FocusRequester() }
     val serversBtnFocus = remember { FocusRequester() }
+    val ratingsBtnFocus = remember { FocusRequester() }
     val activeSeasonFocus = remember { FocusRequester() }
     val firstEpisodeFocus = remember { FocusRequester() }
     val playbackReturnFocus = LocalPlaybackReturnFocus.current
@@ -167,26 +172,32 @@ fun DetailScreen(
     var initialFocusApplied by remember(item.canonicalKey()) { mutableStateOf(false) }
     var heroRowHasFocus by remember(item.canonicalKey()) { mutableStateOf(false) }
 
-    // Deterministically focus the primary Play/Resume button once any opening overlay/dialog has
-    // fully released focus and the Activity window is active (fixes Long-Press -> "View Details").
-    LaunchedEffect(item.canonicalKey(), isOverlayBlocking, windowFocused) {
-        if (isOverlayBlocking || !windowFocused || initialFocusApplied) return@LaunchedEffect
+    // Deterministically focus the primary Play/Resume button (or the Ratings button when returning
+    // via Back from EpisodeRatingsScreen) once any opening overlay/dialog has released focus.
+    LaunchedEffect(item.canonicalKey(), isOverlayBlocking, windowFocused, returnFocusTarget) {
+        if (isOverlayBlocking || !windowFocused) return@LaunchedEffect
+        val returningToRatings = returnFocusTarget == "ratings" && item.type == MediaType.SERIES
+        if (initialFocusApplied && !returningToRatings) return@LaunchedEffect
+        val targetRequester = if (returningToRatings) ratingsBtnFocus else primaryFocus
         runCatching { detailListState.scrollToItem(0, 0) }
         withFrameNanos { }
-        val granted = runCatching { primaryFocus.requestFocus(); true }.getOrDefault(false)
+        val granted = runCatching { targetRequester.requestFocus(); true }.getOrDefault(false)
         if (!granted || !heroRowHasFocus) {
             delay(65L)
             if (!heroRowHasFocus && !focusTrapRegistry.hasRootBlockingOverlay) {
-                runCatching { primaryFocus.requestFocus() }
+                runCatching { targetRequester.requestFocus() }
             }
         }
         if (!heroRowHasFocus) {
             delay(140L)
             if (!heroRowHasFocus && !focusTrapRegistry.hasRootBlockingOverlay) {
-                runCatching { primaryFocus.requestFocus() }
+                runCatching { targetRequester.requestFocus() }
             }
         }
         initialFocusApplied = true
+        if (returningToRatings) {
+            onConsumeReturnFocusTarget()
+        }
     }
 
     // Keep the auto-selected season pill scrolled into view (e.g. Season 3 / Season 5)
@@ -296,7 +307,7 @@ fun DetailScreen(
                                 top = 76.dp,
                                 bottom = if (hasBelowFoldContent) 28.dp else 56.dp,
                             )
-                            .widthIn(max = 640.dp),
+                            .widthIn(max = 860.dp),
                     ) {
                         val logoModel = rememberOptimizedImageModel(item.logoUrl, tvWidthPx = 480, tvHeightPx = 140)
                         if (logoModel != null && !logoFailed) {
@@ -317,6 +328,7 @@ fun DetailScreen(
                                 style = MaterialTheme.typography.displaySmall,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 640.dp),
                             )
                             Spacer(Modifier.height(10.dp))
                         }
@@ -336,6 +348,7 @@ fun DetailScreen(
                                 color = CouchColors.TextSecondary,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 640.dp),
                             )
                         }
 
@@ -354,6 +367,7 @@ fun DetailScreen(
                                 color = CouchColors.TextMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 640.dp),
                             )
                         }
 
@@ -460,6 +474,16 @@ fun DetailScreen(
                                         showStreamPicker = true
                                     },
                                 )
+                                // TV Shows ONLY: dedicated Series Graph Episode Ratings heatmap button
+                                if (item.type == MediaType.SERIES) {
+                                    TvActionButton(
+                                        label = strings.episodeRatingsActionBtn,
+                                        primary = false,
+                                        leadingIcon = Icons.Rounded.GridView,
+                                        modifier = Modifier.focusRequester(ratingsBtnFocus),
+                                        onClick = onOpenEpisodeRatings,
+                                    )
+                                }
                                 // Watched status pill + Rewatch button beside Play / Trailer / Servers:
                                 // - Android TV: manual "Mark Watched" pill is removed (episodes/movies auto-mark at 90%).
                                 //   Only show a crisp green Watched badge when 100% watched.
