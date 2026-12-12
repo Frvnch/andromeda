@@ -200,6 +200,38 @@ function isHlsPlaylist(url: string, contentType: string): boolean {
   }
 }
 
+export function inferMediaContentType(upstreamUrl: string, rawContentType: string | null): string {
+  const normalized = (rawContentType ?? "").trim();
+  const lower = normalized.toLowerCase();
+  const isGenericBinary =
+    !normalized ||
+    lower === "application/octet-stream" ||
+    lower === "binary/octet-stream" ||
+    lower.startsWith("application/octet-stream;");
+
+  if (!isGenericBinary) {
+    return normalized;
+  }
+
+  try {
+    const pathname = new URL(upstreamUrl).pathname.toLowerCase();
+    if (pathname.endsWith(".mp4") || pathname.endsWith(".m4v")) return "video/mp4";
+    if (pathname.endsWith(".mkv")) return "video/x-matroska";
+    if (pathname.endsWith(".webm")) return "video/webm";
+    if (pathname.endsWith(".mov")) return "video/quicktime";
+    if (pathname.endsWith(".ts") || pathname.endsWith(".m2ts")) return "video/mp2t";
+    if (pathname.endsWith(".avi")) return "video/x-msvideo";
+    if (pathname.endsWith(".m3u8") || pathname.endsWith(".m3u")) return "application/vnd.apple.mpegurl; charset=utf-8";
+    if (pathname.endsWith(".mpd")) return "application/dash+xml";
+    if (pathname.endsWith(".vtt")) return "text/vtt; charset=utf-8";
+    if (pathname.endsWith(".srt")) return "application/x-subrip; charset=utf-8";
+  } catch {
+    // Fall back to video/mp4 if URL cannot be parsed
+  }
+
+  return "video/mp4";
+}
+
 export async function rewriteHlsPlaylist(
   playlistText: string,
   baseUpstreamUrl: string,
@@ -296,8 +328,8 @@ export async function handleProxiedStreamRequest(
     redirect: "follow",
   });
 
-  const contentType = upstream.headers.get("Content-Type") ?? "application/octet-stream";
   const finalUpstreamUrl = upstream.url || verified.u;
+  const contentType = inferMediaContentType(finalUpstreamUrl, upstream.headers.get("Content-Type"));
 
   // Rewrite HLS .m3u8 playlists so segments & sub-manifests route through the proxy too
   if (request.method === "GET" && upstream.ok && isHlsPlaylist(finalUpstreamUrl, contentType)) {
@@ -317,9 +349,12 @@ export async function handleProxiedStreamRequest(
           status: 200,
           headers: {
             "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+            "Content-Disposition": "inline",
             "Cache-Control": "no-store",
             "Access-Control-Allow-Origin": "*",
-            "Access-Control-Expose-Headers": "Content-Length,Content-Range,Accept-Ranges,Content-Type",
+            "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers": "Range, Origin, Accept, Content-Type",
+            "Access-Control-Expose-Headers": "Content-Length,Content-Range,Accept-Ranges,Content-Type,Content-Disposition",
           },
         });
       }
@@ -327,8 +362,11 @@ export async function handleProxiedStreamRequest(
         status: upstream.status,
         headers: {
           "Content-Type": contentType,
+          "Content-Disposition": "inline",
           "Cache-Control": "no-store",
           "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+          "Access-Control-Allow-Headers": "Range, Origin, Accept, Content-Type",
         },
       });
     }
@@ -337,7 +375,6 @@ export async function handleProxiedStreamRequest(
   // Zero-buffer direct ReadableStream pass-through preserving HTTP Range / 206 Partial Content verbatim
   const responseHeaders = new Headers();
   const passthroughKeys = [
-    "Content-Type",
     "Content-Length",
     "Content-Range",
     "Accept-Ranges",
@@ -348,12 +385,19 @@ export async function handleProxiedStreamRequest(
     const val = upstream.headers.get(key);
     if (val !== null) responseHeaders.set(key, val);
   }
+  responseHeaders.set("Content-Type", contentType);
+  responseHeaders.set("Content-Disposition", "inline");
   if (!responseHeaders.has("Accept-Ranges")) {
     responseHeaders.set("Accept-Ranges", "bytes");
   }
   responseHeaders.set("Cache-Control", "no-store");
   responseHeaders.set("Access-Control-Allow-Origin", "*");
-  responseHeaders.set("Access-Control-Expose-Headers", "Content-Length,Content-Range,Accept-Ranges,Content-Type");
+  responseHeaders.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+  responseHeaders.set("Access-Control-Allow-Headers", "Range, Origin, Accept, Content-Type");
+  responseHeaders.set(
+    "Access-Control-Expose-Headers",
+    "Content-Length,Content-Range,Accept-Ranges,Content-Type,Content-Disposition"
+  );
 
   return new Response(request.method === "HEAD" ? null : upstream.body, {
     status: upstream.status,

@@ -173,19 +173,20 @@ jobs:
       - name: Build Windows NSIS installer (.exe) & sign with free Ed25519 key
         shell: pwsh
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ANDROMEDA_REQUIRE_UPDATER_SIG: "true"
           ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
           ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
         run: |
           ./scripts/build-windows-app.ps1
 
-      - name: Guard — verify Windows installer .exe & Ed25519 .sig exist and pass cryptographic check
+      - name: Guard — verify Windows installer .exe, bundled libmpv-2.dll & Ed25519 .sig exist and pass cryptographic check
         shell: pwsh
         env:
           ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
           ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
         run: |
-          foreach ($req in @("dist/Andromeda-Windows-Setup.exe", "dist/Andromeda-Windows-Setup.exe.sig")) {
+          foreach ($req in @("dist/Andromeda-Windows-Setup.exe", "dist/Andromeda-Windows-Setup.exe.sig", "desktopApp/build/compose/binaries/main/app/Andromeda/libmpv-2.dll")) {
             if (-not (Test-Path $req) -or (Get-Item $req).Length -le 0) {
               Write-Error "Expected Windows release artifact is missing or empty: $req"
               exit 1

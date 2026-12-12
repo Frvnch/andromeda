@@ -153,12 +153,23 @@ data class ReleaseManifest(
         UpdatePlatform.ANDROID_TV -> platforms.androidTv
     }
 
-    fun effectiveVersion(platform: UpdatePlatform): String =
-        artifactFor(platform)?.version?.trim()?.takeIf { it.isNotBlank() } ?: version.trim()
+    fun effectiveVersion(platform: UpdatePlatform): String {
+        val platArtifact = artifactFor(platform)
+        val platCode = platArtifact?.versionCode ?: 0
+        val platVer = platArtifact?.version?.trim().orEmpty()
+        if (versionCode > 0 && platCode in 1 until versionCode && version.isNotBlank()) {
+            return version.trim()
+        }
+        return platVer.takeIf { it.isNotBlank() } ?: version.trim()
+    }
 
     fun effectiveVersionCode(platform: UpdatePlatform): Int {
         val platCode = artifactFor(platform)?.versionCode ?: 0
-        return if (platCode > 0) platCode else versionCode
+        return when {
+            platCode > 0 && versionCode > 0 -> maxOf(platCode, versionCode)
+            platCode > 0 -> platCode
+            else -> versionCode
+        }
     }
 
     /**
@@ -298,6 +309,7 @@ interface PlatformAppUpdater {
         get() = null
 
     fun canInstallPackagesDirectly(): Boolean = true
+    fun hasPendingDownloadedPackage(): Boolean = false
     fun openUnknownSourcesPermissionSettings(): Boolean = false
     fun openExternalUrl(url: String): Boolean = false
 

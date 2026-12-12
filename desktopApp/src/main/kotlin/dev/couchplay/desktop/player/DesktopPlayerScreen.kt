@@ -25,7 +25,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
-import dev.couchplay.shared.model.AudioLanguageFilter
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
@@ -69,6 +68,34 @@ fun DesktopPlayerScreen(
     onFirstFrameRendered: () -> Unit = {},
     onExit: () -> Unit,
 ) {
+    // Windows & Linux use Andromeda's embedded in-window libmpv player directly (zero external browser / WMP fallback)
+    if (!MacEmbeddedNativeBridge.isMacOs()) {
+        WindowsEmbeddedPlayerScreen(
+            hostWindow = hostWindow,
+            item = item,
+            detail = detail,
+            stream = stream,
+            allStreams = allStreams,
+            externalSubtitles = externalSubtitles,
+            season = season,
+            episode = episode,
+            episodeTitle = episodeTitle,
+            startPositionMs = startPositionMs,
+            playerSettings = playerSettings,
+            preferredLanguage = preferredLanguage,
+            simklConfig = simklConfig,
+            onUpdateSettings = onUpdateSettings,
+            onSaveProgress = onSaveProgress,
+            onSwitchStream = onSwitchStream,
+            onPlayEpisode = onPlayEpisode,
+            onResolveSimklCandidate = onResolveSimklCandidate,
+            onConfirmSimklMark = onConfirmSimklMark,
+            onFirstFrameRendered = onFirstFrameRendered,
+            onExit = onExit,
+        )
+        return
+    }
+
     val scope = rememberCoroutineScope()
 
     var currentPosMs by remember { mutableLongStateOf(startPositionMs) }
@@ -303,52 +330,36 @@ fun DesktopPlayerScreen(
                 ?: emptyList()
         }
 
-        if (!MacEmbeddedNativeBridge.isMacOs()) {
-            val launchedName = launchExternalWindowsOrLinuxPlayer(
-                url = stream.url,
-                title = item.title,
-                startPositionMs = startPositionMs,
-                preferredLanguage = preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
-            )
-            embedFailedMsg = if (launchedName != null) {
-                "Playing in $launchedName. Close the player window when finished."
-            } else {
-                "Install mpv or VLC on Windows for one-click playback, or copy this stream URL."
-            }
+        val attached = session.attach(
+            window = hostWindow,
+            url = stream.url,
+            title = item.title,
+            subtitle = subtitleLabel,
+            startMs = startPositionMs,
+            speed = playerSettings.defaultSpeed,
+            streamId = stream.id,
+            streamDescription = stream.description,
+            providerName = stream.providerName,
+            currentSeason = season,
+            currentEpisode = episode,
+            allStreams = allStreams,
+            externalSubtitles = externalSubtitles,
+            seasonEpisodes = seasonEps,
+            subStyle = playerSettings.subtitleStyle,
+            headers = stream.headers,
+            isLive = stream.isLive,
+            accentColorHex = playerSettings.accentColorHex,
+            preferredQuality = playerSettings.preferredQuality,
+            preferredAudioLang = preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
+            suggestionsWhenPaused = playerSettings.suggestionsWhenPaused,
+        )
+        if (!attached) {
+            embedFailedMsg = "Embedded Mac player library not built (launch via ./scripts/run-mac.sh)."
             onFirstFrameRendered()
-            onDispose { }
-        } else {
-            val attached = session.attach(
-                window = hostWindow,
-                url = stream.url,
-                title = item.title,
-                subtitle = subtitleLabel,
-                startMs = startPositionMs,
-                speed = playerSettings.defaultSpeed,
-                streamId = stream.id,
-                streamDescription = stream.description,
-                providerName = stream.providerName,
-                currentSeason = season,
-                currentEpisode = episode,
-                allStreams = allStreams,
-                externalSubtitles = externalSubtitles,
-                seasonEpisodes = seasonEps,
-                subStyle = playerSettings.subtitleStyle,
-                headers = stream.headers,
-                isLive = stream.isLive,
-                accentColorHex = playerSettings.accentColorHex,
-                preferredQuality = playerSettings.preferredQuality,
-                preferredAudioLang = preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
-                suggestionsWhenPaused = playerSettings.suggestionsWhenPaused,
-            )
-            if (!attached) {
-                embedFailedMsg = "Embedded Mac player library not built (launch via ./scripts/run-mac.sh)."
-                onFirstFrameRendered()
-            }
-            onDispose {
-                if (durationMs > 0L) onSaveProgress(currentPosMs, durationMs, stream.url)
-                session.detach()
-            }
+        }
+        onDispose {
+            if (durationMs > 0L) onSaveProgress(currentPosMs, durationMs, stream.url)
+            session.detach()
         }
     }
 
@@ -441,69 +452,6 @@ fun DesktopTrailerScreen(
             WiseBatCubeLoader(size = 44.dp)
         }
     }
-}
-
-private fun launchExternalWindowsOrLinuxPlayer(
-    url: String,
-    title: String,
-    startPositionMs: Long = 0L,
-    preferredLanguage: String = "en",
-): String? {
-    val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
-    val mpvAlang = "--alang=${AudioLanguageFilter.mpvAlangOption(preferredLanguage)}"
-    val vlcAlang = if (AudioLanguageFilter.isFrenchPreference(preferredLanguage)) "fr-CA,fr,fre,fra,en" else "en,eng,fr"
-    val startSec = (startPositionMs / 1000L).coerceAtLeast(0L)
-    val mpvArgs = buildList {
-        add("--force-window=yes")
-        add("--title=$title")
-        add(mpvAlang)
-        if (startSec > 5L) add("--start=+$startSec")
-        add(url)
-    }
-    val vlcArgs = buildList {
-        add("--meta-title=$title")
-        add("--audio-language=$vlcAlang")
-        if (startSec > 5L) add("--start-time=$startSec")
-        add(url)
-    }
-    val candidates: List<Pair<String, List<String>>> = if (isWindows) {
-        val pf = System.getenv("ProgramFiles") ?: "C:\\Program Files"
-        val pf86 = System.getenv("ProgramFiles(x86)") ?: "C:\\Program Files (x86)"
-        val localAppData = System.getenv("LOCALAPPDATA") ?: ""
-        listOf(
-            "mpv" to (listOf("mpv.exe") + mpvArgs),
-            "mpv" to (listOf("$localAppData\\Microsoft\\WinGet\\Links\\mpv.exe") + mpvArgs),
-            "VLC" to (listOf("$pf\\VideoLAN\\VLC\\vlc.exe") + vlcArgs),
-            "VLC" to (listOf("$pf86\\VideoLAN\\VLC\\vlc.exe") + vlcArgs),
-            "VLC" to (listOf("vlc.exe") + vlcArgs),
-        )
-    } else {
-        listOf(
-            "mpv" to (listOf("mpv") + mpvArgs),
-            "VLC" to (listOf("vlc") + vlcArgs),
-        )
-    }
-    for ((name, cmd) in candidates) {
-        val exe = cmd.first()
-        val isAbsolutePath = exe.contains("\\") || exe.contains("/")
-        if (isAbsolutePath && !java.io.File(exe).isFile) continue
-        val started = runCatching {
-            ProcessBuilder(cmd)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start()
-            true
-        }.getOrDefault(false)
-        if (started) return name
-    }
-    if (isWindows) {
-        val openedDefault = runCatching {
-            ProcessBuilder("cmd", "/c", "start", "", url).start()
-            true
-        }.getOrDefault(false)
-        if (openedDefault) return "Windows Media Player"
-    }
-    return null
 }
 
 private fun findNextEpisode(detail: MediaDetail?, season: Int, episode: Int): Episode? {

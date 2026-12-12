@@ -470,6 +470,7 @@ class CouchPlayController(
     private var categoryGridJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateInstallJob: Job? = null
+    private var sessionDismissedUpdateCode: Int = 0
     private val loadingMoreCategoryRows = HashSet<String>()
 
     init {
@@ -483,7 +484,8 @@ class CouchPlayController(
         if (autoCheckUpdatesOnStartup) {
             scope.launch {
                 delay(2_500L)
-                checkForUpdates(manual = false)
+                // Always run a fresh cache-busted startup check on macOS, Windows & Android TV
+                checkForUpdates(manual = false, bypassThrottle = true)
             }
         }
     }
@@ -3501,13 +3503,13 @@ class CouchPlayController(
 
     // ── Cloud Version Check & In-App Update Lifecycle ────────────────────────
 
-    fun checkForUpdates(manual: Boolean = false) {
+    fun checkForUpdates(manual: Boolean = false, bypassThrottle: Boolean = false) {
         val current = _updateUi.value
         if (current.checking || current.isBusy) return
 
         val now = currentTimeMillis()
         val persisted = store.getUpdateCheckPersistence()
-        if (!manual && !AppUpdateClient.shouldRunAutoCheck(persisted, now)) {
+        if (!manual && !bypassThrottle && !AppUpdateClient.shouldRunAutoCheck(persisted, now)) {
             return
         }
 
@@ -3616,7 +3618,11 @@ class CouchPlayController(
                             val fallbackUrl = artifact.directFallbackUrl()
                                 .ifBlank { AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE }
 
-                            if (!manual && AppUpdateClient.isSnoozed(updatedPersist, remoteCode, now)) {
+                            val suppressedForAuto = !manual && (
+                                sessionDismissedUpdateCode == remoteCode ||
+                                    AppUpdateClient.isSnoozed(updatedPersist, remoteCode, now)
+                                )
+                            if (suppressedForAuto) {
                                 _updateUi.value = _updateUi.value.copy(
                                     checking = false,
                                     lastCheckedMs = now,
@@ -3705,6 +3711,9 @@ class CouchPlayController(
         val current = _updateUi.value
         if (current.isBusy) return
         val versionCode = current.availableManifest?.effectiveVersionCode(platformUpdater.platform) ?: 0
+        if (versionCode > 0) {
+            sessionDismissedUpdateCode = versionCode
+        }
         _updateUi.value = current.copy(
             modalVisible = false,
             errorMessage = null,
@@ -3738,6 +3747,20 @@ class CouchPlayController(
         val manifest = current.availableManifest ?: return
         val artifact = current.targetArtifact ?: return
         if (current.isBusy) return
+
+        // On Android TV, check "Install unknown apps" permission FIRST before downloading the APK
+        if (!platformUpdater.canInstallPackagesDirectly()) {
+            _updateUi.value = _updateUi.value.copy(
+                modalVisible = true,
+                phase = UpdateInstallPhase.NEEDS_PERMISSION,
+                bytesDownloaded = 0L,
+                totalBytes = artifact.sizeBytes,
+                statusDetail = "",
+                errorMessage = null,
+                guidedInstallMessage = null,
+            )
+            return
+        }
 
         updateInstallJob?.cancel()
         updateInstallJob = scope.launch {
@@ -3790,6 +3813,11 @@ class CouchPlayController(
                     "Permission is still off. Enable Andromeda in Android TV Settings first."
                 },
             )
+            return
+        }
+        // If permission was granted BEFORE downloading the APK, immediately kick off download + install now
+        if (!platformUpdater.hasPendingDownloadedPackage()) {
+            startUpdateInstall()
             return
         }
         updateInstallJob?.cancel()

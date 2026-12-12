@@ -121,14 +121,14 @@ class AppUpdateFlowTest {
         assertNotNull(AppUpdateClient.resolveInstallableUpdate(manifest, installedVersionCode = 4, installedVersionName = "1.1.9", platform = UpdatePlatform.WINDOWS))
         assertNull(AppUpdateClient.resolveInstallableUpdate(manifest, installedVersionCode = 5, platform = UpdatePlatform.ANDROID_TV))
 
-        // Cache-busting appends ?t= and multi-source fallback skips stale manifests with empty downloadUrl
+        // Cache-busting appends ?t=, skips stale manifests, and always selects freshest downloadable release across sources
         val seenUrls = mutableListOf<String>()
         val client = AppUpdateClient(
             nowMsProvider = { 1700000000000L },
             fetchJsonOverride = { url ->
                 seenUrls += url
                 if (url.startsWith("https://primary.test")) {
-                    """{"version":"1.2.0","versionCode":7,"platforms":{"windows":{"downloadUrl":""}}}"""
+                    """{"version":"1.1.0","versionCode":6,"platforms":{"windows":{"downloadUrl":"https://stale.example.com/old.exe"}}}"""
                 } else {
                     """{"version":"1.2.0","versionCode":7,"platforms":{"windows":{"downloadUrl":"https://github.com/Frvnch/andromeda/releases/download/v1.2.0/Andromeda-Windows-Setup.exe"}}}"""
                 }
@@ -261,18 +261,19 @@ class AppUpdateFlowTest {
             controller.openAvailableUpdateModal()
             assertTrue(controller.updateUi.value.modalVisible)
 
-            // 6. Update Now keeps What's New visible through download -> permission -> install
+            // 6. Update Now checks Android TV install permission FIRST (before downloading), then auto-downloads & installs once granted
             controller.startUpdateInstall()
             waitUntil { controller.updateUi.value.phase == UpdateInstallPhase.NEEDS_PERMISSION }
             val needsPerm = controller.updateUi.value
             assertEquals(UpdateInstallPhase.NEEDS_PERMISSION, needsPerm.phase)
-            assertEquals(5_000_000L, needsPerm.bytesDownloaded)
+            assertEquals(0L, needsPerm.bytesDownloaded)
             assertNotNull(needsPerm.availableManifest)
 
             allowInstallPerm = true
             controller.resumeUpdateInstallAfterPermission()
             waitUntil { controller.updateUi.value.phase == UpdateInstallPhase.INSTALLED_GUIDED }
             assertEquals(UpdateInstallPhase.INSTALLED_GUIDED, controller.updateUi.value.phase)
+            assertEquals(5_000_000L, controller.updateUi.value.bytesDownloaded)
 
             // 7. Native PackageInstaller conflict/error propagates directly into modal ERROR phase
             controller.onNativeInstallResult(false, "Signature mismatch with currently installed build.")

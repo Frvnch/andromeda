@@ -124,10 +124,10 @@ fun UpdatePromptModal(
     TvDialogWrapper(
         overlayId = "update_prompt_modal",
         onDismissRequest = {
-            if (uiState.isBusy) {
-                onCancelDownload()
-            } else {
-                onLater()
+            when {
+                uiState.isBusy -> onCancelDownload()
+                uiState.phase == UpdateInstallPhase.NEEDS_PERMISSION -> onDismiss()
+                else -> onLater()
             }
         },
         dismissible = !uiState.isBusy,
@@ -472,26 +472,20 @@ fun UpdatePromptModal(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             TvActionButton(
-                                label = strings.updateLaterBtn,
+                                label = strings.cancelBtn,
                                 primary = false,
-                                compact = true,
-                                onClick = onLater,
-                            )
-                            TvActionButton(
-                                label = strings.updateContinueInstallBtn,
-                                primary = false,
-                                compact = true,
-                                onClick = onResumeInstall,
+                                compact = false,
+                                onClick = onDismiss,
                             )
                             TvActionButton(
                                 label = strings.updateOpenSettingsBtn,
                                 leadingIcon = Icons.Rounded.Settings,
                                 primary = true,
-                                compact = true,
+                                compact = false,
                                 modifier = Modifier.focusRequester(primaryActionFocus),
                                 onClick = onOpenPermissionSettings,
                             )

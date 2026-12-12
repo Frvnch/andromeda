@@ -627,6 +627,19 @@ fun CouchPlayApp(
                     )
                 }
 
+                var wasUpdateModalVisible by remember { mutableStateOf(false) }
+                LaunchedEffect(updateUi.modalVisible, isTvDevice, destination) {
+                    if (wasUpdateModalVisible && !updateUi.modalVisible && isTvDevice) {
+                        delay(45L)
+                        if (!focusTrapRegistry.hasRootBlockingOverlay && destination is AppDestination.Browse) {
+                            if (!tvNavCoordinator.focusFirstContent()) {
+                                tvNavCoordinator.focusTopNav()
+                            }
+                        }
+                    }
+                    wasUpdateModalVisible = updateUi.modalVisible
+                }
+
                 if (updateUi.modalVisible && updateUi.availableManifest != null) {
                     UpdatePromptModal(
                         uiState = updateUi,

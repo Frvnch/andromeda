@@ -93,6 +93,19 @@ class MainActivity : ComponentActivity() {
         val simklCache = AndroidFileStore(File(cacheDir, "simkl_watching_cache.json"))
         val (deviceMaxVideoQuality, deviceSupportsDolbyVision) = detectAndroidVideoCapabilities()
         androidUpdater = AndroidAppUpdater(applicationContext)
+        androidUpdater.setActivityLauncher { settingsIntent ->
+            if (isFinishing || isDestroyed || settingsIntent.resolveActivity(packageManager) == null) {
+                false
+            } else {
+                runCatching {
+                    runOnUiThread {
+                        runCatching { startActivity(settingsIntent) }
+                            .onFailure { err -> Log.w("AndromedaUpdater", "Foreground settings launch failed: ${err.message}") }
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+        }
         controller = CouchPlayController(
             stateFileStore = stateStore,
             secretStore = secretStore,
@@ -252,6 +265,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (::androidUpdater.isInitialized) androidUpdater.setActivityLauncher(null)
         ApkInstallResultReceiver.setActivityLauncher(null)
         ApkInstallResultReceiver.setFallbackInstaller(null)
         ApkInstallResultReceiver.setCallback(null)

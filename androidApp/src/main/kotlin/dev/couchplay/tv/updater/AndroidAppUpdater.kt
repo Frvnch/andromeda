@@ -62,31 +62,53 @@ class AndroidAppUpdater(
     @Volatile
     private var verifiedPendingApk: File? = null
 
+    @Volatile
+    private var foregroundActivityLauncher: ((Intent) -> Boolean)? = null
+
+    fun setActivityLauncher(launcher: ((Intent) -> Boolean)?) {
+        foregroundActivityLauncher = launcher
+    }
+
     override fun canInstallPackagesDirectly(): Boolean =
-        context.packageManager.canRequestPackageInstalls()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+
+    override fun hasPendingDownloadedPackage(): Boolean =
+        verifiedPendingApk?.isFile == true
 
     override fun openUnknownSourcesPermissionSettings(): Boolean {
-        val openedUnknownSources = runCatching {
-            val intent = Intent(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val directIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}"),
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-        if (openedUnknownSources) return true
+            )
+            val launchedFromActivity = runCatching {
+                foregroundActivityLauncher?.invoke(directIntent) == true
+            }.getOrDefault(false)
+            if (launchedFromActivity) return true
+
+            val openedUnknownSources = runCatching {
+                directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(directIntent)
+                true
+            }.getOrDefault(false)
+            if (openedUnknownSources) return true
+        }
 
         // Fallback for TV OEM builds without direct unknown-sources deep link
+        val fallbackIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}"),
+        )
+        if (runCatching { foregroundActivityLauncher?.invoke(fallbackIntent) == true }.getOrDefault(false)) {
+            return true
+        }
         return runCatching {
-            val fallback = Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:${context.packageName}"),
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(fallback)
+            fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(fallbackIntent)
             true
         }.getOrDefault(false)
     }

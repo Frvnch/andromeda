@@ -134,10 +134,6 @@ class AppUpdateClient(
                         if (bestWithArtifact == null || isStrictlyNewerManifest(m, bestWithArtifact.manifest, platform)) {
                             bestWithArtifact = res
                         }
-                        // Primary source had a valid downloadable package — return immediately to avoid extra requests
-                        if (candidate == manifestUrls.first()) {
-                            return bestWithArtifact
-                        }
                     }
                 }
             }
