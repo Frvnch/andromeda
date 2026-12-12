@@ -12,6 +12,7 @@ enum class PlayerHudControlId(val tag: String) {
     REPLAY_10("replay-10"),
     PLAY_PAUSE("play-pause"),
     FORWARD_10("forward-10"),
+    LIVE_JUMP("live-jump"),
     SUBTITLES("subtitles"),
     AUDIO("audio"),
     SPEED("speed"),

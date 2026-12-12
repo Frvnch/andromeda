@@ -202,6 +202,8 @@ internal fun WindowsEmbeddedPlayerScreen(
         }
     }
 
+    val initialIsLive = item.isLiveEvent || stream.isLive
+
     val engine = remember(stream.id, stream.url, season, episode) {
         var tickSaveCounter = 0
         var wasPlaying = true
@@ -211,6 +213,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                 scope.launch(Dispatchers.Main) { onFirstFrameRendered() }
             },
             onTick1s = { posMs, durMs, playing ->
+                if (initialIsLive) return@WindowsMpvEngine
                 scope.launch(Dispatchers.Main) {
                     if (playing) {
                         accumulatedPlayMs += 1_000L
@@ -225,7 +228,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                     wasPlaying = playing
 
                     // Auto-mark watched (local + cloud + Simkl) once playback reaches 90% of total duration
-                    if (!stream.isLive && !autoWatched90Triggered &&
+                    if (!autoWatched90Triggered &&
                         durMs >= 30_000L && (posMs.toFloat() / durMs.toFloat()) >= 0.90f
                     ) {
                         autoWatched90Triggered = true
@@ -256,6 +259,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                 }
             },
             onEnded = { dur ->
+                if (initialIsLive) return@WindowsMpvEngine
                 scope.launch(Dispatchers.Main) {
                     if (dur > 0L) onSaveProgress(dur, dur, stream.url)
                     if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
@@ -268,10 +272,13 @@ internal fun WindowsEmbeddedPlayerScreen(
     }
 
     val playbackState by engine.state.collectAsState()
+    val isLiveStream = initialIsLive || playbackState.isLiveStream
+    val isBehindLive = isLiveStream && playbackState.behindLiveSec > 15L
+    val hasSeekableLiveDvr = isLiveStream && playbackState.liveSeekable && playbackState.liveEdgeMs > 15_000L
 
-    // Ensure EOF saves exact durationMs
-    LaunchedEffect(playbackState.durationMs, playbackState.positionMs) {
-        if (!stream.isLive && playbackState.durationMs > 0L &&
+    // Ensure EOF saves exact durationMs (VOD only)
+    LaunchedEffect(playbackState.durationMs, playbackState.positionMs, isLiveStream) {
+        if (!isLiveStream && playbackState.durationMs > 0L &&
             playbackState.positionMs >= playbackState.durationMs - 500L &&
             !autoWatched90Triggered && playbackState.durationMs >= 30_000L
         ) {
@@ -300,7 +307,7 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     fun saveAndExit() {
         val st = engine.state.value
-        if (st.durationMs > 0L) {
+        if (!initialIsLive && !st.isLiveStream && st.durationMs > 0L) {
             onSaveProgress(st.positionMs, st.durationMs, stream.url)
         }
         onExit()
@@ -345,7 +352,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                 val st = engine.state.value
                 val willPause = st.playing
                 engine.togglePlayPause()
-                if (willPause && st.durationMs > 0L) {
+                if (!initialIsLive && !st.isLiveStream && willPause && st.durationMs > 0L) {
                     onSaveProgress(st.positionMs, st.durationMs, stream.url)
                 }
                 wakeControls()
@@ -353,7 +360,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             onStop = {
                 engine.setPaused(true)
                 val st = engine.state.value
-                if (st.durationMs > 0L) {
+                if (!initialIsLive && !st.isLiveStream && st.durationMs > 0L) {
                     onSaveProgress(st.positionMs, st.durationMs, stream.url)
                 }
                 wakeControls()
@@ -386,7 +393,7 @@ internal fun WindowsEmbeddedPlayerScreen(
         onDispose {
             focusTrapRegistry.activePlayerBackHandler = null
             val st = engine.state.value
-            if (st.durationMs > 0L) {
+            if (!initialIsLive && !st.isLiveStream && st.durationMs > 0L) {
                 onSaveProgress(st.positionMs, st.durationMs, stream.url)
             }
             engine.dispose()
@@ -433,16 +440,16 @@ internal fun WindowsEmbeddedPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (stream.isLive) {
+                        if (isLiveStream) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(Color(0xFFE50914))
+                                    .background(if (isBehindLive) Color(0x30FFFFFF) else Color(0xFFE50914))
                                     .padding(horizontal = 8.dp, vertical = 2.dp),
                             ) {
                                 Text(
-                                    text = if (strings.isFrench) "EN DIRECT" else "LIVE",
-                                    color = Color.White,
+                                    text = strings.playerLiveBadge,
+                                    color = if (isBehindLive) Color(0xFFD6DBE6) else Color.White,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -578,10 +585,10 @@ internal fun WindowsEmbeddedPlayerScreen(
                                                     canvas = this,
                                                     url = stream.url,
                                                     headers = stream.headers,
-                                                    startPositionMs = startPositionMs,
-                                                    defaultSpeed = playerSettings.defaultSpeed,
+                                                    startPositionMs = if (initialIsLive) 0L else startPositionMs,
+                                                    defaultSpeed = if (initialIsLive) 1.0f else playerSettings.defaultSpeed,
                                                     subtitleStyle = playerSettings.subtitleStyle,
-                                                    isLive = stream.isLive,
+                                                    isLive = initialIsLive,
                                                 )
                                             }
                                         }
@@ -600,10 +607,10 @@ internal fun WindowsEmbeddedPlayerScreen(
                                             canvas = canvas,
                                             url = stream.url,
                                             headers = stream.headers,
-                                            startPositionMs = startPositionMs,
-                                            defaultSpeed = playerSettings.defaultSpeed,
+                                            startPositionMs = if (initialIsLive) 0L else startPositionMs,
+                                            defaultSpeed = if (initialIsLive) 1.0f else playerSettings.defaultSpeed,
                                             subtitleStyle = playerSettings.subtitleStyle,
-                                            isLive = stream.isLive,
+                                            isLive = initialIsLive,
                                         )
                                     }
                                 }
@@ -641,12 +648,18 @@ internal fun WindowsEmbeddedPlayerScreen(
                                             WindowsMediaKeyBridge.VK_MEDIA_STOP -> {
                                                 engine.setPaused(true)
                                                 val st = engine.state.value
-                                                if (st.durationMs > 0L) {
+                                                if (!initialIsLive && !st.isLiveStream && st.durationMs > 0L) {
                                                     onSaveProgress(st.positionMs, st.durationMs, stream.url)
                                                 }
                                             }
-                                            KeyEvent.VK_LEFT -> if (!stream.isLive) engine.seekBy(-10.0)
-                                            KeyEvent.VK_RIGHT -> if (!stream.isLive) engine.seekBy(10.0)
+                                            KeyEvent.VK_LEFT -> {
+                                                val st = engine.state.value
+                                                if (initialIsLive || st.isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
+                                            }
+                                            KeyEvent.VK_RIGHT -> {
+                                                val st = engine.state.value
+                                                if (initialIsLive || st.isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
+                                            }
                                             KeyEvent.VK_UP -> engine.setVolume(engine.state.value.volume + 5)
                                             KeyEvent.VK_DOWN -> engine.setVolume(engine.state.value.volume - 5)
                                             KeyEvent.VK_M -> engine.toggleMute()
@@ -696,11 +709,11 @@ internal fun WindowsEmbeddedPlayerScreen(
                         onSelectExternalSub = { sub -> engine.loadExternalSubtitle(sub) },
                         onUpdateSettings = onUpdateSettings,
                         onSwitchStream = { chosen ->
-                            val pos = engine.state.value.positionMs
-                            val dur = engine.state.value.durationMs
-                            if (dur > 0L) onSaveProgress(pos, dur, stream.url)
+                            val st = engine.state.value
+                            val liveNow = initialIsLive || st.isLiveStream
+                            if (!liveNow && st.durationMs > 0L) onSaveProgress(st.positionMs, st.durationMs, stream.url)
                             activeDrawer = WinPlayerDrawer.NONE
-                            onSwitchStream(chosen, pos)
+                            onSwitchStream(chosen, if (liveNow) 0L else st.positionMs)
                         },
                         onPlayEpisode = { ep ->
                             val st = engine.state.value
@@ -779,7 +792,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                     .padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (!stream.isLive) {
+                if (!isLiveStream) {
                     val durMs = playbackState.durationMs.coerceAtLeast(0L)
                     val displayPosMs = if (scrubbing && durMs > 0L) {
                         (scrubFraction.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
@@ -834,6 +847,58 @@ internal fun WindowsEmbeddedPlayerScreen(
                             fontWeight = FontWeight.Medium,
                         )
                     }
+                } else if (hasSeekableLiveDvr) {
+                    val safeEdgeMs = (playbackState.liveEdgeMs - 9_000L).coerceAtLeast(1L)
+                    val liveSliderVal = if (scrubbing) {
+                        scrubFraction
+                    } else if (!isBehindLive) {
+                        1f
+                    } else {
+                        (playbackState.positionMs.toFloat() / safeEdgeMs.toFloat()).coerceIn(0f, 1f)
+                    }
+                    val previewLagMs = if (scrubbing) {
+                        if (scrubFraction >= 0.97f) 0L
+                        else (playbackState.liveEdgeMs - (scrubFraction * safeEdgeMs).roundToLong()).coerceAtLeast(0L)
+                    } else {
+                        playbackState.behindLiveSec * 1000L
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = if (previewLagMs > 15_000L) "-${formatWinPlayerTime(previewLagMs)}" else strings.playerLiveBadge,
+                            color = if (previewLagMs > 15_000L) CouchColors.TextSecondary else Color(0xFFFF4D57),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Slider(
+                            value = liveSliderVal,
+                            onValueChange = { frac ->
+                                wakeControls()
+                                scrubbing = true
+                                scrubFraction = frac
+                            },
+                            onValueChangeFinished = {
+                                engine.seekLiveToFraction(scrubFraction)
+                                scrubbing = false
+                            },
+                            modifier = Modifier.weight(1f).height(26.dp),
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = Color(0xFFE50914),
+                                inactiveTrackColor = Color(0x33FFFFFF),
+                            ),
+                        )
+                        Text(
+                            text = strings.playerLiveBadge,
+                            color = if (isBehindLive) CouchColors.TextSecondary else Color(0xFFFF4D57),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
 
                 Row(
@@ -865,14 +930,14 @@ internal fun WindowsEmbeddedPlayerScreen(
                             }
                         }
 
-                        if (!stream.isLive) {
+                        if (!isLiveStream || hasSeekableLiveDvr) {
                             PlayerIconPillButton(
                                 icon = Icons.Rounded.Replay10,
                                 label = null,
                                 active = false,
                                 onClick = {
                                     wakeControls()
-                                    engine.seekBy(-10.0)
+                                    if (isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
                                 },
                             )
                             PlayerIconPillButton(
@@ -881,9 +946,53 @@ internal fun WindowsEmbeddedPlayerScreen(
                                 active = false,
                                 onClick = {
                                     wakeControls()
-                                    engine.seekBy(10.0)
+                                    if (isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
                                 },
                             )
+                        }
+
+                        if (isLiveStream) {
+                            val livePillLabel = if (isBehindLive) {
+                                if (playbackState.behindLiveSec > 0L) {
+                                    "${strings.playerLiveBadge} • -${formatWinPlayerTime(playbackState.behindLiveSec * 1000L)}"
+                                } else {
+                                    strings.playerBackToLive
+                                }
+                            } else {
+                                strings.playerLiveBadge
+                            }
+                            Surface(
+                                onClick = {
+                                    wakeControls()
+                                    engine.jumpToSafeLiveEdge()
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isBehindLive) Color(0x22FFFFFF) else Color(0xFFE50914),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isBehindLive) Color(0x66FFFFFF) else Color(0x66FF8A8E),
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isBehindLive) Color(0xFFB4BAC8) else Color.White),
+                                    )
+                                    Text(
+                                        text = livePillLabel,
+                                        color = if (isBehindLive) Color(0xFFE0E4EE) else Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                         }
 
                         if (playbackState.buffering) {
@@ -907,7 +1016,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (!stream.isLive) {
+                        if (!isLiveStream) {
                             val speedLabel = "${playbackState.speed}x".removeSuffix(".0x").let {
                                 if (it.endsWith("x")) it else "${it}x"
                             }

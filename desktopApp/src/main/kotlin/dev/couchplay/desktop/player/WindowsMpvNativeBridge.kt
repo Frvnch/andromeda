@@ -64,6 +64,10 @@ data class WindowsMpvPlaybackState(
     val playing: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val isLiveStream: Boolean = false,
+    val liveSeekable: Boolean = false,
+    val liveEdgeMs: Long = 0L,
+    val behindLiveSec: Long = 0L,
     val volume: Int = 100,
     val muted: Boolean = false,
     val speed: Float = 1.0f,
@@ -219,6 +223,11 @@ internal class WindowsMpvEngine(
     private var firstFrameNotified = false
     private var eofNotified = false
     private var autoSelectedAudioForCurrentFile = false
+    private var isLiveProfile = false
+    private var detectedLiveStream = false
+    private var currentUrl = ""
+    private var maxObservedLiveEdgeMs = 0L
+    private val liveRecoveryTimestamps = mutableListOf<Long>()
     private var lastTrackListJson: String = ""
     private var lastLoadedExternalSubId: String? = null
 
@@ -279,26 +288,49 @@ internal class WindowsMpvEngine(
             mpv.mpv_set_option_string(ctx, "vo", "gpu,direct3d")
             mpv.mpv_set_option_string(ctx, "gpu-api", "d3d11")
             mpv.mpv_set_option_string(ctx, "hwdec", "auto-safe")
-            mpv.mpv_set_option_string(ctx, "keep-open", "yes")
             mpv.mpv_set_option_string(ctx, "osc", "no")
             mpv.mpv_set_option_string(ctx, "osd-level", "0")
             mpv.mpv_set_option_string(ctx, "input-default-bindings", "no")
             mpv.mpv_set_option_string(ctx, "input-vo-keyboard", "no")
             mpv.mpv_set_option_string(ctx, "cursor-autohide", "no")
             mpv.mpv_set_option_string(ctx, "cache", "yes")
-            mpv.mpv_set_option_string(ctx, "demuxer-max-bytes", "150MiB")
-            mpv.mpv_set_option_string(ctx, "demuxer-max-back-bytes", "50MiB")
-            mpv.mpv_set_option_string(ctx, "network-timeout", "25")
+            mpv.mpv_set_option_string(ctx, "network-timeout", "20")
             mpv.mpv_set_option_string(ctx, "alang", AudioLanguageFilter.mpvAlangOption(preferredAudioLang))
             mpv.mpv_set_option_string(ctx, "slang", "en,eng,fr,fre,fra")
             mpv.mpv_set_option_string(ctx, "sub-auto", "no")
             mpv.mpv_set_option_string(ctx, "sub-visibility", "yes")
             mpv.mpv_set_option_string(ctx, "sub-border-size", "2.2")
-            mpv.mpv_set_option_string(ctx, "speed", defaultSpeed.coerceIn(0.5f, 2.5f).toString())
 
             if (isLive) {
-                mpv.mpv_set_option_string(ctx, "cache-pause", "no")
-                mpv.mpv_set_option_string(ctx, "demuxer-readahead-secs", "8")
+                // Dedicated Live Playback Profile:
+                // - Joins ~3 segments behind live edge (live_start_index=-3) instead of DVR window start (~1.5min delay).
+                // - Keeps cache-pause=yes with 2.5s refill headroom + 10s readahead to prevent continuous stuttering.
+                // - Enables audio video-sync, HTTP keep-alive, clean reconnects, and PTS-gap / discontinuity recovery.
+                mpv.mpv_set_option_string(ctx, "keep-open", "no")
+                mpv.mpv_set_option_string(ctx, "video-sync", "audio")
+                mpv.mpv_set_option_string(ctx, "cache-pause", "yes")
+                mpv.mpv_set_option_string(ctx, "cache-pause-initial", "yes")
+                mpv.mpv_set_option_string(ctx, "cache-pause-wait", "2.5")
+                mpv.mpv_set_option_string(ctx, "demuxer-readahead-secs", "10")
+                mpv.mpv_set_option_string(ctx, "demuxer-max-bytes", "96MiB")
+                mpv.mpv_set_option_string(ctx, "demuxer-max-back-bytes", "64MiB")
+                mpv.mpv_set_option_string(ctx, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
+                mpv.mpv_set_option_string(
+                    ctx,
+                    "demuxer-lavf-o",
+                    "live_start_index=-3,http_persistent=1,http_multiple=1,fflags=+discardcorrupt+genpts",
+                )
+                mpv.mpv_set_option_string(ctx, "hr-seek", "no")
+                mpv.mpv_set_option_string(ctx, "hls-bitrate", "max")
+                mpv.mpv_set_option_string(ctx, "initial-audio-sync", "yes")
+                mpv.mpv_set_option_string(ctx, "speed", "1.0")
+            } else {
+                // VOD Movies & TV Shows Profile (intact)
+                mpv.mpv_set_option_string(ctx, "keep-open", "yes")
+                mpv.mpv_set_option_string(ctx, "demuxer-max-bytes", "150MiB")
+                mpv.mpv_set_option_string(ctx, "demuxer-max-back-bytes", "50MiB")
+                mpv.mpv_set_option_string(ctx, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=4")
+                mpv.mpv_set_option_string(ctx, "speed", defaultSpeed.coerceIn(0.5f, 2.5f).toString())
             }
 
             applyHttpHeadersLocked(mpv, ctx, headers)
@@ -321,6 +353,11 @@ internal class WindowsMpvEngine(
             firstFrameNotified = false
             eofNotified = false
             autoSelectedAudioForCurrentFile = false
+            isLiveProfile = isLive
+            detectedLiveStream = false
+            currentUrl = url
+            maxObservedLiveEdgeMs = 0L
+            liveRecoveryTimestamps.clear()
             lastTrackListJson = ""
             lastLoadedExternalSubId = null
 
@@ -337,8 +374,13 @@ internal class WindowsMpvEngine(
                 initialized = true,
                 buffering = true,
                 playing = false,
-                positionMs = startPositionMs.coerceAtLeast(0L),
-                speed = defaultSpeed.coerceIn(0.5f, 2.5f),
+                positionMs = if (isLive) 0L else startPositionMs.coerceAtLeast(0L),
+                durationMs = 0L,
+                isLiveStream = isLive,
+                liveSeekable = false,
+                liveEdgeMs = 0L,
+                behindLiveSec = 0L,
+                speed = if (isLive) 1.0f else defaultSpeed.coerceIn(0.5f, 2.5f),
                 errorMessage = null,
             )
         }
@@ -387,6 +429,81 @@ internal class WindowsMpvEngine(
             val ctx = handle ?: return
             mpv.mpv_command(ctx, arrayOf("seek", deltaSeconds.toString(), "relative", null))
         }
+    }
+
+    /**
+     * Smoothly jumps back to the safe live sync edge (~9s / ~2-3 segments behind raw tail,
+     * NEVER raw duration or an incomplete tail segment). Reloads cleanly if non-seekable.
+     */
+    fun jumpToSafeLiveEdge() {
+        synchronized(lock) {
+            val mpv = lib ?: return
+            val ctx = handle ?: return
+            val seekable = getPropLocked(mpv, ctx, "seekable") == "yes"
+            val cacheSec = getPropLocked(mpv, ctx, "demuxer-cache-time")?.toDoubleOrNull() ?: 0.0
+            val durSec = getPropLocked(mpv, ctx, "duration")?.toDoubleOrNull() ?: 0.0
+            val posSec = getPropLocked(mpv, ctx, "time-pos")?.toDoubleOrNull() ?: 0.0
+            val liveHeadSec = maxOf(cacheSec, durSec, posSec, maxObservedLiveEdgeMs / 1000.0)
+            if (seekable && liveHeadSec > 12.0) {
+                val safeTarget = (liveHeadSec - LIVE_SAFE_OFFSET_SEC).coerceAtLeast(0.0)
+                mpv.mpv_command(ctx, arrayOf("seek", safeTarget.toString(), "absolute+keyframes", null))
+                mpv.mpv_set_property_string(ctx, "pause", "no")
+                _state.value = _state.value.copy(
+                    positionMs = (safeTarget * 1000.0).toLong(),
+                    behindLiveSec = 0L,
+                    playing = true,
+                )
+            } else if (currentUrl.isNotBlank()) {
+                mpv.mpv_set_property_string(ctx, "start", "none")
+                mpv.mpv_command(ctx, arrayOf("loadfile", currentUrl, "replace", null))
+                mpv.mpv_set_property_string(ctx, "pause", "no")
+                _state.value = _state.value.copy(behindLiveSec = 0L, buffering = true)
+            }
+        }
+    }
+
+    fun seekLiveBy(deltaSeconds: Double) {
+        val st = _state.value
+        val safeEdgeSec = ((st.liveEdgeMs - LIVE_SAFE_OFFSET_MS).coerceAtLeast(0L)) / 1000.0
+        val currentSec = st.positionMs / 1000.0
+        if (deltaSeconds > 0.0 && (!st.liveSeekable || st.liveEdgeMs <= 15_000L || currentSec + deltaSeconds >= safeEdgeSec - 3.0)) {
+            jumpToSafeLiveEdge()
+            return
+        }
+        if (!st.liveSeekable || safeEdgeSec <= 5.0) return
+        val targetSec = (currentSec + deltaSeconds).coerceIn(0.0, safeEdgeSec)
+        synchronized(lock) {
+            val mpv = lib ?: return
+            val ctx = handle ?: return
+            mpv.mpv_command(ctx, arrayOf("seek", targetSec.toString(), "absolute+keyframes", null))
+        }
+        val targetMs = (targetSec * 1000.0).toLong()
+        _state.value = _state.value.copy(
+            positionMs = targetMs,
+            behindLiveSec = ((st.liveEdgeMs - targetMs).coerceAtLeast(0L)) / 1000L,
+        )
+    }
+
+    fun seekLiveToFraction(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        if (clamped >= 0.97f) {
+            jumpToSafeLiveEdge()
+            return
+        }
+        val st = _state.value
+        val safeEdgeSec = ((st.liveEdgeMs - LIVE_SAFE_OFFSET_MS).coerceAtLeast(0L)) / 1000.0
+        if (!st.liveSeekable || safeEdgeSec <= 5.0) return
+        val targetSec = (clamped * safeEdgeSec).coerceIn(0.0, safeEdgeSec)
+        synchronized(lock) {
+            val mpv = lib ?: return
+            val ctx = handle ?: return
+            mpv.mpv_command(ctx, arrayOf("seek", targetSec.toString(), "absolute+keyframes", null))
+        }
+        val targetMs = (targetSec * 1000.0).toLong()
+        _state.value = _state.value.copy(
+            positionMs = targetMs,
+            behindLiveSec = ((st.liveEdgeMs - targetMs).coerceAtLeast(0L)) / 1000L,
+        )
     }
 
     fun setVolume(volumePct: Int) {
@@ -562,6 +679,7 @@ internal class WindowsMpvEngine(
             val mpv = lib ?: return
             val ctx = handle ?: return
 
+            var sawEndFile = false
             // Drain libmpv event queue so internal ring buffer never overflows
             var drainGuard = 0
             while (drainGuard++ < 32) {
@@ -570,6 +688,8 @@ internal class WindowsMpvEngine(
                 if (eventId == MPV_EVENT_NONE) break
                 if (eventId == MPV_EVENT_FILE_LOADED) {
                     lastTrackListJson = ""
+                } else if (eventId == MPV_EVENT_END_FILE) {
+                    sawEndFile = true
                 } else if (eventId == MPV_EVENT_SHUTDOWN) {
                     return
                 }
@@ -577,6 +697,8 @@ internal class WindowsMpvEngine(
 
             val posSec = getPropLocked(mpv, ctx, "time-pos")?.toDoubleOrNull()
             val durSec = getPropLocked(mpv, ctx, "duration")?.toDoubleOrNull()
+            val cacheTimeSec = getPropLocked(mpv, ctx, "demuxer-cache-time")?.toDoubleOrNull()
+            val seekable = getPropLocked(mpv, ctx, "seekable") == "yes"
             val paused = getPropLocked(mpv, ctx, "pause") == "yes"
             val pausedForCache = getPropLocked(mpv, ctx, "paused-for-cache") == "yes"
             val coreIdle = getPropLocked(mpv, ctx, "core-idle") == "yes"
@@ -587,6 +709,38 @@ internal class WindowsMpvEngine(
 
             val posMs = if (posSec != null && posSec >= 0.0) (posSec * 1000.0).toLong() else _state.value.positionMs
             val durMs = if (durSec != null && durSec >= 0.0) (durSec * 1000.0).toLong() else _state.value.durationMs
+            val cacheTimeMs = if (cacheTimeSec != null && cacheTimeSec > 0.0) (cacheTimeSec * 1000.0).toLong() else 0L
+            if (!isLiveProfile && !detectedLiveStream && (durSec == null || durSec <= 0.0) && cacheTimeMs > 0L && posMs > 0L) {
+                detectedLiveStream = true
+            }
+            val effectiveLive = isLiveProfile || detectedLiveStream
+
+            val liveEdgeMs = if (effectiveLive) {
+                val head = maxOf(cacheTimeMs, durMs, posMs, maxObservedLiveEdgeMs)
+                maxObservedLiveEdgeMs = head
+                head
+            } else {
+                0L
+            }
+            val behindLiveSec = if (effectiveLive && liveEdgeMs > 0L) {
+                ((liveEdgeMs - posMs).coerceAtLeast(0L)) / 1000L
+            } else {
+                0L
+            }
+
+            // Auto-recover live streams cleanly across HLS discontinuities / transient upstream drops
+            if (effectiveLive && firstFrameNotified && (eofReached || sawEndFile) && currentUrl.isNotBlank()) {
+                liveRecoveryTimestamps.removeAll { nowMs - it > 20_000L }
+                if (liveRecoveryTimestamps.size < 3) {
+                    liveRecoveryTimestamps.add(nowMs)
+                    mpv.mpv_set_property_string(ctx, "start", "none")
+                    mpv.mpv_command(ctx, arrayOf("loadfile", currentUrl, "replace", null))
+                    mpv.mpv_set_property_string(ctx, "pause", "no")
+                    _state.value = _state.value.copy(buffering = true, behindLiveSec = 0L)
+                    return
+                }
+            }
+
             val playing = !paused && !coreIdle && !eofReached
             val buffering = pausedForCache || (!firstFrameNotified && coreIdle && !eofReached)
 
@@ -628,6 +782,10 @@ internal class WindowsMpvEngine(
                 playing = playing,
                 positionMs = posMs,
                 durationMs = durMs,
+                isLiveStream = effectiveLive,
+                liveSeekable = seekable,
+                liveEdgeMs = liveEdgeMs,
+                behindLiveSec = behindLiveSec,
                 volume = vol.coerceIn(0, 150),
                 muted = muted,
                 speed = speed,
@@ -636,7 +794,8 @@ internal class WindowsMpvEngine(
                 activeExternalSubId = lastLoadedExternalSubId,
             )
 
-            if (nowMs - last1sEmitMs >= 1_000L) {
+            // Zero VOD polling overhead during live streams
+            if (!effectiveLive && nowMs - last1sEmitMs >= 1_000L) {
                 shouldEmitTick = true
                 tickPosMs = posMs
                 tickDurMs = durMs
@@ -644,7 +803,7 @@ internal class WindowsMpvEngine(
                 onUpdated1sEmit(nowMs)
             }
 
-            if (eofReached && !eofNotified && durMs > 0L) {
+            if (!effectiveLive && eofReached && !eofNotified && durMs > 0L) {
                 eofNotified = true
                 emitEndedDurMs = durMs
             }
@@ -744,5 +903,7 @@ internal class WindowsMpvEngine(
         private const val MPV_EVENT_SHUTDOWN = 1
         private const val MPV_EVENT_END_FILE = 7
         private const val MPV_EVENT_FILE_LOADED = 8
+        private const val LIVE_SAFE_OFFSET_SEC = 9.0
+        private const val LIVE_SAFE_OFFSET_MS = 9_000L
     }
 }

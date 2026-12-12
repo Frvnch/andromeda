@@ -34,6 +34,7 @@ import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleTrackOption
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.WiseBatCubeLoader
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,8 +98,10 @@ fun DesktopPlayerScreen(
     }
 
     val scope = rememberCoroutineScope()
+    val strings = LocalAppStrings.current
+    val isLiveStream = item.isLiveEvent || stream.isLive
 
-    var currentPosMs by remember { mutableLongStateOf(startPositionMs) }
+    var currentPosMs by remember { mutableLongStateOf(if (isLiveStream) 0L else startPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var activeStreamUrl by remember(stream.id, stream.url) { mutableStateOf(stream.url) }
     var embedFailedMsg by remember { mutableStateOf<String?>(null) }
@@ -130,6 +133,11 @@ fun DesktopPlayerScreen(
                 durationMs = durMs
                 if (playing) {
                     onFirstFrameRendered()
+                }
+                // Live streams completely bypass VOD progress saves, 90% auto-watched, Simkl, and AutoPlay Next.
+                if (isLiveStream) return
+
+                if (playing) {
                     accumulatedPlayMs += 1000L
                     tickSaveCounter++
                     if (tickSaveCounter % 10 == 0 && durMs > 0L) {
@@ -142,7 +150,7 @@ fun DesktopPlayerScreen(
                 wasPlaying = playing
 
                 // Auto-mark watched (local + cloud + Simkl) once playback reaches 90% of total duration
-                if (!stream.isLive && !autoWatched90Triggered &&
+                if (!autoWatched90Triggered &&
                     durMs >= 30_000L && (posMs.toFloat() / durMs.toFloat()) >= 0.90f
                 ) {
                     autoWatched90Triggered = true
@@ -184,15 +192,15 @@ fun DesktopPlayerScreen(
             }
 
             override fun onEnded() {
-                if (durationMs > 0L) onSaveProgress(durationMs, durationMs, activeStreamUrl)
-                if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
+                if (!isLiveStream && durationMs > 0L) onSaveProgress(durationMs, durationMs, activeStreamUrl)
+                if (!isLiveStream && nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
                     autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
                     autoPlayVisible = true
                 }
             }
 
             override fun onClosed() {
-                if (durationMs > 0L) onSaveProgress(currentPosMs, durationMs, activeStreamUrl)
+                if (!isLiveStream && durationMs > 0L) onSaveProgress(currentPosMs, durationMs, activeStreamUrl)
                 onExit()
             }
 
@@ -347,7 +355,8 @@ fun DesktopPlayerScreen(
             seasonEpisodes = seasonEps,
             subStyle = playerSettings.subtitleStyle,
             headers = stream.headers,
-            isLive = stream.isLive,
+            isLive = isLiveStream,
+            isFrench = strings.isFrench,
             accentColorHex = playerSettings.accentColorHex,
             preferredQuality = playerSettings.preferredQuality,
             preferredAudioLang = preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
@@ -358,7 +367,7 @@ fun DesktopPlayerScreen(
             onFirstFrameRendered()
         }
         onDispose {
-            if (durationMs > 0L) onSaveProgress(currentPosMs, durationMs, stream.url)
+            if (!isLiveStream && durationMs > 0L) onSaveProgress(currentPosMs, durationMs, stream.url)
             session.detach()
         }
     }

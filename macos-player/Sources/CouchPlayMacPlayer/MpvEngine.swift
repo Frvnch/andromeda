@@ -630,6 +630,11 @@ final class MpvEngine {
     private var hasFileLoaded = false
     private var lastObservedPos: Double = 0
     private var lastObservedDur: Double = 0
+    private var lastObservedCacheTime: Double = 0
+    private var lastObservedSeekable: Bool = false
+    private var lastDispatchedPos: Double = -1
+    private var isLiveProfile: Bool = false
+    private var liveRecoveryTimestamps: [TimeInterval] = []
     private var lastWarnLog: String = ""
     private var preferredAudioLang: String = "en"
     private var didAutoSelectAudioForCurrentFile: Bool = false
@@ -638,6 +643,7 @@ final class MpvEngine {
     var onFileLoaded: (() -> Void)?
     var onTimePosChanged: ((Double) -> Void)?
     var onDurationChanged: ((Double) -> Void)?
+    var onLiveMetricsChanged: ((_ cacheEndSec: Double, _ seekable: Bool, _ detectedLive: Bool) -> Void)?
     var onPauseChanged: ((Bool) -> Void)?
     var onBufferingChanged: ((Bool) -> Void)?
     var onTracksUpdated: ((_ audio: [TrackOption], _ subs: [TrackOption]) -> Void)?
@@ -659,10 +665,16 @@ final class MpvEngine {
         subSize: Float,
         subColorHex: String,
         subBgOpacity: Float,
-        preferredAudioLang: String = "en"
+        preferredAudioLang: String = "en",
+        isLive: Bool = false
     ) -> Bool {
         self.preferredAudioLang = preferredAudioLang
         self.didAutoSelectAudioForCurrentFile = false
+        self.isLiveProfile = isLive
+        self.lastObservedCacheTime = 0
+        self.lastObservedSeekable = false
+        self.lastDispatchedPos = -1
+        self.liveRecoveryTimestamps.removeAll()
         // CRITICAL: Compose Desktop / Skiko / AWT sets macOS process locale (e.g. en_CA / fr_CA).
         // libmpv's mpv_create() returns NULL unless LC_NUMERIC is explicitly reset to "C"!
         setlocale(LC_NUMERIC, "C")
@@ -677,7 +689,6 @@ final class MpvEngine {
         // Core video/audio/network configuration (Apple Silicon hardware VideoToolbox + CoreAudio + HDR/DV tone mapping)
         setOpt("vo", "libmpv")
         setOpt("ytdl", "no")
-        setOpt("hwdec", "videotoolbox")
         setOpt("hwdec-codecs", "all")
         setOpt("ao", "coreaudio")
         setOpt("audio-channels", "auto-safe")
@@ -687,11 +698,7 @@ final class MpvEngine {
         setOpt("input-default-bindings", "no")
         setOpt("input-vo-keyboard", "no")
         setOpt("cache", "yes")
-        setOpt("demuxer-max-bytes", "150MiB")
-        setOpt("demuxer-max-back-bytes", "50MiB")
-        setOpt("demuxer-readahead-secs", "20")
         setOpt("network-timeout", "18")
-        setOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=4")
         setOpt("tone-mapping", "auto")
         setOpt("sub-auto", "no")
         setOpt("sid", "no")
@@ -700,9 +707,37 @@ final class MpvEngine {
         setOpt("sub-font", "Helvetica Neue")
         setOpt("sub-border-size", "2.2")
         setOpt("volume", "100")
-        setOpt("speed", String(format: "%.2f", speed))
-        if startSec > 5.0 {
-            setOpt("start", String(format: "+%.2f", startSec))
+
+        if isLive {
+            // Dedicated Live Playback Profile:
+            // - Joins ~3 segments behind live edge (live_start_index=-3) instead of DVR window start (~1.5min delay).
+            // - Keeps 10s readahead + 2.5s cache-pause-wait refill headroom to prevent micro-stutter loops.
+            // - Enables HTTP keep-alive, clean reconnects, and corrupt/PTS-gap recovery on HLS discontinuities.
+            setOpt("hwdec", "auto-safe")
+            setOpt("video-sync", "audio")
+            setOpt("demuxer-max-bytes", "96MiB")
+            setOpt("demuxer-max-back-bytes", "64MiB")
+            setOpt("demuxer-readahead-secs", "10")
+            setOpt("cache-pause", "yes")
+            setOpt("cache-pause-initial", "yes")
+            setOpt("cache-pause-wait", "2.5")
+            setOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
+            setOpt("demuxer-lavf-o", "live_start_index=-3,http_persistent=1,http_multiple=1,fflags=+discardcorrupt+genpts")
+            setOpt("hr-seek", "no")
+            setOpt("hls-bitrate", "max")
+            setOpt("initial-audio-sync", "yes")
+            setOpt("speed", "1.00")
+        } else {
+            // VOD Movies & TV Shows Profile (intact)
+            setOpt("hwdec", "videotoolbox")
+            setOpt("demuxer-max-bytes", "150MiB")
+            setOpt("demuxer-max-back-bytes", "50MiB")
+            setOpt("demuxer-readahead-secs", "20")
+            setOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=4")
+            setOpt("speed", String(format: "%.2f", speed))
+            if startSec > 5.0 {
+                setOpt("start", String(format: "+%.2f", startSec))
+            }
         }
 
         applyNetworkHeaders(headers, useOption: true)
@@ -726,6 +761,8 @@ final class MpvEngine {
         _ = api.observeProperty(handle, 6, "track-list/count", MPV_FORMAT_INT64)
         _ = api.observeProperty(handle, 7, "dwidth", MPV_FORMAT_INT64)
         _ = api.observeProperty(handle, 8, "dheight", MPV_FORMAT_INT64)
+        _ = api.observeProperty(handle, 9, "demuxer-cache-time", MPV_FORMAT_DOUBLE)
+        _ = api.observeProperty(handle, 10, "seekable", MPV_FORMAT_FLAG)
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
         api.setWakeupCallback(handle, mpvEventWakeupTrampoline, selfPtr)
@@ -769,7 +806,7 @@ final class MpvEngine {
     }
 
     /// Seamlessly loads a new server URL inside the SAME live libmpv + OpenGL layer (zero flicker!)
-    func loadNewServer(url: String, headers: [String: String], startSec: Double) {
+    func loadNewServer(url: String, headers: [String: String], startSec: Double, isLive: Bool = false) {
         stateLock.lock()
         guard !destroyed, mpv != nil else {
             stateLock.unlock()
@@ -777,16 +814,21 @@ final class MpvEngine {
         }
         hasFileLoaded = false
         didAutoSelectAudioForCurrentFile = false
+        isLiveProfile = isLive
         lastObservedPos = 0
         lastObservedDur = 0
+        lastObservedCacheTime = 0
+        lastObservedSeekable = false
+        lastDispatchedPos = -1
+        liveRecoveryTimestamps.removeAll()
         lastWarnLog = ""
         loadedUrl = url
         stateLock.unlock()
 
         applyNetworkHeaders(headers)
-        setPropString("start", startSec > 5.0 ? String(format: "+%.2f", startSec) : "none")
+        setPropString("start", (!isLive && startSec > 5.0) ? String(format: "+%.2f", startSec) : "none")
         setPropString("sid", "no")
-        mpvDiagLog("loadNewServer url=\(redactUrlForLog(url)) startSec=\(Int(startSec))")
+        mpvDiagLog("loadNewServer url=\(redactUrlForLog(url)) startSec=\(isLive ? 0 : Int(startSec)) isLive=\(isLive)")
         sendLoadFile(url)
         setPaused(false)
     }
@@ -857,6 +899,40 @@ final class MpvEngine {
 
     func seekAbsolute(seconds: Double) {
         sendCommandAsync(["seek", String(format: "%.3f", max(0, seconds)), "absolute"])
+    }
+
+    func seekKeyframe(seconds: Double) {
+        sendCommandAsync(["seek", String(format: "%.3f", max(0, seconds)), "absolute+keyframes"])
+    }
+
+    /// Smoothly jumps back to the safe live sync edge (~9s / ~2-3 segments behind raw tail,
+    /// NEVER raw duration or an incomplete tail segment). Reloads cleanly if non-seekable.
+    func jumpToSafeLiveEdge() {
+        stateLock.lock()
+        let dead = destroyed
+        let h = mpv
+        let u = loadedUrl
+        let seekable = lastObservedSeekable
+        let cachedEnd = lastObservedCacheTime
+        let dur = lastObservedDur
+        let pos = lastObservedPos
+        stateLock.unlock()
+        guard !dead else { return }
+
+        var liveHead = max(cachedEnd, dur, pos)
+        if let h, let rawCache = getPropString(handle: h, "demuxer-cache-time"), let d = Double(rawCache), d.isFinite {
+            liveHead = max(liveHead, d)
+        }
+        if seekable && liveHead > 12.0 {
+            let safeTarget = max(0.0, liveHead - 9.0)
+            seekKeyframe(seconds: safeTarget)
+            setPaused(false)
+        } else if !u.isEmpty {
+            // Re-open stream so FFmpeg HLS demuxer joins cleanly at live_start_index=-3
+            setPropString("start", "none")
+            sendLoadFile(u)
+            setPaused(false)
+        }
     }
 
     func setSpeed(_ speed: Float) {
@@ -962,8 +1038,37 @@ final class MpvEngine {
                     let pos = lastObservedPos
                     let dur = lastObservedDur
                     let detail = lastWarnLog
+                    let live = isLiveProfile
+                    let urlNow = loadedUrl
+                    var shouldAutoRecoverLive = false
+                    if live && loaded && !urlNow.isEmpty && (reason == MPV_END_FILE_REASON_EOF || reason == MPV_END_FILE_REASON_ERROR) {
+                        let now = Date().timeIntervalSince1970
+                        liveRecoveryTimestamps = liveRecoveryTimestamps.filter { now - $0 <= 20.0 }
+                        if liveRecoveryTimestamps.count < 3 {
+                            liveRecoveryTimestamps.append(now)
+                            shouldAutoRecoverLive = true
+                        }
+                    }
                     stateLock.unlock()
-                    mpvDiagLog("MPV_EVENT_END_FILE reason=\(reason) err=\(errCode) loaded=\(loaded) pos=\(pos) dur=\(dur)")
+                    mpvDiagLog("MPV_EVENT_END_FILE reason=\(reason) err=\(errCode) loaded=\(loaded) pos=\(pos) dur=\(dur) live=\(live)")
+                    if shouldAutoRecoverLive {
+                        mpvDiagLog("Live stream discontinuity/EOF — auto-rejoining safe live edge")
+                        DispatchQueue.main.async { [weak self] in
+                            self?.onBufferingChanged?(true)
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                            guard let self else { return }
+                            self.stateLock.lock()
+                            let stillAlive = !self.destroyed && self.loadedUrl == urlNow
+                            self.stateLock.unlock()
+                            if stillAlive {
+                                self.setPropString("start", "none")
+                                self.sendLoadFile(urlNow)
+                                self.setPaused(false)
+                            }
+                        }
+                        break
+                    }
                     // Ignore MPV_END_FILE_REASON_STOP (2) & QUIT (3) fired when loadNewServer replaces the active file!
                     if reason == MPV_END_FILE_REASON_EOF {
                         if !loaded || (dur <= 0 && pos < 2.0) {
@@ -991,13 +1096,67 @@ final class MpvEngine {
                 switch propName {
                 case "time-pos":
                     if prop.format == MPV_FORMAT_DOUBLE, let d = prop.data?.assumingMemoryBound(to: Double.self).pointee, d.isFinite {
-                        stateLock.lock(); lastObservedPos = max(0, d); stateLock.unlock()
-                        DispatchQueue.main.async { [weak self] in self?.onTimePosChanged?(max(0, d)) }
+                        let pos = max(0, d)
+                        stateLock.lock()
+                        lastObservedPos = pos
+                        // Throttle UI dispatches to ~4Hz (every 0.25s) instead of 60Hz to avoid main-thread jank
+                        let shouldDispatch = (lastDispatchedPos < 0) || (abs(pos - lastDispatchedPos) >= 0.25)
+                        if shouldDispatch { lastDispatchedPos = pos }
+                        let cacheEnd = max(lastObservedCacheTime, lastObservedDur)
+                        let seekable = lastObservedSeekable
+                        let detectedLive = isLiveProfile || (lastObservedDur <= 0 && lastObservedCacheTime > 0 && pos > 0)
+                        stateLock.unlock()
+                        if shouldDispatch {
+                            DispatchQueue.main.async { [weak self] in
+                                self?.onTimePosChanged?(pos)
+                                if detectedLive {
+                                    self?.onLiveMetricsChanged?(cacheEnd, seekable, detectedLive)
+                                }
+                            }
+                        }
                     }
                 case "duration":
                     if prop.format == MPV_FORMAT_DOUBLE, let d = prop.data?.assumingMemoryBound(to: Double.self).pointee, d.isFinite && d > 0 {
-                        stateLock.lock(); lastObservedDur = d; stateLock.unlock()
-                        DispatchQueue.main.async { [weak self] in self?.onDurationChanged?(d) }
+                        stateLock.lock()
+                        lastObservedDur = d
+                        let cacheEnd = max(lastObservedCacheTime, d)
+                        let seekable = lastObservedSeekable
+                        let live = isLiveProfile
+                        stateLock.unlock()
+                        DispatchQueue.main.async { [weak self] in
+                            self?.onDurationChanged?(d)
+                            if live {
+                                self?.onLiveMetricsChanged?(cacheEnd, seekable, true)
+                            }
+                        }
+                    }
+                case "demuxer-cache-time":
+                    if prop.format == MPV_FORMAT_DOUBLE, let d = prop.data?.assumingMemoryBound(to: Double.self).pointee, d.isFinite && d > 0 {
+                        stateLock.lock()
+                        lastObservedCacheTime = d
+                        let cacheEnd = max(d, lastObservedDur)
+                        let seekable = lastObservedSeekable
+                        let detectedLive = isLiveProfile || (lastObservedDur <= 0 && d > 0 && lastObservedPos > 0)
+                        stateLock.unlock()
+                        if detectedLive {
+                            DispatchQueue.main.async { [weak self] in
+                                self?.onLiveMetricsChanged?(cacheEnd, seekable, detectedLive)
+                            }
+                        }
+                    }
+                case "seekable":
+                    if prop.format == MPV_FORMAT_FLAG, let f = prop.data?.assumingMemoryBound(to: Int32.self).pointee {
+                        let seekable = (f != 0)
+                        stateLock.lock()
+                        lastObservedSeekable = seekable
+                        let cacheEnd = max(lastObservedCacheTime, lastObservedDur)
+                        let live = isLiveProfile
+                        stateLock.unlock()
+                        if live {
+                            DispatchQueue.main.async { [weak self] in
+                                self?.onLiveMetricsChanged?(cacheEnd, seekable, true)
+                            }
+                        }
                     }
                 case "pause":
                     if prop.format == MPV_FORMAT_FLAG, let f = prop.data?.assumingMemoryBound(to: Int32.self).pointee {

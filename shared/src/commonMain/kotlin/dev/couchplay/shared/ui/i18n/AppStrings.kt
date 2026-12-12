@@ -274,6 +274,9 @@ data class AppStrings(
     val rewatchBtn: String,
     val rewatchBadge: String,
     val rewatchStartLabel: String,
+    // Live Player Controls
+    val playerLiveBadge: String,
+    val playerBackToLive: String,
 ) {
     fun categoryLabel(category: ContentCategory): String = when (category) {
         ContentCategory.MOVIES -> catMovies
@@ -552,6 +555,8 @@ val EnglishStrings = AppStrings(
     rewatchBtn = "Rewatch",
     rewatchBadge = "REWATCH",
     rewatchStartLabel = "Start from beginning",
+    playerLiveBadge = "LIVE",
+    playerBackToLive = "Back to Live",
 )
 
 val FrenchStrings = AppStrings(
@@ -814,6 +819,8 @@ val FrenchStrings = AppStrings(
     rewatchBtn = "Revoir",
     rewatchBadge = "REVOIR",
     rewatchStartLabel = "Recommencer au début",
+    playerLiveBadge = "DIRECT",
+    playerBackToLive = "Retour au direct",
 )
 
 fun stringsForLanguage(code: String): AppStrings =

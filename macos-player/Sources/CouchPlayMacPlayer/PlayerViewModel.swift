@@ -134,6 +134,7 @@ struct EmbeddedPlayerConfig: Codable {
     var episodes: [SessionEpisodeOption] = []
     var forceRemux: Bool = false
     var isLive: Bool = false
+    var isFrench: Bool = false
     var accentColorHex: String = "#E50914"
     var preferredQuality: String = "1080p"
     var preferredAudioLang: String = "en"
@@ -163,6 +164,7 @@ struct EmbeddedPlayerConfig: Codable {
         episodes = try c.decodeIfPresent([SessionEpisodeOption].self, forKey: .episodes) ?? []
         forceRemux = try c.decodeIfPresent(Bool.self, forKey: .forceRemux) ?? false
         isLive = try c.decodeIfPresent(Bool.self, forKey: .isLive) ?? false
+        isFrench = try c.decodeIfPresent(Bool.self, forKey: .isFrench) ?? false
         accentColorHex = try c.decodeIfPresent(String.self, forKey: .accentColorHex) ?? "#E50914"
         preferredQuality = try c.decodeIfPresent(String.self, forKey: .preferredQuality) ?? "1080p"
         preferredAudioLang = try c.decodeIfPresent(String.self, forKey: .preferredAudioLang) ?? "en"
@@ -219,9 +221,19 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     var statusNote: String? = nil
     var positionSec: Double = 0
     var durationSec: Double = 0
+    var detectedLiveStream: Bool = false
+    var liveEdgeSec: Double = 0
+    var liveSeekable: Bool = false
+    var behindLiveSec: Double = 0
     var volume: Float = 1.0
     var isMuted: Bool = false
     var speed: Float
+
+    var isLiveStream: Bool { config.isLive || detectedLiveStream }
+    var isBehindLive: Bool { isLiveStream && behindLiveSec > 15.0 }
+    var safeLiveEdgeSec: Double { max(0.0, liveEdgeSec - 9.0) }
+    var liveBadgeText: String { config.isFrench ? "DIRECT" : "LIVE" }
+    var backToLiveText: String { config.isFrench ? "Retour au direct" : "Back to Live" }
 
     var hudVisible: Bool = true
     var activePopover: PlayerPopover? = nil
@@ -496,12 +508,14 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             if !parts.isEmpty { subtitle = parts.joined(separator: " · ") }
         }
 
-        let resumeSec = positionSec > 0.5 ? positionSec : (config.startMs > 500 ? Double(config.startMs) / 1000.0 : 0.0)
+        let resumeSec = isLiveStream
+            ? 0.0
+            : (positionSec > 0.5 ? positionSec : (config.startMs > 500 ? Double(config.startMs) / 1000.0 : 0.0))
         armServerWatchdog(forStreamId: stream.id)
         if !autoTesting {
             didFailoverFromInitial = false
         }
-        mpv.loadNewServer(url: stream.url, headers: stream.headers, startSec: resumeSec)
+        mpv.loadNewServer(url: stream.url, headers: stream.headers, startSec: resumeSec, isLive: isLiveStream)
         if activePopover == .streams { onPopoverChanged?() }
         notifyState()
     }
@@ -581,6 +595,12 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 self.statusNote = nil
                 self.isBuffering = false
             }
+            if self.isLiveStream {
+                self.liveEdgeSec = max(self.liveEdgeSec, pos)
+                self.behindLiveSec = max(0.0, self.liveEdgeSec - pos)
+                self.notifyState()
+                return
+            }
             self.updateSubtitleText(posMs: Int64(pos * 1000.0))
             self.notifyState()
 
@@ -599,7 +619,26 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         engine.onDurationChanged = { [weak self] dur in
             guard let self, !self.isCleanedUp else { return }
             self.durationSec = dur
+            if self.isLiveStream {
+                self.liveEdgeSec = max(self.liveEdgeSec, dur)
+                self.behindLiveSec = max(0.0, self.liveEdgeSec - self.positionSec)
+            }
             self.updateNowPlayingInfo()
+            self.notifyState()
+        }
+
+        engine.onLiveMetricsChanged = { [weak self] cacheEnd, seekable, detectedLive in
+            guard let self, !self.isCleanedUp else { return }
+            if detectedLive && !self.detectedLiveStream {
+                self.detectedLiveStream = true
+                self.speed = 1.0
+            }
+            self.liveSeekable = seekable
+            let head = max(cacheEnd, self.durationSec, self.positionSec)
+            if head > 0 {
+                self.liveEdgeSec = max(self.liveEdgeSec, head)
+                self.behindLiveSec = max(0.0, self.liveEdgeSec - self.positionSec)
+            }
             self.notifyState()
         }
 
@@ -610,7 +649,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 self.scheduleHudHide()
             } else {
                 self.revealHud(autoHide: false)
-                if self.durationSec > 0 {
+                if !self.isLiveStream && self.durationSec > 0 {
                     self.emitJson([
                         "type": "tick",
                         "posMs": Int64(self.positionSec * 1000.0),
@@ -664,18 +703,19 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             self.handleServerAttemptFailure(reason: errMsg)
         }
 
-        let startSec = config.startMs > 5000 ? Double(config.startMs) / 1000.0 : 0.0
+        let startSec = config.isLive ? 0.0 : (config.startMs > 5000 ? Double(config.startMs) / 1000.0 : 0.0)
         armServerWatchdog(forStreamId: currentStreamId)
         let started = engine.attachAndStart(
             layer: layer,
             url: config.url,
             headers: config.headers,
             startSec: startSec,
-            speed: speed,
+            speed: config.isLive ? 1.0 : speed,
             subSize: subSize,
             subColorHex: subColorHex,
             subBgOpacity: subBgOpacity,
-            preferredAudioLang: config.preferredAudioLang
+            preferredAudioLang: config.preferredAudioLang,
+            isLive: config.isLive
         )
         if !started {
             cancelServerWatchdogs()
@@ -804,12 +844,14 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
     func stopPlayback() {
         pausePlayback()
-        emitJson([
-            "type": "tick",
-            "posMs": Int64(max(0, positionSec) * 1000.0),
-            "durMs": Int64(max(0, durationSec) * 1000.0),
-            "playing": false,
-        ])
+        if !isLiveStream {
+            emitJson([
+                "type": "tick",
+                "posMs": Int64(max(0, positionSec) * 1000.0),
+                "durMs": Int64(max(0, durationSec) * 1000.0),
+                "playing": false,
+            ])
+        }
     }
 
     private func setupRemoteMediaCommands() {
@@ -871,9 +913,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0.0, positionSec),
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(speed) : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(speed),
-            MPNowPlayingInfoPropertyIsLiveStream: config.isLive,
+            MPNowPlayingInfoPropertyIsLiveStream: isLiveStream,
         ]
-        if durationSec > 0 && !config.isLive {
+        if durationSec > 0 && !isLiveStream {
             info[MPMediaItemPropertyPlaybackDuration] = durationSec
         }
         infoCenter.nowPlayingInfo = info
@@ -929,7 +971,56 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         notifyState()
     }
 
+    func jumpToLive() {
+        revealHud(autoHide: true)
+        if let mpv = mpvEngine {
+            mpv.jumpToSafeLiveEdge()
+            behindLiveSec = 0
+            isPlaying = true
+            showToast(symbol: "dot.radiowaves.left.and.right", text: liveBadgeText)
+            updateNowPlayingInfo()
+            notifyState()
+            return
+        }
+        if let curItem = player.currentItem,
+           let lastRange = curItem.seekableTimeRanges.last?.timeRangeValue {
+            let start = CMTimeGetSeconds(lastRange.start)
+            let end = CMTimeGetSeconds(CMTimeRangeGetEnd(lastRange))
+            if end.isFinite && end > 0 {
+                let safeTarget = max(start.isFinite ? start : 0.0, end - 9.0)
+                player.seek(
+                    to: CMTime(seconds: safeTarget, preferredTimescale: 600),
+                    toleranceBefore: .positiveInfinity,
+                    toleranceAfter: .positiveInfinity
+                )
+                positionSec = safeTarget
+                liveEdgeSec = max(liveEdgeSec, end)
+            }
+        }
+        behindLiveSec = 0
+        player.play()
+        isPlaying = true
+        showToast(symbol: "dot.radiowaves.left.and.right", text: liveBadgeText)
+        updateNowPlayingInfo()
+        notifyState()
+    }
+
     func seekRelative(seconds delta: Double) {
+        if isLiveStream {
+            let safeEdge = safeLiveEdgeSec
+            if delta > 0 && (!liveSeekable || liveEdgeSec <= 15.0 || positionSec + delta >= safeEdge - 3.0) {
+                jumpToLive()
+                return
+            }
+            guard liveSeekable && safeEdge > 5.0 else { return }
+            let target = max(0, min(safeEdge, positionSec + delta))
+            seekTo(seconds: target)
+            showToast(
+                symbol: delta < 0 ? "gobackward.10" : "goforward.10",
+                text: delta < 0 ? "-10s" : "+10s"
+            )
+            return
+        }
         let target = max(0, min(durationSec > 0 ? durationSec : Double.greatestFiniteMagnitude, positionSec + delta))
         seekTo(seconds: target)
         showToast(
@@ -939,6 +1030,29 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func seekTo(seconds: Double) {
+        if isLiveStream {
+            let safeEdge = safeLiveEdgeSec
+            if safeEdge > 5.0 && seconds >= safeEdge - 3.0 {
+                jumpToLive()
+                return
+            }
+            let clamped = max(0, safeEdge > 0 ? min(safeEdge, seconds) : seconds)
+            positionSec = clamped
+            behindLiveSec = max(0.0, liveEdgeSec - clamped)
+            revealHud()
+            if let mpv = mpvEngine {
+                mpv.seekKeyframe(seconds: clamped)
+                notifyState()
+                return
+            }
+            player.seek(
+                to: CMTime(seconds: clamped, preferredTimescale: 600),
+                toleranceBefore: .positiveInfinity,
+                toleranceAfter: .positiveInfinity
+            )
+            notifyState()
+            return
+        }
         let clamped = max(0, durationSec > 0 ? min(durationSec, seconds) : seconds)
         positionSec = clamped
         revealHud()
@@ -1411,8 +1525,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         let isHlsNative = lowerUrl.contains(".m3u8")
         let startSec = config.startMs > 5000 ? Double(config.startMs) / 1000.0 : 0.0
 
-        // HLS playlists play natively in AVPlayer with zero probing overhead
-        if isHlsNative && !config.forceRemux {
+        // Live streams and native HLS playlists play directly in AVPlayer with zero ffprobe/remux overhead
+        if config.isLive || (isHlsNative && !config.forceRemux) {
             attachAvPlayer(urlString: config.url, usingRemux: false)
             return
         }
@@ -2085,6 +2199,13 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             : AVURLAsset(url: mediaUrl)
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .spectral
+        if isLiveStream {
+            item.preferredForwardBufferDuration = 10.0
+            if #available(macOS 10.15, *) {
+                item.automaticallyPreservesTimeOffsetFromLive = true
+            }
+            player.automaticallyWaitsToMinimizeStalling = true
+        }
 
         player.replaceCurrentItem(with: item)
         player.isMuted = isMuted
@@ -2116,13 +2237,17 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                             self.durationSec = max(self.probedDurationSec, self.remuxOffsetSec + seekEnd)
                         } else {
                             let rawDur = CMTimeGetSeconds(curItem.duration)
-                            if rawDur.isFinite && rawDur > 0 { self.durationSec = rawDur }
-                            if self.config.startMs > 5000 && !self.didSeekInitial {
+                            if curItem.duration.isIndefinite || !rawDur.isFinite {
+                                self.detectedLiveStream = true
+                            } else if rawDur > 0 {
+                                self.durationSec = rawDur
+                            }
+                            if !self.isLiveStream && self.config.startMs > 5000 && !self.didSeekInitial {
                                 self.didSeekInitial = true
                                 self.player.seek(to: CMTime(value: self.config.startMs, timescale: 1000))
                             }
                         }
-                        if abs(self.speed - 1.0) > 0.01 {
+                        if !self.isLiveStream && abs(self.speed - 1.0) > 0.01 {
                             self.player.rate = self.speed
                         }
                         self.emitReadyTracks(item: curItem)
@@ -2186,11 +2311,14 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             if !self.readyEmitted && curItem.status == .readyToPlay {
                 self.readyEmitted = true
                 self.isBuffering = false
-                if !self.isUsingRemux && self.config.startMs > 5000 && !self.didSeekInitial {
+                if curItem.duration.isIndefinite {
+                    self.detectedLiveStream = true
+                }
+                if !self.isUsingRemux && !self.isLiveStream && self.config.startMs > 5000 && !self.didSeekInitial {
                     self.didSeekInitial = true
                     self.player.seek(to: CMTime(value: self.config.startMs, timescale: 1000))
                 }
-                if abs(self.speed - 1.0) > 0.01 {
+                if !self.isLiveStream && abs(self.speed - 1.0) > 0.01 {
                     self.player.rate = self.speed
                 }
                 self.emitReadyTracks(item: curItem)
@@ -2209,6 +2337,17 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 let seekEnd = self.currentSeekableEndSec()
                 let total = max(self.probedDurationSec, self.remuxOffsetSec + seekEnd)
                 if total > 0 { self.durationSec = total }
+            } else if self.isLiveStream || curItem.duration.isIndefinite {
+                if curItem.duration.isIndefinite { self.detectedLiveStream = true }
+                if let lastRange = curItem.seekableTimeRanges.last?.timeRangeValue {
+                    let end = CMTimeGetSeconds(CMTimeRangeGetEnd(lastRange))
+                    let span = CMTimeGetSeconds(lastRange.duration)
+                    if end.isFinite && end > 0 {
+                        self.liveEdgeSec = max(self.liveEdgeSec, end)
+                        self.liveSeekable = span.isFinite && span > 15.0
+                        self.behindLiveSec = max(0.0, self.liveEdgeSec - absSec)
+                    }
+                }
             } else {
                 let rawDur = CMTimeGetSeconds(curItem.duration)
                 if rawDur.isFinite && rawDur > 0 { self.durationSec = rawDur }
@@ -2218,10 +2357,10 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             self.isBuffering = (curItem.status == .unknown) || (self.isPlaying && !curItem.isPlaybackLikelyToKeepUp && curItem.isPlaybackBufferEmpty)
 
             // Black-video safety watchdog: if audio plays >2.5s with zero rendered video frames,
-            // auto-upgrade to Apple Silicon VideoToolbox hardware transcode!
+            // auto-upgrade to Apple Silicon VideoToolbox hardware transcode! (Never remux live streams.)
             if self.isVideoDisplaying(item: curItem) {
                 self.videoConfirmedDisplaying = true
-            } else if !self.videoConfirmedDisplaying && self.isPlaying && rawAvSec >= 2.5 && !self.blackVideoFallbackTriggered {
+            } else if !self.isLiveStream && !self.videoConfirmedDisplaying && self.isPlaying && rawAvSec >= 2.5 && !self.blackVideoFallbackTriggered {
                 self.blackVideoFallbackTriggered = true
                 if let ffmpegBin = self.locateBinary("ffmpeg"), !self.forceVideoTranscode {
                     self.forceVideoTranscode = true
@@ -2230,6 +2369,11 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 } else if self.locateBinary("ffmpeg") == nil {
                     self.statusNote = "Video codec unsupported natively — switch Server or install ffmpeg"
                 }
+            }
+
+            if self.isLiveStream {
+                self.notifyState()
+                return
             }
 
             self.updateSubtitleText(posMs: Int64(absSec * 1000.0))

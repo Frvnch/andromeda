@@ -122,6 +122,10 @@ final class LocalHlsServer {
         }
 
         let sliceData = (isPartial && total > 0) ? fullData.subdata(in: rangeStart..<(rangeEnd + 1)) : fullData
+        let isPlaylist = safeName.lowercased().hasSuffix(".m3u8")
+        let cacheHeader = isPlaylist
+            ? "Cache-Control: no-store, no-cache, must-revalidate\r\nPragma: no-cache\r\n"
+            : "Cache-Control: no-store\r\n"
         var header: String
         if isPartial && total > 0 {
             header = "HTTP/1.1 206 Partial Content\r\n" +
@@ -129,14 +133,14 @@ final class LocalHlsServer {
                 "Accept-Ranges: bytes\r\n" +
                 "Content-Range: bytes \(rangeStart)-\(rangeEnd)/\(total)\r\n" +
                 "Content-Length: \(sliceData.count)\r\n" +
-                "Cache-Control: no-cache\r\n" +
+                cacheHeader +
                 "Connection: close\r\n\r\n"
         } else {
             header = "HTTP/1.1 200 OK\r\n" +
                 "Content-Type: \(mime)\r\n" +
                 "Accept-Ranges: bytes\r\n" +
                 "Content-Length: \(sliceData.count)\r\n" +
-                "Cache-Control: no-cache\r\n" +
+                cacheHeader +
                 "Connection: close\r\n\r\n"
         }
 

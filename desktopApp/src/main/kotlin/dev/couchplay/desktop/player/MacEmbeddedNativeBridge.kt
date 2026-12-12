@@ -148,6 +148,7 @@ class EmbeddedMacPlayerSession(
         subStyle: SubtitleStyleConfig,
         headers: Map<String, String>,
         isLive: Boolean = false,
+        isFrench: Boolean = false,
         accentColorHex: String = "#E50914",
         preferredQuality: String = "1080p",
         preferredAudioLang: String = "en",
@@ -173,6 +174,7 @@ class EmbeddedMacPlayerSession(
             put("currentEpisode", currentEpisode)
             put("forceRemux", false)
             put("isLive", isLive)
+            put("isFrench", isFrench)
             put("accentColorHex", accentColorHex)
             put("preferredQuality", preferredQuality)
             put("preferredAudioLang", preferredAudioLang)

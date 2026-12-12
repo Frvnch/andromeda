@@ -514,9 +514,12 @@ final class CinemaRootView: NSView {
     private var isDraggingScrub = false
 
     private let playPauseBtn = NSButton()
+    private var back10Btn: HoverIconButton?
+    private var fwd10Btn: HoverIconButton?
     private let muteBtn = HoverIconButton()
     private let volumeSlider = NSSlider(value: 1.0, minValue: 0.0, maxValue: 1.0, target: nil, action: nil)
     private let timeDisplayLabel = NSTextField(labelWithString: "0:00 / 0:00")
+    private let livePillBtn = NSButton()
     private let ccBtn = HoverIconButton()
     private let audioBtn = HoverIconButton()
     private let speedBtn = HoverIconButton()
@@ -748,16 +751,39 @@ final class CinemaRootView: NSView {
             if dragging { self?.vm.revealHud(autoHide: false) }
         }
         scrubTrack.onSeekFraction = { [weak self] frac in
-            guard let self, self.vm.durationSec > 0 else { return }
+            guard let self else { return }
+            if self.vm.isLiveStream {
+                if frac >= 0.97 {
+                    self.vm.jumpToLive()
+                } else if self.vm.safeLiveEdgeSec > 5.0 {
+                    self.vm.seekTo(seconds: frac * self.vm.safeLiveEdgeSec)
+                }
+                return
+            }
+            guard self.vm.durationSec > 0 else { return }
             self.vm.seekTo(seconds: frac * self.vm.durationSec)
         }
         scrubTrack.onHoverFractionChanged = { [weak self] fracOpt, localX in
             guard let self else { return }
-            if let f = fracOpt, self.vm.durationSec > 0 {
-                self.timeTooltipLabel.stringValue = formatTimecode(f * self.vm.durationSec)
-                let clampedX = max(16, min(self.oscContainer.bounds.width - 70, localX - 10))
-                self.timeTooltipLeading.constant = clampedX
-                self.timeTooltip.isHidden = false
+            if let f = fracOpt {
+                if self.vm.isLiveStream {
+                    if f >= 0.97 || self.vm.safeLiveEdgeSec <= 5.0 {
+                        self.timeTooltipLabel.stringValue = self.vm.liveBadgeText
+                    } else {
+                        let lag = max(0.0, self.vm.liveEdgeSec - f * self.vm.safeLiveEdgeSec)
+                        self.timeTooltipLabel.stringValue = "-\(formatTimecode(lag))"
+                    }
+                    let clampedX = max(16, min(self.oscContainer.bounds.width - 70, localX - 10))
+                    self.timeTooltipLeading.constant = clampedX
+                    self.timeTooltip.isHidden = false
+                } else if self.vm.durationSec > 0 {
+                    self.timeTooltipLabel.stringValue = formatTimecode(f * self.vm.durationSec)
+                    let clampedX = max(16, min(self.oscContainer.bounds.width - 70, localX - 10))
+                    self.timeTooltipLeading.constant = clampedX
+                    self.timeTooltip.isHidden = false
+                } else {
+                    self.timeTooltip.isHidden = true
+                }
             } else {
                 self.timeTooltip.isHidden = true
             }
@@ -781,6 +807,8 @@ final class CinemaRootView: NSView {
 
         let backBtn = makeSymbolButton(symbol: "gobackward.10", pointSize: 15, target: self, action: #selector(onBack10), toolTip: "Back 10s")
         let fwdBtn = makeSymbolButton(symbol: "goforward.10", pointSize: 15, target: self, action: #selector(onFwd10), toolTip: "Forward 10s")
+        self.back10Btn = backBtn
+        self.fwd10Btn = fwdBtn
         configureSymbolButton(muteBtn, symbol: "speaker.wave.2.fill", size: 14, action: #selector(onMuteClick), toolTip: "Mute / Unmute")
 
         volumeSlider.controlSize = .mini
@@ -792,7 +820,16 @@ final class CinemaRootView: NSView {
         timeDisplayLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         timeDisplayLabel.textColor = NSColor.white.withAlphaComponent(0.86)
 
-        let leftGroup = NSStackView(views: [playPauseBtn, backBtn, fwdBtn, muteBtn, volumeSlider, timeDisplayLabel])
+        livePillBtn.isBordered = false
+        livePillBtn.wantsLayer = true
+        livePillBtn.layer?.cornerRadius = 12
+        livePillBtn.target = self
+        livePillBtn.action = #selector(onJumpToLive)
+        livePillBtn.translatesAutoresizingMaskIntoConstraints = false
+        livePillBtn.heightAnchor.constraint(equalToConstant: 25).isActive = true
+        livePillBtn.isHidden = true
+
+        let leftGroup = NSStackView(views: [playPauseBtn, backBtn, fwdBtn, livePillBtn, muteBtn, volumeSlider, timeDisplayLabel])
         leftGroup.orientation = .horizontal
         leftGroup.alignment = .centerY
         leftGroup.spacing = 11
@@ -1204,13 +1241,55 @@ final class CinemaRootView: NSView {
         // Video.js Big Play button when paused (and no error/buffering/popover)
         bigPlayPill.isHidden = vm.isPlaying || vm.isBuffering || vm.errorMessage != nil || vm.activePopover != nil
 
-        // Scrub & Video.js elapsed / duration display
-        scrubTrack.durationSec = vm.durationSec
-        if !isDraggingScrub {
-            scrubTrack.progress = vm.durationSec > 0 ? (vm.positionSec / vm.durationSec) : 0
-            let elapsedStr = formatTimecode(vm.positionSec)
-            let totalStr = vm.durationSec > 0 ? formatTimecode(vm.durationSec) : "0:00"
-            timeDisplayLabel.stringValue = "\(elapsedStr) / \(totalStr)"
+        // Scrub & Video.js elapsed / duration display (or Live DVR + LIVE/DIRECT pill)
+        let showLiveDvr = vm.isLiveStream && vm.liveSeekable && vm.liveEdgeSec > 15.0
+        scrubTrack.isHidden = vm.isLiveStream && !showLiveDvr
+        back10Btn?.isHidden = vm.isLiveStream && !showLiveDvr
+        fwd10Btn?.isHidden = vm.isLiveStream && !showLiveDvr
+        timeDisplayLabel.isHidden = vm.isLiveStream
+        livePillBtn.isHidden = !vm.isLiveStream
+
+        if vm.isLiveStream {
+            if vm.isBehindLive {
+                let lagStr = formatTimecode(vm.behindLiveSec)
+                livePillBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+                livePillBtn.layer?.borderWidth = 1.0
+                livePillBtn.layer?.borderColor = NSColor.white.withAlphaComponent(0.38).cgColor
+                livePillBtn.toolTip = vm.backToLiveText
+                livePillBtn.attributedTitle = NSAttributedString(
+                    string: "   ● \(vm.liveBadgeText) • -\(lagStr)   ",
+                    attributes: [
+                        .foregroundColor: NSColor.white.withAlphaComponent(0.86),
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .bold),
+                    ]
+                )
+            } else {
+                livePillBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.90, green: 0.04, blue: 0.08, alpha: 1.0).cgColor
+                livePillBtn.layer?.borderWidth = 0.0
+                livePillBtn.layer?.borderColor = nil
+                livePillBtn.toolTip = vm.liveBadgeText
+                livePillBtn.attributedTitle = NSAttributedString(
+                    string: "   ● \(vm.liveBadgeText)   ",
+                    attributes: [
+                        .foregroundColor: NSColor.white,
+                        .font: NSFont.systemFont(ofSize: 11.5, weight: .heavy),
+                    ]
+                )
+            }
+            scrubTrack.durationSec = vm.safeLiveEdgeSec
+            if !isDraggingScrub {
+                scrubTrack.progress = !vm.isBehindLive
+                    ? 1.0
+                    : (vm.safeLiveEdgeSec > 0 ? max(0.0, min(1.0, vm.positionSec / vm.safeLiveEdgeSec)) : 1.0)
+            }
+        } else {
+            scrubTrack.durationSec = vm.durationSec
+            if !isDraggingScrub {
+                scrubTrack.progress = vm.durationSec > 0 ? (vm.positionSec / vm.durationSec) : 0
+                let elapsedStr = formatTimecode(vm.positionSec)
+                let totalStr = vm.durationSec > 0 ? formatTimecode(vm.durationSec) : "0:00"
+                timeDisplayLabel.stringValue = "\(elapsedStr) / \(totalStr)"
+            }
         }
 
         let activeYellow = NSColor(calibratedRed: 0.96, green: 0.77, blue: 0.09, alpha: 1.0)
@@ -1234,10 +1313,11 @@ final class CinemaRootView: NSView {
         ccBtn.contentTintColor = (vm.activePopover == .subtitles || vm.selectedSubKey != "off") ? activeYellow : normalTint
         audioBtn.isHidden = false
         audioBtn.contentTintColor = (vm.activePopover == .audio) ? activeYellow : normalTint
+        speedBtn.isHidden = vm.isLiveStream
         speedBtn.contentTintColor = (vm.activePopover == .speed || abs(vm.speed - 1.0) > 0.01) ? activeYellow : normalTint
         streamsBtn.isHidden = vm.streams.isEmpty
         streamsBtn.contentTintColor = (vm.activePopover == .streams) ? activeYellow : normalTint
-        episodesBtn.isHidden = vm.episodes.isEmpty
+        episodesBtn.isHidden = vm.episodes.isEmpty || vm.isLiveStream
         episodesBtn.contentTintColor = (vm.activePopover == .episodes) ? activeYellow : normalTint
         routePicker.isHidden = vm.isMpvActive
         pipBtn.isHidden = vm.isMpvActive || !vm.pipSupported
@@ -1613,6 +1693,7 @@ final class CinemaRootView: NSView {
     @objc private func onPlayPause() { vm.togglePlayPause() }
     @objc private func onBack10() { vm.seekRelative(seconds: -10) }
     @objc private func onFwd10() { vm.seekRelative(seconds: 10) }
+    @objc private func onJumpToLive() { vm.jumpToLive() }
     @objc private func onMuteClick() { vm.toggleMute() }
     @objc private func onVolumeChanged() { vm.setVolume(volumeSlider.floatValue) }
     @objc private func onToggleSubs() { vm.setPopover(.subtitles) }

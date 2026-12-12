@@ -134,9 +134,9 @@ export function sanitizeProxyHeaders(raw?: Record<string, string> | null): Recor
   return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
-export async function signStreamToken(
+async function signStreamTokenWithKey(
   payload: Omit<StreamTokenPayload, "e"> & { ttlMs?: number },
-  secret: string
+  key: CryptoKey
 ): Promise<string> {
   const full: StreamTokenPayload = {
     u: payload.u,
@@ -145,10 +145,17 @@ export async function signStreamToken(
     k: payload.k,
   };
   const payloadB64 = bytesToBase64Url(new TextEncoder().encode(JSON.stringify(full)));
-  const key = await importHmacKey(secret);
   const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadB64));
   const sigB64 = bytesToBase64Url(new Uint8Array(sigBuf));
   return `${payloadB64}.${sigB64}`;
+}
+
+export async function signStreamToken(
+  payload: Omit<StreamTokenPayload, "e"> & { ttlMs?: number },
+  secret: string
+): Promise<string> {
+  const key = await importHmacKey(secret);
+  return signStreamTokenWithKey(payload, key);
 }
 
 export async function verifyStreamToken(token: string, secret: string): Promise<StreamTokenPayload | null> {
@@ -232,6 +239,17 @@ export function inferMediaContentType(upstreamUrl: string, rawContentType: strin
   return "video/mp4";
 }
 
+function isLiveHlsManifestText(playlistText: string): boolean {
+  if (!playlistText.includes("#EXTM3U")) return false;
+  // Master variant playlists don't carry #EXT-X-ENDLIST; only media playlists with segments count as live
+  const hasSegments = playlistText.includes("#EXTINF:");
+  if (!hasSegments) return false;
+  const upper = playlistText.toUpperCase();
+  if (upper.includes("#EXT-X-ENDLIST")) return false;
+  if (upper.includes("#EXT-X-PLAYLIST-TYPE:VOD")) return false;
+  return true;
+}
+
 export async function rewriteHlsPlaylist(
   playlistText: string,
   baseUpstreamUrl: string,
@@ -241,43 +259,45 @@ export async function rewriteHlsPlaylist(
   secret: string
 ): Promise<string> {
   const lines = playlistText.split(/\r?\n/);
-  const out: string[] = [];
+  // Import the HMAC key ONCE per playlist rewrite and sanitize headers once so
+  // live 60-segment manifests sign in parallel without per-line crypto overhead.
+  const hmacKey = await importHmacKey(secret);
+  const cleanHeaders = sanitizeProxyHeaders(headers);
 
   const signResolved = async (ref: string): Promise<string> => {
     const abs = new URL(ref, baseUpstreamUrl).toString();
     const check = isSsrfSafeHttpUrl(abs);
     if (!check.ok) return ref;
-    const tok = await signStreamToken({ u: abs, h: headers, k: kind }, secret);
+    const tok = await signStreamTokenWithKey({ u: abs, h: cleanHeaders, k: kind }, hmacKey);
     return buildProxiedStreamUrl(origin, tok);
   };
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      out.push(line);
-      continue;
-    }
-    if (trimmed.startsWith("#")) {
-      // Rewrite URI="..." attributes inside #EXT-X-KEY, #EXT-X-MAP, #EXT-X-MEDIA, #EXT-X-I-FRAME-STREAM-INF, etc.
-      const uriRegex = /URI="([^"]+)"/g;
-      let match: RegExpExecArray | null;
-      let rebuilt = line;
-      const replacements: Array<{ raw: string; proxied: string }> = [];
-      while ((match = uriRegex.exec(line)) !== null) {
-        const rawUri = match[1];
-        if (rawUri && !rawUri.startsWith("data:")) {
-          const proxied = await signResolved(rawUri);
-          replacements.push({ raw: rawUri, proxied });
+  const out = await Promise.all(
+    lines.map(async (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith("#")) {
+        // Rewrite URI="..." attributes inside #EXT-X-KEY, #EXT-X-MAP, #EXT-X-MEDIA, #EXT-X-I-FRAME-STREAM-INF, etc.
+        const uriRegex = /URI="([^"]+)"/g;
+        const matches: string[] = [];
+        let match: RegExpExecArray | null;
+        while ((match = uriRegex.exec(line)) !== null) {
+          const rawUri = match[1];
+          if (rawUri && !rawUri.startsWith("data:")) {
+            matches.push(rawUri);
+          }
         }
+        if (matches.length === 0) return line;
+        const proxiedList = await Promise.all(matches.map((raw) => signResolved(raw)));
+        let rebuilt = line;
+        for (let i = 0; i < matches.length; i++) {
+          rebuilt = rebuilt.replace(`URI="${matches[i]}"`, `URI="${proxiedList[i]}"`);
+        }
+        return rebuilt;
       }
-      for (const r of replacements) {
-        rebuilt = rebuilt.replace(`URI="${r.raw}"`, `URI="${r.proxied}"`);
-      }
-      out.push(rebuilt);
-    } else {
-      out.push(await signResolved(trimmed));
-    }
-  }
+      return signResolved(trimmed);
+    })
+  );
   return out.join("\n");
 }
 
@@ -322,11 +342,22 @@ export async function handleProxiedStreamRequest(
     outboundHeaders.set("User-Agent", "Andromeda/2.0");
   }
 
-  const upstream = await fetch(verified.u, {
+  const looksLikePlaylistRequest = isHlsPlaylist(verified.u, "");
+  if (looksLikePlaylistRequest || verified.k === "sports") {
+    // Prevent upstream CDNs & Cloudflare edge cache from serving stale live manifests
+    outboundHeaders.set("Cache-Control", "no-cache, no-store");
+    outboundHeaders.set("Pragma", "no-cache");
+  }
+
+  const fetchInit: RequestInit & { cf?: Record<string, unknown> } = {
     method: request.method === "HEAD" ? "HEAD" : "GET",
     headers: outboundHeaders,
     redirect: "follow",
-  });
+  };
+  if (looksLikePlaylistRequest || verified.k === "sports") {
+    fetchInit.cf = { cacheTtl: 0, cacheEverything: false };
+  }
+  const upstream = await fetch(verified.u, fetchInit);
 
   const finalUpstreamUrl = upstream.url || verified.u;
   const contentType = inferMediaContentType(finalUpstreamUrl, upstream.headers.get("Content-Type"));
@@ -345,17 +376,26 @@ export async function handleProxiedStreamRequest(
           verified.k,
           secret
         );
+        const livePlaylist = isLiveHlsManifestText(playlistText);
+        const playlistHeaders: Record<string, string> = {
+          "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+          "Content-Disposition": "inline",
+          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+          "Pragma": "no-cache",
+          "Expires": "0",
+          "Vary": "Origin",
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+          "Access-Control-Allow-Headers": "Range, Origin, Accept, Content-Type",
+          "Access-Control-Expose-Headers":
+            "Content-Length,Content-Range,Accept-Ranges,Content-Type,Content-Disposition,X-Andromeda-Live-Playlist",
+        };
+        if (livePlaylist) {
+          playlistHeaders["X-Andromeda-Live-Playlist"] = "1";
+        }
         return new Response(rewritten, {
           status: 200,
-          headers: {
-            "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
-            "Content-Disposition": "inline",
-            "Cache-Control": "no-store",
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-            "Access-Control-Allow-Headers": "Range, Origin, Accept, Content-Type",
-            "Access-Control-Expose-Headers": "Content-Length,Content-Range,Accept-Ranges,Content-Type,Content-Disposition",
-          },
+          headers: playlistHeaders,
         });
       }
       return new Response(playlistText, {
@@ -363,7 +403,9 @@ export async function handleProxiedStreamRequest(
         headers: {
           "Content-Type": contentType,
           "Content-Disposition": "inline",
-          "Cache-Control": "no-store",
+          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+          "Pragma": "no-cache",
+          "Expires": "0",
           "Access-Control-Allow-Origin": "*",
           "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
           "Access-Control-Allow-Headers": "Range, Origin, Accept, Content-Type",

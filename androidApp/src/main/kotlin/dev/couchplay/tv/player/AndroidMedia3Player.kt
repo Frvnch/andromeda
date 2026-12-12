@@ -120,10 +120,12 @@ import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -160,14 +162,22 @@ import dev.couchplay.shared.ui.components.WiseBatCubeLoader
 import dev.couchplay.shared.ui.components.blockFocusWhen
 import dev.couchplay.shared.ui.components.liquidGlassSurface
 import dev.couchplay.shared.ui.components.resolvePlayerHudFocusAction
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 private const val PLAYER_LOG_TAG = "AndromedaPlayer"
+private const val LIVE_SAFE_OFFSET_MS = 9_000L
+private const val LIVE_MIN_OFFSET_MS = 6_000L
+private const val LIVE_MAX_OFFSET_MS = 16_000L
+private const val LIVE_BEHIND_THRESHOLD_SEC = 15L
+private const val LIVE_MIN_PLAYBACK_SPEED = 0.97f
+private const val LIVE_MAX_PLAYBACK_SPEED = 1.05f
 
 private fun deviceSupports4KHardwareDecode(): Boolean = runCatching {
     MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
@@ -250,9 +260,19 @@ fun AndroidMedia3Player(
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
     val reduceAnimations = LocalReduceAnimations.current
     val scope = rememberCoroutineScope()
     val focusTrapRegistry = LocalFocusTrapRegistry.current
+
+    val initialIsLive = item.isLiveEvent || stream.isLive
+    var detectedLiveStream by remember(stream.id, stream.url) { mutableStateOf(false) }
+    val isLiveStream = initialIsLive || detectedLiveStream
+    var liveWindowDurationMs by remember(stream.id, stream.url) { mutableLongStateOf(0L) }
+    var liveWindowSeekable by remember(stream.id, stream.url) { mutableStateOf(false) }
+    var behindLiveSec by remember(stream.id, stream.url) { mutableLongStateOf(0L) }
+    val hasSeekableTimeline = !isLiveStream || (liveWindowSeekable && liveWindowDurationMs > 15_000L)
+    val isBehindLive = isLiveStream && behindLiveSec > LIVE_BEHIND_THRESHOLD_SEC
 
     var hudVisible by remember { mutableStateOf(true) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
@@ -262,9 +282,9 @@ fun AndroidMedia3Player(
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var playerError by remember { mutableStateOf<String?>(null) }
-    var currentPosMs by remember { mutableLongStateOf(startPositionMs) }
+    var currentPosMs by remember { mutableLongStateOf(if (initialIsLive) 0L else startPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var currentSpeed by remember { mutableFloatStateOf(playerSettings.defaultSpeed) }
+    var currentSpeed by remember { mutableFloatStateOf(if (initialIsLive) 1.0f else playerSettings.defaultSpeed) }
     var seekPreview by remember { mutableStateOf<SeekPreviewState?>(null) }
     val seekAccelerator = remember { PlayerSeekAccelerator() }
 
@@ -291,13 +311,15 @@ fun AndroidMedia3Player(
     val scrubBarFocus = hudFocusRequesters.getValue(PlayerHudControlId.SEEKBAR)
     val focusRefs = remember { PlayerFocusRefs() }
     val latestStream by rememberUpdatedState(stream)
+    val latestIsLive by rememberUpdatedState(isLiveStream)
+    val latestHasSeekableTimeline by rememberUpdatedState(hasSeekableTimeline)
 
     fun hudControlModifier(controlId: PlayerHudControlId): Modifier =
         Modifier
             .semantics { testTag = "hud-control-${controlId.tag}" }
             .focusRequester(hudFocusRequesters.getValue(controlId))
             .focusProperties {
-                if (controlId != PlayerHudControlId.SEEKBAR && !latestStream.isLive) {
+                if (controlId != PlayerHudControlId.SEEKBAR && latestHasSeekableTimeline) {
                     up = scrubBarFocus
                 }
             }
@@ -337,6 +359,8 @@ fun AndroidMedia3Player(
 
     val okHttp = remember {
         OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -349,26 +373,60 @@ fun AndroidMedia3Player(
             .build()
     }
 
-    // Reuse a single ExoPlayer across quality/server switches so the SurfaceView and decoders
-    // stay warm and HUD focus is never disturbed by view teardown.
-    val exoPlayer = remember {
+    val timelineWindow = remember { Timeline.Window() }
+    val liveRecoveryTimestamps = remember(stream.id, stream.url) { mutableListOf<Long>() }
+
+    // Dedicated Live Playback Profile vs VOD Profile:
+    // - Live keeps a safe 9s target offset (~3 segments), smooth 0.97x..1.05x catch-up bounds,
+    //   2.5s/5.0s rebuffer margins, and a 60s keyframe back-buffer for instant play rewatches.
+    // - VOD keeps the exact Chromecast HD-tuned buffer profile intact.
+    val exoPlayer = remember(initialIsLive) {
         val dsFactory = OkHttpDataSource.Factory(okHttp)
-        val mediaSourceFactory = DefaultMediaSourceFactory(context).setDataSourceFactory(dsFactory)
-        // EXTENSION_RENDERER_MODE_ON: uses platform decoders/passthrough first and automatically
+        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(dsFactory)
+            .setLiveTargetOffsetMs(LIVE_SAFE_OFFSET_MS)
+            .setLiveMinOffsetMs(LIVE_MIN_OFFSET_MS)
+            .setLiveMaxOffsetMs(LIVE_MAX_OFFSET_MS)
+            .setLiveMinSpeed(LIVE_MIN_PLAYBACK_SPEED)
+            .setLiveMaxSpeed(LIVE_MAX_PLAYBACK_SPEED)
+        // EXTENSION_RENDERER_MODE_ON: uses platform hardware decoders/passthrough first and automatically
         // falls back to bundled FFmpeg audio decoder for AC3, E-AC-3, DTS, DTS-HD, TrueHD, MLP.
         val renderersFactory = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
-        // Bounded buffer tuned for Chromecast HD (1.5 GB RAM) to prevent 100MB+ GC spikes on MKVs
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 30_000,
-                /* bufferForPlaybackMs = */ 2_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 4_000,
-            )
-            .setTargetBufferBytes(32 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
+        val loadControl = if (initialIsLive) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 30_000,
+                    /* bufferForPlaybackMs = */ 2_500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 5_000,
+                )
+                .setBackBuffer(
+                    /* backBufferDurationMs = */ 60_000,
+                    /* retainBackBufferFromKeyframe = */ true,
+                )
+                .setTargetBufferBytes(32 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        } else {
+            // Bounded buffer tuned for Chromecast HD (1.5 GB RAM) to prevent 100MB+ GC spikes on MKVs
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 30_000,
+                    /* bufferForPlaybackMs = */ 2_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ 4_000,
+                )
+                .setTargetBufferBytes(32 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+        }
+        val liveSpeedControl = DefaultLivePlaybackSpeedControl.Builder()
+            .setFallbackMinPlaybackSpeed(LIVE_MIN_PLAYBACK_SPEED)
+            .setFallbackMaxPlaybackSpeed(LIVE_MAX_PLAYBACK_SPEED)
+            .setMaxLiveOffsetErrorMsForUnitSpeed(1_500L)
+            .setTargetLiveOffsetIncrementOnRebufferMs(1_500L)
             .build()
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -378,6 +436,7 @@ fun AndroidMedia3Player(
         ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setLivePlaybackSpeedControl(liveSpeedControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -390,8 +449,48 @@ fun AndroidMedia3Player(
                     .setPreferredAudioLanguages(*preferredAudioLangs.toTypedArray())
                     .setPreferredTextLanguages(*allowedSubLangs.toTypedArray())
                     .build()
-                playbackParameters = PlaybackParameters(playerSettings.defaultSpeed)
+                playbackParameters = PlaybackParameters(if (initialIsLive) 1.0f else playerSettings.defaultSpeed)
             }
+    }
+
+    fun resolveSafeLiveEdgeMs(): Long {
+        val timeline = exoPlayer.currentTimeline
+        if (!timeline.isEmpty) {
+            val idx = exoPlayer.currentMediaItemIndex.coerceIn(0, timeline.windowCount - 1)
+            timeline.getWindow(idx, timelineWindow)
+            val winDur = timelineWindow.durationMs
+            if (winDur != C.TIME_UNSET && winDur > 0L) {
+                // Never seek to raw tail duration (incomplete segment); stay ~9s behind tail.
+                return (winDur - LIVE_SAFE_OFFSET_MS).coerceAtLeast(0L)
+            }
+        }
+        val dur = exoPlayer.duration
+        return if (dur != C.TIME_UNSET && dur > LIVE_SAFE_OFFSET_MS) dur - LIVE_SAFE_OFFSET_MS else 0L
+    }
+
+    fun jumpToSafeLiveEdge(reprepare: Boolean = false) {
+        val timeline = exoPlayer.currentTimeline
+        val hasWindow = !timeline.isEmpty
+        if (hasWindow) {
+            val idx = exoPlayer.currentMediaItemIndex.coerceIn(0, timeline.windowCount - 1)
+            timeline.getWindow(idx, timelineWindow)
+            val winDur = timelineWindow.durationMs
+            if (!reprepare && winDur != C.TIME_UNSET && winDur > LIVE_SAFE_OFFSET_MS + 3_000L && timelineWindow.isSeekable) {
+                val safeTarget = (winDur - LIVE_SAFE_OFFSET_MS).coerceAtLeast(0L)
+                exoPlayer.seekTo(safeTarget)
+                currentPosMs = safeTarget
+            } else {
+                exoPlayer.seekToDefaultPosition()
+            }
+        } else {
+            exoPlayer.seekToDefaultPosition()
+        }
+        if (reprepare || exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
+            exoPlayer.prepare()
+        }
+        exoPlayer.playWhenReady = true
+        behindLiveSec = 0L
+        hudInteractionTick++
     }
 
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
@@ -448,7 +547,7 @@ fun AndroidMedia3Player(
             failedServerIds.add(stream.id)
             val next = findNextUntriedServer()
             if (next != null) {
-                latestOnSwitchStream(next, currentPosMs.coerceAtLeast(latestStartPositionMs))
+                latestOnSwitchStream(next, if (latestIsLive) 0L else currentPosMs.coerceAtLeast(latestStartPositionMs))
             }
         }
     }
@@ -479,10 +578,21 @@ fun AndroidMedia3Player(
                 .setSelectionFlags(flags)
                 .build()
         }
-        val mediaItem = Media3Item.Builder()
+        val mediaItemBuilder = Media3Item.Builder()
             .setUri(stream.url)
             .setSubtitleConfigurations(subConfigs)
-            .build()
+        if (initialIsLive) {
+            mediaItemBuilder.setLiveConfiguration(
+                Media3Item.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(LIVE_SAFE_OFFSET_MS)
+                    .setMinOffsetMs(LIVE_MIN_OFFSET_MS)
+                    .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
+                    .setMinPlaybackSpeed(LIVE_MIN_PLAYBACK_SPEED)
+                    .setMaxPlaybackSpeed(LIVE_MAX_PLAYBACK_SPEED)
+                    .build(),
+            )
+        }
+        val mediaItem = mediaItemBuilder.build()
 
         exoPlayer.stop()
         val preferredAudioLangs = AudioLanguageFilter.preferredAudioLanguageCodes(
@@ -494,9 +604,11 @@ fun AndroidMedia3Player(
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, userExplicitlyDisabledSubtitles)
             .build()
+        exoPlayer.playbackParameters = PlaybackParameters(if (initialIsLive) 1.0f else currentSpeed)
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
-        if (startPositionMs > 5_000L) exoPlayer.seekTo(startPositionMs)
+        // Never seek to a VOD resume offset or segment 0 on live streams; join at the configured safe live edge.
+        if (!initialIsLive && startPositionMs > 5_000L) exoPlayer.seekTo(startPositionMs)
         exoPlayer.playWhenReady = true
     }
 
@@ -515,7 +627,7 @@ fun AndroidMedia3Player(
                         if (exoPlayer.isPlaying) latestOnFirstFrameRendered()
                     }
                 }
-                if (!playing && exoPlayer.duration > 0L) {
+                if (!latestIsLive && !playing && exoPlayer.duration > 0L) {
                     latestOnSaveProgress(exoPlayer.currentPosition, exoPlayer.duration, latestStream.url)
                 }
             }
@@ -524,6 +636,11 @@ fun AndroidMedia3Player(
                 isBuffering = (state == Player.STATE_BUFFERING)
                 if (state == Player.STATE_READY) {
                     connectedStreamUrlRef.set(latestStream.url)
+                    if (!detectedLiveStream && (exoPlayer.isCurrentMediaItemLive || exoPlayer.isCurrentMediaItemDynamic)) {
+                        detectedLiveStream = true
+                        exoPlayer.playbackParameters = PlaybackParameters(1.0f)
+                        currentSpeed = 1.0f
+                    }
                     val tracks = exoPlayer.currentTracks
                     val hasVideoGroup = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
                     val videoSelected = tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
@@ -539,7 +656,7 @@ fun AndroidMedia3Player(
                         failedServerIds.add(latestStream.id)
                         val next = findNextUntriedServer()
                         if (next != null) {
-                            latestOnSwitchStream(next, currentPosMs.coerceAtLeast(latestStartPositionMs))
+                            latestOnSwitchStream(next, if (latestIsLive) 0L else currentPosMs.coerceAtLeast(latestStartPositionMs))
                         } else {
                             playerError = "Video format (${latestStream.qualityTag.ifBlank { "4K / Dolby Vision" }}) is not supported on this device. Switch to a 1080p stream."
                             isBuffering = false
@@ -549,13 +666,25 @@ fun AndroidMedia3Player(
                 }
                 val nextEp = latestNextEpisode
                 if (state == Player.STATE_ENDED) {
-                    val dur = exoPlayer.duration.coerceAtLeast(0L)
-                    if (dur > 0L) {
-                        latestOnSaveProgress(dur, dur, latestStream.url)
-                    }
-                    if (nextEp != null && latestPlayerSettings.autoPlayNext && !latestAutoPlayDismissed) {
-                        autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
-                        autoPlayVisible = true
+                    if (latestIsLive) {
+                        // Live HLS discontinuity / temporary playlist stall -> cleanly rejoin safe live edge
+                        val now = System.currentTimeMillis()
+                        liveRecoveryTimestamps.removeAll { now - it > 20_000L }
+                        if (liveRecoveryTimestamps.size < 3) {
+                            liveRecoveryTimestamps.add(now)
+                            Log.w(PLAYER_LOG_TAG, "Live stream reached STATE_ENDED; rejoining safe live edge (attempt ${liveRecoveryTimestamps.size}/3)")
+                            jumpToSafeLiveEdge(reprepare = true)
+                            return
+                        }
+                    } else {
+                        val dur = exoPlayer.duration.coerceAtLeast(0L)
+                        if (dur > 0L) {
+                            latestOnSaveProgress(dur, dur, latestStream.url)
+                        }
+                        if (nextEp != null && latestPlayerSettings.autoPlayNext && !latestAutoPlayDismissed) {
+                            autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
+                            autoPlayVisible = true
+                        }
                     }
                 }
             }
@@ -626,10 +755,37 @@ fun AndroidMedia3Player(
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.e(PLAYER_LOG_TAG, "Playback error stream=${latestStream.id} code=${error.errorCodeName}: ${error.message}", error)
+                // Non-fatal live stream recovery: behind-live-window, PTS/discontinuity parsing glitches,
+                // or brief upstream drops recover straight back to the safe live edge instead of failing.
+                if (latestIsLive) {
+                    val isRecoverableLiveError =
+                        error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+                    if (isRecoverableLiveError) {
+                        val now = System.currentTimeMillis()
+                        liveRecoveryTimestamps.removeAll { now - it > 20_000L }
+                        if (liveRecoveryTimestamps.size < 3) {
+                            liveRecoveryTimestamps.add(now)
+                            Log.w(
+                                PLAYER_LOG_TAG,
+                                "Recovering live stream ${latestStream.id} from ${error.errorCodeName} (attempt ${liveRecoveryTimestamps.size}/3)",
+                            )
+                            playerError = null
+                            isBuffering = true
+                            jumpToSafeLiveEdge(reprepare = true)
+                            return
+                        }
+                    }
+                }
                 failedServerIds.add(latestStream.id)
                 val next = findNextUntriedServer()
                 if (next != null) {
-                    latestOnSwitchStream(next, currentPosMs.coerceAtLeast(latestStartPositionMs))
+                    latestOnSwitchStream(next, if (latestIsLive) 0L else currentPosMs.coerceAtLeast(latestStartPositionMs))
                     return
                 }
                 playerError = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
@@ -641,7 +797,7 @@ fun AndroidMedia3Player(
         onDispose {
             val pos = exoPlayer.currentPosition
             val dur = exoPlayer.duration
-            if (dur > 0L) latestOnSaveProgress(pos, dur, latestStream.url)
+            if (!latestIsLive && dur > 0L) latestOnSaveProgress(pos, dur, latestStream.url)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -652,16 +808,53 @@ fun AndroidMedia3Player(
         while (true) {
             delay(1000L)
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val dur = exoPlayer.duration.coerceAtLeast(0L)
-            currentPosMs = pos
-            durationMs = dur
+            val rawDur = exoPlayer.duration
+            val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
+            if (!detectedLiveStream && (exoPlayer.isCurrentMediaItemLive || exoPlayer.isCurrentMediaItemDynamic)) {
+                detectedLiveStream = true
+                exoPlayer.playbackParameters = PlaybackParameters(1.0f)
+                currentSpeed = 1.0f
+            }
+
+            if (latestIsLive) {
+                val timeline = exoPlayer.currentTimeline
+                var winDur = dur
+                var seekable = false
+                if (!timeline.isEmpty) {
+                    val idx = exoPlayer.currentMediaItemIndex.coerceIn(0, timeline.windowCount - 1)
+                    timeline.getWindow(idx, timelineWindow)
+                    if (timelineWindow.durationMs != C.TIME_UNSET && timelineWindow.durationMs > 0L) {
+                        winDur = timelineWindow.durationMs
+                    }
+                    seekable = timelineWindow.isSeekable
+                }
+                if (liveWindowDurationMs != winDur) liveWindowDurationMs = winDur
+                if (liveWindowSeekable != seekable) liveWindowSeekable = seekable
+
+                val liveOffsetMs = exoPlayer.currentLiveOffset
+                val lagMs = when {
+                    liveOffsetMs != C.TIME_UNSET && liveOffsetMs >= 0L -> liveOffsetMs
+                    winDur > 0L -> (winDur - pos).coerceAtLeast(0L)
+                    else -> 0L
+                }
+                val nextBehindSec = (lagMs / 1000L).coerceAtLeast(0L)
+                if (behindLiveSec != nextBehindSec) behindLiveSec = nextBehindSec
+                if (currentPosMs != pos) currentPosMs = pos
+                if (durationMs != winDur) durationMs = winDur
+                // Zero VOD overhead on live streams: never save progress, never trigger 90% watched,
+                // never trigger Simkl or AutoPlay Next.
+                continue
+            }
+
+            if (currentPosMs != pos) currentPosMs = pos
+            if (durationMs != dur) durationMs = dur
             if (exoPlayer.isPlaying) {
                 tickCount++
                 if (tickCount % 10 == 0 && dur > 0L) latestOnSaveProgress(pos, dur, latestStream.url)
             }
 
             // Auto-mark watched (local + cloud + Simkl) once playback reaches 90% of total duration
-            if (!latestStream.isLive && !autoWatchedTriggeredForSession &&
+            if (!autoWatchedTriggeredForSession &&
                 dur >= 30_000L && (pos.toFloat() / dur.toFloat()) >= 0.90f
             ) {
                 autoWatchedTriggeredForSession = true
@@ -692,7 +885,38 @@ fun AndroidMedia3Player(
     }
 
     fun performAcceleratedSeek(direction: Int) {
-        if (stream.isLive) return
+        if (latestIsLive) {
+            val safeEdge = resolveSafeLiveEdgeMs()
+            if (!liveWindowSeekable || safeEdge <= 5_000L) {
+                if (direction > 0) jumpToSafeLiveEdge()
+                return
+            }
+            val step = seekAccelerator.nextStep(direction)
+            val rawTarget = (exoPlayer.currentPosition + step.stepDeltaMs).coerceAtLeast(0L)
+            if (direction > 0 && rawTarget >= safeEdge - 3_000L) {
+                // Scrubbing all the way to the right end smoothly returns to the safe live sync edge
+                jumpToSafeLiveEdge()
+                seekPreview = SeekPreviewState(
+                    icon = Icons.Rounded.Forward10,
+                    deltaLabel = strings.playerLiveBadge,
+                    targetPosMs = safeEdge,
+                    durationMs = liveWindowDurationMs,
+                )
+                return
+            }
+            val clampedTarget = rawTarget.coerceIn(0L, safeEdge)
+            exoPlayer.seekTo(clampedTarget)
+            currentPosMs = clampedTarget
+            val remSec = ((liveWindowDurationMs - clampedTarget).coerceAtLeast(0L)) / 1000L
+            behindLiveSec = remSec
+            seekPreview = SeekPreviewState(
+                icon = if (direction < 0) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
+                deltaLabel = step.badgeLabel,
+                targetPosMs = clampedTarget,
+                durationMs = liveWindowDurationMs,
+            )
+            return
+        }
         val step = seekAccelerator.nextStep(direction)
         val dur = exoPlayer.duration.coerceAtLeast(0L)
         val rawTarget = (exoPlayer.currentPosition + step.stepDeltaMs).coerceAtLeast(0L)
@@ -772,7 +996,7 @@ fun AndroidMedia3Player(
             exoPlayer.pause()
         }
         val dur = exoPlayer.duration.coerceAtLeast(0L)
-        if (dur > 0L) {
+        if (!latestIsLive && dur > 0L) {
             latestOnSaveProgress(exoPlayer.currentPosition.coerceAtLeast(0L), dur, latestStream.url)
         }
         hudVisible = true
@@ -813,7 +1037,7 @@ fun AndroidMedia3Player(
                         }
 
                         override fun onSeekTo(pos: Long) {
-                            if (!latestStream.isLive) {
+                            if (!latestIsLive) {
                                 exoPlayer.seekTo(pos.coerceAtLeast(0L))
                                 currentPosMs = pos.coerceAtLeast(0L)
                             }
@@ -1015,7 +1239,7 @@ fun AndroidMedia3Player(
             submenuOpen = submenuOpen,
             autoPlayVisible = autoPlayVisible,
             focusSeekbarOnHudOpen = focusScrubOnHudOpen,
-            isLiveStream = latestStream.isLive,
+            isLiveStream = !latestHasSeekableTimeline,
         )
         focusRefs.wasHudVisible = hudVisible && !autoPlayVisible
         focusRefs.wasSubmenuOpen = submenuOpen
@@ -1360,14 +1584,19 @@ fun AndroidMedia3Player(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (stream.isLive) {
+                        if (isLiveStream) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFFE50914))
+                                    .background(if (isBehindLive) Color(0xCC2A2E3B) else Color(0xFFE50914))
                                     .padding(horizontal = 9.dp, vertical = 4.dp),
                             ) {
-                                Text("● LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    text = "● ${strings.playerLiveBadge}",
+                                    color = if (isBehindLive) Color(0xFFD0D5E0) else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
                             }
                         }
                         Text(item.title, style = MaterialTheme.typography.headlineMedium)
@@ -1385,7 +1614,7 @@ fun AndroidMedia3Player(
                     Text(subtitleInfo, style = MaterialTheme.typography.bodyLarge, color = CouchColors.TextSecondary)
 
                     // Suggestions when paused overlay (SPEC §12.4)
-                    if (!isPlaying && playerSettings.suggestionsWhenPaused && !stream.isLive && !isBuffering) {
+                    if (!isPlaying && playerSettings.suggestionsWhenPaused && !isLiveStream && !isBuffering) {
                         Spacer(Modifier.height(10.dp))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1439,52 +1668,52 @@ fun AndroidMedia3Player(
                         val accentColor = remember(playerSettings.accentColorHex) {
                             parseHexColor(playerSettings.accentColorHex)
                         }
-                        val frac = if (durationMs > 0L) (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                        val frac = if (isLiveStream) {
+                            val safeEdge = (liveWindowDurationMs - LIVE_SAFE_OFFSET_MS).coerceAtLeast(1L)
+                            if (liveWindowDurationMs > 15_000L) {
+                                if (!isBehindLive) 1f else (currentPosMs.toFloat() / safeEdge.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                1f
+                            }
+                        } else if (durationMs > 0L) {
+                            (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
                         val remainingMs = (durationMs - currentPosMs).coerceAtLeast(0L)
 
-                        if (stream.isLive) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFE50914)),
-                                    )
-                                    Text("LIVE BROADCAST", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                                TvActionButton(
-                                    label = "Jump to Live",
-                                    compact = true,
-                                    onClick = { exoPlayer.seekToDefaultPosition() },
-                                )
-                            }
-                        } else {
+                        if (hasSeekableTimeline) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 Text(
-                                    formatTimeMs(currentPosMs),
+                                    text = if (isLiveStream) {
+                                        if (isBehindLive) "-${formatTimeMs(behindLiveSec * 1000L)}" else strings.playerLiveBadge
+                                    } else {
+                                        formatTimeMs(currentPosMs)
+                                    },
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (seekBarHasFocus) FontWeight.Bold else FontWeight.Medium,
+                                        fontWeight = if (seekBarHasFocus || (isLiveStream && !isBehindLive)) FontWeight.Bold else FontWeight.Medium,
                                     ),
-                                    color = if (seekBarHasFocus) Color.White else CouchColors.TextSecondary,
+                                    color = when {
+                                        isLiveStream && !isBehindLive -> Color(0xFFFF4D57)
+                                        seekBarHasFocus -> Color.White
+                                        else -> CouchColors.TextSecondary
+                                    },
                                 )
                                 DpadScrubBar(
                                     fraction = frac,
                                     currentPosMs = currentPosMs,
-                                    durationMs = durationMs,
+                                    durationMs = if (isLiveStream) liveWindowDurationMs else durationMs,
                                     seekDeltaLabel = seekPreview?.deltaLabel,
-                                    accentColor = accentColor,
+                                    customBadgeText = if (isLiveStream) {
+                                        if (isBehindLive) "-${formatTimeMs(behindLiveSec * 1000L)}" else strings.playerLiveBadge
+                                    } else {
+                                        null
+                                    },
+                                    accentColor = if (isLiveStream) Color(0xFFE50914) else accentColor,
                                     onSeekBackward = { performAcceleratedSeek(-1) },
                                     onSeekForward = { performAcceleratedSeek(+1) },
                                     onTogglePlayPause = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
@@ -1498,9 +1727,21 @@ fun AndroidMedia3Player(
                                         },
                                 )
                                 Text(
-                                    if (durationMs > 0L) "-${formatTimeMs(remainingMs)}" else "0:00",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (seekBarHasFocus) Color.White.copy(alpha = 0.9f) else CouchColors.TextSecondary,
+                                    text = if (isLiveStream) {
+                                        strings.playerLiveBadge
+                                    } else if (durationMs > 0L) {
+                                        "-${formatTimeMs(remainingMs)}"
+                                    } else {
+                                        "0:00"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isLiveStream) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = when {
+                                        isLiveStream -> if (isBehindLive) CouchColors.TextSecondary else Color(0xFFFF4D57)
+                                        seekBarHasFocus -> Color.White.copy(alpha = 0.9f)
+                                        else -> CouchColors.TextSecondary
+                                    },
                                 )
                             }
                         }
@@ -1509,7 +1750,7 @@ fun AndroidMedia3Player(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusProperties {
-                                    if (!stream.isLive) up = scrubBarFocus
+                                    if (hasSeekableTimeline) up = scrubBarFocus
                                 }
                                 .focusGroup(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1518,11 +1759,11 @@ fun AndroidMedia3Player(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (!stream.isLive) {
+                            if (hasSeekableTimeline) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.Replay10,
                                     contentDescription = "Back 10s",
-                                    onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                                    onClick = { performAcceleratedSeek(-1) },
                                     modifier = hudControlModifier(PlayerHudControlId.REPLAY_10),
                                 )
                             }
@@ -1532,16 +1773,22 @@ fun AndroidMedia3Player(
                                 onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
                                 modifier = hudControlModifier(PlayerHudControlId.PLAY_PAUSE),
                             )
-                            if (!stream.isLive) {
+                            if (hasSeekableTimeline) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.Forward10,
                                     contentDescription = "Forward 10s",
-                                    onClick = {
-                                        val d = exoPlayer.duration.coerceAtLeast(0L)
-                                        val t = exoPlayer.currentPosition + 10_000L
-                                        exoPlayer.seekTo(if (d > 0L) t.coerceAtMost(d) else t)
-                                    },
+                                    onClick = { performAcceleratedSeek(+1) },
                                     modifier = hudControlModifier(PlayerHudControlId.FORWARD_10),
+                                )
+                            }
+                            if (isLiveStream) {
+                                HudLivePillButton(
+                                    liveLabel = strings.playerLiveBadge,
+                                    backToLiveLabel = strings.playerBackToLive,
+                                    isBehindLive = isBehindLive,
+                                    behindLiveSec = behindLiveSec,
+                                    onClick = { jumpToSafeLiveEdge() },
+                                    modifier = hudControlModifier(PlayerHudControlId.LIVE_JUMP),
                                 )
                             }
                         }
@@ -1564,7 +1811,7 @@ fun AndroidMedia3Player(
                                 onClick = { openPlayerSheet(PlayerSheet.AUDIO) },
                                 modifier = hudControlModifier(PlayerHudControlId.AUDIO),
                             )
-                            if (!stream.isLive) {
+                            if (!isLiveStream) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.Speed,
                                     contentDescription = "Speed",
@@ -1572,7 +1819,7 @@ fun AndroidMedia3Player(
                                     modifier = hudControlModifier(PlayerHudControlId.SPEED),
                                 )
                             }
-                            if (allStreams.isNotEmpty() && !stream.isLive) {
+                            if (allStreams.isNotEmpty() && !isLiveStream) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.HighQuality,
                                     contentDescription = "Quality",
@@ -1588,7 +1835,7 @@ fun AndroidMedia3Player(
                                     modifier = hudControlModifier(PlayerHudControlId.SERVERS),
                                 )
                             }
-                            if (detail != null && detail.seasons.isNotEmpty()) {
+                            if (detail != null && detail.seasons.isNotEmpty() && !isLiveStream) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.VideoLibrary,
                                     contentDescription = "Episodes",
@@ -1663,7 +1910,7 @@ fun AndroidMedia3Player(
                 },
                 onSelectStream = { s ->
                     closePlayerSheet()
-                    onSwitchStream(s, exoPlayer.currentPosition)
+                    onSwitchStream(s, if (isLiveStream) 0L else exoPlayer.currentPosition)
                 },
                 onSelectEpisode = { ep ->
                     closePlayerSheet()
@@ -1677,11 +1924,72 @@ fun AndroidMedia3Player(
 }
 
 @Composable
+private fun HudLivePillButton(
+    liveLabel: String,
+    backToLiveLabel: String,
+    isBehindLive: Boolean,
+    behindLiveSec: Long,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pillText = if (isBehindLive) {
+        if (behindLiveSec > 0L) "$liveLabel • -${formatTimeMs(behindLiveSec * 1000L)}" else backToLiveLabel
+    } else {
+        liveLabel
+    }
+    FocusableSurface(
+        onClick = onClick,
+        modifier = modifier.height(38.dp),
+        shape = RoundedCornerShape(999.dp),
+        containerColor = if (isBehindLive) Color(0x30FFFFFF) else Color(0xFFE50914),
+        focusedContainerColor = Color.White,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isBehindLive) Color(0x66FFFFFF) else Color(0x55FF8A8E),
+        ),
+        focusedBorder = BorderStroke(2.5.dp, Color.White),
+        scaleOnFocus = 1.07f,
+        contentAlignment = Alignment.Center,
+    ) { highlighted ->
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            highlighted -> Color(0xFFE50914)
+                            isBehindLive -> Color(0xFFB4BAC8)
+                            else -> Color.White
+                        },
+                    ),
+            )
+            Text(
+                text = pillText,
+                color = when {
+                    highlighted -> CouchColors.BgVoid
+                    isBehindLive -> Color(0xFFE0E4EE)
+                    else -> Color.White
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 private fun DpadScrubBar(
     fraction: Float,
     currentPosMs: Long,
     durationMs: Long,
     seekDeltaLabel: String?,
+    customBadgeText: String? = null,
     accentColor: Color = Color.White,
     onSeekBackward: () -> Unit,
     onSeekForward: () -> Unit,
@@ -1726,10 +2034,11 @@ private fun DpadScrubBar(
 
         // Floating live timestamp pill anchored directly above the active scrubber handle
         if (focused && durationMs > 0L) {
+            val baseBadge = customBadgeText ?: formatTimeMs(currentPosMs)
             val badgeText = if (!seekDeltaLabel.isNullOrBlank()) {
-                "${formatTimeMs(currentPosMs)}  $seekDeltaLabel"
+                "$baseBadge  $seekDeltaLabel"
             } else {
-                formatTimeMs(currentPosMs)
+                baseBadge
             }
             val halfBadge = badgeWidthPx / 2f
             val clampedLeft = (thumbCenterX - halfBadge)
