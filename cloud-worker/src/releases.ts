@@ -84,10 +84,10 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.2.1",
-  "versionCode": 12,
-  "pub_date": "2026-12-13T06:08:24Z",
-  "notes": "[feature] Smart AI Search with automatic typo recovery and natural-language movie & show discovery\n[feature] Episode Ratings heatmap on TV show details pages\n[feature] 30 character profile avatars with cloud sync and a compact single-screen Android TV selector\n[feature] Built-in native video player on Windows with unified bottom controls and true borderless fullscreen\n[feature] Complete French localization across menus, player controls, titles, synopses, and episode descriptions\n[feature] Rewatch mode for re-watching shows and movies without overwriting your Simkl history\n[option] Quebec content filters in Discover (Québécois for Movies and Télé Québécoise for TV Shows) with a Settings toggle\n[option] Live Sports settings to choose your favorite sports, country, and teams\n[option] VFQ-first French stream and audio selection, plus available language badges on Details pages\n[performance] Smoother Live Sports playback locked to a 10-second live buffer with automatic server failover and live server search status\n[ui] Redesigned Live Sports view with 16:9 event cards and dedicated sports-only navigation\n[ui] Right-click card actions on Mac & Windows, plus clickable headphone play/pause and skip controls\n[ui] Dynamic Play / Resume episode buttons, active season auto-selection, and watched checkmarks on seasons and episodes\n[fix] Android TV on-screen Search keyboard, long-press Details focus, carousel scroll resets, and update modal layout\n[fix] Simkl episode-level watched sync, accurate 90% auto-watched tracking, and smart non-empty Library default tab\n[fix] Preserved Discover filters when switching between Movies and TV Shows, plus Load More pagination fixes",
+  "version": "1.2.2",
+  "versionCode": 13,
+  "pub_date": "2026-12-13T06:33:31Z",
+  "notes": "[feature] Smart AI Search with automatic typo recovery and natural-language movie & show discovery\n[feature] Episode Ratings heatmap on TV show details pages\n[feature] 30 character profile avatars with cloud sync and a compact single-screen Android TV selector\n[feature] Built-in native video player on Windows with slim bottom controls, 2.2s auto-hide, true borderless fullscreen, and smoother D3D11 playback\n[feature] Complete French localization across menus, player controls, titles, synopses, and episode descriptions\n[feature] Rewatch mode for re-watching shows and movies without overwriting your Simkl history\n[option] Quebec content filters in Discover (Québécois for Movies and Télé Québécoise for TV Shows) with a Settings toggle\n[option] Live Sports settings to choose your favorite sports, country, and teams\n[option] VFQ-first French stream and audio selection, plus available language badges on Details pages\n[performance] Smoother Live Sports playback locked to a 10-second live buffer with automatic server failover and live server search status\n[ui] Redesigned Live Sports view with 16:9 event cards and dedicated sports-only navigation\n[ui] Right-click card actions on Mac & Windows, plus clickable headphone play/pause and skip controls\n[ui] Dynamic Play / Resume episode buttons, active season auto-selection, and watched checkmarks on seasons and episodes\n[fix] Android TV on-screen Search keyboard, long-press Details focus, carousel scroll resets, and update modal layout\n[fix] Simkl episode-level watched sync, accurate 90% auto-watched tracking, and smart non-empty Library default tab\n[fix] Preserved Discover filters when switching between Movies and TV Shows, plus Load More pagination fixes",
   "changes": [
     {
       "category": "feature",
@@ -103,7 +103,7 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "category": "feature",
-      "en": "Built-in native video player on Windows with unified bottom controls and true borderless fullscreen"
+      "en": "Built-in native video player on Windows with slim bottom controls, 2.2s auto-hide, true borderless fullscreen, and smoother D3D11 playback"
     },
     {
       "category": "feature",
