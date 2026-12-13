@@ -84,74 +84,42 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.2.2",
-  "versionCode": 13,
-  "pub_date": "2026-12-13T06:33:31Z",
-  "notes": "[feature] Smart AI Search with automatic typo recovery and natural-language movie & show discovery\n[feature] Episode Ratings heatmap on TV show details pages\n[feature] 30 character profile avatars with cloud sync and a compact single-screen Android TV selector\n[feature] Built-in native video player on Windows with slim bottom controls, 2.2s auto-hide, true borderless fullscreen, and smoother D3D11 playback\n[feature] Complete French localization across menus, player controls, titles, synopses, and episode descriptions\n[feature] Rewatch mode for re-watching shows and movies without overwriting your Simkl history\n[option] Quebec content filters in Discover (Québécois for Movies and Télé Québécoise for TV Shows) with a Settings toggle\n[option] Live Sports settings to choose your favorite sports, country, and teams\n[option] VFQ-first French stream and audio selection, plus available language badges on Details pages\n[performance] Smoother Live Sports playback locked to a 10-second live buffer with automatic server failover and live server search status\n[ui] Redesigned Live Sports view with 16:9 event cards and dedicated sports-only navigation\n[ui] Right-click card actions on Mac & Windows, plus clickable headphone play/pause and skip controls\n[ui] Dynamic Play / Resume episode buttons, active season auto-selection, and watched checkmarks on seasons and episodes\n[fix] Android TV on-screen Search keyboard, long-press Details focus, carousel scroll resets, and update modal layout\n[fix] Simkl episode-level watched sync, accurate 90% auto-watched tracking, and smart non-empty Library default tab\n[fix] Preserved Discover filters when switching between Movies and TV Shows, plus Load More pagination fixes",
+  "version": "1.2.3",
+  "versionCode": 14,
+  "pub_date": "2026-12-13T19:33:27Z",
+  "notes": "[feature] Smart AI Search, Episode Ratings heatmap, 30 profile avatars, and Rewatch mode\n[feature] Built-in Windows video player with floating controls and borderless fullscreen\n[feature] Full French localization across menus, player, titles, and synopses\n[option] Quebec Discover filters, VFQ-first French audio, and Live Sports favorites\n[performance] Faster Android TV & Chromecast scrolling, tab switching, and lower memory usage\n[performance] Smoother Live Sports with 10s live buffer and automatic server failover\n[ui] Redesigned Live Sports 16:9 cards, right-click actions, and dynamic Play / Resume buttons\n[fix] Android TV keyboard & focus fixes, Simkl watched sync, and Discover filter persistence",
   "changes": [
     {
       "category": "feature",
-      "en": "Smart AI Search with automatic typo recovery and natural-language movie & show discovery"
+      "en": "Smart AI Search, Episode Ratings heatmap, 30 profile avatars, and Rewatch mode"
     },
     {
       "category": "feature",
-      "en": "Episode Ratings heatmap on TV show details pages"
+      "en": "Built-in Windows video player with floating controls and borderless fullscreen"
     },
     {
       "category": "feature",
-      "en": "30 character profile avatars with cloud sync and a compact single-screen Android TV selector"
-    },
-    {
-      "category": "feature",
-      "en": "Built-in native video player on Windows with slim bottom controls, 2.2s auto-hide, true borderless fullscreen, and smoother D3D11 playback"
-    },
-    {
-      "category": "feature",
-      "en": "Complete French localization across menus, player controls, titles, synopses, and episode descriptions"
-    },
-    {
-      "category": "feature",
-      "en": "Rewatch mode for re-watching shows and movies without overwriting your Simkl history"
+      "en": "Full French localization across menus, player, titles, and synopses"
     },
     {
       "category": "option",
-      "en": "Quebec content filters in Discover (Québécois for Movies and Télé Québécoise for TV Shows) with a Settings toggle"
-    },
-    {
-      "category": "option",
-      "en": "Live Sports settings to choose your favorite sports, country, and teams"
-    },
-    {
-      "category": "option",
-      "en": "VFQ-first French stream and audio selection, plus available language badges on Details pages"
+      "en": "Quebec Discover filters, VFQ-first French audio, and Live Sports favorites"
     },
     {
       "category": "performance",
-      "en": "Smoother Live Sports playback locked to a 10-second live buffer with automatic server failover and live server search status"
+      "en": "Faster Android TV & Chromecast scrolling, tab switching, and lower memory usage"
+    },
+    {
+      "category": "performance",
+      "en": "Smoother Live Sports with 10s live buffer and automatic server failover"
     },
     {
       "category": "ui",
-      "en": "Redesigned Live Sports view with 16:9 event cards and dedicated sports-only navigation"
-    },
-    {
-      "category": "ui",
-      "en": "Right-click card actions on Mac & Windows, plus clickable headphone play/pause and skip controls"
-    },
-    {
-      "category": "ui",
-      "en": "Dynamic Play / Resume episode buttons, active season auto-selection, and watched checkmarks on seasons and episodes"
+      "en": "Redesigned Live Sports 16:9 cards, right-click actions, and dynamic Play / Resume buttons"
     },
     {
       "category": "fix",
-      "en": "Android TV on-screen Search keyboard, long-press Details focus, carousel scroll resets, and update modal layout"
-    },
-    {
-      "category": "fix",
-      "en": "Simkl episode-level watched sync, accurate 90% auto-watched tracking, and smart non-empty Library default tab"
-    },
-    {
-      "category": "fix",
-      "en": "Preserved Discover filters when switching between Movies and TV Shows, plus Load More pagination fixes"
+      "en": "Android TV keyboard & focus fixes, Simkl watched sync, and Discover filter persistence"
     }
   ],
   "platforms": {
