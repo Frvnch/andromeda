@@ -44,7 +44,7 @@ data class UserPreferences(
 
     fun tmdbLanguageTag(): String =
         if (uiLanguage.equals("fr", ignoreCase = true) || contentLanguage.equals("fr", ignoreCase = true)) {
-            "fr-CA"
+            "fr-FR"
         } else {
             "en-US"
         }

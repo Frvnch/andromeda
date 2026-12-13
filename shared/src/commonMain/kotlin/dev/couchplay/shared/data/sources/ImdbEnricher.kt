@@ -36,14 +36,29 @@ class ImdbEnricher(
         rawBaseUrl = LocalProfileStore.BUILTIN_TMDB_BASE_URL,
         http = http,
     )
+    private val tmdbFr = StremioAddonProvider(
+        id = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+        name = "TMDB",
+        rawBaseUrl = LocalProfileStore.localizedTmdbAddonUrl(LocalProfileStore.BUILTIN_TMDB_BASE_URL, "fr-FR"),
+        http = http,
+    )
     private val detailCache = HashMap<String, MediaDetail>()
     private val imdbSuggestionPosterCache = HashMap<String, String>()
 
-    suspend fun enrichDetail(item: MediaItem, baseDetail: MediaDetail? = null): MediaDetail = withContext(Dispatchers.Default) {
+    fun clearCaches() {
+        detailCache.clear()
+    }
+
+    suspend fun enrichDetail(
+        item: MediaItem,
+        baseDetail: MediaDetail? = null,
+        langTag: String = "en-US",
+    ): MediaDetail = withContext(Dispatchers.Default) {
         val currentItem = baseDetail?.item ?: item
-        val cacheKey = "${currentItem.type}:${currentItem.canonicalKey()}:${currentItem.title.lowercase()}"
+        val isFrench = langTag.startsWith("fr", ignoreCase = true)
+        val cacheKey = "$langTag:${currentItem.type}:${currentItem.canonicalKey()}:${currentItem.title.lowercase()}"
         detailCache[cacheKey]?.let { cached ->
-            return@withContext mergeDetails(baseDetail ?: MediaDetail(currentItem), cached)
+            return@withContext mergeDetails(baseDetail ?: MediaDetail(currentItem), cached, preferIncomingText = isFrench)
         }
 
         // 1. Resolve IMDb tt-ID & official IMDb poster via v2.sg.media-imdb.com if missing
@@ -65,14 +80,17 @@ class ImdbEnricher(
             }
         }
 
-        // 2. Fetch full TMDB metadata (supports both tmdb:<id> and tt... IMDb IDs), episodes & trailers
-        val needsTmdbFetch = baseDetail == null ||
+        // 2. Fetch full TMDB metadata (supports both tmdb:<id> and tt... IMDb IDs), episodes & trailers.
+        // In French mode, always ensure we query the French-configured TMDB endpoint when we have an ID.
+        val needsTmdbFetch = isFrench ||
+            baseDetail == null ||
             currentItem.imdbId.isNullOrBlank() ||
             currentItem.overview.isBlank() ||
             currentItem.logoUrl.isNullOrBlank() ||
             (currentItem.type == MediaType.SERIES && baseDetail.seasons.isEmpty()) ||
             (currentItem.trailerYoutubeId.isNullOrBlank() && baseDetail.trailers.isEmpty())
 
+        val tmdbProvider = if (isFrench) tmdbFr else tmdb
         val tmdbDetail = if (needsTmdbFetch) {
             val queryItem = when {
                 currentItem.id.startsWith("tmdb:") || !currentItem.tmdbId.isNullOrBlank() -> currentItem
@@ -80,7 +98,17 @@ class ImdbEnricher(
                 else -> null
             }
             if (queryItem != null) {
-                runCatching { tmdb.getDetail(queryItem) }.getOrNull()
+                var fetched = runCatching { tmdbProvider.getDetail(queryItem) }.getOrNull()
+                if (fetched == null && isFrench && !resolvedImdbId.isNullOrBlank() && queryItem.id != resolvedImdbId) {
+                    fetched = runCatching {
+                        tmdbProvider.getDetail(queryItem.copy(id = resolvedImdbId, imdbId = resolvedImdbId))
+                    }.getOrNull()
+                }
+                // Graceful per-field English fallback if French detail returned nothing
+                if (fetched == null && isFrench) {
+                    fetched = runCatching { tmdb.getDetail(queryItem) }.getOrNull()
+                }
+                fetched
             } else {
                 null
             }
@@ -93,6 +121,7 @@ class ImdbEnricher(
             imdbDetail = tmdbDetail,
             resolvedImdbId = resolvedImdbId ?: tmdbDetail?.item?.imdbId,
             imdbCdnPoster = imdbCdnPoster,
+            preferIncomingText = isFrench && tmdbDetail != null,
         )
         detailCache[cacheKey] = combined
         combined
@@ -234,10 +263,23 @@ class ImdbEnricher(
         imdbDetail: MediaDetail?,
         resolvedImdbId: String?,
         imdbCdnPoster: String?,
+        preferIncomingText: Boolean = false,
     ): MediaDetail {
         val b = base.item
         val m = imdbDetail?.item
+        val mergedTitle = if (preferIncomingText && !m?.title.isNullOrBlank()) m!!.title else b.title
+        val mergedOverview = if (preferIncomingText) {
+            m?.overview?.takeIf { it.isNotBlank() } ?: b.overview
+        } else {
+            b.overview.ifBlank { m?.overview.orEmpty() }
+        }
+        val mergedGenres = if (preferIncomingText && !m?.genres.isNullOrEmpty()) {
+            m!!.genres
+        } else {
+            b.genres.ifEmpty { m?.genres.orEmpty() }
+        }
         val mergedItem = b.copy(
+            title = mergedTitle,
             imdbId = b.imdbId ?: resolvedImdbId ?: m?.imdbId,
             tmdbId = b.tmdbId?.takeIf { it.isNotBlank() } ?: m?.tmdbId?.takeIf { it.isNotBlank() },
             rating = b.rating?.takeIf { it > 0.0 } ?: m?.rating,
@@ -246,16 +288,36 @@ class ImdbEnricher(
             posterUrl = b.posterUrl?.takeIf { it.isNotBlank() } ?: m?.posterUrl ?: imdbCdnPoster,
             backdropUrl = b.backdropUrl?.takeIf { it.isNotBlank() } ?: m?.backdropUrl ?: imdbCdnPoster ?: b.posterUrl,
             logoUrl = b.logoUrl?.takeIf { it.isNotBlank() } ?: m?.logoUrl,
-            overview = b.overview.ifBlank { m?.overview.orEmpty() },
-            genres = b.genres.ifEmpty { m?.genres.orEmpty() },
+            overview = mergedOverview,
+            genres = mergedGenres,
             trailerYoutubeId = b.trailerYoutubeId ?: m?.trailerYoutubeId ?: imdbDetail?.trailers?.firstOrNull()?.youtubeId,
             releaseDate = b.releaseDate ?: m?.releaseDate,
             isUnreleased = b.isUnreleased || (m?.isUnreleased == true),
             badgeLabel = b.badgeLabel ?: m?.badgeLabel,
         )
+        val mergedSeasons = if (preferIncomingText && !imdbDetail?.seasons.isNullOrEmpty()) {
+            // Merge French episode titles/descriptions over base episodes while preserving any missing fields from base
+            val baseByKey = base.seasons.flatMap { it.episodes }.associateBy { it.season to it.episode }
+            imdbDetail!!.seasons.map { frSeason ->
+                frSeason.copy(
+                    episodes = frSeason.episodes.map { frEp ->
+                        val fallbackEp = baseByKey[frEp.season to frEp.episode]
+                        frEp.copy(
+                            title = frEp.title.ifBlank { fallbackEp?.title.orEmpty() },
+                            overview = frEp.overview.ifBlank { fallbackEp?.overview.orEmpty() },
+                            thumbnailUrl = frEp.thumbnailUrl ?: fallbackEp?.thumbnailUrl,
+                            released = frEp.released ?: fallbackEp?.released,
+                            runtimeMinutes = frEp.runtimeMinutes ?: fallbackEp?.runtimeMinutes,
+                        )
+                    },
+                )
+            }
+        } else {
+            base.seasons.ifEmpty { imdbDetail?.seasons.orEmpty() }
+        }
         return MediaDetail(
             item = mergedItem,
-            seasons = base.seasons.ifEmpty { imdbDetail?.seasons.orEmpty() },
+            seasons = mergedSeasons,
             cast = base.cast.ifEmpty { imdbDetail?.cast.orEmpty() },
             director = base.director ?: imdbDetail?.director,
             certification = base.certification ?: imdbDetail?.certification,
@@ -263,8 +325,12 @@ class ImdbEnricher(
         )
     }
 
-    private fun mergeDetails(base: MediaDetail, cached: MediaDetail): MediaDetail =
-        buildMergedDetail(base, cached, cached.item.imdbId, cached.item.posterUrl)
+    private fun mergeDetails(
+        base: MediaDetail,
+        cached: MediaDetail,
+        preferIncomingText: Boolean = false,
+    ): MediaDetail =
+        buildMergedDetail(base, cached, cached.item.imdbId, cached.item.posterUrl, preferIncomingText = preferIncomingText)
 
     companion object {
         private val NON_VIDEO_QIDS = setOf("videogame", "podcastseries", "podcastepisode", "musicvideo")

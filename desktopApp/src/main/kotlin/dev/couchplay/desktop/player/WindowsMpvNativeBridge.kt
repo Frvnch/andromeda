@@ -302,18 +302,20 @@ internal class WindowsMpvEngine(
             mpv.mpv_set_option_string(ctx, "sub-border-size", "2.2")
 
             if (isLive) {
-                // Dedicated Live Playback Profile:
-                // - Joins ~3 segments behind live edge (live_start_index=-3) instead of DVR window start (~1.5min delay).
-                // - Keeps cache-pause=yes with 2.5s refill headroom + 10s readahead to prevent continuous stuttering.
-                // - Enables audio video-sync, HTTP keep-alive, clean reconnects, and PTS-gap / discontinuity recovery.
+                // Dedicated Live Playback Profile (10s buffered live cushion):
+                // - Joins ~3 segments behind live edge (live_start_index=-3) with a 10s readahead cushion.
+                // - Uses cache-secs=20, demuxer-max-bytes=64MiB, cache-pause-wait=4 so LIVE jumps fill cleanly
+                //   before resuming instead of starving ~15s later. Keeps speed locked at 1.00.
                 mpv.mpv_set_option_string(ctx, "keep-open", "no")
                 mpv.mpv_set_option_string(ctx, "video-sync", "audio")
+                mpv.mpv_set_option_string(ctx, "cache-secs", "20")
                 mpv.mpv_set_option_string(ctx, "cache-pause", "yes")
                 mpv.mpv_set_option_string(ctx, "cache-pause-initial", "yes")
-                mpv.mpv_set_option_string(ctx, "cache-pause-wait", "2.5")
+                mpv.mpv_set_option_string(ctx, "cache-pause-wait", "4")
                 mpv.mpv_set_option_string(ctx, "demuxer-readahead-secs", "10")
-                mpv.mpv_set_option_string(ctx, "demuxer-max-bytes", "96MiB")
+                mpv.mpv_set_option_string(ctx, "demuxer-max-bytes", "64MiB")
                 mpv.mpv_set_option_string(ctx, "demuxer-max-back-bytes", "64MiB")
+                mpv.mpv_set_option_string(ctx, "speed", "1.00")
                 mpv.mpv_set_option_string(ctx, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
                 mpv.mpv_set_option_string(
                     ctx,
@@ -444,7 +446,8 @@ internal class WindowsMpvEngine(
             val durSec = getPropLocked(mpv, ctx, "duration")?.toDoubleOrNull() ?: 0.0
             val posSec = getPropLocked(mpv, ctx, "time-pos")?.toDoubleOrNull() ?: 0.0
             val liveHeadSec = maxOf(cacheSec, durSec, posSec, maxObservedLiveEdgeMs / 1000.0)
-            if (seekable && liveHeadSec > 12.0) {
+            mpv.mpv_set_property_string(ctx, "speed", "1.00")
+            if (seekable && liveHeadSec > 13.0) {
                 val safeTarget = (liveHeadSec - LIVE_SAFE_OFFSET_SEC).coerceAtLeast(0.0)
                 mpv.mpv_command(ctx, arrayOf("seek", safeTarget.toString(), "absolute+keyframes", null))
                 mpv.mpv_set_property_string(ctx, "pause", "no")
@@ -910,7 +913,7 @@ internal class WindowsMpvEngine(
         private const val MPV_EVENT_SHUTDOWN = 1
         private const val MPV_EVENT_END_FILE = 7
         private const val MPV_EVENT_FILE_LOADED = 8
-        private const val LIVE_SAFE_OFFSET_SEC = 9.0
-        private const val LIVE_SAFE_OFFSET_MS = 9_000L
+        private const val LIVE_SAFE_OFFSET_SEC = 10.0
+        private const val LIVE_SAFE_OFFSET_MS = 10_000L
     }
 }

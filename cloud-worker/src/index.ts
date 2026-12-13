@@ -1126,7 +1126,8 @@ async function resolveAiCandidateToTmdbCard(
 
     // Fallback when Worker has no TMDB API key configured: resolve via public ElfHosted TMDB catalog
     const stremioType = isTv ? "series" : "movie";
-    const stremioUrl = `https://tmdb.elfhosted.com/catalog/${stremioType}/tmdb.search/search=${encodeURIComponent(candidate.title)}.json`;
+    const elfPrefix = tmdbLang.toLowerCase().startsWith("fr") ? "/%7B%22language%22%3A%22fr-FR%22%7D" : "";
+    const stremioUrl = `https://tmdb.elfhosted.com${elfPrefix}/catalog/${stremioType}/tmdb.search/search=${encodeURIComponent(candidate.title)}.json`;
     const r = await fetchWithTimeout(stremioUrl, { method: "GET", headers: { Accept: "application/json" } }, 6000);
     if (!r.ok) return null;
     const data = (await r.json()) as { metas?: Array<Record<string, unknown>> };
@@ -1265,7 +1266,7 @@ async function handleAiSearch(
     }
 
     const tmdbVault = await getVaultTmdbKey(env);
-    const tmdbLang = lang === "fr" ? "fr-CA" : "en-US";
+    const tmdbLang = lang === "fr" ? "fr-FR" : "en-US";
     const resolvedList = await Promise.all(
       interpreted.candidates.map((candidate) =>
         resolveAiCandidateToTmdbCard(candidate, tmdbVault.apiKey, tmdbLang)
@@ -2449,7 +2450,7 @@ export async function handleRequest(
       const catalog = (url.searchParams.get("catalog") ?? "trending").toLowerCase();
       const query = (url.searchParams.get("q") ?? "").trim();
       const genreId = (url.searchParams.get("genre") ?? "").trim();
-      const langParam = url.searchParams.get("lang") === "fr" ? "fr-CA" : "en-US";
+      const langParam = url.searchParams.get("lang") === "fr" ? "fr-FR" : "en-US";
       const tmdbType = mediaType === "series" ? "tv" : "movie";
       const tmdbVault = await getVaultTmdbKey(env);
 
@@ -2514,13 +2515,14 @@ export async function handleRequest(
       // 2. Built-in free fallback catalog (same tmdb.elfhosted.com source as native Mac/TV app)
       try {
         const stremioType = mediaType === "series" ? "series" : "movie";
+        const elfPrefix = langParam.startsWith("fr") ? "/%7B%22language%22%3A%22fr-FR%22%7D" : "";
         let stremioUrl: string;
         if (catalog === "search" && query) {
-          stremioUrl = `https://tmdb.elfhosted.com/catalog/${stremioType}/tmdb.search/search=${encodeURIComponent(query)}.json`;
+          stremioUrl = `https://tmdb.elfhosted.com${elfPrefix}/catalog/${stremioType}/tmdb.search/search=${encodeURIComponent(query)}.json`;
         } else if (catalog === "top") {
-          stremioUrl = `https://tmdb.elfhosted.com/catalog/${stremioType}/tmdb.top.json`;
+          stremioUrl = `https://tmdb.elfhosted.com${elfPrefix}/catalog/${stremioType}/tmdb.top.json`;
         } else {
-          stremioUrl = `https://tmdb.elfhosted.com/catalog/${stremioType}/tmdb.popular.json`;
+          stremioUrl = `https://tmdb.elfhosted.com${elfPrefix}/catalog/${stremioType}/tmdb.popular.json`;
         }
         const r = await fetchWithTimeout(stremioUrl, { method: "GET", headers: { Accept: "application/json" } }, 8000);
         if (r.ok) {

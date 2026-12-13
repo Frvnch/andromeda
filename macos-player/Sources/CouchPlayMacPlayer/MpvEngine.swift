@@ -709,18 +709,19 @@ final class MpvEngine {
         setOpt("volume", "100")
 
         if isLive {
-            // Dedicated Live Playback Profile:
-            // - Joins ~3 segments behind live edge (live_start_index=-3) instead of DVR window start (~1.5min delay).
-            // - Keeps 10s readahead + 2.5s cache-pause-wait refill headroom to prevent micro-stutter loops.
-            // - Enables HTTP keep-alive, clean reconnects, and corrupt/PTS-gap recovery on HLS discontinuities.
+            // Dedicated Live Playback Profile (10s buffered live cushion):
+            // - Joins ~3 segments behind live edge (live_start_index=-3) with a 10s readahead cushion.
+            // - Uses cache-secs=20, demuxer-max-bytes=64MiB, cache-pause-wait=4 so LIVE jumps fill cleanly
+            //   before resuming instead of starving ~15s later. Keeps speed locked at 1.00.
             setOpt("hwdec", "auto-safe")
             setOpt("video-sync", "audio")
-            setOpt("demuxer-max-bytes", "96MiB")
+            setOpt("cache-secs", "20")
+            setOpt("demuxer-max-bytes", "64MiB")
             setOpt("demuxer-max-back-bytes", "64MiB")
             setOpt("demuxer-readahead-secs", "10")
             setOpt("cache-pause", "yes")
             setOpt("cache-pause-initial", "yes")
-            setOpt("cache-pause-wait", "2.5")
+            setOpt("cache-pause-wait", "4")
             setOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
             setOpt("demuxer-lavf-o", "live_start_index=-3,http_persistent=1,http_multiple=1,fflags=+discardcorrupt+genpts")
             setOpt("hr-seek", "no")
@@ -905,8 +906,8 @@ final class MpvEngine {
         sendCommandAsync(["seek", String(format: "%.3f", max(0, seconds)), "absolute+keyframes"])
     }
 
-    /// Smoothly jumps back to the safe live sync edge (~9s / ~2-3 segments behind raw tail,
-    /// NEVER raw duration or an incomplete tail segment). Reloads cleanly if non-seekable.
+    /// Smoothly jumps back to the locked 10s buffered live target (liveEdge - 10s, NEVER raw tail).
+    /// Reloads cleanly if non-seekable and locks speed to 1.00 so catch-up never starves the cushion.
     func jumpToSafeLiveEdge() {
         stateLock.lock()
         let dead = destroyed
@@ -923,8 +924,9 @@ final class MpvEngine {
         if let h, let rawCache = getPropString(handle: h, "demuxer-cache-time"), let d = Double(rawCache), d.isFinite {
             liveHead = max(liveHead, d)
         }
-        if seekable && liveHead > 12.0 {
-            let safeTarget = max(0.0, liveHead - 9.0)
+        setSpeed(1.0)
+        if seekable && liveHead > 13.0 {
+            let safeTarget = max(0.0, liveHead - 10.0)
             seekKeyframe(seconds: safeTarget)
             setPaused(false)
         } else if !u.isEmpty {

@@ -1100,7 +1100,8 @@ class CouchPlayController(
         append: Boolean = false,
     ) {
         val showQuebecSetting = activeProfileState.value.preferences.showQuebecFilmsFilter
-        val effectiveQuebec = quebecOnly && showQuebecSetting && mediaFilter == DiscoverMediaFilter.MOVIES
+        val effectiveQuebec = quebecOnly && showQuebecSetting &&
+            (mediaFilter == DiscoverMediaFilter.MOVIES || mediaFilter == DiscoverMediaFilter.TV_SHOWS)
         val effectiveGenreId = if (effectiveQuebec) {
             null
         } else {
@@ -1272,7 +1273,10 @@ class CouchPlayController(
 
     fun updateUserPreferences(prefs: UserPreferences) {
         scope.launch {
-            val prevLang = activeProfileState.value.preferences.contentLanguage
+            val prevPrefs = activeProfileState.value.preferences
+            val prevLang = prevPrefs.contentLanguage
+            val tmdbLangChanged = !prevPrefs.tmdbLanguageTag().equals(prefs.tmdbLanguageTag(), ignoreCase = true) ||
+                !prevPrefs.uiLanguage.equals(prefs.uiLanguage, ignoreCase = true)
             store.updateUserPreferences(prefs)
             if (!prefs.contentLanguage.equals(prevLang, ignoreCase = true)) {
                 val iso3 = if (prefs.contentLanguage.equals("fr", ignoreCase = true)) "fre" else "eng"
@@ -1283,6 +1287,14 @@ class CouchPlayController(
                         preferredSubLang = iso3,
                     ),
                 )
+            }
+            if (tmdbLangChanged) {
+                sourceManager.clearLanguageCaches()
+                tmdbCatalog.clearLanguageCaches()
+                lastTmdbSearchKey = null
+                lastAiQuery = ""
+                lastAiRawResults = emptyList()
+                _aiSearchBanner.value = null
             }
             val curTab = _selectedTab.value
             val hidden = (curTab == NavTab.MOVIES && !prefs.isCategoryEnabled(ContentCategory.MOVIES)) ||
@@ -1311,6 +1323,10 @@ class CouchPlayController(
             refreshHome()
             if (_selectedTab.value == NavTab.DISCOVER) {
                 ensureDiscoverLoaded()
+            }
+            val activeDetailDest = _destination.value as? AppDestination.Detail
+            if (tmdbLangChanged && activeDetailDest != null) {
+                openDetail(activeDetailDest.item)
             }
         }
     }
@@ -1409,7 +1425,11 @@ class CouchPlayController(
     }
 
     suspend fun enrichHeroItem(item: MediaItem): MediaItem =
-        sourceManager.enrichItem(activeProfileState.value.sources, item)
+        sourceManager.enrichItem(
+            configs = activeProfileState.value.sources,
+            item = item,
+            langTag = activeProfileState.value.preferences.tmdbLanguageTag(),
+        )
 
     fun loadCatalog(mediaType: MediaType, genre: String? = null) {
         scope.launch {
@@ -1418,6 +1438,7 @@ class CouchPlayController(
                 configs = activeProfileState.value.sources,
                 mediaType = mediaType,
                 genre = genre,
+                langTag = activeProfileState.value.preferences.tmdbLanguageTag(),
             )
             _catalogLoading.value = false
         }
@@ -1644,6 +1665,7 @@ class CouchPlayController(
                     configs = activeProfileState.value.sources,
                     query = q,
                     mediaType = mediaType,
+                    langTag = prefs.tmdbLanguageTag(),
                 )
             }.getOrDefault(emptyList())
         }
@@ -1853,7 +1875,11 @@ class CouchPlayController(
             } else {
                 null
             }
-            val rawLoaded = sourceManager.loadDetail(activeProfileState.value.sources, item)
+            val rawLoaded = sourceManager.loadDetail(
+                configs = activeProfileState.value.sources,
+                item = item,
+                langTag = prefs.tmdbLanguageTag(),
+            )
             val frOverlay = preFrOverlayDef?.await() ?: if (isFrenchMeta) {
                 runCatching {
                     tmdbCatalog.fetchLocalizedDetailOverlay(cloudBaseUrl.value, rawLoaded.item, prefs)
@@ -2098,7 +2124,11 @@ class CouchPlayController(
         playbackLaunchJob = scope.launch {
             try {
                 val detail = runCatching {
-                    sourceManager.loadDetail(activeProfileState.value.sources, item)
+                    sourceManager.loadDetail(
+                        configs = activeProfileState.value.sources,
+                        item = item,
+                        langTag = activeProfileState.value.preferences.tmdbLanguageTag(),
+                    )
                 }.getOrNull()
                 if (!isLaunchStillCurrent(reqId)) return@launch
                 if (detail != null) {
@@ -2218,7 +2248,9 @@ class CouchPlayController(
             val cachedMatch = _detailState.value?.takeIf {
                 it.item.canonicalKey() == item.canonicalKey() && it.seasons.isNotEmpty()
             }
-            val loaded = cachedMatch ?: runCatching { sourceManager.loadDetail(sources, item) }.getOrNull()
+            val loaded = cachedMatch ?: runCatching {
+                sourceManager.loadDetail(sources, item, langTag = activeProfileState.value.preferences.tmdbLanguageTag())
+            }.getOrNull()
             if (!isLaunchStillCurrent(reqId)) {
                 _streamsLoading.value = false
                 return
@@ -2470,7 +2502,9 @@ class CouchPlayController(
                 val resolvedDetail = if (item.type == MediaType.SERIES && (detail == null || detail.seasons.isEmpty())) {
                     _detailState.value?.takeIf {
                         it.item.canonicalKey() == item.canonicalKey() && it.seasons.isNotEmpty()
-                    } ?: runCatching { sourceManager.loadDetail(sources, item) }.getOrNull() ?: detail
+                    } ?: runCatching {
+                        sourceManager.loadDetail(sources, item, langTag = activeProfileState.value.preferences.tmdbLanguageTag())
+                    }.getOrNull() ?: detail
                 } else {
                     detail
                 }

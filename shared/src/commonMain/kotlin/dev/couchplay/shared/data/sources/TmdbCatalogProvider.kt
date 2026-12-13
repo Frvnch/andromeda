@@ -182,6 +182,14 @@ class TmdbCatalogProvider(
         rawBaseUrl = LocalProfileStore.BUILTIN_TMDB_URL,
         http = http,
     )
+    private val fallbackAddonFr = StremioAddonProvider(
+        id = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+        name = "TMDB",
+        rawBaseUrl = LocalProfileStore.localizedTmdbAddonUrl(LocalProfileStore.BUILTIN_TMDB_URL, "fr-FR"),
+        http = http,
+    )
+    private fun fallbackAddonFor(lang: String): StremioAddonProvider =
+        if (lang.startsWith("fr", ignoreCase = true)) fallbackAddonFr else fallbackAddon
     private val cinemetaAddon = StremioAddonProvider(
         id = "cinemeta_doc_verified",
         name = "Cinemeta",
@@ -198,6 +206,13 @@ class TmdbCatalogProvider(
     private val brandLogoUrlCache = HashMap<String, String>()
     private val brandFallbackCacheMutex = Mutex()
     private val brandFallbackCatalogCache = HashMap<String, Pair<Long, List<MediaItem>>>()
+    private val quebecFallbackCacheMutex = Mutex()
+    private val quebecFallbackCache = HashMap<String, Pair<Long, List<MediaItem>>>()
+
+    suspend fun clearLanguageCaches() {
+        brandFallbackCacheMutex.withLock { brandFallbackCatalogCache.clear() }
+        quebecFallbackCacheMutex.withLock { quebecFallbackCache.clear() }
+    }
 
     data class CategoryRowDef(
         val id: String,
@@ -327,17 +342,19 @@ class TmdbCatalogProvider(
         cloudBaseUrl: String,
         prefs: UserPreferences,
     ): List<MediaItem> = withContext(Dispatchers.Default) {
+        val lang = prefs.tmdbLanguageTag()
         val v3 = fetchTmdbV3List(
             cloudBaseUrl = cloudBaseUrl,
             path = "/trending/all/day",
-            params = mapOf("language" to prefs.tmdbLanguageTag(), "page" to "1"),
+            params = mapOf("language" to lang, "page" to "1"),
             defaultType = null,
         )
         val raw = if (v3.isNotEmpty()) {
             v3
         } else {
-            val mov = runCatching { fallbackAddon.getCatalogPage("tmdb.top", MediaType.MOVIE, null, 0) }.getOrDefault(emptyList())
-            val tv = runCatching { fallbackAddon.getCatalogPage("tmdb.top", MediaType.SERIES, null, 0) }.getOrDefault(emptyList())
+            val addon = fallbackAddonFor(lang)
+            val mov = runCatching { addon.getCatalogPage("tmdb.top", MediaType.MOVIE, null, 0) }.getOrDefault(emptyList())
+            val tv = runCatching { addon.getCatalogPage("tmdb.top", MediaType.SERIES, null, 0) }.getOrDefault(emptyList())
             interleaveLists(mov, tv)
         }
         val filtered = filterByPreferences(raw, prefs)
@@ -836,12 +853,22 @@ class TmdbCatalogProvider(
         val raw = if (v3Items.isNotEmpty()) {
             v3Items
         } else {
+            val langTag = prefs.tmdbLanguageTag()
+            val addon = fallbackAddonFor(langTag)
+            val localizedGenre = if (langTag.startsWith("fr", ignoreCase = true) && def.fallbackGenre != null) {
+                DISCOVER_GENRES.firstOrNull {
+                    it.elfhostedName.equals(def.fallbackGenre, ignoreCase = true) ||
+                        it.nameEn.equals(def.fallbackGenre, ignoreCase = true)
+                }?.nameFr ?: def.fallbackGenre
+            } else {
+                def.fallbackGenre
+            }
             val skip = ((page - 1).coerceAtLeast(0)) * 20
             val fallback = runCatching {
-                fallbackAddon.getCatalogPage("tmdb.top", def.mediaType, def.fallbackGenre, skip)
+                addon.getCatalogPage("tmdb.top", def.mediaType, localizedGenre, skip)
             }.getOrDefault(emptyList())
             val baseFallback = if (fallback.isEmpty() && skip > 0) {
-                runCatching { fallbackAddon.getCatalogPage("tmdb.top", def.mediaType, def.fallbackGenre, 0) }.getOrDefault(emptyList())
+                runCatching { addon.getCatalogPage("tmdb.top", def.mediaType, localizedGenre, 0) }.getOrDefault(emptyList())
             } else {
                 fallback
             }
@@ -1048,7 +1075,7 @@ class TmdbCatalogProvider(
         suspend fun fetchBrandSingleWithFallback(type: MediaType): List<MediaItem> {
             val tmdbItems = fetchBrandTmdbSingle(type)
             if (tmdbItems.isNotEmpty()) return tmdbItems
-            return fetchBrandFallbackCatalog(brand, type, sortOption, safePage)
+            return fetchBrandFallbackCatalog(brand, type, sortOption, safePage, lang)
         }
 
         val raw = when (effectiveFilter) {
@@ -1092,8 +1119,9 @@ class TmdbCatalogProvider(
         type: MediaType,
         sortOption: DiscoverSortOption,
         page: Int,
+        lang: String = "en-US",
     ): List<MediaItem> {
-        val cacheKey = "${brand.id}::${type.name}"
+        val cacheKey = "$lang::${brand.id}::${type.name}"
         val now = currentTimeMillis()
         val cachedPool = brandFallbackCacheMutex.withLock {
             brandFallbackCatalogCache[cacheKey]?.takeIf { now - it.first < DOC_POOL_CACHE_TTL_MS && it.second.isNotEmpty() }?.second
@@ -1102,15 +1130,25 @@ class TmdbCatalogProvider(
         val fullPool = cachedPool ?: run {
             val loaded = when (brand.kind) {
                 BrandKind.NETWORK -> {
-                    val fromAddon = brand.streamingCatalogSlug?.let { slug ->
-                        fetchStreamingCatalogAddon(slug, type)
-                    }.orEmpty()
-                    if (fromAddon.isNotEmpty()) {
-                        fromAddon
-                    } else if (brand.justWatchPackages.isNotEmpty()) {
-                        fetchJustWatchNetworkCatalog(brand.justWatchPackages, type)
+                    val isFr = lang.startsWith("fr", ignoreCase = true)
+                    val fromJustWatch = if (isFr && brand.justWatchPackages.isNotEmpty()) {
+                        fetchJustWatchNetworkCatalog(brand.justWatchPackages, type, lang)
                     } else {
                         emptyList()
+                    }
+                    if (fromJustWatch.isNotEmpty()) {
+                        fromJustWatch
+                    } else {
+                        val fromAddon = brand.streamingCatalogSlug?.let { slug ->
+                            fetchStreamingCatalogAddon(slug, type)
+                        }.orEmpty()
+                        if (fromAddon.isNotEmpty()) {
+                            fromAddon
+                        } else if (brand.justWatchPackages.isNotEmpty()) {
+                            fetchJustWatchNetworkCatalog(brand.justWatchPackages, type, lang)
+                        } else {
+                            emptyList()
+                        }
                     }
                 }
                 BrandKind.STUDIO -> {
@@ -1180,15 +1218,22 @@ class TmdbCatalogProvider(
         }
     }.getOrDefault(emptyList())
 
-    private suspend fun fetchJustWatchNetworkCatalog(packages: List<String>, type: MediaType): List<MediaItem> = runCatching {
+    private suspend fun fetchJustWatchNetworkCatalog(
+        packages: List<String>,
+        type: MediaType,
+        lang: String = "en-US",
+    ): List<MediaItem> = runCatching {
         val objType = if (type == MediaType.SERIES) "SHOW" else "MOVIE"
+        val isFr = lang.startsWith("fr", ignoreCase = true)
+        val jwCountry = if (isFr) "CA" else "US"
+        val jwLang = if (isFr) "fr" else "en"
         val queryStr = """query GetPopular(${'$'}country: Country!, ${'$'}filter: TitleFilter) {
             popularTitles(country: ${'$'}country, first: 60, filter: ${'$'}filter) {
                 edges {
                     node {
                         id
                         objectType
-                        content(country: ${'$'}country, language: "en") {
+                        content(country: ${'$'}country, language: "$jwLang") {
                             title
                             shortDescription
                             originalReleaseYear
@@ -1206,7 +1251,7 @@ class TmdbCatalogProvider(
             put(
                 "variables",
                 buildJsonObject {
-                    put("country", "US")
+                    put("country", jwCountry)
                     put(
                         "filter",
                         buildJsonObject {
@@ -1358,7 +1403,8 @@ class TmdbCatalogProvider(
     ): List<MediaItem> = withContext(Dispatchers.Default) {
         val lang = prefs.tmdbLanguageTag()
         val p = page.coerceAtLeast(1).toString()
-        val effectiveQuebec = quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES
+        val effectiveQuebec = quebecOnly &&
+            (mediaFilter == DiscoverMediaFilter.MOVIES || mediaFilter == DiscoverMediaFilter.TV_SHOWS)
         val normalizedGenreId = if (effectiveQuebec) null else normalizeGenreIdForMediaFilter(genreId, mediaFilter)
         val genreChip = normalizedGenreId?.let { id -> DISCOVER_GENRES.firstOrNull { it.id == id } }
         val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION) && normalizedGenreId != 16
@@ -1382,6 +1428,7 @@ class TmdbCatalogProvider(
                 page = p,
                 lang = lang,
                 excludeAnim = excludeAnim,
+                quebecOnly = effectiveQuebec,
             )
             DiscoverMediaFilter.NETWORKS_STUDIOS -> emptyList()
             DiscoverMediaFilter.ALL -> coroutineScope {
@@ -1732,15 +1779,15 @@ class TmdbCatalogProvider(
         fallbackCatalogId: String = "tmdb.top",
         quebecOnly: Boolean = false,
     ): List<MediaItem> {
-        val isQuebecMovies = quebecOnly && type == MediaType.MOVIE
-        val effectiveGenreChip = if (isQuebecMovies) null else genreChip
+        val isQuebec = quebecOnly && (type == MediaType.MOVIE || type == MediaType.SERIES)
+        val effectiveGenreChip = if (isQuebec) null else genreChip
         // Never send Movie-only genre IDs to /discover/tv or TV-only genre IDs to /discover/movie
         val resolvedGenreParam = effectiveGenreChip?.let { resolveDiscoverGenreParam(it.id, type) }
         if (effectiveGenreChip != null && resolvedGenreParam == null) {
             return emptyList()
         }
         val path = when {
-            isQuebecMovies -> "/discover/movie"
+            isQuebec -> if (type == MediaType.SERIES) "/discover/tv" else "/discover/movie"
             sortOption == DiscoverSortOption.TRENDING && effectiveGenreChip == null ->
                 if (type == MediaType.SERIES) "/trending/tv/week" else "/trending/movie/week"
             type == MediaType.SERIES -> "/discover/tv"
@@ -1750,9 +1797,9 @@ class TmdbCatalogProvider(
             put("language", lang)
             put("page", page)
             if (path.startsWith("/discover/")) {
-                if (isQuebecMovies) {
-                    // Genuine Quebec French cinema: CA origin + fr original language, modest vote threshold,
-                    // no restrictive 180-day trending window or conflicting genre ID.
+                if (isQuebec) {
+                    // Genuine Quebec cinema & TV: CA origin + strict 2-letter ISO 639-1 fr original language,
+                    // popularity.desc default, no conflicting genre ID or high vote_count floor.
                     put("with_origin_country", "CA")
                     put("with_original_language", "fr")
                     put(
@@ -1760,21 +1807,21 @@ class TmdbCatalogProvider(
                         when (sortOption) {
                             DiscoverSortOption.MOST_POPULAR, DiscoverSortOption.TRENDING -> "popularity.desc"
                             DiscoverSortOption.TOP_RATED -> "vote_average.desc"
-                            DiscoverSortOption.NEWEST -> "primary_release_date.desc"
-                            DiscoverSortOption.TITLE_AZ -> "title.asc"
+                            DiscoverSortOption.NEWEST ->
+                                if (type == MediaType.SERIES) "first_air_date.desc" else "primary_release_date.desc"
+                            DiscoverSortOption.TITLE_AZ ->
+                                if (type == MediaType.SERIES) "name.asc" else "title.asc"
                         },
                     )
                     if (sortOption == DiscoverSortOption.NEWEST) {
-                        put("primary_release_date.lte", localDateIsoToday())
+                        put(
+                            if (type == MediaType.SERIES) "first_air_date.lte" else "primary_release_date.lte",
+                            localDateIsoToday(),
+                        )
                     }
-                    put(
-                        "vote_count.gte",
-                        when (sortOption) {
-                            DiscoverSortOption.TOP_RATED -> "20"
-                            DiscoverSortOption.NEWEST -> "5"
-                            else -> "10"
-                        },
-                    )
+                    if (type == MediaType.MOVIE && sortOption == DiscoverSortOption.TOP_RATED) {
+                        put("vote_count.gte", "10")
+                    }
                 } else {
                     applyDiscoverSortParams(this, type, sortOption, isScoped = effectiveGenreChip != null)
                     if (resolvedGenreParam != null) put("with_genres", resolvedGenreParam)
@@ -1788,17 +1835,173 @@ class TmdbCatalogProvider(
             params.remove("air_date.gte")
             v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
         }
-        if (v3.isEmpty() && isQuebecMovies && params.containsKey("vote_count.gte")) {
+        if (v3.isEmpty() && isQuebec && (params.containsKey("vote_count.gte") || params.containsKey("without_genres"))) {
             params.remove("vote_count.gte")
             params.remove("primary_release_date.gte")
             params.remove("primary_release_date.lte")
+            params.remove("first_air_date.lte")
+            params.remove("without_genres")
             v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
         }
         return when {
             v3.isNotEmpty() -> v3
-            isQuebecMovies -> emptyList()
-            else -> fetchFallbackDiscover(type, effectiveGenreChip, page.toIntOrNull() ?: 1, sortOption, fallbackCatalogId)
+            isQuebec -> fetchQuebecFallback(type, page.toIntOrNull() ?: 1, sortOption, lang)
+            else -> fetchFallbackDiscover(type, effectiveGenreChip, page.toIntOrNull() ?: 1, sortOption, fallbackCatalogId, lang)
         }
+    }
+
+    /**
+     * Zero-key fallback for Films Québécois & Télé Québécoise when the Worker TMDB v3 proxy
+     * is not configured (503). Queries JustWatch CA (`productionCountries: ["CA"]`) across
+     * Quebec French broadcasters (TVA+, TV5 Unis, Télé-Québec), preferring French-original
+     * Canadian titles and paginating cleanly.
+     */
+    private suspend fun fetchQuebecFallback(
+        type: MediaType,
+        page: Int,
+        sortOption: DiscoverSortOption,
+        lang: String,
+    ): List<MediaItem> {
+        val cacheKey = "quebec:$lang:${type.name}"
+        val now = currentTimeMillis()
+        val cachedPool = quebecFallbackCacheMutex.withLock {
+            quebecFallbackCache[cacheKey]?.takeIf { now - it.first < DOC_POOL_CACHE_TTL_MS && it.second.isNotEmpty() }?.second
+        }
+        val fullPool = cachedPool ?: runCatching {
+            val objType = if (type == MediaType.SERIES) "SHOW" else "MOVIE"
+            val jwLang = if (lang.startsWith("fr", ignoreCase = true)) "fr" else "en"
+            val queryStr = """query GetQuebec(${'$'}filter: TitleFilter) {
+                popularTitles(country: CA, first: 60, filter: ${'$'}filter) {
+                    edges {
+                        node {
+                            id
+                            objectType
+                            content(country: CA, language: "$jwLang") {
+                                title
+                                originalTitle
+                                shortDescription
+                                originalReleaseYear
+                                posterUrl
+                                externalIds { imdbId tmdbId }
+                                scoring { imdbScore tmdbScore }
+                                genres { shortName }
+                            }
+                            frContent: content(country: CA, language: "fr") {
+                                title
+                            }
+                        }
+                    }
+                }
+            }"""
+            val body = buildJsonObject {
+                put("query", queryStr)
+                put(
+                    "variables",
+                    buildJsonObject {
+                        put(
+                            "filter",
+                            buildJsonObject {
+                                put("objectTypes", buildJsonArray { add(JsonPrimitive(objType)) })
+                                put("productionCountries", buildJsonArray { add(JsonPrimitive("CA")) })
+                                put(
+                                    "packages",
+                                    buildJsonArray {
+                                        listOf("tva", "tvu", "teq").forEach { add(JsonPrimitive(it)) }
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            }.toString()
+            val resp = http.post("https://apis.justwatch.com/graphql") {
+                contentType(ContentType.Application.Json)
+                header("Accept", "application/json")
+                setBody(body)
+            }
+            if (!resp.status.isSuccess()) return@runCatching emptyList()
+            val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+            val edges = root["data"]?.jsonObject?.get("popularTitles")?.jsonObject?.get("edges")?.jsonArray
+                ?: return@runCatching emptyList()
+
+            val englishLeadWords = setOf("the", "into", "beau", "blood", "war", "you're", "in", "a", "my", "our", "last", "dark")
+            val frenchHintRegex = Regex("[àâçéèêëîïôùûüœ]|\\b(le|la|les|l'|un|une|des|du|de|d'|au|aux|québec|montréal|cœur|galère|gars|secours|galaxie|souche|affaire|déclin|démantèlement|entends|c'est|chez|sans|pour|dans|sur)\\b", RegexOption.IGNORE_CASE)
+
+            val parsed = edges.mapNotNull { el ->
+                val node = (el as? JsonObject)?.get("node") as? JsonObject ?: return@mapNotNull null
+                val content = node["content"] as? JsonObject ?: return@mapNotNull null
+                val frTitle = (node["frContent"] as? JsonObject)?.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val title = content["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val origTitle = content["originalTitle"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val extIds = content["externalIds"] as? JsonObject
+                val imdbId = extIds?.get("imdbId")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+                val tmdbId = extIds?.get("tmdbId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (imdbId == null && tmdbId == null) return@mapNotNull null
+
+                val jwPoster = content["posterUrl"]?.jsonPrimitive?.contentOrNull?.let { path ->
+                    "https://images.justwatch.com" + path.replace("{profile}", "s592").replace("{format}", "jpg")
+                }
+                val poster = jwPoster ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" } ?: return@mapNotNull null
+                val backdrop = imdbId?.let { "https://images.metahub.space/background/medium/$it/img" } ?: poster
+                val logo = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" }
+                val year = content["originalReleaseYear"]?.jsonPrimitive?.intOrNull
+                val scoring = content["scoring"] as? JsonObject
+                val rating = scoring?.get("imdbScore")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                    ?: scoring?.get("tmdbScore")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                val rawGenres = (content["genres"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonObject)?.get("shortName")?.jsonPrimitive?.contentOrNull }
+                    .orEmpty()
+                val mappedGenres = rawGenres.mapNotNull { JUSTWATCH_GENRE_MAP[it.lowercase()] }
+
+                val origLower = origTitle.lowercase()
+                val frLower = frTitle.lowercase()
+                val firstOrigWord = origLower.substringBefore(' ').trim()
+                val looksFrenchOriginal = origTitle.isBlank() ||
+                    frenchHintRegex.containsMatchIn(origTitle) ||
+                    (frLower.isNotBlank() && origLower == frLower && firstOrigWord !in englishLeadWords)
+
+                Pair(
+                    looksFrenchOriginal,
+                    MediaItem(
+                        id = tmdbId?.let { "tmdb:$it" } ?: imdbId ?: return@mapNotNull null,
+                        sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                        type = type,
+                        title = title,
+                        year = year,
+                        rating = rating,
+                        posterUrl = poster,
+                        backdropUrl = backdrop,
+                        logoUrl = logo,
+                        overview = content["shortDescription"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        genres = mappedGenres,
+                        imdbId = imdbId,
+                        tmdbId = tmdbId,
+                        isDocumentary = mappedGenres.any { it.equals("Documentary", ignoreCase = true) },
+                        originalLanguage = if (looksFrenchOriginal) "fr" else null,
+                    ),
+                )
+            }
+            val frenchOnly = parsed.filter { it.first }.map { it.second }
+            val result = (if (frenchOnly.size >= 6) frenchOnly else parsed.map { it.second })
+                .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            if (result.isNotEmpty()) {
+                quebecFallbackCacheMutex.withLock {
+                    quebecFallbackCache[cacheKey] = currentTimeMillis() to result
+                }
+            }
+            result
+        }.getOrDefault(emptyList())
+
+        if (fullPool.isEmpty()) return emptyList()
+        val sorted = if (sortOption == DiscoverSortOption.MOST_POPULAR || sortOption == DiscoverSortOption.TRENDING) {
+            fullPool
+        } else {
+            sortItemsLocally(fullPool, sortOption)
+        }
+        val pageSize = 20
+        val startIdx = (page - 1).coerceAtLeast(0) * pageSize
+        if (startIdx >= sorted.size) return emptyList()
+        return sorted.subList(startIdx, minOf(startIdx + pageSize, sorted.size))
     }
 
     internal fun applyDiscoverSortParams(
@@ -1855,6 +2058,7 @@ class TmdbCatalogProvider(
         page: Int,
         sortOption: DiscoverSortOption = DiscoverSortOption.MOST_POPULAR,
         defaultCatalogId: String = "tmdb.top",
+        lang: String = "en-US",
     ): List<MediaItem> {
         val skip = ((page - 1).coerceAtLeast(0)) * 20
         val catalogId = when (sortOption) {
@@ -1862,24 +2066,36 @@ class TmdbCatalogProvider(
             DiscoverSortOption.NEWEST -> "tmdb.latest"
             else -> defaultCatalogId
         }
-        val fallbackGenreName = genreChip?.let { resolveFallbackGenreName(it, type) }
+        val isFr = lang.startsWith("fr", ignoreCase = true)
+        val addon = fallbackAddonFor(lang)
+        val fallbackGenreNameEn = genreChip?.let { resolveFallbackGenreName(it, type) }
+        val fallbackGenreName = if (isFr && genreChip != null) {
+            // tmdb.elfhosted.com fr-FR catalog expects French genre names (e.g. "Comédie", "Aventure")
+            when {
+                genreChip.id == 10759 && type == MediaType.SERIES -> "Action & Adventure"
+                genreChip.id == 10765 && type == MediaType.SERIES -> "Sci-Fi & Fantastique"
+                else -> genreChip.nameFr
+            }
+        } else {
+            fallbackGenreNameEn
+        }
         var raw = runCatching {
-            fallbackAddon.getCatalogPage(catalogId, type, fallbackGenreName, skip)
+            addon.getCatalogPage(catalogId, type, fallbackGenreName, skip)
         }.getOrDefault(emptyList())
         if (raw.isEmpty() && catalogId != "tmdb.top") {
             raw = runCatching {
-                fallbackAddon.getCatalogPage("tmdb.top", type, fallbackGenreName, skip)
+                addon.getCatalogPage("tmdb.top", type, fallbackGenreName, skip)
             }.getOrDefault(emptyList())
         }
         if (raw.isEmpty() && skip > 0) {
             raw = runCatching {
-                fallbackAddon.getCatalogPage("tmdb.top", type, fallbackGenreName, 0)
+                addon.getCatalogPage("tmdb.top", type, fallbackGenreName, 0)
             }.getOrDefault(emptyList())
         }
         // Secondary fallback to Cloudflare-cached Cinemeta catalog when Cloud TMDB is unavailable
         // and tmdb.elfhosted.com is rate-limited or unreachable (prevents empty Discover on Android TV).
         if (raw.isEmpty()) {
-            val cinemetaGenre = fallbackGenreName
+            val cinemetaGenre = fallbackGenreNameEn
             raw = runCatching {
                 cinemetaAddon.getCatalogPage("top", type, cinemetaGenre, skip)
             }.getOrDefault(emptyList())
@@ -1930,46 +2146,59 @@ class TmdbCatalogProvider(
     ): List<LocalizedSearchHit> {
         val cleanQuery = query.trim()
         if (cleanQuery.length < 2) return emptyList()
+        val langTag = prefs.tmdbLanguageTag()
         val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl).ifBlank {
             CloudAccountClient.DEFAULT_CLOUD_BASE_URL
         }
-        if (base.isBlank()) return emptyList()
-        val path = when (mediaType) {
-            MediaType.MOVIE -> "/search/movie"
-            MediaType.SERIES -> "/search/tv"
-            null -> "/search/multi"
-        }
-        val params = mapOf(
-            "query" to cleanQuery,
-            "language" to prefs.tmdbLanguageTag(),
-            "include_adult" to "false",
-            "page" to "1",
-        )
-        return try {
-            val qs = params.entries.joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
-            val resp = http.get("$base/v1/tmdb$path?$qs") {
-                header("Accept", "application/json")
+        val v3Hits = if (base.isNotBlank()) {
+            val path = when (mediaType) {
+                MediaType.MOVIE -> "/search/movie"
+                MediaType.SERIES -> "/search/tv"
+                null -> "/search/multi"
             }
-            if (!resp.status.isSuccess()) return emptyList()
-            val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
-            val arr = root["results"]?.jsonArray ?: return emptyList()
-            arr.mapNotNull { el ->
-                val obj = el.jsonObject
-                val item = parseTmdbV3Item(obj, mediaType) ?: return@mapNotNull null
-                if (mediaType != null && item.type != mediaType) return@mapNotNull null
-                val origTitle = (if (item.type == MediaType.SERIES) obj["original_name"] else obj["original_title"])
-                    ?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                LocalizedSearchHit(item = item, originalTitle = origTitle)
+            val params = mapOf(
+                "query" to cleanQuery,
+                "language" to langTag,
+                "include_adult" to "false",
+                "page" to "1",
+            )
+            try {
+                val qs = params.entries.joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
+                val resp = http.get("$base/v1/tmdb$path?$qs") {
+                    header("Accept", "application/json")
+                }
+                if (!resp.status.isSuccess()) {
+                    emptyList()
+                } else {
+                    val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+                    val arr = root["results"]?.jsonArray ?: JsonArray(emptyList())
+                    arr.mapNotNull { el ->
+                        val obj = el.jsonObject
+                        val item = parseTmdbV3Item(obj, mediaType) ?: return@mapNotNull null
+                        if (mediaType != null && item.type != mediaType) return@mapNotNull null
+                        val origTitle = (if (item.type == MediaType.SERIES) obj["original_name"] else obj["original_title"])
+                            ?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        LocalizedSearchHit(item = item, originalTitle = origTitle)
+                    }
+                }
+            } catch (_: Throwable) {
+                emptyList()
             }
-        } catch (_: Throwable) {
+        } else {
             emptyList()
         }
+        if (v3Hits.isNotEmpty()) return v3Hits
+
+        // Zero-key fallback: query localized tmdb.elfhosted.com (fr-FR when French is active)
+        return runCatching {
+            fallbackAddonFor(langTag).search(cleanQuery, mediaType)
+                .map { LocalizedSearchHit(item = it, originalTitle = null) }
+        }.getOrDefault(emptyList())
     }
 
     /**
-     * Fetches localized French title & overview from TMDB v3 (`fr-CA`, falling back to `fr-FR`
-     * when `fr-CA` synopsis is empty) for Movie/TV Details pages. Returns null when French
-     * metadata is not requested or the item cannot be resolved on TMDB.
+     * Fetches localized French title & overview from TMDB v3 (`fr-FR`, falling back per-field
+     * to `en-US` only when a French overview is blank) for Movie/TV Details pages.
      */
     suspend fun fetchLocalizedDetailOverlay(
         cloudBaseUrl: String,
@@ -1992,16 +2221,16 @@ class TmdbCatalogProvider(
             ?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
         var overview = primaryObj["overview"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
 
-        // TMDB fr-CA occasionally has the Quebec title but an empty overview; fall back to fr-FR for synopsis.
-        if ((overview.isNullOrBlank() || title.isNullOrBlank()) && !langTag.equals("fr-FR", ignoreCase = true)) {
-            val frObj = fetchTmdbJsonObject("$base/v1/tmdb/$tmdbType/$resolvedTmdbId?language=fr-FR")
-            if (frObj != null) {
+        // Per-field fallback to en-US if a specific title has an empty French overview rather than showing blank text.
+        if (overview.isNullOrBlank() || title.isNullOrBlank()) {
+            val enObj = fetchTmdbJsonObject("$base/v1/tmdb/$tmdbType/$resolvedTmdbId?language=en-US")
+            if (enObj != null) {
                 if (title.isNullOrBlank()) {
-                    title = (if (item.type == MediaType.SERIES) frObj["name"] else frObj["title"])
+                    title = (if (item.type == MediaType.SERIES) enObj["name"] else enObj["title"])
                         ?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
                 }
                 if (overview.isNullOrBlank()) {
-                    overview = frObj["overview"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                    overview = enObj["overview"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
                 }
             }
         }

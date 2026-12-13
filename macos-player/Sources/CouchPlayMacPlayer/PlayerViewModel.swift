@@ -231,8 +231,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
     // Strictly explicit live flag from launch config — never promote VOD movies/episodes to live on transient duration
     var isLiveStream: Bool { config.isLive }
-    var isBehindLive: Bool { isLiveStream && behindLiveSec > 15.0 }
-    var safeLiveEdgeSec: Double { max(0.0, liveEdgeSec - 9.0) }
+    var isBehindLive: Bool { isLiveStream && behindLiveSec > 18.0 }
+    var safeLiveEdgeSec: Double { max(0.0, liveEdgeSec - 10.0) }
     var liveBadgeText: String { config.isFrench ? "DIRECT" : "LIVE" }
     var backToLiveText: String { config.isFrench ? "Retour au direct" : "Back to Live" }
 
@@ -992,7 +992,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             let start = CMTimeGetSeconds(lastRange.start)
             let end = CMTimeGetSeconds(CMTimeRangeGetEnd(lastRange))
             if end.isFinite && end > 0 {
-                let safeTarget = max(start.isFinite ? start : 0.0, end - 9.0)
+                let safeTarget = max(start.isFinite ? start : 0.0, end - 10.0)
                 player.seek(
                     to: CMTime(seconds: safeTarget, preferredTimescale: 600),
                     toleranceBefore: .positiveInfinity,
@@ -1003,6 +1003,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             }
         }
         behindLiveSec = 0
+        player.rate = 1.0
         player.play()
         isPlaying = true
         showToast(symbol: "dot.radiowaves.left.and.right", text: liveBadgeText)

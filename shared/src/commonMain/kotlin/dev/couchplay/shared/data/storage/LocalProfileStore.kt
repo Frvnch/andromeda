@@ -848,6 +848,27 @@ class LocalProfileStore(
         const val LEGACY_DEMO_SOURCE_ID = "src_demo"
         const val BUILTIN_TMDB_BASE_URL = "https://tmdb.elfhosted.com"
         const val BUILTIN_TMDB_URL = "$BUILTIN_TMDB_BASE_URL/manifest.json"
+        private const val BUILTIN_TMDB_FR_CONFIG_SEGMENT = "%7B%22language%22%3A%22fr-FR%22%7D"
+
+        /**
+         * Returns the French-configured `tmdb.elfhosted.com` URL when `langTag` is French (`fr-FR`),
+         * ensuring localized titles, synopses, genres, and episode descriptions even without a
+         * server-side TMDB v3 API key.
+         */
+        fun localizedTmdbAddonUrl(rawUrl: String, langTag: String): String {
+            if (!langTag.startsWith("fr", ignoreCase = true)) return rawUrl
+            val trimmed = rawUrl.trim()
+            if (!trimmed.contains("tmdb.elfhosted.com", ignoreCase = true)) return rawUrl
+            if (trimmed.contains(BUILTIN_TMDB_FR_CONFIG_SEGMENT, ignoreCase = true) || trimmed.contains("language", ignoreCase = true)) {
+                return rawUrl
+            }
+            val cleanBase = trimmed.removeSuffix("/manifest.json").trimEnd('/')
+            return if (trimmed.endsWith("/manifest.json", ignoreCase = true)) {
+                "$cleanBase/$BUILTIN_TMDB_FR_CONFIG_SEGMENT/manifest.json"
+            } else {
+                "$cleanBase/$BUILTIN_TMDB_FR_CONFIG_SEGMENT"
+            }
+        }
 
         fun isLiveSportsCanonicalId(canonicalId: String): Boolean =
             canonicalId.startsWith("sports::", ignoreCase = true) ||

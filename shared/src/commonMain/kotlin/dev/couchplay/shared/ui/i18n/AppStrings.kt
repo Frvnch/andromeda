@@ -268,6 +268,7 @@ interface AppStrings {
     val discoverNoResults: String
     val discoverResetFilters: String
     val discoverQuebecFilms: String
+    val discoverQuebecTv: String
     val quickActionsMarkWatched: String
     val quickActionsMarkUnwatched: String
     val quickActionsAddWatchlist: String
@@ -716,8 +717,8 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val settingsLoadingTeams = "Loading team logos from ESPN..."
     override val reduceAnimationsLabel = "Reduce Animations"
     override val reduceAnimationsDesc = "Disables non-essential motion, card zoom, and transitions for faster navigation."
-    override val settingsShowQuebecFilterLabel = "Show \"Films Québécois\" Filter"
-    override val settingsShowQuebecFilterDesc = "Show a quick Films Québécois filter chip in Discover (Movies)."
+    override val settingsShowQuebecFilterLabel = "Show Quebec Content Filters"
+    override val settingsShowQuebecFilterDesc = "Show Films Québécois (Movies) and Télé Québécoise (TV Shows) filters in Discover."
     override val resetAllSettings = "Reset all settings"
     override val resetAllSettingsDesc = "Put every setting on this device back to its default."
     override val resetBtn = "Reset"
@@ -833,6 +834,7 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val discoverNoResults = "No titles matched this filter."
     override val discoverResetFilters = "Reset Filters"
     override val discoverQuebecFilms = "Films Québécois"
+    override val discoverQuebecTv = "Télé Québécoise"
     override val quickActionsMarkWatched = "Mark as Watched"
     override val quickActionsMarkUnwatched = "Mark as Unwatched"
     override val quickActionsAddWatchlist = "Add to Watchlist"
@@ -1255,8 +1257,8 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val settingsLoadingTeams = "Chargement des logos ESPN..."
     override val reduceAnimationsLabel = "Réduire les animations"
     override val reduceAnimationsDesc = "Désactive les transitions et effets non essentiels pour une navigation plus rapide."
-    override val settingsShowQuebecFilterLabel = "Afficher le filtre « Films Québécois »"
-    override val settingsShowQuebecFilterDesc = "Afficher le filtre rapide Films Québécois dans Découvrir (Films)."
+    override val settingsShowQuebecFilterLabel = "Afficher les filtres Québec (Films & Télé)"
+    override val settingsShowQuebecFilterDesc = "Afficher les filtres Films Québécois (Films) et Télé Québécoise (Séries TV) dans Découvrir."
     override val resetAllSettings = "Réinitialiser les paramètres"
     override val resetAllSettingsDesc = "Restaure tous les paramètres de cet appareil par défaut."
     override val resetBtn = "Réinitialiser"
@@ -1372,6 +1374,7 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val discoverNoResults = "Aucun titre ne correspond à ce filtre."
     override val discoverResetFilters = "Réinitialiser les filtres"
     override val discoverQuebecFilms = "Films Québécois"
+    override val discoverQuebecTv = "Télé Québécoise"
     override val quickActionsMarkWatched = "Marquer comme vu"
     override val quickActionsMarkUnwatched = "Marquer comme non vu"
     override val quickActionsAddWatchlist = "Ajouter à la liste"

@@ -357,7 +357,42 @@ export async function handleProxiedStreamRequest(
   if (looksLikePlaylistRequest || verified.k === "sports") {
     fetchInit.cf = { cacheTtl: 0, cacheEverything: false };
   }
-  const upstream = await fetch(verified.u, fetchInit);
+
+  let upstream: Response | null = null;
+  let lastFetchErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const resp = await fetch(verified.u, fetchInit);
+      if (attempt === 0 && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+        try {
+          await resp.body?.cancel();
+        } catch {
+          // ignore body cancel error
+        }
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      upstream = resp;
+      break;
+    } catch (err) {
+      lastFetchErr = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+  }
+  if (!upstream) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: lastFetchErr instanceof Error ? lastFetchErr.message : "Upstream stream fetch failed.",
+      }),
+      {
+        status: 502,
+        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+      }
+    );
+  }
 
   const finalUpstreamUrl = upstream.url || verified.u;
   const contentType = inferMediaContentType(finalUpstreamUrl, upstream.headers.get("Content-Type"));

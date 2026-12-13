@@ -172,12 +172,12 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 private const val PLAYER_LOG_TAG = "AndromedaPlayer"
-private const val LIVE_SAFE_OFFSET_MS = 9_000L
-private const val LIVE_MIN_OFFSET_MS = 6_000L
-private const val LIVE_MAX_OFFSET_MS = 16_000L
-private const val LIVE_BEHIND_THRESHOLD_SEC = 15L
-private const val LIVE_MIN_PLAYBACK_SPEED = 0.97f
-private const val LIVE_MAX_PLAYBACK_SPEED = 1.05f
+private const val LIVE_SAFE_OFFSET_MS = 10_000L
+private const val LIVE_MIN_OFFSET_MS = 8_000L
+private const val LIVE_MAX_OFFSET_MS = 18_000L
+private const val LIVE_BEHIND_THRESHOLD_SEC = 18L
+private const val LIVE_MIN_PLAYBACK_SPEED = 0.98f
+private const val LIVE_MAX_PLAYBACK_SPEED = 1.01f
 
 private fun deviceSupports4KHardwareDecode(): Boolean = runCatching {
     MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
@@ -397,9 +397,9 @@ fun AndroidMedia3Player(
         val loadControl = if (initialIsLive) {
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 15_000,
+                    /* minBufferMs = */ 10_000,
                     /* maxBufferMs = */ 30_000,
-                    /* bufferForPlaybackMs = */ 2_500,
+                    /* bufferForPlaybackMs = */ 3_500,
                     /* bufferForPlaybackAfterRebufferMs = */ 5_000,
                 )
                 .setBackBuffer(
@@ -460,7 +460,7 @@ fun AndroidMedia3Player(
             timeline.getWindow(idx, timelineWindow)
             val winDur = timelineWindow.durationMs
             if (winDur != C.TIME_UNSET && winDur > 0L) {
-                // Never seek to raw tail duration (incomplete segment); stay ~9s behind tail.
+                // Never seek to raw tail duration (incomplete segment); lock to 10s behind raw tail.
                 return (winDur - LIVE_SAFE_OFFSET_MS).coerceAtLeast(0L)
             }
         }
@@ -488,6 +488,7 @@ fun AndroidMedia3Player(
         if (reprepare || exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
             exoPlayer.prepare()
         }
+        exoPlayer.playbackParameters = PlaybackParameters(1.0f)
         exoPlayer.playWhenReady = true
         behindLiveSec = 0L
         hudInteractionTick++

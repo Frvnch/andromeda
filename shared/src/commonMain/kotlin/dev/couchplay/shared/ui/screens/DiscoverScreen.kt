@@ -137,8 +137,10 @@ fun DiscoverScreen(
     val selectedGenreId = uiState.selectedGenreId
     val quebecOnly = uiState.quebecOnly && showQuebecFilmsSetting
     val isBrandsMode = mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS
-    val showQuebecFilter = showQuebecFilmsSetting &&
+    val showQuebecFilmsFilter = showQuebecFilmsSetting &&
         (mediaFilter == DiscoverMediaFilter.MOVIES || mediaFilter == DiscoverMediaFilter.ALL)
+    val showQuebecTvFilter = showQuebecFilmsSetting &&
+        mediaFilter == DiscoverMediaFilter.TV_SHOWS
     val displayedGenres = remember(isTv, mediaFilter) {
         if (isTv) TmdbCatalogProvider.genresForMediaFilter(mediaFilter)
         else TmdbCatalogProvider.DISCOVER_GENRES
@@ -179,7 +181,8 @@ fun DiscoverScreen(
         nextGenre: Int? = selectedGenreId,
         nextQuebec: Boolean = false,
     ) {
-        val effectiveQuebec = nextQuebec && showQuebecFilmsSetting && nextFilter == DiscoverMediaFilter.MOVIES
+        val effectiveQuebec = nextQuebec && showQuebecFilmsSetting &&
+            (nextFilter == DiscoverMediaFilter.MOVIES || nextFilter == DiscoverMediaFilter.TV_SHOWS)
         val effectiveGenre = if (effectiveQuebec) null else nextGenre
         onFilterChanged(nextFilter, nextSort, effectiveGenre, effectiveQuebec)
     }
@@ -347,13 +350,13 @@ fun DiscoverScreen(
                             onClick = { triggerReload(nextGenre = null, nextQuebec = false) },
                         )
                     }
-                    if (showQuebecFilter) {
+                    if (showQuebecFilmsFilter) {
                         item(key = "filter_quebec_films") {
                             GenreChipButton(
                                 label = strings.discoverQuebecFilms,
-                                selected = quebecOnly,
+                                selected = quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES,
                                 onClick = {
-                                    if (quebecOnly) {
+                                    if (quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES) {
                                         triggerReload(
                                             nextFilter = DiscoverMediaFilter.MOVIES,
                                             nextGenre = null,
@@ -362,6 +365,29 @@ fun DiscoverScreen(
                                     } else {
                                         triggerReload(
                                             nextFilter = DiscoverMediaFilter.MOVIES,
+                                            nextGenre = null,
+                                            nextQuebec = true,
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    if (showQuebecTvFilter) {
+                        item(key = "filter_quebec_tv") {
+                            GenreChipButton(
+                                label = strings.discoverQuebecTv,
+                                selected = quebecOnly && mediaFilter == DiscoverMediaFilter.TV_SHOWS,
+                                onClick = {
+                                    if (quebecOnly && mediaFilter == DiscoverMediaFilter.TV_SHOWS) {
+                                        triggerReload(
+                                            nextFilter = DiscoverMediaFilter.TV_SHOWS,
+                                            nextGenre = null,
+                                            nextQuebec = false,
+                                        )
+                                    } else {
+                                        triggerReload(
+                                            nextFilter = DiscoverMediaFilter.TV_SHOWS,
                                             nextGenre = null,
                                             nextQuebec = true,
                                         )

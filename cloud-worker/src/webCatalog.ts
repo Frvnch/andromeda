@@ -401,13 +401,15 @@ async function fetchElfHostedFallback(
   catalogId: string,
   genre?: string,
   skip = 0,
-  limit = 20
+  limit = 20,
+  lang = "en"
 ): Promise<WebMediaItem[]> {
   const extras: string[] = [];
   if (genre) extras.push(`genre=${encodeURIComponent(genre)}`);
   if (skip > 0) extras.push(`skip=${skip}`);
   const suffix = extras.length ? `/${extras.join("&")}.json` : ".json";
-  const endpoint = `https://tmdb.elfhosted.com/catalog/${mediaType}/${catalogId}${suffix}`;
+  const elfPrefix = lang.toLowerCase().startsWith("fr") ? "/%7B%22language%22%3A%22fr-FR%22%7D" : "";
+  const endpoint = `https://tmdb.elfhosted.com${elfPrefix}/catalog/${mediaType}/${catalogId}${suffix}`;
   const raw = await fetchJsonWithTimeout<{ metas?: Array<Record<string, unknown>> }>(endpoint, { headers: { Accept: "application/json" } }, 7500);
   if (!raw || !Array.isArray(raw.metas)) return [];
   const today = todayIso();
@@ -679,7 +681,7 @@ export async function loadHomeBundle(
   lang: string,
   enabledCategories: Set<string>
 ): Promise<{ hero: WebMediaItem[]; rows: WebCatalogRow[] }> {
-  const langTag = lang === "fr" ? "fr-CA" : "en-US";
+  const langTag = lang === "fr" ? "fr-FR" : "en-US";
   const incAnim = enabledCategories.has("ANIMATION");
   const incMovies = enabledCategories.has("MOVIES");
   const incTv = enabledCategories.has("TV_SERIES");
@@ -757,7 +759,7 @@ export async function loadCategoryBundle(
   lang: string,
   includeAnimation: boolean
 ): Promise<WebCatalogRow[]> {
-  const langTag = lang === "fr" ? "fr-CA" : "en-US";
+  const langTag = lang === "fr" ? "fr-FR" : "en-US";
   if (category === "anime") {
     return fetchAniListBatchedRows(18);
   }
@@ -798,7 +800,7 @@ export async function loadDiscoverItems(
     includeAnimation: boolean;
   }
 ): Promise<{ items: WebMediaItem[]; brand?: BrandDefinition }> {
-  const langTag = opts.lang === "fr" ? "fr-CA" : "en-US";
+  const langTag = opts.lang === "fr" ? "fr-FR" : "en-US";
   const page = Math.max(1, opts.page);
 
   // 1. Category "More" paginated grid
@@ -871,7 +873,8 @@ export async function loadDiscoverItems(
     let res = await fetchTmdbList(tmdbKey, path, params, type, 20);
     if (!res.length) {
       const catId = opts.sort === "newest" ? "tmdb.latest" : "tmdb.top";
-      res = await fetchElfHostedFallback(type, catId, genreChip?.elfhostedName, (page - 1) * 20, 20);
+      const elfGenre = opts.lang === "fr" ? genreChip?.nameFr : genreChip?.elfhostedName;
+      res = await fetchElfHostedFallback(type, catId, elfGenre, (page - 1) * 20, 20, opts.lang);
       res = sortLocally(res, opts.sort);
     }
     return filterAnimation(res, opts.includeAnimation || genreChip?.id === 16);
@@ -894,7 +897,7 @@ export async function loadDetailedMeta(
   tmdbKey: string,
   opts: { id: string; type: "movie" | "series"; lang: string; season?: number; titleHint?: string }
 ): Promise<Record<string, unknown>> {
-  const langTag = opts.lang === "fr" ? "fr-CA" : "en-US";
+  const langTag = opts.lang === "fr" ? "fr-FR" : "en-US";
   let rawId = opts.id.trim();
   let mediaType = opts.type;
   let imdbId = rawId.startsWith("tt") ? rawId : "";
@@ -1009,8 +1012,9 @@ export async function loadDetailedMeta(
   if (!imdbId || (mediaType === "series" && (!Array.isArray(meta.episodes) || (meta.episodes as unknown[]).length === 0))) {
     const addonId = imdbId || rawId;
     if (addonId && !addonId.startsWith("anilist:")) {
+      const elfPrefix = opts.lang === "fr" ? "/%7B%22language%22%3A%22fr-FR%22%7D" : "";
       const d = await fetchJsonWithTimeout<{ meta?: Record<string, any> }>(
-        `https://tmdb.elfhosted.com/meta/${mediaType}/${encodeURIComponent(addonId)}.json`,
+        `https://tmdb.elfhosted.com${elfPrefix}/meta/${mediaType}/${encodeURIComponent(addonId)}.json`,
         { headers: { Accept: "application/json" } },
         7000
       );

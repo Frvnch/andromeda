@@ -273,7 +273,7 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     val playbackState by engine.state.collectAsState()
     val isLiveStream = initialIsLive
-    val isBehindLive = isLiveStream && playbackState.behindLiveSec > 15L
+    val isBehindLive = isLiveStream && playbackState.behindLiveSec > 18L
     val hasSeekableLiveDvr = isLiveStream && playbackState.liveSeekable && playbackState.liveEdgeMs > 15_000L
 
     // Ensure EOF saves exact durationMs (VOD only)

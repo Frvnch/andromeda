@@ -1,5 +1,6 @@
 package dev.couchplay.shared.data.sources
 
+import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
@@ -25,7 +26,15 @@ class SourceManager(
     private val imdbEnricher = ImdbEnricher(http)
     private val discoveryProvider = DiscoveryFeedProvider(http)
 
-    private fun buildProviders(configs: List<MediaSourceConfig>): List<MediaSourceProvider> {
+    fun clearLanguageCaches() {
+        detailCache.clear()
+        imdbEnricher.clearCaches()
+    }
+
+    private fun buildProviders(
+        configs: List<MediaSourceConfig>,
+        langTag: String = "en-US",
+    ): List<MediaSourceProvider> {
         return configs
             .filter { it.enabled }
             .sortedBy { it.sortOrder }
@@ -34,7 +43,7 @@ class SourceManager(
                     SourceType.STREMIO_ADDON -> StremioAddonProvider(
                         id = cfg.id,
                         name = cfg.name,
-                        rawBaseUrl = cfg.baseUrl,
+                        rawBaseUrl = LocalProfileStore.localizedTmdbAddonUrl(cfg.baseUrl, langTag),
                         http = http,
                     )
                     SourceType.JELLYFIN -> JellyfinProvider(
@@ -61,7 +70,7 @@ class SourceManager(
         cloudBaseUrl: String = "",
         prefs: UserPreferences = UserPreferences(),
     ): List<CatalogRow> = coroutineScope {
-        val providers = buildProviders(configs)
+        val providers = buildProviders(configs, langTag = prefs.tmdbLanguageTag())
         val providerRowsDef = providers.map { p ->
             async { runCatching { p.getCatalogRows() }.getOrDefault(emptyList()) }
         }
@@ -109,9 +118,10 @@ class SourceManager(
         mediaType: MediaType,
         genre: String? = null,
         skip: Int = 0,
+        langTag: String = "en-US",
     ): List<MediaItem> = coroutineScope {
         val upcomingDef = async { runCatching { discoveryProvider.ensureUpcomingIndex() }.getOrNull() }
-        val providers = buildProviders(configs)
+        val providers = buildProviders(configs, langTag = langTag)
         val rawItems = providers.map { p ->
             async {
                 val catId = if (p is StremioAddonProvider) {
@@ -134,9 +144,10 @@ class SourceManager(
         configs: List<MediaSourceConfig>,
         query: String,
         mediaType: MediaType? = null,
+        langTag: String = "en-US",
     ): List<MediaItem> = coroutineScope {
         val upcomingDef = async { runCatching { discoveryProvider.ensureUpcomingIndex() }.getOrNull() }
-        val providers = buildProviders(configs)
+        val providers = buildProviders(configs, langTag = langTag)
         val imdbDef = async {
             runCatching { imdbEnricher.searchSuggestions(query, mediaType) }.getOrDefault(emptyList())
         }
@@ -150,23 +161,32 @@ class SourceManager(
             .map { discoveryProvider.annotateUpcoming(it) }
     }
 
-    suspend fun enrichItem(configs: List<MediaSourceConfig>, item: MediaItem): MediaItem {
-        val key = "${item.type}:${item.canonicalKey()}"
+    suspend fun enrichItem(
+        configs: List<MediaSourceConfig>,
+        item: MediaItem,
+        langTag: String = "en-US",
+    ): MediaItem {
+        val key = "$langTag:${item.type}:${item.canonicalKey()}"
         detailCache[key]?.let { return it }
-        if (item.rating != null && item.overview.isNotBlank() &&
+        if (!langTag.startsWith("fr", ignoreCase = true) &&
+            item.rating != null && item.overview.isNotBlank() &&
             !item.logoUrl.isNullOrBlank() && !item.trailerYoutubeId.isNullOrBlank()
         ) {
             detailCache[key] = item
             return item
         }
-        val detail = loadDetail(configs, item)
+        val detail = loadDetail(configs, item, langTag = langTag)
         val merged = detail.item
         detailCache[key] = merged
         return merged
     }
 
-    suspend fun loadDetail(configs: List<MediaSourceConfig>, item: MediaItem): MediaDetail {
-        val providers = buildProviders(configs)
+    suspend fun loadDetail(
+        configs: List<MediaSourceConfig>,
+        item: MediaItem,
+        langTag: String = "en-US",
+    ): MediaDetail {
+        val providers = buildProviders(configs, langTag = langTag)
         val primary = providers.firstOrNull { it.id == item.sourceId }
         var fetched: MediaDetail? = null
         if (primary != null) {
@@ -178,7 +198,7 @@ class SourceManager(
                 if (fetched != null) break
             }
         }
-        val enriched = imdbEnricher.enrichDetail(item, fetched)
+        val enriched = imdbEnricher.enrichDetail(item, fetched, langTag = langTag)
         return enriched.copy(item = discoveryProvider.annotateUpcoming(enriched.item))
     }
 
