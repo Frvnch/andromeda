@@ -4,23 +4,22 @@
 **Repo:** `CouchPlay/` (Kotlin Multiplatform: Android TV, macOS, Windows)
 
 ## Current State
-Previous Android TV + global features and **Prompts 1–9** are implemented and committed locally on `main` (unpushed). Remote Cloudflare Worker secrets (`SERIESGRAPH_API_KEY`, `GEMINI_API_KEY`), remote D1 `users.avatar_id` migration, and a live test Worker deploy are in place; a Mac test build was installed after Prompt 7 (`AppStrings` converted to `@Immutable interface`). Per the stacked-prompts workflow, full combined builds, APK packaging, final `wrangler deploy`, and Android TV ADB installs are deferred until **Prompt 10**.
+All Android TV + global features, **Prompts 1–10**, Smart Auto-AI Search, and **French TMDB v3 Search & Details localization** are implemented, verified across every build target, and committed locally on `main` (unpushed). Remote Cloudflare Worker (`andromeda-cloud`, version `8ace3099-bb65-4d70-9b4b-e84a7473b7fe`), secrets (`SERIESGRAPH_API_KEY`, `GEMINI_API_KEY`), and remote D1 `users.avatar_id` migration are already live. Per Prompt 10, no public GitHub release, production `wrangler deploy`, or ADB APK push was performed.
 
-## Just Achieved (Smart Auto-AI Search Upgrade + Prompt 9 Compile Fix)
-1. **Automatic Post-Typing AI Search Fallback (`CouchPlayController.kt`):**
-   - Standard fast search still runs first with zero per-keystroke AI calls; exact/strong matches (e.g., `"Interstellar"`, `"Dune"`, `"Breaking Bad"`) never hit AI.
-   - If the user pauses typing (750ms idle settle window from last keystroke, >= 3 chars) and standard search returns 0 results, unrelated lookalikes, or the query is natural-language, Andromeda now **automatically triggers AI Search** without requiring the user to press Enter or click the `AI Search` pill.
-   - Pressing `Enter` / `Search` triggers immediately (0ms wait) and deduplicates against any in-flight idle AI search (`inFlightAiKey`) so Gemini is never called twice; clicking `AI Search` remains available as a manual override anytime.
-   - Avoids "No matches" flicker when transitioning from empty standard search into AI loading.
-2. **Tighter Typo & Missing-Letter Heuristics (`HybridSearchHeuristics.kt` + `HybridSearchHeuristicsTest.kt`):**
-   - Raised single/compact similarity threshold (`0.80` for >= 6 chars, `0.75` for 3–5 chars) and replaced raw substring checks with word-boundary checks so missing-letter typos like `"Interstlar"`, `"Interselar"`, or `"Incption"` returning unrelated lookalikes (`"Interstate"`, `"Interstella 5555"`, `"Inaction"`) reliably trigger AI, while true top-3 hits (`"Interstellar"`) skip AI.
-   - Fixed 2-word typo suppression: multi-word queries now require every significant word to match (exact, prefix, or close fuzzy), so `"Dark Knigt"` returning `"Dark Shadows"` or `"Breaking Bda"` returning `"Breaking In"` triggers AI instead of being suppressed by a 1-word overlap.
-   - Verified `:shared:compileKotlinDesktop` and `HybridSearchHeuristicsTest` pass cleanly.
-3. **Minor Localization Fixes (`SearchScreen.kt`, `LiveSportsSettingsSection.kt`, `OnboardingScreen.kt`):**
-   - Localized `SearchScreen`'s `All / Movies / Shows` filter pills (`strings.discoverAll`, `strings.navMovies`, `strings.discoverTvShows`).
-   - Added missing `val strings = LocalAppStrings.current` scopes in `LiveSportsSettingsSection.kt` and `OnboardingScreen.kt` caught by `:shared:compileKotlinDesktop`.
+## Just Achieved (French TMDB Search & Details + Prompt 10 Combined Build & Verification)
+1. **French TMDB v3 Search & Details Localization (`TmdbCatalogProvider.kt`, `CouchPlayController.kt`):**
+   - Added `TmdbCatalogProvider.searchLocalized(...)` querying `/v1/tmdb/search/{movie|tv|multi}` with `prefs.tmdbLanguageTag()` (`fr-CA` in French mode), returning French titles/synopses plus `originalTitle` for cross-provider deduplication.
+   - Merged TMDB search hits into `CouchPlayController.fetchStandardSearchResults` (French hits prioritized first in French mode, enriching matched cards with IMDb ID/rating/logo instead of duplicating; English IMDb/Stremio ranking preserved in English mode). Updated `runAiSearch` to also honor `prefs.tmdbLanguageTag()`.
+   - Added `TmdbCatalogProvider.fetchLocalizedDetailOverlay(...)` (`fr-CA` with `fr-FR` synopsis fallback + `/v1/tmdb/find/{imdbId}` fallback) running in parallel inside `CouchPlayController.openDetail` so Details pages display French titles & synopses immediately with zero English flash, plus background `localizeSeasons(...)` for French TV season names & episode titles/synopses.
+2. **Prompt 10 Combined Build & Typecheck Verification (Zero Errors):**
+   - **Shared Core & Desktop (macOS + Windows):** `:shared:desktopTest` (all tests passed, including French title & typo heuristics) and `:desktopApp:compileKotlin` passed.
+   - **macOS Native Swift Player:** `./scripts/build-mac-native.sh` built `macos-player/.build/embed/libAndromedaMacPlayer.dylib` cleanly.
+   - **Windows & macOS CI Workflow:** Verified `.github/workflows/release.yml` bundles and validates `libmpv-2.dll` + `Andromeda-Windows-Setup.exe(.sig)` on `windows-latest` and `libAndromedaMacPlayer.dylib` + `Andromeda-macOS.zip(.sig)`/`.dmg` on `macos-15`.
+   - **Android TV:** `:androidApp:assembleDebug :androidApp:testDebugUnitTest` passed, generating `androidApp/build/outputs/apk/debug/androidApp-debug.apk` (32 MB).
+   - **Cloudflare Worker:** `npx tsc --noEmit`, `npm test` (10/10 Vitest passed), and `npx wrangler deploy --dry-run` (286.47 KiB / 87.19 KiB gzip) all passed cleanly.
 
 ## Previously Completed (Committed Locally)
+- **Smart Auto-AI Search:** Automatic 750ms post-typing AI rescue for typos/missing letters/empty/weak/natural-language queries, tighter similarity & 2-word typo heuristics, in-flight deduplication, localized `SearchScreen` pills, and Prompt 9 `LocalAppStrings` fixes.
 - **Prompt 9:** Complete French UI localization audit & cleanup (536 keys with 1:1 EN/FR parity across 34 files, player UI overlays, French `fr-CA` TMDB metadata & dates).
 - **Prompt 8:** Android TV strict Movie/TV TMDB genre filter isolation + `categoryLoadSeq`; Android TV carousel scroll reset to index `0`; `Films Québécois` query/sticky fix + off-by-default Settings toggle; removed VOD `LIVE` false-positive heuristics across all 3 platforms; `16:9` landscape Live Sports cards with `🔴` stripped.
 - **Prompt 7:** Gemini 3.5 Flash-Lite Hybrid AI Search Worker route (`GET /search/ai`, 24h edge cache, `x-goog-api-key` only, `GEMINI_API_KEY` uploaded) + smart explicit-submit Hybrid Search UI + `AppStrings` `@Immutable interface` refactor.
@@ -33,5 +32,5 @@ Previous Android TV + global features and **Prompts 1–9** are implemented and 
 - **Pre-Prompt Baseline:** Android TV Search IME, 90% auto-watched + removed manual TV pill, long-press → See Details focus trap fix, Currently Watching → Show Details, `ShowProgressResolver`, Simkl episode-level sync + season checkmarks + strict 100% show Watched badge, Library smart default tab, EN/FR audio filter, Details language badges, VFQ-first stream ranking.
 
 ## Next Steps
-1. Execute **Prompt 10** (`Prompt-10-final-build-fix-deploy.txt`): run full cross-platform builds & unit tests across Android TV, macOS, Windows, shared KMP, and Cloudflare Worker; fix any compile/test issues; run `wrangler deploy` if needed; reinstall `/Applications/Andromeda.app` and install/relaunch on Android TV via ADB if connected.
-2. Push to GitHub and release via `./scripts/release.sh` only once explicitly requested.
+1. When ready to test locally: rebuild/install `/Applications/Andromeda.app` (`./scripts/build-macos-app.sh`) and/or install `androidApp-debug.apk` on the connected Android TV via ADB.
+2. When ready to ship publicly: run `./scripts/release.sh` (or push commits/tag to GitHub). Note: Cloudflare Worker production is already up to date at `8ace3099-bb65-4d70-9b4b-e84a7473b7fe` (no Worker code changed after Prompt 7).
