@@ -149,6 +149,8 @@ interface AppStrings {
     val settingsLoadingTeams: String
     val reduceAnimationsLabel: String
     val reduceAnimationsDesc: String
+    val settingsShowQuebecFilterLabel: String
+    val settingsShowQuebecFilterDesc: String
     val resetAllSettings: String
     val resetAllSettingsDesc: String
     val resetBtn: String
@@ -463,6 +465,8 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val settingsLoadingTeams = "Loading team logos from ESPN..."
     override val reduceAnimationsLabel = "Reduce Animations"
     override val reduceAnimationsDesc = "Disables non-essential motion, card zoom, and transitions for faster navigation."
+    override val settingsShowQuebecFilterLabel = "Show \"Films Québécois\" Filter"
+    override val settingsShowQuebecFilterDesc = "Show a quick Films Québécois filter chip in Discover (Movies)."
     override val resetAllSettings = "Reset all settings"
     override val resetAllSettingsDesc = "Put every setting on this device back to its default."
     override val resetBtn = "Reset"
@@ -756,6 +760,8 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val settingsLoadingTeams = "Chargement des logos ESPN..."
     override val reduceAnimationsLabel = "Réduire les animations"
     override val reduceAnimationsDesc = "Désactive les transitions et effets non essentiels pour une navigation plus rapide."
+    override val settingsShowQuebecFilterLabel = "Afficher le filtre « Films Québécois »"
+    override val settingsShowQuebecFilterDesc = "Afficher le filtre rapide Films Québécois dans Découvrir (Films)."
     override val resetAllSettings = "Réinitialiser les paramètres"
     override val resetAllSettingsDesc = "Restaure tous les paramètres de cet appareil par défaut."
     override val resetBtn = "Réinitialiser"

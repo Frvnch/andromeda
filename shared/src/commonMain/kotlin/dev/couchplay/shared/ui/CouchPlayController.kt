@@ -958,19 +958,24 @@ class CouchPlayController(
         }
     }
 
+    private var categoryLoadSeq: Long = 0L
+    private val categoryCacheKeys = HashMap<ContentCategory, String>()
+
     fun loadCategoryTab(category: ContentCategory, forceRefresh: Boolean = false) {
+        val prefs = activeProfileState.value.preferences
+        val cacheScopeKey = "${category.name}:${prefs.tmdbLanguageTag()}:${prefs.uiLanguage}:${prefs.isCategoryEnabled(ContentCategory.ANIMATION)}"
         val cached = _categoryRowsByCategory.value[category]
-        if (!forceRefresh && !cached.isNullOrEmpty()) {
+        if (!forceRefresh && !cached.isNullOrEmpty() && categoryCacheKeys[category] == cacheScopeKey) {
             _categoryRows.value = cached
             _categoryLoading.value = false
             return
         }
+        val reqSeq = ++categoryLoadSeq
         categoryLoadJob?.cancel()
         loadingMoreCategoryRows.clear()
         categoryLoadJob = scope.launch {
             _categoryLoading.value = true
             _categoryRows.value = emptyList()
-            val prefs = activeProfileState.value.preferences
             val baseUrl = store.cloudBaseUrl.value
             val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
 
@@ -999,6 +1004,7 @@ class CouchPlayController(
                 }
                 else -> tmdbCatalog.loadCategoryRows(category, baseUrl, prefs)
             }
+            if (categoryLoadSeq != reqSeq) return@launch
             rows.forEach { row ->
                 val startPage = if (category == ContentCategory.ANIME) {
                     val maxP = aniListProvider.rowSpecs.firstOrNull { it.id == row.id }?.maxRotationPages ?: 5
@@ -1011,6 +1017,7 @@ class CouchPlayController(
                 categoryPageCounters[row.id] = startPage
             }
             val nonEmpty = rows.filter { it.items.isNotEmpty() }
+            categoryCacheKeys[category] = cacheScopeKey
             _categoryRows.value = nonEmpty
             _categoryRowsByCategory.value = _categoryRowsByCategory.value + (category to nonEmpty)
             _categoryLoading.value = false
@@ -1091,17 +1098,23 @@ class CouchPlayController(
         page: Int = 1,
         append: Boolean = false,
     ) {
-        val effectiveQuebec = quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES
+        val showQuebecSetting = activeProfileState.value.preferences.showQuebecFilmsFilter
+        val effectiveQuebec = quebecOnly && showQuebecSetting && mediaFilter == DiscoverMediaFilter.MOVIES
+        val effectiveGenreId = if (effectiveQuebec) {
+            null
+        } else {
+            TmdbCatalogProvider.normalizeGenreIdForMediaFilter(genreId, mediaFilter)
+        }
         val prevUi = _discoverUiState.value
         val filterChanged = prevUi.mediaFilter != mediaFilter ||
             prevUi.sortOption != sortOption ||
-            prevUi.selectedGenreId != genreId ||
+            prevUi.selectedGenreId != effectiveGenreId ||
             prevUi.quebecOnly != effectiveQuebec
 
         _discoverUiState.value = DiscoverUiState(
             mediaFilter = mediaFilter,
             sortOption = sortOption,
-            selectedGenreId = genreId,
+            selectedGenreId = effectiveGenreId,
             quebecOnly = effectiveQuebec,
         )
         if (!append) {
@@ -1136,7 +1149,7 @@ class CouchPlayController(
                     tmdbCatalog.loadDiscoverCatalog(
                         mediaFilter = mediaFilter,
                         sortOption = sortOption,
-                        genreId = genreId,
+                        genreId = effectiveGenreId,
                         page = page,
                         cloudBaseUrl = baseUrl,
                         prefs = prefs,
@@ -1277,6 +1290,12 @@ class CouchPlayController(
                 (curTab == NavTab.DOCUMENTARY && !prefs.isCategoryEnabled(ContentCategory.DOCUMENTARY)) ||
                 (curTab == NavTab.LIVE_SPORTS && !prefs.isCategoryEnabled(ContentCategory.LIVE_SPORTS))
             if (hidden) _selectedTab.value = NavTab.HOME
+            if (!prefs.showQuebecFilmsFilter && _discoverUiState.value.quebecOnly) {
+                val curDisc = _discoverUiState.value
+                _discoverUiState.value = curDisc.copy(quebecOnly = false)
+                _discoverItems.value = emptyList()
+            }
+            categoryCacheKeys.clear()
             _categoryRowsByCategory.value = emptyMap()
             _discoverItems.value = emptyList()
             _preSearchRows.value = emptyList()

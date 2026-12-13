@@ -265,9 +265,9 @@ fun AndroidMedia3Player(
     val scope = rememberCoroutineScope()
     val focusTrapRegistry = LocalFocusTrapRegistry.current
 
+    // Strictly explicit live flag: NEVER treat VOD movies/episodes as live due to transient duration/dynamic timeline state.
     val initialIsLive = item.isLiveEvent || stream.isLive
-    var detectedLiveStream by remember(stream.id, stream.url) { mutableStateOf(false) }
-    val isLiveStream = initialIsLive || detectedLiveStream
+    val isLiveStream = initialIsLive
     var liveWindowDurationMs by remember(stream.id, stream.url) { mutableLongStateOf(0L) }
     var liveWindowSeekable by remember(stream.id, stream.url) { mutableStateOf(false) }
     var behindLiveSec by remember(stream.id, stream.url) { mutableLongStateOf(0L) }
@@ -636,8 +636,7 @@ fun AndroidMedia3Player(
                 isBuffering = (state == Player.STATE_BUFFERING)
                 if (state == Player.STATE_READY) {
                     connectedStreamUrlRef.set(latestStream.url)
-                    if (!detectedLiveStream && (exoPlayer.isCurrentMediaItemLive || exoPlayer.isCurrentMediaItemDynamic)) {
-                        detectedLiveStream = true
+                    if (latestIsLive) {
                         exoPlayer.playbackParameters = PlaybackParameters(1.0f)
                         currentSpeed = 1.0f
                     }
@@ -810,11 +809,6 @@ fun AndroidMedia3Player(
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val rawDur = exoPlayer.duration
             val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
-            if (!detectedLiveStream && (exoPlayer.isCurrentMediaItemLive || exoPlayer.isCurrentMediaItemDynamic)) {
-                detectedLiveStream = true
-                exoPlayer.playbackParameters = PlaybackParameters(1.0f)
-                currentSpeed = 1.0f
-            }
 
             if (latestIsLive) {
                 val timeline = exoPlayer.currentTimeline

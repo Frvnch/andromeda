@@ -591,6 +591,15 @@ internal class WindowsMpvEngine(
         val mpv = lib
         val ctx = handle
         handle = null
+        isLiveProfile = false
+        detectedLiveStream = false
+        maxObservedLiveEdgeMs = 0L
+        _state.value = _state.value.copy(
+            isLiveStream = false,
+            liveEdgeMs = 0L,
+            behindLiveSec = 0L,
+            liveSeekable = false,
+        )
         if (mpv != null && ctx != null) {
             runCatching { mpv.mpv_terminate_destroy(ctx) }
         }
@@ -710,10 +719,8 @@ internal class WindowsMpvEngine(
             val posMs = if (posSec != null && posSec >= 0.0) (posSec * 1000.0).toLong() else _state.value.positionMs
             val durMs = if (durSec != null && durSec >= 0.0) (durSec * 1000.0).toLong() else _state.value.durationMs
             val cacheTimeMs = if (cacheTimeSec != null && cacheTimeSec > 0.0) (cacheTimeSec * 1000.0).toLong() else 0L
-            if (!isLiveProfile && !detectedLiveStream && (durSec == null || durSec <= 0.0) && cacheTimeMs > 0L && posMs > 0L) {
-                detectedLiveStream = true
-            }
-            val effectiveLive = isLiveProfile || detectedLiveStream
+            // Strictly explicit live flag: never infer live mode from transient 0/unset VOD duration
+            val effectiveLive = isLiveProfile
 
             val liveEdgeMs = if (effectiveLive) {
                 val head = maxOf(cacheTimeMs, durMs, posMs, maxObservedLiveEdgeMs)

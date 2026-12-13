@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.rememberPersistentLazyListState
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.launch
@@ -199,12 +201,30 @@ fun FluidShelfSection(
     val isTv = LocalIsTvDevice.current
     val axisLock = LocalDesktopScrollAxisLock.current
     val useDesktopAxisLock = axisLockDesktopScroll && axisLock.enabled
+    val navCoordinator = LocalTvBrowseNavCoordinator.current
+    val viewStateStore = LocalBrowseViewStateStore.current
     val listState = if (shelfStateKey != null) {
         rememberPersistentLazyListState(key = shelfStateKey)
     } else {
         rememberLazyListState()
     }
     val scope = rememberCoroutineScope()
+
+    // Android TV: reset horizontal carousel back to index 0 whenever D-pad returns to TopNavBar or switches tabs.
+    // Never runs on macOS/Windows desktop so mouse/trackpad horizontal scrolling stays completely intact.
+    if (isTv) {
+        DisposableEffect(navCoordinator, listState, shelfStateKey) {
+            val unregister = navCoordinator.registerCarouselReset {
+                if (shelfStateKey != null) {
+                    viewStateStore.resetScrollPosition(shelfStateKey)
+                }
+                if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                    scope.launch { runCatching { listState.scrollToItem(0, 0) } }
+                }
+            }
+            onDispose { unregister() }
+        }
+    }
 
     Column(modifier = modifier.padding(top = topPadding)) {
         Row(

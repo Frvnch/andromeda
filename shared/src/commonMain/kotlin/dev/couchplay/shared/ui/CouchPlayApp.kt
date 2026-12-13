@@ -363,8 +363,15 @@ fun CouchPlayApp(
                                 val topEdgeHoverInteraction = remember { MutableInteractionSource() }
                                 val topEdgeHovered by topEdgeHoverInteraction.collectIsHoveredAsState()
 
-                                LaunchedEffect(selectedTab) {
+                                var lastSelectedTab by remember { mutableStateOf(selectedTab) }
+                                LaunchedEffect(selectedTab, isTvDevice) {
                                     topNavScrollState.reset()
+                                    if (isTvDevice && lastSelectedTab != selectedTab) {
+                                        tvNavCoordinator.resetCarouselsToStart()
+                                        controller.browseViewState.resetScrollPositionsWithPrefix("tab_${lastSelectedTab.name}")
+                                        controller.browseViewState.resetScrollPositionsWithPrefix("tab_${selectedTab.name}")
+                                    }
+                                    lastSelectedTab = selectedTab
                                 }
 
                                 // Bridge TvBrowseNavCoordinator so Up from top content & Details-back fallbacks
@@ -1035,6 +1042,7 @@ private fun BrowseTabHost(
                 items = discoverItems,
                 brandLogos = brandLogos,
                 loading = discoverLoading,
+                showQuebecFilmsSetting = profileState.preferences.showQuebecFilmsFilter,
                 onFilterChanged = { f, s, g, qc ->
                     controller.loadDiscover(
                         mediaFilter = f,

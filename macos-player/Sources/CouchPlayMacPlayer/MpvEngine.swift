@@ -1104,7 +1104,8 @@ final class MpvEngine {
                         if shouldDispatch { lastDispatchedPos = pos }
                         let cacheEnd = max(lastObservedCacheTime, lastObservedDur)
                         let seekable = lastObservedSeekable
-                        let detectedLive = isLiveProfile || (lastObservedDur <= 0 && lastObservedCacheTime > 0 && pos > 0)
+                        // Strictly explicit live profile only — never treat VOD with transient duration == 0 as live
+                        let detectedLive = isLiveProfile
                         stateLock.unlock()
                         if shouldDispatch {
                             DispatchQueue.main.async { [weak self] in
@@ -1136,7 +1137,8 @@ final class MpvEngine {
                         lastObservedCacheTime = d
                         let cacheEnd = max(d, lastObservedDur)
                         let seekable = lastObservedSeekable
-                        let detectedLive = isLiveProfile || (lastObservedDur <= 0 && d > 0 && lastObservedPos > 0)
+                        // Strictly explicit live profile only — never treat VOD with transient duration == 0 as live
+                        let detectedLive = isLiveProfile
                         stateLock.unlock()
                         if detectedLive {
                             DispatchQueue.main.async { [weak self] in

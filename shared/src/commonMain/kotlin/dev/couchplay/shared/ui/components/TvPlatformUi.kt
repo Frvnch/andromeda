@@ -133,6 +133,16 @@ class TvBrowseNavCoordinator {
     var onScrolledToTop: (() -> Unit)? = null
     var onScrolledBelowTop: (() -> Unit)? = null
     var onScrollToTop: (() -> Unit)? = null
+    private val carouselResetHandlers = LinkedHashSet<() -> Unit>()
+
+    fun registerCarouselReset(handler: () -> Unit): () -> Unit {
+        carouselResetHandlers.add(handler)
+        return { carouselResetHandlers.remove(handler) }
+    }
+
+    fun resetCarouselsToStart() {
+        carouselResetHandlers.toList().forEach { runCatching { it.invoke() } }
+    }
 
     fun scrollToTop() {
         onScrollToTop?.invoke()
@@ -140,10 +150,12 @@ class TvBrowseNavCoordinator {
 
     fun focusTopNav(): Boolean {
         onScrollToTop?.invoke()
+        resetCarouselsToStart()
         return requestTopNavFocus?.invoke() == true
     }
 
     fun focusFirstContent(): Boolean {
+        resetCarouselsToStart()
         val target = firstContentFocusRequester ?: return false
         return runCatching {
             target.requestFocus()

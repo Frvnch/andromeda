@@ -229,7 +229,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     var isMuted: Bool = false
     var speed: Float
 
-    var isLiveStream: Bool { config.isLive || detectedLiveStream }
+    // Strictly explicit live flag from launch config — never promote VOD movies/episodes to live on transient duration
+    var isLiveStream: Bool { config.isLive }
     var isBehindLive: Bool { isLiveStream && behindLiveSec > 15.0 }
     var safeLiveEdgeSec: Double { max(0.0, liveEdgeSec - 9.0) }
     var liveBadgeText: String { config.isFrench ? "DIRECT" : "LIVE" }
@@ -627,12 +628,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             self.notifyState()
         }
 
-        engine.onLiveMetricsChanged = { [weak self] cacheEnd, seekable, detectedLive in
-            guard let self, !self.isCleanedUp else { return }
-            if detectedLive && !self.detectedLiveStream {
-                self.detectedLiveStream = true
-                self.speed = 1.0
-            }
+        engine.onLiveMetricsChanged = { [weak self] cacheEnd, seekable, _ in
+            guard let self, !self.isCleanedUp, self.isLiveStream else { return }
             self.liveSeekable = seekable
             let head = max(cacheEnd, self.durationSec, self.positionSec)
             if head > 0 {
@@ -2237,9 +2234,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                             self.durationSec = max(self.probedDurationSec, self.remuxOffsetSec + seekEnd)
                         } else {
                             let rawDur = CMTimeGetSeconds(curItem.duration)
-                            if curItem.duration.isIndefinite || !rawDur.isFinite {
-                                self.detectedLiveStream = true
-                            } else if rawDur > 0 {
+                            if rawDur.isFinite && rawDur > 0 {
                                 self.durationSec = rawDur
                             }
                             if !self.isLiveStream && self.config.startMs > 5000 && !self.didSeekInitial {
@@ -2311,9 +2306,6 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             if !self.readyEmitted && curItem.status == .readyToPlay {
                 self.readyEmitted = true
                 self.isBuffering = false
-                if curItem.duration.isIndefinite {
-                    self.detectedLiveStream = true
-                }
                 if !self.isUsingRemux && !self.isLiveStream && self.config.startMs > 5000 && !self.didSeekInitial {
                     self.didSeekInitial = true
                     self.player.seek(to: CMTime(value: self.config.startMs, timescale: 1000))
@@ -2337,8 +2329,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 let seekEnd = self.currentSeekableEndSec()
                 let total = max(self.probedDurationSec, self.remuxOffsetSec + seekEnd)
                 if total > 0 { self.durationSec = total }
-            } else if self.isLiveStream || curItem.duration.isIndefinite {
-                if curItem.duration.isIndefinite { self.detectedLiveStream = true }
+            } else if self.isLiveStream {
                 if let lastRange = curItem.seekableTimeRanges.last?.timeRangeValue {
                     let end = CMTimeGetSeconds(CMTimeRangeGetEnd(lastRange))
                     let span = CMTimeGetSeconds(lastRange.duration)
@@ -2655,6 +2646,10 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
     func cleanup() {
         isCleanedUp = true
+        detectedLiveStream = false
+        liveEdgeSec = 0
+        liveSeekable = false
+        behindLiveSec = 0
         teardownRemoteMediaCommands()
         remuxGeneration += 1
         serverAttemptGen += 1

@@ -769,6 +769,22 @@ fun SettingsScreen(
                             }
                             item { HorizontalDivider(color = Color(0x12FFFFFF)) }
 
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.settingsShowQuebecFilterLabel,
+                                    subtitle = strings.settingsShowQuebecFilterDesc,
+                                ) {
+                                    TvToggleSwitch(
+                                        checked = prefs.showQuebecFilmsFilter,
+                                        onCheckedChange = { checked ->
+                                            onUpdatePreferences(prefs.copy(showQuebecFilmsFilter = checked))
+                                        },
+                                        accentHex = playerSettings.accentColorHex,
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
                             // Visual 6-Card Content Categories Picker (identical to onboarding)
                             item {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

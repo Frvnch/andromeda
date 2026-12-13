@@ -31,6 +31,8 @@ data class UserPreferences(
     val preferencesCompleted: Boolean = false,
     /** Null inherits platform default (ON for Android TV / Chromecast, OFF for Mac desktop). */
     val reduceAnimations: Boolean? = null,
+    /** Optional Discover filter chip for Quebec French cinema (OFF by default). */
+    val showQuebecFilmsFilter: Boolean = false,
     val enabledLiveSports: Set<String> = DEFAULT_ENABLED_LIVE_SPORTS,
     val favoriteSportsCountry: String? = null,
     val favoriteSportsTeamIds: Set<String> = emptySet(),

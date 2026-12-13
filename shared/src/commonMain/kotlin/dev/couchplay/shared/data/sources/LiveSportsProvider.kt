@@ -233,6 +233,7 @@ class LiveSportsProvider(
             }
 
             val isLiveNow = detectLiveStatus(name, desc, releaseInfo, startEpoch, nowMs)
+            val cleanTitle = name.replace(Regex("^\\s*(?:🔴|●|•)+\\s*"), "").trim().ifBlank { name.trim() }
             val startLabel = startEpoch?.let { formatEpochDateTime(it) }
                 ?: releaseInfo.takeIf { it.isNotBlank() }
 
@@ -243,7 +244,7 @@ class LiveSportsProvider(
                 id = itemId,
                 sourceId = addonId,
                 type = MediaType.MOVIE,
-                title = name,
+                title = cleanTitle,
                 posterUrl = poster ?: bg,
                 backdropUrl = bg ?: poster,
                 overview = desc,

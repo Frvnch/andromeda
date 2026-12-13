@@ -1356,9 +1356,10 @@ class TmdbCatalogProvider(
     ): List<MediaItem> = withContext(Dispatchers.Default) {
         val lang = prefs.tmdbLanguageTag()
         val p = page.coerceAtLeast(1).toString()
-        val genreChip = genreId?.let { id -> DISCOVER_GENRES.firstOrNull { it.id == id } }
-        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION) && genreId != 16
         val effectiveQuebec = quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES
+        val normalizedGenreId = if (effectiveQuebec) null else normalizeGenreIdForMediaFilter(genreId, mediaFilter)
+        val genreChip = normalizedGenreId?.let { id -> DISCOVER_GENRES.firstOrNull { it.id == id } }
+        val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION) && normalizedGenreId != 16
 
         val items = when (mediaFilter) {
             DiscoverMediaFilter.MOVIES -> fetchDiscoverSingleType(
@@ -1730,9 +1731,15 @@ class TmdbCatalogProvider(
         quebecOnly: Boolean = false,
     ): List<MediaItem> {
         val isQuebecMovies = quebecOnly && type == MediaType.MOVIE
+        val effectiveGenreChip = if (isQuebecMovies) null else genreChip
+        // Never send Movie-only genre IDs to /discover/tv or TV-only genre IDs to /discover/movie
+        val resolvedGenreParam = effectiveGenreChip?.let { resolveDiscoverGenreParam(it.id, type) }
+        if (effectiveGenreChip != null && resolvedGenreParam == null) {
+            return emptyList()
+        }
         val path = when {
             isQuebecMovies -> "/discover/movie"
-            sortOption == DiscoverSortOption.TRENDING && genreChip == null ->
+            sortOption == DiscoverSortOption.TRENDING && effectiveGenreChip == null ->
                 if (type == MediaType.SERIES) "/trending/tv/week" else "/trending/movie/week"
             type == MediaType.SERIES -> "/discover/tv"
             else -> "/discover/movie"
@@ -1741,20 +1748,35 @@ class TmdbCatalogProvider(
             put("language", lang)
             put("page", page)
             if (path.startsWith("/discover/")) {
-                applyDiscoverSortParams(this, type, sortOption, isScoped = genreChip != null || isQuebecMovies)
                 if (isQuebecMovies) {
+                    // Genuine Quebec French cinema: CA origin + fr original language, modest vote threshold,
+                    // no restrictive 180-day trending window or conflicting genre ID.
                     put("with_origin_country", "CA")
                     put("with_original_language", "fr")
-                    // Surface well-known Quebec films first with a sensible vote threshold tailored to Quebec cinema
-                    when (sortOption) {
-                        DiscoverSortOption.MOST_POPULAR -> put("vote_count.gte", "20")
-                        DiscoverSortOption.TOP_RATED -> put("vote_count.gte", "50")
-                        DiscoverSortOption.TRENDING -> put("vote_count.gte", "10")
-                        DiscoverSortOption.NEWEST -> put("vote_count.gte", "5")
-                        DiscoverSortOption.TITLE_AZ -> put("vote_count.gte", "15")
+                    put(
+                        "sort_by",
+                        when (sortOption) {
+                            DiscoverSortOption.MOST_POPULAR, DiscoverSortOption.TRENDING -> "popularity.desc"
+                            DiscoverSortOption.TOP_RATED -> "vote_average.desc"
+                            DiscoverSortOption.NEWEST -> "primary_release_date.desc"
+                            DiscoverSortOption.TITLE_AZ -> "title.asc"
+                        },
+                    )
+                    if (sortOption == DiscoverSortOption.NEWEST) {
+                        put("primary_release_date.lte", localDateIsoToday())
                     }
+                    put(
+                        "vote_count.gte",
+                        when (sortOption) {
+                            DiscoverSortOption.TOP_RATED -> "20"
+                            DiscoverSortOption.NEWEST -> "5"
+                            else -> "10"
+                        },
+                    )
+                } else {
+                    applyDiscoverSortParams(this, type, sortOption, isScoped = effectiveGenreChip != null)
+                    if (resolvedGenreParam != null) put("with_genres", resolvedGenreParam)
                 }
-                if (genreChip != null) put("with_genres", genreChip.id.toString())
                 if (excludeAnim) put("without_genres", "16")
             }
         }
@@ -1767,12 +1789,13 @@ class TmdbCatalogProvider(
         if (v3.isEmpty() && isQuebecMovies && params.containsKey("vote_count.gte")) {
             params.remove("vote_count.gte")
             params.remove("primary_release_date.gte")
+            params.remove("primary_release_date.lte")
             v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
         }
         return when {
             v3.isNotEmpty() -> v3
             isQuebecMovies -> emptyList()
-            else -> fetchFallbackDiscover(type, genreChip, page.toIntOrNull() ?: 1, sortOption, fallbackCatalogId)
+            else -> fetchFallbackDiscover(type, effectiveGenreChip, page.toIntOrNull() ?: 1, sortOption, fallbackCatalogId)
         }
     }
 
@@ -1837,23 +1860,24 @@ class TmdbCatalogProvider(
             DiscoverSortOption.NEWEST -> "tmdb.latest"
             else -> defaultCatalogId
         }
+        val fallbackGenreName = genreChip?.let { resolveFallbackGenreName(it, type) }
         var raw = runCatching {
-            fallbackAddon.getCatalogPage(catalogId, type, genreChip?.elfhostedName, skip)
+            fallbackAddon.getCatalogPage(catalogId, type, fallbackGenreName, skip)
         }.getOrDefault(emptyList())
         if (raw.isEmpty() && catalogId != "tmdb.top") {
             raw = runCatching {
-                fallbackAddon.getCatalogPage("tmdb.top", type, genreChip?.elfhostedName, skip)
+                fallbackAddon.getCatalogPage("tmdb.top", type, fallbackGenreName, skip)
             }.getOrDefault(emptyList())
         }
         if (raw.isEmpty() && skip > 0) {
             raw = runCatching {
-                fallbackAddon.getCatalogPage("tmdb.top", type, genreChip?.elfhostedName, 0)
+                fallbackAddon.getCatalogPage("tmdb.top", type, fallbackGenreName, 0)
             }.getOrDefault(emptyList())
         }
         // Secondary fallback to Cloudflare-cached Cinemeta catalog when Cloud TMDB is unavailable
         // and tmdb.elfhosted.com is rate-limited or unreachable (prevents empty Discover on Android TV).
         if (raw.isEmpty()) {
-            val cinemetaGenre = genreChip?.elfhostedName
+            val cinemetaGenre = fallbackGenreName
             raw = runCatching {
                 cinemetaAddon.getCatalogPage("top", type, cinemetaGenre, skip)
             }.getOrDefault(emptyList())
@@ -1884,7 +1908,9 @@ class TmdbCatalogProvider(
         params: Map<String, String>,
         defaultType: MediaType?,
     ): List<MediaItem> {
-        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl)
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl).ifBlank {
+            CloudAccountClient.DEFAULT_CLOUD_BASE_URL
+        }
         if (base.isBlank()) return emptyList()
         return try {
             val qs = params.entries.joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
@@ -2365,12 +2391,95 @@ class TmdbCatalogProvider(
             TmdbGenreChip(10766, "Soap", "Feuilleton", "Soap"),
             TmdbGenreChip(10767, "Talk", "Talk-show", "Talk"),
             TmdbGenreChip(53, "Thriller", "Thriller", "Thriller"),
-            TmdbGenreChip(10752, "War & Western", "Guerre & Western", "War"),
+            TmdbGenreChip(10752, "War", "Guerre", "War"),
+            TmdbGenreChip(10768, "War & Politics", "Guerre & Politique", "War & Politics"),
+            TmdbGenreChip(37, "Western", "Western", "Western"),
         )
 
+        private val MOVIE_ONLY_GENRE_IDS = setOf(28, 12, 14, 36, 27, 10402, 10749, 878, 53, 10752)
+        private val TV_ONLY_GENRE_IDS = setOf(10759, 10762, 10763, 10764, 10765, 10766, 10767, 10768)
+        private val SHARED_MOVIE_TV_GENRE_IDS = setOf(16, 35, 80, 99, 18, 10751, 9648, 37)
+
+        val VALID_TMDB_MOVIE_GENRE_IDS = MOVIE_ONLY_GENRE_IDS + SHARED_MOVIE_TV_GENRE_IDS
+        val VALID_TMDB_TV_GENRE_IDS = TV_ONLY_GENRE_IDS + SHARED_MOVIE_TV_GENRE_IDS
+
+        /**
+         * Returns the strictly valid TMDB genre chips for the active Discover media filter.
+         * Ensures Movie-only genres never appear under TV Shows and TV-only genres never appear under Movies.
+         */
+        fun genresForMediaFilter(mediaFilter: DiscoverMediaFilter): List<TmdbGenreChip> = when (mediaFilter) {
+            DiscoverMediaFilter.MOVIES -> DISCOVER_GENRES.filter { it.id in VALID_TMDB_MOVIE_GENRE_IDS }
+            DiscoverMediaFilter.TV_SHOWS -> DISCOVER_GENRES.filter { it.id in VALID_TMDB_TV_GENRE_IDS }
+            else -> DISCOVER_GENRES
+        }
+
+        /**
+         * Maps or clears a selected genre ID when switching between Movies / TV Shows / All so an
+         * incompatible genre ID is never carried across endpoints.
+         */
+        fun normalizeGenreIdForMediaFilter(genreId: Int?, mediaFilter: DiscoverMediaFilter): Int? {
+            if (genreId == null) return null
+            return when (mediaFilter) {
+                DiscoverMediaFilter.MOVIES -> when (genreId) {
+                    in VALID_TMDB_MOVIE_GENRE_IDS -> genreId
+                    10759 -> 28 // Action & Adventure -> Action
+                    10765 -> 878 // Sci-Fi & Fantasy -> Science Fiction
+                    10762 -> 10751 // Kids -> Family
+                    10768 -> 10752 // War & Politics -> War
+                    else -> null
+                }
+                DiscoverMediaFilter.TV_SHOWS -> when (genreId) {
+                    in VALID_TMDB_TV_GENRE_IDS -> genreId
+                    28, 12 -> 10759 // Action / Adventure -> Action & Adventure
+                    878, 14 -> 10765 // Science Fiction / Fantasy -> Sci-Fi & Fantasy
+                    10752 -> 10768 // War -> War & Politics
+                    else -> null
+                }
+                DiscoverMediaFilter.ALL -> genreId
+                DiscoverMediaFilter.NETWORKS_STUDIOS -> null
+            }
+        }
+
+        /**
+         * Resolves a genre chip ID into a strictly valid TMDB `with_genres` parameter for `/discover/movie`
+         * or `/discover/tv`. Returns `null` when no valid equivalent exists for that endpoint so callers
+         * skip the query instead of sending an invalid ID that TMDB ignores (returning unfiltered shows).
+         */
+        fun resolveDiscoverGenreParam(genreId: Int, type: MediaType): String? = when (type) {
+            MediaType.MOVIE -> when (genreId) {
+                in VALID_TMDB_MOVIE_GENRE_IDS -> genreId.toString()
+                10759 -> "28|12"
+                10765 -> "878|14"
+                10762 -> "10751"
+                10768 -> "10752"
+                else -> null
+            }
+            MediaType.SERIES -> when (genreId) {
+                in VALID_TMDB_TV_GENRE_IDS -> genreId.toString()
+                28, 12 -> "10759"
+                878, 14 -> "10765"
+                10752 -> "10768"
+                else -> null
+            }
+        }
+
+        internal fun resolveFallbackGenreName(genreChip: TmdbGenreChip, type: MediaType): String = when (type) {
+            MediaType.SERIES -> when (genreChip.id) {
+                28, 12, 10759 -> "Action & Adventure"
+                878, 14, 10765 -> "Sci-Fi & Fantasy"
+                10752, 10768 -> "War & Politics"
+                else -> genreChip.elfhostedName
+            }
+            MediaType.MOVIE -> when (genreChip.id) {
+                10759 -> "Action"
+                10765 -> "Science Fiction"
+                10762 -> "Family"
+                10768 -> "War"
+                else -> genreChip.elfhostedName
+            }
+        }
+
         private val GENRE_ID_TO_NAME: Map<Int, String> = DISCOVER_GENRES.associate { it.id to it.nameEn } + mapOf(
-            37 to "Western",
-            10768 to "War & Politics",
             10770 to "TV Movie",
         )
 
