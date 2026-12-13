@@ -4,7 +4,7 @@
 **Repo:** `CouchPlay/` (Kotlin Multiplatform: Android TV, macOS, Windows)
 
 ## Current State
-**Prompt 10 Final Build & Verification Pass is COMPLETE (`BUILD SUCCESSFUL` across all targets, 0 errors).** All Android TV + global features, Prompts 1–10, Smart Auto-AI Search, French `fr-FR` TMDB + zero-key ElfHosted localization, 10s Live Sports cushion, Discover cross-tab filter persistence, `Québécois`/`Télé Québécoise` pills, and cursor-paginated `Load More` are committed locally on `main` (unpushed, clean working tree) and installed locally at `/Applications/Andromeda.app`.
+**Prompt 10 Final Build & Verification Pass is COMPLETE (`BUILD SUCCESSFUL` across all targets, 0 errors).** All Android TV + global features, Prompts 1–10, Smart Auto-AI Search, French `fr-FR` TMDB + zero-key ElfHosted localization, 10s Live Sports cushion, Discover cross-tab filter persistence, `Québécois`/`Télé Québécoise` pills, and cursor-paginated `Load More` are committed locally on `main` (unpushed, clean working tree) and installed locally at `/Applications/Andromeda.app`. Remote Cloudflare Worker `andromeda-cloud` now has `TMDB_API_KEY`, `SERIESGRAPH_API_KEY`, and `GEMINI_API_KEY` uploaded and verified live.
 
 ## Just Achieved (Discover Cross-Tab Filter Persistence, Quebec Labels & Load More Pagination)
 1. **Cross-Tab Filter Preservation (Movies ↔ TV Shows) (`DiscoverScreen.kt`, `TmdbCatalogProvider.kt`, `CouchPlayController.kt`):**
