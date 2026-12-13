@@ -152,7 +152,10 @@ fun UpdatePromptModal(
                     enabled = !uiState.isBusy,
                     onClick = onLater,
                 )
-                .padding(horizontal = if (isTv) 48.dp else 28.dp, vertical = 28.dp),
+                .padding(
+                    horizontal = if (isTv) 48.dp else 28.dp,
+                    vertical = if (isTv) 18.dp else 28.dp,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -163,8 +166,11 @@ fun UpdatePromptModal(
                     .background(modalBg)
                     .border(1.dp, modalBorder, RoundedCornerShape(22.dp))
                     .clickable(enabled = false, onClick = {})
-                    .padding(horizontal = 26.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(
+                        horizontal = if (isTv) 24.dp else 26.dp,
+                        vertical = if (isTv) 18.dp else 24.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 16.dp),
             ) {
                 // ── Header: Andromeda vX.Y.Z + Highlight Summary Pill ────────
                 Row(
@@ -266,7 +272,14 @@ fun UpdatePromptModal(
                 }
 
                 // ── Categorized "What's New" Scrollable List (Kept Visible During Download) ──
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Uses weight(1f, fill = false) so the header, permission/error banners, and action
+                // buttons always measure first at full natural height and never clip off-screen on 1080p/720p TVs.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         text = strings.updateWhatsNewHeading,
                         fontSize = 11.sp,
@@ -278,7 +291,8 @@ fun UpdatePromptModal(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 96.dp, max = 252.dp)
+                            .weight(1f, fill = false)
+                            .heightIn(min = if (isTv) 64.dp else 96.dp, max = if (isTv) 224.dp else 252.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color(0xFF0A0C12))
                             .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp)),

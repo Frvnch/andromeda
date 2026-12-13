@@ -194,7 +194,10 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xA606070B))
-                .padding(horizontal = if (isAvatarStep) 28.dp else 32.dp, vertical = if (isAvatarStep) 20.dp else 28.dp),
+                .padding(
+                    horizontal = if (isAvatarStep) 28.dp else 32.dp,
+                    vertical = if (isAvatarStep && isTv) 12.dp else if (isAvatarStep) 20.dp else 28.dp,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             val strings = LocalAppStrings.current
@@ -202,7 +205,7 @@ fun OnboardingScreen(
                 modifier = Modifier
                     .widthIn(
                         max = when {
-                            isAvatarStep && isTv -> 940.dp
+                            isAvatarStep && isTv -> 900.dp
                             isAvatarStep -> 860.dp
                             isTv -> 760.dp
                             else -> 660.dp
@@ -215,8 +218,11 @@ fun OnboardingScreen(
                         elevation = 28.dp,
                     )
                     .then(if (isAvatarStep) Modifier else Modifier.verticalScroll(rememberScrollState()))
-                    .padding(if (isAvatarStep) 24.dp else 30.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isAvatarStep) 14.dp else 18.dp),
+                    .padding(
+                        horizontal = if (isAvatarStep && isTv) 20.dp else if (isAvatarStep) 24.dp else 30.dp,
+                        vertical = if (isAvatarStep && isTv) 14.dp else if (isAvatarStep) 24.dp else 30.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (isAvatarStep && isTv) 8.dp else if (isAvatarStep) 14.dp else 18.dp),
             ) {
                 // Branded Header + Step Indicators
                 Row(
@@ -718,10 +724,10 @@ fun OnboardingScreen(
                         onPrimaryAction = { onCompleteAvatarStep(selectedOnboardingAvatarId) },
                         secondaryActionLabel = strings.skipForNowBtn,
                         onSecondaryAction = { onCompleteAvatarStep(ProfileAvatarCatalog.DEFAULT_AVATAR_ID) },
-                        title = strings.chooseYourCharacterTitle,
-                        subtitle = strings.chooseYourCharacterSubtitle,
+                        title = if (isTv) null else strings.chooseYourCharacterTitle,
+                        subtitle = if (isTv) null else strings.chooseYourCharacterSubtitle,
                         initialFocusRequester = initialFocus,
-                        gridMaxHeight = if (isTv) 355.dp else 390.dp,
+                        gridMaxHeight = if (isTv) null else 390.dp,
                     )
                 } else if (uiState.isReturningRestore) {
                     // Returning Viewer Summary (after hydrating synced avatar or completing avatar step)

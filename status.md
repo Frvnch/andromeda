@@ -1,10 +1,27 @@
 # Andromeda Project Status
 
-**Last updated:** 2026-12-12
+**Last updated:** 2026-12-13
 **Repo:** `CouchPlay/` (Kotlin Multiplatform: Android TV, macOS, Windows)
 
 ## Current State
-**Prompt 10 Final Build & Verification Pass is COMPLETE (`BUILD SUCCESSFUL` across all targets, 0 errors).** All Android TV + global features, Prompts 1–10, Smart Auto-AI Search, French `fr-FR` TMDB + zero-key ElfHosted localization, 10s Live Sports cushion, Discover cross-tab filter persistence, `Québécois`/`Télé Québécoise` pills, and cursor-paginated `Load More` are committed locally on `main` (unpushed, clean working tree) and installed locally at `/Applications/Andromeda.app`. Remote Cloudflare Worker `andromeda-cloud` now has `TMDB_API_KEY`, `SERIESGRAPH_API_KEY`, and `GEMINI_API_KEY` uploaded and verified live.
+**Andromeda `v1.2.1` (build `12`) is SHIPPING via `scripts/release.sh`!**
+- **Cloudflare Worker (`andromeda-cloud`):** Deployed live at `https://andromeda-cloud.andromeda-cinema.workers.dev` (Version ID `071d6e17-e67d-46fc-949b-01aba0b12d6a`) with `TMDB_API_KEY`, `SERIESGRAPH_API_KEY`, and `GEMINI_API_KEY` active.
+- **GitHub Release Pipeline:** Tag `v1.2.1` triggering parallel CI builds for macOS, Windows, Android TV (`Andromeda-TV.apk`), and the GitHub Pages Download Website.
+- **Previous Stable Backup:** Saved to `Backups/v_1.1.3_2026-12-12/`.
+
+## Just Achieved (v1.2.1 — Windows Player/Fullscreen, Android TV Avatar Picker, Live Sports & Updater Polish)
+1. **Windows Player HUD Overhaul, True Borderless Fullscreen & Live Sports Freeze Fix:**
+   - Added `WindowsFullscreenController.kt` using Win32 `user32.dll` (`GetWindowPlacement` / `SetWindowLongW` / `MonitorFromWindow` / `GetMonitorInfoW` / `SetWindowPos`) for true edge-to-edge borderless fullscreen (hiding titlebar & taskbar without destroying the embedded `libmpv` HWND), cleanly restored on `Esc`/`F`/double-click/exit.
+   - Overhauled `WindowsEmbeddedPlayerScreen.kt` to match macOS/Chromecast parity: minimal auto-hiding top bar (Back + Title only), single unified bottom control bar (scrub rail, play/pause, ±10s, `LIVE`/`DIRECT` pill, mute/volume, subtitles, audio, speed, servers, episodes, fullscreen toggle), and 3s HUD + cursor auto-hide in both windowed and fullscreen modes.
+   - Fixed Windows Live Sports white-rectangle freeze in `WindowsMpvNativeBridge.kt` & `WindowsEmbeddedPlayerScreen.kt`: moved `libmpv` init, commands, in-place server switching (`loadNewServer`), and teardown (`dispose`) off the AWT EDT; prevented heavyweight `SwingPanel` white flash over `PlaybackLoadingOverlay`; added async per-server watchdog + auto-failover with `"Looking for a working server…"` / `"Recherche d'un serveur fonctionnel…"` status feedback and guaranteed instant non-blocking `Esc`/Back exit.
+2. **Android TV Compact Zero-Scroll Avatar Picker & Focus Sync (`ProfileAvatar.kt`, `OnboardingScreen.kt`):**
+   - Redesigned the Android TV avatar picker (used in both First-Login Account Setup and Settings/Profile modal) so all 30 character avatars (5 category rows × 6 compact `52.dp` tiles with left-side category labels and a single unified preview/action top bar) fit cleanly inside a single overscan-safe 1080p TV viewport with **zero scrolling and zero clipping**.
+   - Fixed focus/selection desync by moving `.focusRequester(...)` and 2D `.focusProperties` directly onto each tile's `FocusableSurface`, anchoring `initialFocusRequester` once on mount, driving live preview image + label from a single `focusedAvatarId` state, and keeping D-pad focus (white ring, `scaleOnFocus = 1.0f`) distinct from the chosen avatar (emerald checkmark badge).
+3. **Android TV / Chromecast Live Sports Infinite Loading Fix & Server Search UI (`AndroidMedia3Player.kt`):**
+   - Fixed four Chromecast live playback blockers: injected real browser `User-Agent`, derived `Origin` from `Referer`, and enabled `ResilientDohDns` on Media3's `OkHttpClient`; set explicit `MimeTypes.APPLICATION_M3U8` for extensionless/proxied live streams; tuned live `DefaultLoadControl` (`bufferForPlaybackMs = 2_000`, `LIVE_MIN_OFFSET_MS = 4_000L`) to prevent deadlocks on short 3-segment live playlists while preserving the 10s live target cushion; stopped pre-first-frame live errors from retrying a dead server 3× and added a 7.5s per-server failover watchdog with a final error fallback when all servers fail.
+   - Added macOS-parity EN/FR **`"Looking for a working server…"` / `"Recherche d'un serveur fonctionnel…"`** status overlay with server attempt counter, plus D-pad-focusable **`Retry`** / **`Choose Server`** / **`Back`** error card.
+4. **Android TV `UpdatePromptModal` Layout Fix (`UpdatePromptModal.kt`):**
+   - Added `Modifier.weight(1f, fill = false)` on the scrollable "What's New" section so the **One-Time Update Authorization** card and **`Authorize / Open Settings`** / **`Cancel`** buttons never clip off-screen on 1080p/720p TVs (verified end-to-end `1.1.9 -> 1.2.0` in-app update on user's Android TV).
 
 ## Just Achieved (Discover Cross-Tab Filter Persistence, Quebec Labels & Load More Pagination)
 1. **Cross-Tab Filter Preservation (Movies ↔ TV Shows) (`DiscoverScreen.kt`, `TmdbCatalogProvider.kt`, `CouchPlayController.kt`):**
@@ -39,5 +56,5 @@
 - **Pre-Prompt Baseline:** Android TV Search IME, 90% auto-watched + removed manual TV pill, long-press → See Details focus trap fix, Currently Watching → Show Details, `ShowProgressResolver`, Simkl episode-level sync + season checkmarks + strict 100% show Watched badge, Library smart default tab, EN/FR audio filter, Details language badges, VFQ-first stream ranking.
 
 ## Next Steps
-1. **Deploy Cloudflare Worker** (`cd CouchPlay/cloud-worker && npx wrangler deploy`) when ready to push the `fr-FR` metadata & `streamProxy.ts` transient-retry updates to production.
-2. **Test on Android TV** (optional local ADB install of `androidApp/build/outputs/apk/debug/androidApp-debug.apk`) or **ship public release across macOS, Windows, and Android TV** via `/release-andromeda` (`./scripts/release.sh`) when explicitly requested.
+1. Watch the GitHub Actions workflow finish building and publishing `v1.2.0` assets (macOS `.dmg`/`.zip`, Windows Setup `.exe`, and `Andromeda-TV.apk`).
+2. Once the workflow publishes `v1.2.0`, verify in-app auto-update prompts on macOS, Windows, and Android TV.

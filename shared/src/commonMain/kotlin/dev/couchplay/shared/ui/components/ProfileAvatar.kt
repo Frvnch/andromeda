@@ -206,7 +206,9 @@ fun CharacterAvatarPickerContent(
         }
     }
 
-    val selectedCoords = remember(selectedAvatarId) {
+    // Anchor initial focus ONCE on mount so selecting a different avatar never shifts
+    // initialFocusRequester mid-session and never desyncs focus from selection.
+    val initialFocusCoords = remember {
         var found = 0 to 0
         categories.forEachIndexed { rIdx, (_, specs) ->
             val cIdx = specs.indexOfFirst { it.id == selectedSpec.id }
@@ -215,15 +217,21 @@ fun CharacterAvatarPickerContent(
         found
     }
 
+    // Single source of truth: D-pad focus updates focusedAvatarId directly from each tile's
+    // FocusableSurface, driving the live preview image, label, and category badge in lockstep.
+    var focusedAvatarId by remember { mutableStateOf<String?>(null) }
+    var lastFocusedCol by remember { mutableStateOf(initialFocusCoords.second.coerceIn(0, 5)) }
+    val previewSpec = remember(focusedAvatarId, selectedSpec.id) {
+        ProfileAvatarCatalog.specFor(focusedAvatarId ?: selectedSpec.id)
+    }
+
     val gridScrollState = rememberScrollState()
     var focusedRowIdx by remember { mutableStateOf(-1) }
-    var focusedSpec by remember { mutableStateOf<ProfileAvatarSpec?>(null) }
-    val previewSpec = focusedSpec ?: selectedSpec
 
-    // Smoothly scroll the 5-category grid when D-pad moves between rows on TV/keyboard
-    LaunchedEffect(focusedRowIdx) {
-        if (focusedRowIdx >= 0) {
-            val approxRowHeightPx = with(density) { (if (isTv) 136.dp else 132.dp).toPx() }
+    // Desktop-only scroll helper; Android TV displays all 30 avatars on one screen with zero scrolling.
+    LaunchedEffect(focusedRowIdx, isTv) {
+        if (!isTv && focusedRowIdx >= 0) {
+            val approxRowHeightPx = with(density) { 132.dp.toPx() }
             val targetPx = (focusedRowIdx * approxRowHeightPx - approxRowHeightPx * 0.45f)
                 .toInt()
                 .coerceIn(0, gridScrollState.maxValue)
@@ -231,6 +239,228 @@ fun CharacterAvatarPickerContent(
         }
     }
 
+    if (isTv) {
+        // ── Android TV Compact Single-Screen Layout (All 30 Avatars, Zero Scrolling) ──
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Single compact header bar combining live focused preview, title/profile, and action buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF151822))
+                    .border(1.dp, Color(0x1EFFFFFF), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(2.dp, Color(0x66FFFFFF), RoundedCornerShape(10.dp)),
+                ) {
+                    ProfileAvatar(
+                        avatarId = previewSpec.id,
+                        size = 44.dp,
+                        cornerRadius = 8.dp,
+                        contentDescription = previewSpec.localizedLabel(strings.isFrench),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = title?.takeIf { it.isNotBlank() } ?: profileName.ifBlank { "Andromeda" },
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!title.isNullOrBlank() && profileName.isNotBlank()) {
+                            Text(
+                                text = "· $profileName",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = CouchColors.TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = previewSpec.localizedLabel(strings.isFrench),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CouchColors.AccentStarlight,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0x18FFFFFF))
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = previewSpec.category.localizedLabel(strings.isFrench),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = CouchColors.TextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
+                        TvActionButton(
+                            label = secondaryActionLabel,
+                            primary = false,
+                            compact = true,
+                            onClick = onSecondaryAction,
+                            modifier = Modifier
+                                .focusRequester(secondaryBtnFocus)
+                                .focusProperties {
+                                    down = gridRequesters[0][lastFocusedCol.coerceIn(0, 5)]
+                                    right = primaryBtnFocus
+                                },
+                        )
+                    }
+                    TvActionButton(
+                        label = primaryActionLabel,
+                        leadingIcon = Icons.Rounded.Check,
+                        primary = true,
+                        compact = true,
+                        onClick = onPrimaryAction,
+                        modifier = Modifier
+                            .focusRequester(primaryBtnFocus)
+                            .focusProperties {
+                                down = gridRequesters[0][lastFocusedCol.coerceIn(0, 5)]
+                                if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
+                                    left = secondaryBtnFocus
+                                }
+                            },
+                    )
+                }
+            }
+
+            // 5 compact horizontal category rows × 6 avatars = all 30 avatars on screen with ZERO scrolling
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                categories.forEachIndexed { rowIdx, (category, specs) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = category.localizedLabel(strings.isFrench).uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
+                                letterSpacing = 0.8.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = if (category == ProfileAvatarCategory.DUNE) {
+                                Color(0xFFF5B864)
+                            } else {
+                                CouchColors.TextMuted
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(min = 114.dp, max = 114.dp),
+                        )
+
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            specs.forEachIndexed { colIdx, spec ->
+                                val isSelected = spec.id == selectedSpec.id
+                                val cellRequester = gridRequesters[rowIdx][colIdx]
+                                val isInitialFocusCell = rowIdx == initialFocusCoords.first && colIdx == initialFocusCoords.second
+                                val upTarget = if (rowIdx == 0) {
+                                    primaryBtnFocus
+                                } else {
+                                    gridRequesters[rowIdx - 1][colIdx.coerceAtMost(gridRequesters[rowIdx - 1].lastIndex)]
+                                }
+                                val downTarget = if (rowIdx < categories.lastIndex) {
+                                    gridRequesters[rowIdx + 1][colIdx.coerceAtMost(gridRequesters[rowIdx + 1].lastIndex)]
+                                } else {
+                                    FocusRequester.Cancel
+                                }
+                                val leftTarget = if (colIdx > 0) gridRequesters[rowIdx][colIdx - 1] else FocusRequester.Cancel
+                                val rightTarget = if (colIdx < specs.lastIndex) gridRequesters[rowIdx][colIdx + 1] else FocusRequester.Cancel
+
+                                val tileFocusModifier = Modifier
+                                    .focusRequester(cellRequester)
+                                    .then(
+                                        if (isInitialFocusCell && initialFocusRequester != null) {
+                                            Modifier.focusRequester(initialFocusRequester)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .focusProperties {
+                                        up = upTarget
+                                        down = downTarget
+                                        left = leftTarget
+                                        right = rightTarget
+                                    }
+
+                                CharacterAvatarTile(
+                                    spec = spec,
+                                    isFrench = strings.isFrench,
+                                    selected = isSelected,
+                                    compactTv = true,
+                                    onSelect = {
+                                        focusedAvatarId = spec.id
+                                        onSelectAvatar(spec.id)
+                                    },
+                                    onFocusStateChanged = { focused ->
+                                        if (focused) {
+                                            focusedRowIdx = rowIdx
+                                            lastFocusedCol = colIdx
+                                            focusedAvatarId = spec.id
+                                        } else if (focusedAvatarId == spec.id) {
+                                            focusedAvatarId = null
+                                        }
+                                    },
+                                    focusModifier = tileFocusModifier,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // ── Desktop (macOS & Windows) Layout (Intact) ────────────────────────────
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -239,7 +469,7 @@ fun CharacterAvatarPickerContent(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = if (isTv) 22.sp else 23.sp),
+                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 23.sp),
                     color = Color.White,
                 )
                 if (!subtitle.isNullOrBlank()) {
@@ -269,10 +499,10 @@ fun CharacterAvatarPickerContent(
                     .border(2.dp, Color(0x55FFFFFF), RoundedCornerShape(14.dp)),
             ) {
                 ProfileAvatar(
-                    avatarId = selectedSpec.id,
-                    size = if (isTv) 68.dp else 72.dp,
+                    avatarId = previewSpec.id,
+                    size = 72.dp,
                     cornerRadius = 12.dp,
-                    contentDescription = selectedSpec.localizedLabel(strings.isFrench),
+                    contentDescription = previewSpec.localizedLabel(strings.isFrench),
                 )
             }
 
@@ -345,7 +575,7 @@ fun CharacterAvatarPickerContent(
                     modifier = Modifier
                         .focusRequester(primaryBtnFocus)
                         .focusProperties {
-                            down = gridRequesters[0][selectedCoords.second.coerceIn(0, 5)]
+                            down = gridRequesters[0][lastFocusedCol.coerceIn(0, 5)]
                             if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
                                 left = secondaryBtnFocus
                             }
@@ -380,12 +610,12 @@ fun CharacterAvatarPickerContent(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         specs.forEachIndexed { colIdx, spec ->
                             val isSelected = spec.id == selectedSpec.id
                             val cellRequester = gridRequesters[rowIdx][colIdx]
-                            val isInitialFocusCell = rowIdx == selectedCoords.first && colIdx == selectedCoords.second
+                            val isInitialFocusCell = rowIdx == initialFocusCoords.first && colIdx == initialFocusCoords.second
                             val upTarget = if (rowIdx == 0) {
                                 primaryBtnFocus
                             } else {
@@ -399,35 +629,42 @@ fun CharacterAvatarPickerContent(
                             val leftTarget = if (colIdx > 0) gridRequesters[rowIdx][colIdx - 1] else FocusRequester.Cancel
                             val rightTarget = if (colIdx < specs.lastIndex) gridRequesters[rowIdx][colIdx + 1] else FocusRequester.Cancel
 
+                            val tileFocusModifier = Modifier
+                                .focusRequester(cellRequester)
+                                .then(
+                                    if (isInitialFocusCell && initialFocusRequester != null) {
+                                        Modifier.focusRequester(initialFocusRequester)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .focusProperties {
+                                    up = upTarget
+                                    down = downTarget
+                                    left = leftTarget
+                                    right = rightTarget
+                                }
+
                             CharacterAvatarTile(
                                 spec = spec,
                                 isFrench = strings.isFrench,
                                 selected = isSelected,
-                                onSelect = { onSelectAvatar(spec.id) },
+                                compactTv = false,
+                                onSelect = {
+                                    focusedAvatarId = spec.id
+                                    onSelectAvatar(spec.id)
+                                },
                                 onFocusStateChanged = { focused ->
                                     if (focused) {
                                         focusedRowIdx = rowIdx
-                                        focusedSpec = spec
-                                    } else if (focusedSpec?.id == spec.id) {
-                                        focusedSpec = null
+                                        lastFocusedCol = colIdx
+                                        focusedAvatarId = spec.id
+                                    } else if (focusedAvatarId == spec.id) {
+                                        focusedAvatarId = null
                                     }
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(cellRequester)
-                                    .then(
-                                        if (isInitialFocusCell && initialFocusRequester != null) {
-                                            Modifier.focusRequester(initialFocusRequester)
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
-                                    .focusProperties {
-                                        up = upTarget
-                                        down = downTarget
-                                        left = leftTarget
-                                        right = rightTarget
-                                    },
+                                focusModifier = tileFocusModifier,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
@@ -443,35 +680,45 @@ private fun CharacterAvatarTile(
     spec: ProfileAvatarSpec,
     isFrench: Boolean,
     selected: Boolean,
+    compactTv: Boolean,
     onSelect: () -> Unit,
     onFocusStateChanged: (Boolean) -> Unit,
+    focusModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
-    val isTv = LocalIsTvDevice.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(if (compactTv) 10.dp else 12.dp)
     val drawable = remember(spec.id) { ProfileAvatarAssets.drawableFor(spec.id) }
+    var tileFocused by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactTv) 2.dp else 5.dp),
     ) {
         FocusableSurface(
             onClick = onSelect,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .onFocusChanged { onFocusStateChanged(it.isFocused) },
+            modifier = focusModifier
+                .then(
+                    if (compactTv) {
+                        Modifier.size(52.dp)
+                    } else {
+                        Modifier.fillMaxWidth().aspectRatio(1f)
+                    },
+                )
+                .onFocusChanged { state ->
+                    tileFocused = state.isFocused
+                    onFocusStateChanged(state.isFocused)
+                },
             shape = shape,
             containerColor = Color(0xFF171A24),
             focusedContainerColor = Color(0xFF171A24),
             border = if (selected) {
-                BorderStroke(2.5.dp, CouchColors.WatchedEmerald)
+                BorderStroke(2.dp, CouchColors.WatchedEmerald)
             } else {
                 BorderStroke(1.dp, Color(0x22FFFFFF))
             },
-            focusedBorder = BorderStroke(if (isTv) 3.dp else 2.5.dp, Color.White),
-            scaleOnFocus = if (isTv) 1.07f else 1.04f,
+            focusedBorder = BorderStroke(if (compactTv) 3.dp else 2.5.dp, Color.White),
+            scaleOnFocus = if (compactTv) 1.0f else 1.04f,
             showGlassSheen = false,
             contentAlignment = Alignment.Center,
         ) { _ ->
@@ -486,8 +733,8 @@ private fun CharacterAvatarTile(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(5.dp)
-                            .size(20.dp)
+                            .padding(if (compactTv) 3.dp else 5.dp)
+                            .size(if (compactTv) 16.dp else 20.dp)
                             .clip(CircleShape)
                             .background(Color(0xE60B0D14)),
                         contentAlignment = Alignment.Center,
@@ -496,7 +743,7 @@ private fun CharacterAvatarTile(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
                             tint = CouchColors.WatchedEmerald,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(if (compactTv) 14.dp else 18.dp),
                         )
                     }
                 }
@@ -504,9 +751,14 @@ private fun CharacterAvatarTile(
         }
         Text(
             text = spec.localizedLabel(isFrench),
-            color = if (selected) Color.White else CouchColors.TextSecondary,
-            fontSize = if (isTv) 11.5.sp else 11.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = when {
+                tileFocused -> Color.White
+                selected -> CouchColors.WatchedEmerald
+                else -> CouchColors.TextSecondary
+            },
+            fontSize = if (compactTv) 9.5.sp else 11.sp,
+            lineHeight = if (compactTv) 11.sp else 13.sp,
+            fontWeight = if (tileFocused || selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -555,14 +807,17 @@ fun CharacterAvatarPickerModal(
                         )
                     },
                 )
-                .padding(horizontal = if (isTv) 42.dp else 32.dp, vertical = 24.dp),
+                .padding(
+                    horizontal = if (isTv) 36.dp else 32.dp,
+                    vertical = if (isTv) 18.dp else 24.dp,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = if (isTv) 880.dp else 820.dp)
+                    .widthIn(max = if (isTv) 888.dp else 820.dp)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.90f)
+                    .then(if (isTv) Modifier else Modifier.fillMaxHeight(0.90f))
                     .clip(RoundedCornerShape(22.dp))
                     .background(Color(0xF810131C))
                     .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(22.dp))
@@ -571,8 +826,11 @@ fun CharacterAvatarPickerModal(
                         indication = null,
                         onClick = {},
                     )
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(
+                        horizontal = if (isTv) 20.dp else 24.dp,
+                        vertical = if (isTv) 14.dp else 20.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
             ) {
                 CharacterAvatarPickerContent(
                     profileName = profileName,
@@ -583,9 +841,9 @@ fun CharacterAvatarPickerModal(
                     secondaryActionLabel = strings.cancelBtn,
                     onSecondaryAction = onDismiss,
                     title = strings.chooseYourCharacterTitle,
-                    subtitle = strings.chooseYourCharacterSubtitle,
+                    subtitle = if (isTv) null else strings.chooseYourCharacterSubtitle,
                     initialFocusRequester = initialFocus,
-                    modifier = Modifier.weight(1f),
+                    modifier = if (isTv) Modifier.fillMaxWidth() else Modifier.weight(1f),
                 )
             }
         }

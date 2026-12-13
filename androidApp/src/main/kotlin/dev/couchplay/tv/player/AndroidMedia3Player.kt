@@ -117,6 +117,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem as Media3Item
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -145,6 +146,7 @@ import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleLanguageFilter
 import dev.couchplay.shared.model.SubtitleStyleConfig
 import dev.couchplay.shared.model.SubtitleTrackOption
+import dev.couchplay.shared.platform.ResilientDohDns
 import dev.couchplay.shared.platform.formatTimeMs
 import dev.couchplay.shared.ui.components.AutoPlayNextOverlay
 import dev.couchplay.shared.ui.components.FocusTrappedOverlay
@@ -173,11 +175,33 @@ import java.util.concurrent.atomic.AtomicReference
 
 private const val PLAYER_LOG_TAG = "AndromedaPlayer"
 private const val LIVE_SAFE_OFFSET_MS = 10_000L
-private const val LIVE_MIN_OFFSET_MS = 8_000L
+private const val LIVE_MIN_OFFSET_MS = 4_000L
 private const val LIVE_MAX_OFFSET_MS = 18_000L
 private const val LIVE_BEHIND_THRESHOLD_SEC = 18L
 private const val LIVE_MIN_PLAYBACK_SPEED = 0.98f
 private const val LIVE_MAX_PLAYBACK_SPEED = 1.01f
+private const val LIVE_SERVER_CONNECT_TIMEOUT_MS = 7_500L
+private const val VOD_SERVER_CONNECT_TIMEOUT_MS = 12_000L
+private const val DEFAULT_STREAM_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+private fun deriveOriginFromReferer(referer: String): String? = runCatching {
+    val uri = Uri.parse(referer.trim())
+    val scheme = uri.scheme?.takeIf { it.equals("http", true) || it.equals("https", true) } ?: return null
+    val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+    val port = uri.port
+    if (port > 0) "$scheme://$host:$port" else "$scheme://$host"
+}.getOrNull()
+
+private fun inferExplicitLiveMimeType(url: String): String? {
+    val pathOnly = url.lowercase().substringBefore('?')
+    return when {
+        pathOnly.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
+        pathOnly.endsWith(".mp4") || pathOnly.endsWith(".m4v") ||
+            pathOnly.endsWith(".mkv") || pathOnly.endsWith(".webm") -> null
+        else -> MimeTypes.APPLICATION_M3U8
+    }
+}
 
 private fun deviceSupports4KHardwareDecode(): Boolean = runCatching {
     MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
@@ -281,6 +305,8 @@ fun AndroidMedia3Player(
     var activeSheet by remember { mutableStateOf(PlayerSheet.NONE) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
+    var hasRenderedFirstFrame by remember(stream.id, stream.url) { mutableStateOf(false) }
+    var retryAttemptTick by remember(item.id, season, episode) { mutableIntStateOf(0) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var currentPosMs by remember { mutableLongStateOf(if (initialIsLive) 0L else startPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -359,15 +385,47 @@ fun AndroidMedia3Player(
 
     val okHttp = remember {
         OkHttpClient.Builder()
+            .dns(ResilientDohDns)
             .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
             .retryOnConnectionFailure(true)
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor { chain ->
                 val b = chain.request().newBuilder()
-                currentHeadersRef.get().forEach { (k, v) -> b.header(k, v) }
+                val headers = currentHeadersRef.get()
+                var hasUa = false
+                var hasOrigin = false
+                var hasAccept = false
+                var refererVal: String? = null
+                headers.forEach { (rawK, rawV) ->
+                    val k = rawK.trim()
+                    val v = rawV.replace("\r", "").replace("\n", "").trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) {
+                        b.header(k, v)
+                        when {
+                            k.equals("User-Agent", ignoreCase = true) -> hasUa = true
+                            k.equals("Origin", ignoreCase = true) -> hasOrigin = true
+                            k.equals("Accept", ignoreCase = true) -> hasAccept = true
+                            k.equals("Referer", ignoreCase = true) || k.equals("Referrer", ignoreCase = true) -> {
+                                refererVal = v
+                            }
+                        }
+                    }
+                }
+                // Never send default "okhttp/4.x" User-Agent to Live Sports CDNs (commonly blocked with 403/hang)
+                if (!hasUa) {
+                    b.header("User-Agent", DEFAULT_STREAM_USER_AGENT)
+                }
+                if (!hasOrigin && !refererVal.isNullOrBlank()) {
+                    deriveOriginFromReferer(refererVal!!)?.let { origin ->
+                        b.header("Origin", origin)
+                    }
+                }
+                if (!hasAccept) {
+                    b.header("Accept", "*/*")
+                }
                 chain.proceed(b.build())
             }
             .build()
@@ -395,12 +453,14 @@ fun AndroidMedia3Player(
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
         val loadControl = if (initialIsLive) {
+            // Buffer thresholds tuned so short 3-segment live HLS playlists start in ~2s without
+            // deadlocking in STATE_BUFFERING, while preserving the 10s buffered live cushion.
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 10_000,
                     /* maxBufferMs = */ 30_000,
-                    /* bufferForPlaybackMs = */ 3_500,
-                    /* bufferForPlaybackAfterRebufferMs = */ 5_000,
+                    /* bufferForPlaybackMs = */ 2_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ 4_000,
                 )
                 .setBackBuffer(
                     /* backBufferDurationMs = */ 60_000,
@@ -496,21 +556,33 @@ fun AndroidMedia3Player(
 
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     val failedServerIds = remember { mutableSetOf<String>() }
+    var failedServerCount by remember(item.id, season, episode) { mutableIntStateOf(0) }
     val connectedStreamUrlRef = remember { AtomicReference<String?>(null) }
 
     LaunchedEffect(item.id, season, episode) {
         failedServerIds.clear()
+        failedServerCount = 0
+    }
+
+    // For Live Sports on Android TV, immediately dismiss the generic PlaybackLoadingOverlay so
+    // the player can display its own macOS-parity "Looking for a working server…" status UI
+    // and let the user press Back or switch servers at any time.
+    LaunchedEffect(stream.id, initialIsLive) {
+        if (initialIsLive) {
+            hudVisible = false
+            latestOnFirstFrameRendered()
+        }
     }
 
     fun findNextUntriedServer(): StreamSource? {
         val cur = latestStream
-        val playable = latestAllStreams.filter { it.isDirectPlayable }
+        val playable = latestAllStreams.filter { it.isDirectPlayable && it.url.isNotBlank() }
         if (playable.isEmpty()) return null
         val untried = playable.filter { it.id != cur.id && it.id !in failedServerIds }
         if (untried.isEmpty()) return null
         // On 1080p-only hardware (e.g., Chromecast HD), try non-4K streams first so fallback
         // never wastes time cycling through multiple unplayable 4K streams.
-        if (!deviceSupports4K) {
+        if (!deviceSupports4K && !latestIsLive) {
             val compatible = untried.filterNot {
                 StreamMetadataParser.normalizeQuality(it.qualityTag).equals("4K", ignoreCase = true)
             }
@@ -530,39 +602,69 @@ fun AndroidMedia3Player(
         return untried.firstOrNull()
     }
 
+    fun buildAllServersFailedMessage(reason: String): String {
+        val total = latestAllStreams.count { it.isDirectPlayable && it.url.isNotBlank() }.coerceAtLeast(1)
+        val tested = failedServerIds.size.coerceAtLeast(1).coerceAtMost(total)
+        return if (total > 1) {
+            if (strings.isFrench) {
+                "Aucun serveur fonctionnel trouvé ($tested/$total testés) — $reason"
+            } else {
+                "No working server found ($tested/$total tested) — $reason"
+            }
+        } else {
+            reason
+        }
+    }
+
     LaunchedEffect(playerSettings.subtitleStyle, playerViewRef) {
         playerViewRef?.subtitleView?.let { sv -> applySubtitleStyle(sv, playerSettings.subtitleStyle) }
     }
 
-    // Automatic 12-second sequential server tester watchdog on Android TV
-    LaunchedEffect(stream.id, stream.url) {
-        delay(12_000L)
-        val alreadyReady = connectedStreamUrlRef.get() == stream.url ||
-            exoPlayer.playbackState == Player.STATE_READY ||
-            exoPlayer.isPlaying
+    // Strict per-server connect watchdog: 7.5s for Live Sports, 12s for VOD.
+    // Advances automatically to the next untried server, or surfaces a clean D-pad error card
+    // when all servers are exhausted (never spins forever).
+    LaunchedEffect(stream.id, stream.url, retryAttemptTick) {
+        val timeoutMs = if (initialIsLive) LIVE_SERVER_CONNECT_TIMEOUT_MS else VOD_SERVER_CONNECT_TIMEOUT_MS
+        delay(timeoutMs)
+        val alreadyReady = hasRenderedFirstFrame ||
+            connectedStreamUrlRef.get() == stream.url ||
+            (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying)
         if (!alreadyReady && playerError == null) {
             Log.w(
                 PLAYER_LOG_TAG,
-                "Watchdog 12s timeout stream=${stream.id} state=${exoPlayer.playbackState}; switching to next untried server",
+                "Watchdog ${timeoutMs}ms timeout stream=${stream.id} state=${exoPlayer.playbackState}; switching to next untried server",
             )
             failedServerIds.add(stream.id)
+            failedServerCount = failedServerIds.size
             val next = findNextUntriedServer()
             if (next != null) {
                 latestOnSwitchStream(next, if (latestIsLive) 0L else currentPosMs.coerceAtLeast(latestStartPositionMs))
+            } else {
+                exoPlayer.stop()
+                isBuffering = false
+                playerError = buildAllServersFailedMessage(
+                    if (strings.isFrench) {
+                        "Délai de connexion dépassé (${timeoutMs / 1000} s)"
+                    } else {
+                        "Connection timed out after ${timeoutMs / 1000}s"
+                    },
+                )
+                latestOnFirstFrameRendered()
             }
         }
     }
 
-    LaunchedEffect(stream.url, externalSubtitles) {
+    LaunchedEffect(stream.id, stream.url, externalSubtitles, retryAttemptTick) {
         connectedStreamUrlRef.set(null)
         autoAudioAppliedStreamRef.set(null)
+        hasRenderedFirstFrame = false
         playerError = null
         isBuffering = true
         currentHeadersRef.set(stream.headers)
         val host = runCatching { Uri.parse(stream.url).host }.getOrNull().orEmpty()
         Log.i(
             PLAYER_LOG_TAG,
-            "Preparing stream id=${stream.id} quality=${stream.qualityTag} hdr=${stream.hdrTag} host=$host startPosMs=$startPositionMs supports4K=$deviceSupports4K",
+            "Preparing stream id=${stream.id} live=$initialIsLive quality=${stream.qualityTag} hdr=${stream.hdrTag} host=$host startPosMs=$startPositionMs supports4K=$deviceSupports4K",
         )
         val filteredExternalSubs = SubtitleLanguageFilter.filterAndSortExternalSubtitles(externalSubtitles)
         val subConfigs = filteredExternalSubs.map { sub ->
@@ -583,6 +685,11 @@ fun AndroidMedia3Player(
             .setUri(stream.url)
             .setSubtitleConfigurations(subConfigs)
         if (initialIsLive) {
+            // Explicitly set APPLICATION_M3U8 for extensionless / proxied Live Sports URLs so Media3
+            // selects HlsMediaSource instead of choking on ProgressiveMediaSource.
+            inferExplicitLiveMimeType(stream.url)?.let { mime ->
+                mediaItemBuilder.setMimeType(mime)
+            }
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
                     .setTargetOffsetMs(LIVE_SAFE_OFFSET_MS)
@@ -617,6 +724,8 @@ fun AndroidMedia3Player(
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 Log.i(PLAYER_LOG_TAG, "First video frame rendered stream=${latestStream.id}")
+                hasRenderedFirstFrame = true
+                connectedStreamUrlRef.set(latestStream.url)
                 latestOnFirstFrameRendered()
             }
 
@@ -625,7 +734,10 @@ fun AndroidMedia3Player(
                 if (playing && exoPlayer.playbackState == Player.STATE_READY) {
                     scope.launch {
                         delay(120L)
-                        if (exoPlayer.isPlaying) latestOnFirstFrameRendered()
+                        if (exoPlayer.isPlaying) {
+                            hasRenderedFirstFrame = true
+                            latestOnFirstFrameRendered()
+                        }
                     }
                 }
                 if (!latestIsLive && !playing && exoPlayer.duration > 0L) {
@@ -755,9 +867,10 @@ fun AndroidMedia3Player(
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.e(PLAYER_LOG_TAG, "Playback error stream=${latestStream.id} code=${error.errorCodeName}: ${error.message}", error)
-                // Non-fatal live stream recovery: behind-live-window, PTS/discontinuity parsing glitches,
-                // or brief upstream drops recover straight back to the safe live edge instead of failing.
-                if (latestIsLive) {
+                // Only attempt in-place live recovery AFTER this server has already connected and played;
+                // if a live server fails on initial connect, fail over immediately to the next candidate server!
+                val alreadyConnectedThisStream = connectedStreamUrlRef.get() == latestStream.url
+                if (latestIsLive && alreadyConnectedThisStream) {
                     val isRecoverableLiveError =
                         error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ||
                             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
@@ -783,12 +896,15 @@ fun AndroidMedia3Player(
                     }
                 }
                 failedServerIds.add(latestStream.id)
+                failedServerCount = failedServerIds.size
                 val next = findNextUntriedServer()
                 if (next != null) {
                     latestOnSwitchStream(next, if (latestIsLive) 0L else currentPosMs.coerceAtLeast(latestStartPositionMs))
                     return
                 }
-                playerError = error.localizedMessage ?: "Playback failed (${error.errorCodeName})"
+                playerError = buildAllServersFailedMessage(
+                    error.localizedMessage ?: "Playback failed (${error.errorCodeName})",
+                )
                 isBuffering = false
                 latestOnFirstFrameRendered()
             }
@@ -1169,8 +1285,8 @@ fun AndroidMedia3Player(
         )
     }
 
-    // Unified Back priority inside Video Player (submenu -> AutoPlay -> HUD -> Details)
-    DisposableEffect(focusTrapRegistry, activeSheet, autoPlayVisible, hudVisible) {
+    // Unified Back priority inside Video Player (submenu -> AutoPlay -> live search / error -> HUD -> Details)
+    DisposableEffect(focusTrapRegistry, activeSheet, autoPlayVisible, hudVisible, playerError, hasRenderedFirstFrame) {
         val handler: () -> Boolean = {
             when {
                 activeSheet != PlayerSheet.NONE -> {
@@ -1180,6 +1296,10 @@ fun AndroidMedia3Player(
                 autoPlayVisible -> {
                     autoPlayDismissed = true
                     autoPlayVisible = false
+                    true
+                }
+                playerError != null || (initialIsLive && !hasRenderedFirstFrame) -> {
+                    onExit()
                     true
                 }
                 hudVisible -> {
@@ -1224,8 +1344,8 @@ fun AndroidMedia3Player(
     //   ALWAYS restores focus by stable PlayerHudControlId to the exact trigger button that opened it
     //   (never jumping back to Play/Pause and never self-cancelling mid-frame).
     // - Stream switches, buffering updates, and HUD recompositions NEVER overwrite focus.
-    LaunchedEffect(hudVisible, activeSheet, autoPlayVisible, launchOverlayBlocking) {
-        if (launchOverlayBlocking) return@LaunchedEffect
+    LaunchedEffect(hudVisible, activeSheet, autoPlayVisible, launchOverlayBlocking, playerError) {
+        if (launchOverlayBlocking || playerError != null) return@LaunchedEffect
         val submenuOpen = activeSheet != PlayerSheet.NONE
         val action = resolvePlayerHudFocusAction(
             wasHudVisible = focusRefs.wasHudVisible,
@@ -1291,7 +1411,7 @@ fun AndroidMedia3Player(
         }
     }
 
-    val overlayBlocksBackground = activeSheet != PlayerSheet.NONE || autoPlayVisible
+    val overlayBlocksBackground = activeSheet != PlayerSheet.NONE || autoPlayVisible || playerError != null
 
     Box(
         modifier = Modifier
@@ -1331,6 +1451,10 @@ fun AndroidMedia3Player(
                         autoPlayVisible -> {
                             autoPlayDismissed = true
                             autoPlayVisible = false
+                            true
+                        }
+                        playerError != null || (initialIsLive && !hasRenderedFirstFrame) -> {
+                            onExit()
                             true
                         }
                         hudVisible -> {
@@ -1422,7 +1546,70 @@ fun AndroidMedia3Player(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (isBuffering && playerError == null && !launchOverlayBlocking) {
+        val showLiveServerSearch = initialIsLive && !hasRenderedFirstFrame && playerError == null && !launchOverlayBlocking && activeSheet == PlayerSheet.NONE
+        if (showLiveServerSearch) {
+            val playableLiveServers = remember(allStreams) {
+                allStreams.filter { it.isDirectPlayable && it.url.isNotBlank() }
+            }
+            val totalServers = playableLiveServers.size.coerceAtLeast(1)
+            val attemptNum = (failedServerCount + 1).coerceIn(1, totalServers)
+            val serverLabel = stream.displayServerName.ifBlank { stream.title }
+                .replace("\r\n", " · ")
+                .replace("\n", " · ")
+                .trim()
+                .take(30)
+            val headline = if (strings.isFrench) {
+                "Recherche d'un serveur fonctionnel…"
+            } else {
+                "Looking for a working server…"
+            }
+            val subDetail = if (totalServers > 1) {
+                if (strings.isFrench) {
+                    "Essai du serveur $attemptNum sur $totalServers" +
+                        if (serverLabel.isNotBlank()) " · $serverLabel" else ""
+                } else {
+                    "Trying Server $attemptNum of $totalServers" +
+                        if (serverLabel.isNotBlank()) " · $serverLabel" else ""
+                }
+            } else {
+                if (strings.isFrench) {
+                    if (serverLabel.isNotBlank()) "Connexion à $serverLabel…" else "Connexion au serveur…"
+                } else {
+                    if (serverLabel.isNotBlank()) "Connecting to $serverLabel…" else "Connecting to server…"
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(460.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xEB0E1018))
+                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 26.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                WiseBatCubeLoader(size = 42.dp)
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subDetail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFBFDBFE),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else if (isBuffering && playerError == null && !launchOverlayBlocking) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1456,21 +1643,59 @@ fun AndroidMedia3Player(
             }
         }
 
-        if (playerError != null) {
+        if (playerError != null && activeSheet == PlayerSheet.NONE) {
+            val errorRetryFocus = remember { FocusRequester() }
+            TvModalFocusEffect(errorRetryFocus, key = playerError)
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .width(500.dp)
-                    .liquidGlassSurface(RoundedCornerShape(22.dp), Color(0xEA12141C))
+                    .width(540.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xF210131C))
+                    .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(22.dp))
                     .padding(26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(strings.playerUnableToPlayServer, style = MaterialTheme.typography.titleLarge)
-                Text(playerError ?: "", style = MaterialTheme.typography.bodyLarge)
+                Text(strings.playerUnableToPlayServer, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                Text(
+                    text = playerError ?: "",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = CouchColors.TextSecondary,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton(strings.playerSwitchServer, primary = true, compact = true, onClick = { openPlayerSheet(PlayerSheet.STREAMS) })
-                    TvActionButton(strings.backBtn, compact = true, onClick = onExit)
+                    TvActionButton(
+                        label = strings.retryBtn,
+                        primary = true,
+                        compact = true,
+                        modifier = Modifier.focusRequester(errorRetryFocus),
+                        onClick = {
+                            failedServerIds.clear()
+                            failedServerCount = 0
+                            playerError = null
+                            isBuffering = true
+                            val firstPlayable = allStreams.firstOrNull { it.isDirectPlayable && it.url.isNotBlank() }
+                            if (firstPlayable != null && firstPlayable.id != stream.id) {
+                                latestOnSwitchStream(firstPlayable, if (latestIsLive) 0L else currentPosMs.coerceAtLeast(latestStartPositionMs))
+                            } else {
+                                retryAttemptTick++
+                            }
+                        },
+                    )
+                    if (allStreams.size > 1) {
+                        TvActionButton(
+                            label = if (strings.isFrench) "Choisir un serveur" else "Choose Server",
+                            primary = false,
+                            compact = true,
+                            onClick = { openPlayerSheet(PlayerSheet.STREAMS) },
+                        )
+                    }
+                    TvActionButton(
+                        label = strings.backBtn,
+                        primary = false,
+                        compact = true,
+                        onClick = onExit,
+                    )
                 }
             }
         }
@@ -1553,7 +1778,7 @@ fun AndroidMedia3Player(
         // Keep HUD mounted while a player submenu is open (merely dimmed & focus-blocked) so every
         // trigger button's FocusRequester stays attached for instant exact-button focus restoration.
         AnimatedVisibility(
-            visible = hudVisible && !autoPlayVisible,
+            visible = hudVisible && !autoPlayVisible && playerError == null,
             enter = if (reduceAnimations) EnterTransition.None else fadeIn(),
             exit = if (reduceAnimations) ExitTransition.None else fadeOut(),
             modifier = Modifier
