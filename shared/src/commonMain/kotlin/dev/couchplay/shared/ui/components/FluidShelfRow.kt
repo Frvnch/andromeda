@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberPersistentLazyListState
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.launch
@@ -261,15 +262,16 @@ fun FluidShelfSection(
                     trailingAction()
                 }
                 if (useDesktopAxisLock) {
+                    val strings = LocalAppStrings.current
                     ShelfChevronButton(
                         icon = Icons.Rounded.ChevronLeft,
-                        contentDescription = "Scroll left",
+                        contentDescription = strings.scrollLeftDesc,
                         enabled = listState.canScrollBackward,
                         onClick = { scope.launch { listState.animateScrollBy(-620f) } },
                     )
                     ShelfChevronButton(
                         icon = Icons.Rounded.ChevronRight,
-                        contentDescription = "Scroll right",
+                        contentDescription = strings.scrollRightDesc,
                         enabled = listState.canScrollForward,
                         onClick = { scope.launch { listState.animateScrollBy(620f) } },
                     )

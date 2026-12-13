@@ -419,7 +419,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             ) {
                 PlayerIconPillButton(
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    label = if (strings.isFrench) "Retour" else "Back",
+                    label = strings.backBtn,
                     active = false,
                     onClick = { saveAndExit() },
                 )
@@ -470,7 +470,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                 if (seasonEpisodes.isNotEmpty()) {
                     PlayerIconPillButton(
                         icon = Icons.Rounded.VideoLibrary,
-                        label = if (strings.isFrench) "Épisodes" else "Episodes",
+                        label = strings.playerEpisodes,
                         active = activeDrawer == WinPlayerDrawer.EPISODES,
                         onClick = {
                             wakeControls()
@@ -482,7 +482,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                 if (balancedStreams.size > 1) {
                     PlayerIconPillButton(
                         icon = Icons.Rounded.Dns,
-                        label = if (strings.isFrench) "Serveurs" else "Servers",
+                        label = strings.playerServers,
                         active = activeDrawer == WinPlayerDrawer.SERVERS,
                         onClick = {
                             wakeControls()
@@ -493,7 +493,7 @@ internal fun WindowsEmbeddedPlayerScreen(
 
                 PlayerIconPillButton(
                     icon = Icons.Rounded.GraphicEq,
-                    label = if (strings.isFrench) "Audio" else "Audio",
+                    label = strings.playerAudio,
                     active = activeDrawer == WinPlayerDrawer.AUDIO,
                     onClick = {
                         wakeControls()
@@ -503,7 +503,7 @@ internal fun WindowsEmbeddedPlayerScreen(
 
                 PlayerIconPillButton(
                     icon = Icons.Rounded.ClosedCaption,
-                    label = if (strings.isFrench) "Sous-titres" else "Subtitles",
+                    label = strings.playerSubtitles,
                     active = activeDrawer == WinPlayerDrawer.SUBTITLES,
                     onClick = {
                         wakeControls()
@@ -543,7 +543,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                         modifier = Modifier.padding(32.dp),
                     ) {
                         Text(
-                            text = if (strings.isFrench) "Erreur du lecteur vidéo" else "Video Playback Error",
+                            text = strings.playerVideoPlaybackError,
                             style = MaterialTheme.typography.headlineSmall,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -556,13 +556,13 @@ internal fun WindowsEmbeddedPlayerScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (balancedStreams.size > 1) {
                                 TvActionButton(
-                                    label = if (strings.isFrench) "Changer de serveur" else "Switch Server",
+                                    label = strings.playerSwitchServer,
                                     primary = false,
                                     onClick = { activeDrawer = WinPlayerDrawer.SERVERS },
                                 )
                             }
                             TvActionButton(
-                                label = if (strings.isFrench) "Retour aux détails" else "Back to Details",
+                                label = strings.playerBackToDetails,
                                 primary = true,
                                 onClick = { saveAndExit() },
                             )
@@ -739,11 +739,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (strings.isFrench) {
-                            "Épisode suivant dans ${autoPlaySecondsLeft}s"
-                        } else {
-                            "Up Next in ${autoPlaySecondsLeft}s"
-                        },
+                        text = strings.playerNextEpisodeCountdownTemplate.replace("{s}", autoPlaySecondsLeft.toString()),
                         color = Color(0xFF93C5FD),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -768,7 +764,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                         },
                     )
                     TvActionButton(
-                        label = if (strings.isFrench) "Lire maintenant" else "Play Now",
+                        label = strings.playerPlayNowBtn,
                         primary = true,
                         compact = true,
                         onClick = {
@@ -923,7 +919,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = if (playbackState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (playbackState.playing) "Pause" else "Play",
+                                    contentDescription = if (playbackState.playing) strings.playerPause else strings.playerPlay,
                                     tint = Color.Black,
                                     modifier = Modifier.size(22.dp),
                                 )
@@ -1003,7 +999,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                             ) {
                                 WiseBatCubeLoader(size = 18.dp)
                                 Text(
-                                    text = if (strings.isFrench) "Mise en mémoire tampon..." else "Buffering...",
+                                    text = strings.playerBuffering,
                                     color = CouchColors.TextSecondary,
                                     fontSize = 12.sp,
                                 )
@@ -1132,11 +1128,13 @@ private fun WindowsPlayerSideDrawer(
     onSwitchStream: (StreamSource) -> Unit,
     onPlayEpisode: (Episode) -> Unit,
 ) {
+    val strings = LocalAppStrings.current
+    val _unused = isFrench
     val title = when (drawer) {
-        WinPlayerDrawer.AUDIO -> if (isFrench) "Pistes audio (EN / FR)" else "Audio Tracks (EN / FR)"
-        WinPlayerDrawer.SUBTITLES -> if (isFrench) "Sous-titres (EN / FR)" else "Subtitles (EN / FR)"
-        WinPlayerDrawer.SERVERS -> if (isFrench) "Serveurs / Sources" else "Servers / Sources"
-        WinPlayerDrawer.EPISODES -> if (isFrench) "Épisodes" else "Episodes"
+        WinPlayerDrawer.AUDIO -> strings.playerAudioTracksEnFr
+        WinPlayerDrawer.SUBTITLES -> strings.playerSubtitlesEnFr
+        WinPlayerDrawer.SERVERS -> strings.playerServersAndSources
+        WinPlayerDrawer.EPISODES -> strings.playerEpisodes
         WinPlayerDrawer.NONE -> ""
     }
 
@@ -1163,7 +1161,7 @@ private fun WindowsPlayerSideDrawer(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close",
+                        contentDescription = strings.closeBtn,
                         tint = Color.White,
                         modifier = Modifier.size(16.dp),
                     )
@@ -1182,7 +1180,7 @@ private fun WindowsPlayerSideDrawer(
                     if (playbackState.audioTracks.isEmpty()) {
                         item {
                             Text(
-                                text = if (isFrench) "Aucune piste audio détectée." else "No audio tracks detected yet.",
+                                text = strings.playerNoAudioDetected,
                                 color = CouchColors.TextSecondary,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(8.dp),
@@ -1205,7 +1203,7 @@ private fun WindowsPlayerSideDrawer(
                         playbackState.activeExternalSubId != null
                     item {
                         DrawerOptionRow(
-                            primary = if (isFrench) "Désactivés" else "Off",
+                            primary = strings.playerOff,
                             secondary = null,
                             selected = !anySubActive,
                             onClick = { onSelectEmbeddedSub(null) },
@@ -1214,7 +1212,7 @@ private fun WindowsPlayerSideDrawer(
                     items(playbackState.subtitleTracks.filter { !it.external }, key = { "emb_${it.id}" }) { sub ->
                         DrawerOptionRow(
                             primary = sub.displayLabel,
-                            secondary = if (isFrench) "Intégré" else "Embedded",
+                            secondary = strings.playerEmbeddedTag,
                             selected = sub.selected && playbackState.activeExternalSubId == null,
                             onClick = { onSelectEmbeddedSub(sub.id) },
                         )
@@ -1222,7 +1220,7 @@ private fun WindowsPlayerSideDrawer(
                     if (externalSubtitles.isNotEmpty()) {
                         item {
                             Text(
-                                text = if (isFrench) "SOUS-TITRES EN LIGNE" else "ONLINE SUBTITLES",
+                                text = strings.playerOnlineSubtitlesHeading,
                                 color = CouchColors.TextMuted,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1241,7 +1239,7 @@ private fun WindowsPlayerSideDrawer(
                     item {
                         HorizontalDivider(color = Color(0x16FFFFFF), modifier = Modifier.padding(vertical = 6.dp))
                         Text(
-                            text = if (isFrench) "TAILLE DES SOUS-TITRES" else "SUBTITLE SIZE",
+                            text = strings.playerSubtitleSizeHeading,
                             color = CouchColors.TextMuted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,

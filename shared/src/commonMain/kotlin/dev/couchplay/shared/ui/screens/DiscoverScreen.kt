@@ -300,7 +300,7 @@ fun DiscoverScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${strings.discoverFilterGenre} (${displayedGenres.size} AVAILABLE)",
+                        text = "${strings.discoverFilterGenre} (${displayedGenres.size} ${strings.discoverAvailableLabel})",
                         color = CouchColors.TextMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -633,6 +633,7 @@ fun VerticalDiscoverPosterCard(
     modifier: Modifier = Modifier,
 ) {
     val isTv = LocalIsTvDevice.current
+    val strings = LocalAppStrings.current
     val quickActions = LocalCardQuickActions.current
     val effectiveFocusRequester = focusRequester ?: if (isTv && quickActions != null) remember(item.id) { FocusRequester() } else null
     val isWatched = LocalWatchedIndex.current.isWatched(item)
@@ -756,7 +757,7 @@ fun VerticalDiscoverPosterCard(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = if (item.isNewSeason) "NEW SEASON" else "UNRELEASED",
+                                    text = if (item.isNewSeason) strings.badgeNewSeason else strings.badgeUnreleased,
                                     color = CouchColors.AccentStarlight,
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Bold,
@@ -795,13 +796,13 @@ fun VerticalDiscoverPosterCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                val typeLabel = if (item.type == MediaType.SERIES) "TV Show" else "Movie"
+                val typeLabel = if (item.type == MediaType.SERIES) strings.mediaTypeTvShow else strings.mediaTypeMovie
                 if (item.isUnreleased || item.isNewSeason) {
                     val shortDt = item.releaseDate?.let {
-                        dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(it)
+                        dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(it, strings.isFrench)
                     }
                     Text(
-                        text = if (shortDt != null) "Out $shortDt" else "Coming Soon",
+                        text = if (shortDt != null) "${strings.outOnPrefix} $shortDt" else strings.comingSoonLabel,
                         color = CouchColors.AccentStarlight.copy(alpha = 0.92f),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,

@@ -42,7 +42,12 @@ data class UserPreferences(
 
     fun effectiveReduceAnimations(isTv: Boolean): Boolean = reduceAnimations ?: isTv
 
-    fun tmdbLanguageTag(): String = if (contentLanguage.equals("fr", ignoreCase = true)) "fr-CA" else "en-US"
+    fun tmdbLanguageTag(): String =
+        if (uiLanguage.equals("fr", ignoreCase = true) || contentLanguage.equals("fr", ignoreCase = true)) {
+            "fr-CA"
+        } else {
+            "en-US"
+        }
 
     fun normalizedEnabledLiveSports(): Set<String> =
         enabledLiveSports.mapNotNull { raw ->

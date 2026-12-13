@@ -619,7 +619,7 @@ private fun LiveSportsTeamSearchBar(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear",
+                        contentDescription = strings.clearBtn,
                         tint = Color.White,
                         modifier = Modifier.size(13.dp),
                     )
@@ -801,7 +801,7 @@ private fun LiveSportsTeamSearchBar(
                 ) { highlighted ->
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear",
+                        contentDescription = strings.clearBtn,
                         tint = if (highlighted) CouchColors.BgVoid else Color.White,
                         modifier = Modifier.size(16.dp),
                     )

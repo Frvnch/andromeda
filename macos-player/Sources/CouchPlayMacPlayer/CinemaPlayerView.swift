@@ -805,11 +805,12 @@ final class CinemaRootView: NSView {
             playPauseBtn.heightAnchor.constraint(equalToConstant: 34),
         ])
 
-        let backBtn = makeSymbolButton(symbol: "gobackward.10", pointSize: 15, target: self, action: #selector(onBack10), toolTip: "Back 10s")
-        let fwdBtn = makeSymbolButton(symbol: "goforward.10", pointSize: 15, target: self, action: #selector(onFwd10), toolTip: "Forward 10s")
+        let isFr = vm.config.isFrench
+        let backBtn = makeSymbolButton(symbol: "gobackward.10", pointSize: 15, target: self, action: #selector(onBack10), toolTip: isFr ? "Reculer de 10 s" : "Back 10s")
+        let fwdBtn = makeSymbolButton(symbol: "goforward.10", pointSize: 15, target: self, action: #selector(onFwd10), toolTip: isFr ? "Avancer de 10 s" : "Forward 10s")
         self.back10Btn = backBtn
         self.fwd10Btn = fwdBtn
-        configureSymbolButton(muteBtn, symbol: "speaker.wave.2.fill", size: 14, action: #selector(onMuteClick), toolTip: "Mute / Unmute")
+        configureSymbolButton(muteBtn, symbol: "speaker.wave.2.fill", size: 14, action: #selector(onMuteClick), toolTip: isFr ? "Couper / rétablir le son" : "Mute / Unmute")
 
         volumeSlider.controlSize = .mini
         volumeSlider.target = self
@@ -834,11 +835,11 @@ final class CinemaRootView: NSView {
         leftGroup.alignment = .centerY
         leftGroup.spacing = 11
 
-        configureSymbolButton(ccBtn, symbol: "captions.bubble", size: 15, action: #selector(onToggleSubs), toolTip: "Subtitles")
-        configureSymbolButton(audioBtn, symbol: "waveform", size: 15, action: #selector(onToggleAudio), toolTip: "Audio Tracks")
-        configureSymbolButton(speedBtn, symbol: "gauge.with.needle", size: 15, action: #selector(onToggleSpeed), toolTip: "Playback Speed")
-        configureSymbolButton(streamsBtn, symbol: "server.rack", size: 14.5, action: #selector(onToggleStreams), toolTip: "Servers")
-        configureSymbolButton(episodesBtn, symbol: "list.bullet.below.rectangle", size: 15, action: #selector(onToggleEpisodes), toolTip: "Episodes")
+        configureSymbolButton(ccBtn, symbol: "captions.bubble", size: 15, action: #selector(onToggleSubs), toolTip: isFr ? "Sous-titres" : "Subtitles")
+        configureSymbolButton(audioBtn, symbol: "waveform", size: 15, action: #selector(onToggleAudio), toolTip: isFr ? "Pistes audio" : "Audio Tracks")
+        configureSymbolButton(speedBtn, symbol: "gauge.with.needle", size: 15, action: #selector(onToggleSpeed), toolTip: isFr ? "Vitesse de lecture" : "Playback Speed")
+        configureSymbolButton(streamsBtn, symbol: "server.rack", size: 14.5, action: #selector(onToggleStreams), toolTip: isFr ? "Serveurs" : "Servers")
+        configureSymbolButton(episodesBtn, symbol: "list.bullet.below.rectangle", size: 15, action: #selector(onToggleEpisodes), toolTip: isFr ? "Épisodes" : "Episodes")
 
         routePicker.player = vm.player
         routePicker.isRoutePickerButtonBordered = false
@@ -851,8 +852,8 @@ final class CinemaRootView: NSView {
             routePicker.heightAnchor.constraint(equalToConstant: 26),
         ])
 
-        configureSymbolButton(pipBtn, symbol: "pip.enter", size: 15, action: #selector(onTogglePiP), toolTip: "Picture in Picture")
-        configureSymbolButton(fsBtn, symbol: "arrow.up.left.and.arrow.down.right", size: 14, action: #selector(onToggleFs), toolTip: "Fullscreen")
+        configureSymbolButton(pipBtn, symbol: "pip.enter", size: 15, action: #selector(onTogglePiP), toolTip: isFr ? "Image dans l'image" : "Picture in Picture")
+        configureSymbolButton(fsBtn, symbol: "arrow.up.left.and.arrow.down.right", size: 14, action: #selector(onToggleFs), toolTip: isFr ? "Plein écran" : "Fullscreen")
 
         oscContainer.layer?.zPosition = 1500
         timeTooltip.layer?.zPosition = 1600
@@ -925,7 +926,7 @@ final class CinemaRootView: NSView {
         popoverTitleLabel.textColor = .white
         popoverTitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let closeBtn = makeSymbolButton(symbol: "xmark", pointSize: 11, weight: .bold, target: self, action: #selector(onClosePopover), toolTip: "Close")
+        let closeBtn = makeSymbolButton(symbol: "xmark", pointSize: 11, weight: .bold, target: self, action: #selector(onClosePopover), toolTip: vm.config.isFrench ? "Fermer" : "Close")
         closeBtn.widthAnchor.constraint(equalToConstant: 24).isActive = true
         closeBtn.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
@@ -1039,10 +1040,11 @@ final class CinemaRootView: NSView {
             toastStack.bottomAnchor.constraint(equalTo: toastPill.bottomAnchor, constant: -9),
         ])
 
+        let isFr = vm.config.isFrench
         errorCard.isHidden = true
         errorCard.translatesAutoresizingMaskIntoConstraints = false
         errorCard.layer?.zPosition = 1900
-        let errHead = NSTextField(labelWithString: "Unable to Play Server")
+        let errHead = NSTextField(labelWithString: isFr ? "Impossible de lire ce serveur" : "Unable to Play Server")
         errHead.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         errHead.textColor = .white
         errorText.font = NSFont.systemFont(ofSize: 13)
@@ -1056,7 +1058,7 @@ final class CinemaRootView: NSView {
         errorAutoTestBtn.target = self
         errorAutoTestBtn.action = #selector(onAutoTestServers)
         errorAutoTestBtn.attributedTitle = NSAttributedString(
-            string: "   Auto-Test Servers   ",
+            string: isFr ? "   Tester les serveurs   " : "   Auto-Test Servers   ",
             attributes: [.foregroundColor: NSColor.black, .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)]
         )
         errorAutoTestBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
@@ -1068,18 +1070,18 @@ final class CinemaRootView: NSView {
         errorSwitchServerBtn.target = self
         errorSwitchServerBtn.action = #selector(onToggleStreams)
         errorSwitchServerBtn.attributedTitle = NSAttributedString(
-            string: "   Servers   ",
+            string: isFr ? "   Serveurs   " : "   Servers   ",
             attributes: [.foregroundColor: NSColor.black, .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)]
         )
         errorSwitchServerBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
-        let errBackBtn = NSButton(title: "Back", target: self, action: #selector(onBackClicked))
+        let errBackBtn = NSButton(title: isFr ? "Retour" : "Back", target: self, action: #selector(onBackClicked))
         errBackBtn.isBordered = false
         errBackBtn.wantsLayer = true
         errBackBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
         errBackBtn.layer?.cornerRadius = 14
         errBackBtn.attributedTitle = NSAttributedString(
-            string: "   Back   ",
+            string: isFr ? "   Retour   " : "   Back   ",
             attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)]
         )
         errBackBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
@@ -1144,24 +1146,25 @@ final class CinemaRootView: NSView {
         autoPlayEpTitle.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
         autoPlayEpTitle.textColor = .white
 
-        let playNextBtn = NSButton(title: "Play Next", target: self, action: #selector(onAutoPlayNext))
+        let isFr = vm.config.isFrench
+        let playNextBtn = NSButton(title: isFr ? "Épisode suivant" : "Play Next", target: self, action: #selector(onAutoPlayNext))
         playNextBtn.isBordered = false
         playNextBtn.wantsLayer = true
         playNextBtn.layer?.backgroundColor = NSColor.white.cgColor
         playNextBtn.layer?.cornerRadius = 12
         playNextBtn.attributedTitle = NSAttributedString(
-            string: "  Play Next  ",
+            string: isFr ? "  Épisode suivant  " : "  Play Next  ",
             attributes: [.foregroundColor: NSColor.black, .font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
         )
         playNextBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
-        let cancelNextBtn = NSButton(title: "Cancel", target: self, action: #selector(onAutoPlayCancel))
+        let cancelNextBtn = NSButton(title: isFr ? "Annuler" : "Cancel", target: self, action: #selector(onAutoPlayCancel))
         cancelNextBtn.isBordered = false
         cancelNextBtn.wantsLayer = true
         cancelNextBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.16).cgColor
         cancelNextBtn.layer?.cornerRadius = 12
         cancelNextBtn.attributedTitle = NSAttributedString(
-            string: "  Cancel  ",
+            string: isFr ? "  Annuler  " : "  Cancel  ",
             attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
         )
         cancelNextBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
@@ -1370,11 +1373,12 @@ final class CinemaRootView: NSView {
             toastPill.isHidden = true
         }
 
+        let isFr = vm.config.isFrench
         simklCard.isHidden = !vm.simklVisible
         if vm.simklVisible {
             simklTitleLabel.stringValue = vm.simklConfirmed ? vm.simklConfirmedMsg : vm.simklTitle
-            simklSubLabel.stringValue = vm.simklConfirmed ? "Simkl Synced" : vm.simklSubtitle
-            simklActionBadge.stringValue = vm.simklConfirmed ? "Watched" : "Mark"
+            simklSubLabel.stringValue = vm.simklConfirmed ? (isFr ? "Synchronisé Simkl" : "Simkl Synced") : vm.simklSubtitle
+            simklActionBadge.stringValue = vm.simklConfirmed ? (isFr ? "Vu" : "Watched") : (isFr ? "Marquer" : "Mark")
             simklActionBadge.textColor = vm.simklConfirmed
                 ? NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
                 : activeYellow
@@ -1382,7 +1386,9 @@ final class CinemaRootView: NSView {
 
         autoPlayCard.isHidden = !vm.autoPlayVisible
         if vm.autoPlayVisible {
-            autoPlayHeader.stringValue = "UP NEXT IN \(vm.autoPlaySecondsLeft)S"
+            autoPlayHeader.stringValue = isFr
+                ? "SUIVANT DANS \(vm.autoPlaySecondsLeft) S"
+                : "UP NEXT IN \(vm.autoPlaySecondsLeft)S"
             autoPlayEpTitle.stringValue = "\(vm.autoPlayEpLabel) · \(vm.autoPlayEpTitle)"
         }
     }
@@ -1392,6 +1398,7 @@ final class CinemaRootView: NSView {
             popoverCard.isHidden = true
             return
         }
+        let isFr = vm.config.isFrench
         popoverCard.isHidden = false
         popoverStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         popoverClickHandlers.removeAll()
@@ -1403,10 +1410,10 @@ final class CinemaRootView: NSView {
 
         switch pop {
         case .subtitles:
-            popoverTitleLabel.stringValue = "Subtitles & Style"
+            popoverTitleLabel.stringValue = isFr ? "Sous-titres et style" : "Subtitles & Style"
             let subEntries = vm.sortedSubtitleMenuEntries()
             let hasActiveSub = subEntries.contains { $0.isSelected }
-            addPopoverChoice(title: "Off", selected: vm.selectedSubKey == "off" || !hasActiveSub) { [weak self] in
+            addPopoverChoice(title: isFr ? "Désactivés" : "Off", selected: vm.selectedSubKey == "off" || !hasActiveSub) { [weak self] in
                 self?.vm.disableSubtitles()
             }
             bump(32)
@@ -1423,11 +1430,11 @@ final class CinemaRootView: NSView {
                 bump(32)
             }
             if subEntries.isEmpty {
-                addPopoverInfoNote("No English or French subtitles available")
+                addPopoverInfoNote(isFr ? "Aucun sous-titre français ou anglais disponible" : "No English or French subtitles available")
                 bump(24)
             }
 
-            addPopoverSectionLabel("SUBTITLE SIZE")
+            addPopoverSectionLabel(isFr ? "TAILLE DES SOUS-TITRES" : "SUBTITLE SIZE")
             bump(18)
             addSegmentedRow(
                 items: [("S", Float(18)), ("M", Float(24)), ("L", Float(30)), ("XL", Float(36))],
@@ -1437,15 +1444,19 @@ final class CinemaRootView: NSView {
             }
             bump(28)
 
-            addPopoverSectionLabel("COLOR")
+            addPopoverSectionLabel(isFr ? "COULEUR" : "COLOR")
             bump(18)
             addColorSwatchRow(hexes: ["#FFFFFF", "#FFD166", "#7FA6FF", "#FFF176"])
             bump(24)
 
-            addPopoverSectionLabel("BACKGROUND")
+            addPopoverSectionLabel(isFr ? "ARRIÈRE-PLAN" : "BACKGROUND")
             bump(18)
             addSegmentedRow(
-                items: [("None", Float(0.0)), ("Soft", Float(0.35)), ("Dark", Float(0.75))],
+                items: [
+                    (isFr ? "Aucun" : "None", Float(0.0)),
+                    (isFr ? "Léger" : "Soft", Float(0.35)),
+                    (isFr ? "Sombre" : "Dark", Float(0.75)),
+                ],
                 isSelected: { op in abs(self.vm.subBgOpacity - op) < 0.14 }
             ) { op in
                 self.vm.updateSubtitleStyle(bgOpacity: op)
@@ -1453,9 +1464,9 @@ final class CinemaRootView: NSView {
             bump(28)
 
         case .audio:
-            popoverTitleLabel.stringValue = "Audio Tracks"
+            popoverTitleLabel.stringValue = isFr ? "Pistes audio" : "Audio Tracks"
             if vm.audioTracks.isEmpty {
-                addPopoverChoice(title: "Default Audio", selected: true) { [weak self] in
+                addPopoverChoice(title: isFr ? "Audio par défaut" : "Default Audio", selected: true) { [weak self] in
                     self?.vm.closePopover()
                 }
                 bump(32)
@@ -1469,9 +1480,9 @@ final class CinemaRootView: NSView {
             }
 
         case .speed:
-            popoverTitleLabel.stringValue = "Playback Speed"
+            popoverTitleLabel.stringValue = isFr ? "Vitesse de lecture" : "Playback Speed"
             for spd in [Float(0.75), 1.0, 1.25, 1.5, 2.0] {
-                let lbl = spd == 1.0 ? "1.0× Normal" : "\(spd == floor(spd) ? String(Int(spd)) : String(spd))×"
+                let lbl = spd == 1.0 ? (isFr ? "1.0× Normale" : "1.0× Normal") : "\(spd == floor(spd) ? String(Int(spd)) : String(spd))×"
                 addPopoverChoice(title: lbl, selected: abs(vm.speed - spd) < 0.01) { [weak self] in
                     self?.vm.setSpeed(spd)
                     self?.vm.closePopover()
@@ -1480,9 +1491,9 @@ final class CinemaRootView: NSView {
             }
 
         case .streams:
-            popoverTitleLabel.stringValue = "Quality & Servers"
+            popoverTitleLabel.stringValue = isFr ? "Qualité et serveurs" : "Quality & Servers"
             if vm.streams.isEmpty {
-                addPopoverInfoNote("No alternate servers available.")
+                addPopoverInfoNote(isFr ? "Aucun autre serveur disponible." : "No alternate servers available.")
                 bump(24)
             } else {
                 // Quick Quality Switcher (4K / 1080p / 720p / 480p) preserving playback timestamp
@@ -1498,7 +1509,7 @@ final class CinemaRootView: NSView {
                     }
                 }
                 if !tierPicks.isEmpty {
-                    addPopoverSectionLabel("QUALITY")
+                    addPopoverSectionLabel(isFr ? "QUALITÉ" : "QUALITY")
                     bump(18)
                     for st in tierPicks {
                         let q = st.qualityTag.isEmpty ? "Auto" : st.qualityTag
@@ -1510,12 +1521,12 @@ final class CinemaRootView: NSView {
                         }
                         bump(32)
                     }
-                    addPopoverSectionLabel("ALL SERVERS")
+                    addPopoverSectionLabel(isFr ? "TOUS LES SERVEURS" : "ALL SERVERS")
                     bump(18)
                 }
 
                 if vm.streams.count > 1 {
-                    addPopoverChoice(title: "⚡ Auto-Test Servers (Find Working)", selected: false) { [weak self] in
+                    addPopoverChoice(title: isFr ? "⚡ Tester les serveurs automatiquement" : "⚡ Auto-Test Servers (Find Working)", selected: false) { [weak self] in
                         self?.vm.startAutoServerTest()
                     }
                     bump(32)
@@ -1534,7 +1545,7 @@ final class CinemaRootView: NSView {
                     } else if !cleanTitle.isEmpty {
                         label = cleanTitle
                     } else {
-                        label = "Server \(idx + 1)"
+                        label = isFr ? "Serveur \(idx + 1)" : "Server \(idx + 1)"
                     }
                     if vm.failedStreamIds.contains(st.id) && st.id != vm.currentStreamId {
                         label = "✗ \(label)"
@@ -1549,8 +1560,8 @@ final class CinemaRootView: NSView {
         case .episodes:
             let multiSeason = Set(vm.episodes.map(\.season)).count > 1
             popoverTitleLabel.stringValue = (!multiSeason && vm.currentSeason > 0)
-                ? "Episodes · Season \(vm.currentSeason)"
-                : "Episodes"
+                ? (isFr ? "Épisodes · Saison \(vm.currentSeason)" : "Episodes · Season \(vm.currentSeason)")
+                : (isFr ? "Épisodes" : "Episodes")
             for ep in vm.episodes {
                 let epCode = multiSeason
                     ? "S\(ep.season) E\(String(format: "%02d", ep.episode))"

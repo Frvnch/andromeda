@@ -99,7 +99,7 @@ fun CatalogScreen(
                 )
             }
             nonEmptyRows.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No titles available right now.", style = MaterialTheme.typography.bodyLarge, color = CouchColors.TextSecondary)
+                Text(strings.noTitlesAvailable, style = MaterialTheme.typography.bodyLarge, color = CouchColors.TextSecondary)
             }
             else -> {
                 val scope = rememberCoroutineScope()

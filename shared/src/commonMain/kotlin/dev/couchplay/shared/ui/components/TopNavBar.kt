@@ -80,10 +80,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.simkl.SimklReleaseNotification
+import dev.couchplay.shared.data.sources.DiscoveryFeedProvider
 import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.platform.localDateIsoToday
 import dev.couchplay.shared.ui.NavTab
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
@@ -524,7 +527,7 @@ fun TopNavBar(
             ) {
                 HeaderUtilityIcon(
                     icon = Icons.Rounded.Search,
-                    contentDescription = "Search",
+                    contentDescription = strings.navSearch,
                     active = selectedTab == NavTab.SEARCH,
                     onClick = { onSelectTab(NavTab.SEARCH) },
                     modifier = if (searchFocusRequester != null) Modifier.focusRequester(searchFocusRequester) else Modifier,
@@ -539,7 +542,7 @@ fun TopNavBar(
 
                 HeaderUtilityIcon(
                     icon = Icons.Rounded.Settings,
-                    contentDescription = "Settings",
+                    contentDescription = strings.navSettings,
                     active = selectedTab == NavTab.SETTINGS,
                     onClick = { onSelectTab(NavTab.SETTINGS) },
                     modifier = if (settingsFocusRequester != null) Modifier.focusRequester(settingsFocusRequester) else Modifier,
@@ -598,6 +601,7 @@ private fun HeaderBellButton(
     modifier: Modifier = Modifier,
 ) {
     val isTv = LocalIsTvDevice.current
+    val strings = LocalAppStrings.current
     Box(contentAlignment = Alignment.Center) {
         FocusableSurface(
             onClick = onClick,
@@ -617,7 +621,7 @@ private fun HeaderBellButton(
         ) { highlighted ->
             Icon(
                 imageVector = if (unreadCount > 0 || active) Icons.Rounded.Notifications else Icons.Rounded.NotificationsNone,
-                contentDescription = "Release Notifications",
+                contentDescription = strings.navReleaseAlertsDesc,
                 tint = if (active || highlighted) CouchColors.BgVoid else Color(0xE8EEF1F8),
                 modifier = Modifier.size(23.dp),
             )
@@ -711,6 +715,7 @@ fun ReleaseNotificationsOverlay(
     modifier: Modifier = Modifier,
 ) {
     val isTv = LocalIsTvDevice.current
+    val strings = LocalAppStrings.current
     val closeFocus = remember { FocusRequester() }
     val firstItemFocus = remember { FocusRequester() }
     val initialTarget = if (simklConnected && notifications.isNotEmpty()) firstItemFocus else closeFocus
@@ -757,7 +762,7 @@ fun ReleaseNotificationsOverlay(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Simkl Release Alerts",
+                            text = strings.navReleaseAlertsTitle,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
                         )
@@ -770,7 +775,7 @@ fun ReleaseNotificationsOverlay(
                         if (simklConnected && notifications.isNotEmpty()) {
                             TvIconCircleButton(
                                 icon = Icons.Rounded.DoneAll,
-                                contentDescription = "Mark all read",
+                                contentDescription = strings.navMarkAllReadDesc,
                                 sizeDp = 30,
                                 onClick = onMarkAllRead,
                             )
@@ -778,14 +783,14 @@ fun ReleaseNotificationsOverlay(
                         if (simklConnected) {
                             TvIconCircleButton(
                                 icon = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh releases",
+                                contentDescription = strings.navRefreshReleasesDesc,
                                 sizeDp = 30,
                                 onClick = onRefresh,
                             )
                         }
                         TvIconCircleButton(
                             icon = Icons.Rounded.Close,
-                            contentDescription = "Close",
+                            contentDescription = strings.closeBtn,
                             sizeDp = 30,
                             onClick = onClose,
                             modifier = Modifier.focusRequester(closeFocus),
@@ -811,18 +816,18 @@ fun ReleaseNotificationsOverlay(
                                 modifier = Modifier.size(28.dp),
                             )
                             Text(
-                                text = "Track Episode & Movie Drops",
+                                text = strings.navTrackDropsTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Color.White,
                             )
                             Text(
-                                text = "Connect your Simkl account to get notified right here whenever a show you watch or a movie on your list releases.",
+                                text = strings.navTrackDropsBody,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CouchColors.TextSecondary,
                             )
                             Spacer(Modifier.height(2.dp))
                             TvActionButton(
-                                label = "Connect Simkl",
+                                label = strings.homeConnectSimklBtn,
                                 primary = true,
                                 compact = true,
                                 onClick = {
@@ -842,12 +847,12 @@ fun ReleaseNotificationsOverlay(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "All caught up",
+                                text = strings.navAllCaughtUpTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Color.White,
                             )
                             Text(
-                                text = "No new or upcoming releases matched your Simkl lists this month.",
+                                text = strings.navAllCaughtUpBody,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CouchColors.TextSecondary,
                             )
@@ -927,8 +932,28 @@ fun ReleaseNotificationsOverlay(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
+                                            val localizedAirDate = remember(
+                                                notif.airDateIso,
+                                                notif.isReleased,
+                                                notif.mediaItem.type,
+                                                strings.isFrench,
+                                            ) {
+                                                val iso = notif.airDateIso.take(10)
+                                                if (iso.length == 10) {
+                                                    val todayIso = localDateIsoToday()
+                                                    val formatted = DiscoveryFeedProvider.formatShortDate(iso, strings.isFrench)
+                                                    val isSeries = notif.mediaItem.type == MediaType.SERIES
+                                                    when {
+                                                        iso == todayIso -> if (isSeries) strings.simklAiredToday else strings.simklOutToday
+                                                        notif.isReleased -> "${if (isSeries) strings.outOnPrefix else strings.simklReleasedPrefix} $formatted"
+                                                        else -> "${if (isSeries) strings.simklAirsPrefix else strings.simklReleasesPrefix} $formatted"
+                                                    }
+                                                } else {
+                                                    notif.airDateLabel
+                                                }
+                                            }
                                             Text(
-                                                text = "${notif.subtitle} · ${notif.airDateLabel}",
+                                                text = "${notif.subtitle} · $localizedAirDate",
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                                                 color = subFg,
                                                 maxLines = 1,
@@ -950,7 +975,7 @@ fun ReleaseNotificationsOverlay(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = if (notif.isReleased) "OUT" else "SOON",
+                                                text = if (notif.isReleased) strings.badgeOutUpper else strings.badgeSoonUpper,
                                                 color = when {
                                                     highlighted -> CouchColors.BgVoid
                                                     notif.isReleased -> Color(0xFF30D158)

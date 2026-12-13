@@ -142,15 +142,16 @@ class DiscoveryFeedProvider(
         withContext(Dispatchers.Default) {
             val tmdbBase = LocalProfileStore.BUILTIN_TMDB_BASE_URL
             val tomorrowIso = nextDayIso(todayIso)
+            val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
             coroutineScope {
                 val recentMoviesDef = async {
                     getText("$tmdbBase/catalog/movie/tmdb.latest.json")
-                        ?.let { parseTmdbCatalogSplit(it, MediaType.MOVIE, todayIso) }
+                        ?.let { parseTmdbCatalogSplit(it, MediaType.MOVIE, todayIso, isFrench) }
                         ?: (emptyList<MediaItem>() to emptyList())
                 }
                 val recentShowsDef = async {
                     getText("$tmdbBase/catalog/series/tmdb.latest.json")
-                        ?.let { parseTmdbCatalogSplit(it, MediaType.SERIES, todayIso) }
+                        ?.let { parseTmdbCatalogSplit(it, MediaType.SERIES, todayIso, isFrench) }
                         ?: (emptyList<MediaItem>() to emptyList())
                 }
                 val simklMoviesRawDef = async {
@@ -177,8 +178,8 @@ class DiscoveryFeedProvider(
                 val upcomingIndex = buildUpcomingIndex(simklMoviesRaw, simklTvRaw, todayIso)
                 if (!upcomingIndex.isEmpty) cachedUpcomingIndex = upcomingIndex
 
-                val simklUpcomingMovies = parseSimklCalendarMovies(simklMoviesRaw, todayIso)
-                val simklUpcomingTv = parseSimklCalendarTv(simklTvRaw, todayIso)
+                val simklUpcomingMovies = parseSimklCalendarMovies(simklMoviesRaw, todayIso, isFrench)
+                val simklUpcomingTv = parseSimklCalendarTv(simklTvRaw, todayIso, isFrench)
 
                 val taggedRecentMovies = rawRecentMovies.map { annotateUpcoming(it, todayIso, upcomingIndex) }
                 val taggedRecentShows = rawRecentShows.map { annotateUpcoming(it, todayIso, upcomingIndex) }
@@ -211,7 +212,7 @@ class DiscoveryFeedProvider(
                     recentlyReleasedMovies = releasedMovies.takeIf { it.isNotEmpty() }?.let {
                         CatalogRow(
                             id = "discovery_recent_movies",
-                            title = "Recently Released Movies",
+                            title = if (isFrench) "Films récents" else "Recently Released Movies",
                             sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
                             items = it.take(24),
                             mediaType = MediaType.MOVIE,
@@ -220,7 +221,7 @@ class DiscoveryFeedProvider(
                     recentlyReleasedShows = releasedShows.takeIf { it.isNotEmpty() }?.let {
                         CatalogRow(
                             id = "discovery_recent_shows",
-                            title = "Recently Released TV Shows",
+                            title = if (isFrench) "Séries TV récentes" else "Recently Released TV Shows",
                             sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
                             items = it.take(24),
                             mediaType = MediaType.SERIES,
@@ -229,7 +230,7 @@ class DiscoveryFeedProvider(
                     comingSoon = sortedUpcoming.takeIf { it.isNotEmpty() }?.let {
                         CatalogRow(
                             id = "discovery_coming_soon",
-                            title = "Upcoming & Airing Next",
+                            title = if (isFrench) "À venir & Prochains épisodes" else "Upcoming & Airing Next",
                             sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
                             items = it,
                             mediaType = MediaType.MOVIE,
@@ -253,19 +254,20 @@ class DiscoveryFeedProvider(
         val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl)
         if (base.isBlank()) return emptyList<MediaItem>() to emptyList()
         val lang = prefs.tmdbLanguageTag()
+        val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
 
         return coroutineScope {
             val moviesDef = async {
                 val url = "$base/v1/tmdb/discover/movie" +
                     "?primary_release_date.gte=${urlEncode(tomorrowIso)}" +
                     "&sort_by=popularity.desc&include_adult=false&language=${urlEncode(lang)}&page=1"
-                getText(url)?.let { parseTmdbUpcomingMovies(it, todayIso) }.orEmpty()
+                getText(url)?.let { parseTmdbUpcomingMovies(it, todayIso, isFrench) }.orEmpty()
             }
             val newShowsDef = async {
                 val url = "$base/v1/tmdb/discover/tv" +
                     "?first_air_date.gte=${urlEncode(tomorrowIso)}" +
                     "&sort_by=popularity.desc&include_adult=false&language=${urlEncode(lang)}&page=1"
-                getText(url)?.let { parseTmdbUpcomingNewShows(it, todayIso) }.orEmpty()
+                getText(url)?.let { parseTmdbUpcomingNewShows(it, todayIso, isFrench) }.orEmpty()
             }
             val returningShowsDef = async {
                 val url = "$base/v1/tmdb/discover/tv" +
@@ -283,7 +285,7 @@ class DiscoveryFeedProvider(
         }
     }
 
-    internal fun parseTmdbUpcomingMovies(body: String, todayIso: String): List<MediaItem> = try {
+    internal fun parseTmdbUpcomingMovies(body: String, todayIso: String, isFrench: Boolean = false): List<MediaItem> = try {
         val root = json.parseToJsonElement(body) as? JsonObject ?: return emptyList()
         val results = root["results"] as? JsonArray ?: return emptyList()
         results.mapNotNull { el ->
@@ -309,7 +311,7 @@ class DiscoveryFeedProvider(
                 posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
                 backdropUrl = "https://image.tmdb.org/t/p/w1280$backdropPath",
                 overview = obj["overview"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank {
-                    "Releasing ${formatShortDate(releaseDate)}"
+                    if (isFrench) "Sortie le ${formatShortDate(releaseDate, true)}" else "Releasing ${formatShortDate(releaseDate)}"
                 },
                 genres = genres,
                 tmdbId = tmdbId.toString(),
@@ -325,7 +327,7 @@ class DiscoveryFeedProvider(
         emptyList()
     }
 
-    internal fun parseTmdbUpcomingNewShows(body: String, todayIso: String): List<MediaItem> = try {
+    internal fun parseTmdbUpcomingNewShows(body: String, todayIso: String, isFrench: Boolean = false): List<MediaItem> = try {
         val root = json.parseToJsonElement(body) as? JsonObject ?: return emptyList()
         val results = root["results"] as? JsonArray ?: return emptyList()
         results.mapNotNull { el ->
@@ -351,7 +353,7 @@ class DiscoveryFeedProvider(
                 posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
                 backdropUrl = "https://image.tmdb.org/t/p/w1280$backdropPath",
                 overview = obj["overview"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank {
-                    "Premiering ${formatShortDate(firstAir)}"
+                    if (isFrench) "Première le ${formatShortDate(firstAir, true)}" else "Premiering ${formatShortDate(firstAir)}"
                 },
                 genres = genres,
                 tmdbId = tmdbId.toString(),
@@ -464,6 +466,7 @@ class DiscoveryFeedProvider(
         body: String,
         mediaType: MediaType,
         todayIso: String,
+        isFrench: Boolean = false,
     ): Pair<List<MediaItem>, List<MediaItem>> {
         return try {
             val root = json.parseToJsonElement(body).jsonObject
@@ -507,7 +510,11 @@ class DiscoveryFeedProvider(
                     backdropUrl = backdrop,
                     logoUrl = logo,
                     overview = if (isFuture && overview.isBlank()) {
-                        if (releasedIso.length == 10) "Coming ${formatShortDate(releasedIso)}" else "Coming Soon"
+                        if (releasedIso.length == 10) {
+                            if (isFrench) "Sortie le ${formatShortDate(releasedIso, true)}" else "Coming ${formatShortDate(releasedIso)}"
+                        } else {
+                            if (isFrench) "Bientôt" else "Coming Soon"
+                        }
                     } else {
                         overview
                     },
@@ -640,7 +647,7 @@ class DiscoveryFeedProvider(
         return voteScore + rankScore + imdbBonus
     }
 
-    internal fun parseSimklCalendarMovies(body: String, todayIso: String): List<MediaItem> {
+    internal fun parseSimklCalendarMovies(body: String, todayIso: String, isFrench: Boolean = false): List<MediaItem> {
         return try {
             val arr = json.parseToJsonElement(body).jsonArray
             val candidates = ArrayList<Triple<Long, String, MediaItem>>()
@@ -679,7 +686,11 @@ class DiscoveryFeedProvider(
                     posterUrl = "https://simkl.in/posters/${posterSlug}_m.jpg",
                     backdropUrl = "https://images.metahub.space/background/medium/$imdbId/img",
                     logoUrl = "https://images.metahub.space/logo/medium/$imdbId/img",
-                    overview = "Releasing ${formatShortDate(releaseDate)}",
+                    overview = if (isFrench) {
+                        "Sortie le ${formatShortDate(releaseDate, true)}"
+                    } else {
+                        "Releasing ${formatShortDate(releaseDate)}"
+                    },
                     rating = null,
                     imdbId = imdbId,
                     tmdbId = tmdbId,
@@ -703,7 +714,7 @@ class DiscoveryFeedProvider(
         }
     }
 
-    internal fun parseSimklCalendarTv(body: String, todayIso: String): List<MediaItem> {
+    internal fun parseSimklCalendarTv(body: String, todayIso: String, isFrench: Boolean = false): List<MediaItem> {
         return try {
             val arr = json.parseToJsonElement(body).jsonArray
             val candidates = ArrayList<Triple<Long, String, MediaItem>>()
@@ -752,9 +763,17 @@ class DiscoveryFeedProvider(
                     backdropUrl = "https://images.metahub.space/background/medium/$imdbId/img",
                     logoUrl = "https://images.metahub.space/logo/medium/$imdbId/img",
                     overview = if (isReturningSeason) {
-                        "Season $epSeason returning ${formatShortDate(premiereDate)}"
+                        if (isFrench) {
+                            "Saison $epSeason de retour le ${formatShortDate(premiereDate, true)}"
+                        } else {
+                            "Season $epSeason returning ${formatShortDate(premiereDate)}"
+                        }
                     } else {
-                        "Premiering ${formatShortDate(premiereDate)}"
+                        if (isFrench) {
+                            "Première le ${formatShortDate(premiereDate, true)}"
+                        } else {
+                            "Premiering ${formatShortDate(premiereDate)}"
+                        }
                     },
                     rating = null,
                     imdbId = imdbId,
@@ -851,6 +870,11 @@ class DiscoveryFeedProvider(
             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         )
 
+        private val MONTHS_FR = arrayOf(
+            "janv.", "févr.", "mars", "avr.", "mai", "juin",
+            "juil.", "août", "sept.", "oct.", "nov.", "déc.",
+        )
+
         fun nextDayIso(isoDate: String): String {
             if (isoDate.length < 10) return isoDate
             var y = isoDate.substring(0, 4).toIntOrNull() ?: return isoDate
@@ -875,19 +899,27 @@ class DiscoveryFeedProvider(
             return "${y.toString().padStart(4, '0')}-${m.toString().padStart(2, '0')}-${d.toString().padStart(2, '0')}"
         }
 
-        fun formatShortDate(isoDate: String): String {
+        fun formatShortDate(isoDate: String, isFrench: Boolean = false): String {
             if (isoDate.length < 10) return isoDate
             val y = isoDate.substring(0, 4)
             val m = isoDate.substring(5, 7).toIntOrNull() ?: return isoDate
             val d = isoDate.substring(8, 10).toIntOrNull() ?: return isoDate
+            if (isFrench) {
+                val monFr = MONTHS_FR.getOrNull(m - 1) ?: return isoDate
+                return "$d $monFr $y"
+            }
             val mon = MONTHS.getOrNull(m - 1) ?: return isoDate
             return "$mon $d, $y"
         }
 
-        fun formatCompactMonthDay(isoDate: String?): String? {
+        fun formatCompactMonthDay(isoDate: String?, isFrench: Boolean = false): String? {
             if (isoDate == null || isoDate.length < 10) return null
             val m = isoDate.substring(5, 7).toIntOrNull() ?: return null
             val d = isoDate.substring(8, 10).toIntOrNull() ?: return null
+            if (isFrench) {
+                val monFr = MONTHS_FR.getOrNull(m - 1)?.uppercase() ?: return null
+                return "$d $monFr"
+            }
             val mon = MONTHS.getOrNull(m - 1)?.uppercase() ?: return null
             return "$mon $d"
         }

@@ -312,6 +312,257 @@ interface AppStrings {
     val changeAvatarBtn: String
     val saveAvatarBtn: String
     val profileSectionTitle: String
+    // Common / Media / Badges / Details
+    val closeBtn: String
+    val resumeBtn: String
+    val seasonLabel: String
+    val seasonSpecialsLabel: String
+    val episodeLabel: String
+    val episodesTitle: String
+    val serversBtn: String
+    val watchTrailerBtn: String
+    val checkServersBtn: String
+    val mediaTypeMovie: String
+    val mediaTypeTvShow: String
+    val badgeUnreleased: String
+    val badgeWatched: String
+    val badgeWatchedUpper: String
+    val badgeOutUpper: String
+    val badgeSoonUpper: String
+    val comingSoonLabel: String
+    val comingSoonUpper: String
+    val notYetReleasedLabel: String
+    val outOnPrefix: String
+    val directedByPrefix: String
+    val starringPrefix: String
+    val timeRemainingShortSuffix: String
+    val timeRemainingSuffix: String
+    val clearBtn: String
+    val titlesCountSingular: String
+    val titlesCountPlural: String
+    val noTitlesAvailable: String
+    val noBrandTitlesTemplate: String
+    val discoverAvailableLabel: String
+    val detailNoServersFound: String
+    val streamInstantTag: String
+    val streamSubtitlesTag: String
+    val streamQualitiesPrefix: String
+    val streamSeedersSuffix: String
+    val detailSelectStreamDesc: String
+    val detailMarkWatchedShort: String
+    // Home / TopNavBar / Simkl Library & Alerts
+    val homeSimklMoviesToWatch: String
+    val homeSimklShowsToWatch: String
+    val homeMySimklWatchlist: String
+    val homeSimklWatchlistEmpty: String
+    val homeSimklConnectPrompt: String
+    val homeSimklSettingsBtn: String
+    val homeConnectSimklBtn: String
+    val homePrevSlideDesc: String
+    val homeNextSlideDesc: String
+    val navReleaseAlertsDesc: String
+    val navReleaseAlertsTitle: String
+    val navMarkAllReadDesc: String
+    val navRefreshReleasesDesc: String
+    val navTrackDropsTitle: String
+    val navTrackDropsBody: String
+    val navAllCaughtUpTitle: String
+    val navAllCaughtUpBody: String
+    val simklAiredToday: String
+    val simklOutToday: String
+    val simklAirsPrefix: String
+    val simklReleasedPrefix: String
+    val simklReleasesPrefix: String
+    val simklSyncedLabel: String
+    val simklUpNextPrefix: String
+    val simklPlayNextBtn: String
+    val simklSessionExpiredTitle: String
+    val simklSessionExpiredBody: String
+    val simklReconnectBtn: String
+    val simklSyncingLibrary: String
+    val simklRateLimitedTitle: String
+    val simklRateLimitedBody: String
+    val simklRetrySyncBtn: String
+    val libSectionFavMovies: String
+    val libSectionFavShows: String
+    val libSectionFavAnime: String
+    val libSectionUpcomingMovies: String
+    val libSectionUpcomingShows: String
+    val libSectionUpcomingAnime: String
+    val libSectionUpcomingDocs: String
+    // Live Sports extra
+    val sportsConfigureInAdminBtn: String
+    val sportsNoStreamsReturned: String
+    // Search extra
+    val searchTvOkHint: String
+    val searchInputPrompt: String
+    val searchClearDesc: String
+    val searchNoMatchesTemplate: String
+    val searchPlaceholderExtended: String
+    // Settings / Profile / Update Modal extra
+    val settingsCloseDesc: String
+    val settingsRoleAdmin: String
+    val settingsRoleMember: String
+    val settingsLastCheckedPrefix: String
+    val settingsAutoUpdatesEnabled: String
+    val settingsDefaultStreamQuality: String
+    val settingsDefaultStreamQualityDesc: String
+    val settingsAutoBestOption: String
+    val settingsHomeLayoutLandscape: String
+    val settingsSimklGeneratePinBtn: String
+    val settingsSimklGetPinBtn: String
+    val settingsSimklPersonalClientIdHeading: String
+    val settingsSimklHideGuide: String
+    val settingsSimklShowGuide: String
+    val settingsSimklClientIdPlaceholder: String
+    val settingsWatchCompletionTitle: String
+    val settingsWatchCompletionDesc: String
+    val settingsPromptThresholdTitle: String
+    val settingsPromptThresholdDesc: String
+    val settingsAutoPlayNextTitle: String
+    val settingsAutoPlayNextDesc: String
+    val switchProfileTitle: String
+    val joinWithInviteBtn: String
+    val tvModeOverlayHint: String
+    val updateGeneralFallbackNote: String
+    val updateInstallerLaunchedMsg: String
+    val scrollLeftDesc: String
+    val scrollRightDesc: String
+    // Onboarding & Sources
+    val onboardingWelcomeTitle: String
+    val onboardingSubtitleAccountRestored: String
+    val onboardingSubtitleSimkl: String
+    val onboardingSubtitleReturning: String
+    val onboardingSubtitleAdmin: String
+    val onboardingSubtitlePrivateAccess: String
+    val onboardingModeNewViewer: String
+    val onboardingModeReturningViewer: String
+    val onboardingRequestNewAccountTitle: String
+    val onboardingRestoredProfile: String
+    val onboardingWelcomeActiveTemplate: String
+    val onboardingStepAccess: String
+    val onboardingStepAvatar: String
+    val onboardingStepReady: String
+    val onboardingStepPreferences: String
+    val onboardingStepSimkl: String
+    val onboardingProfileSwitcherHeading: String
+    val onboardingInviteOnlyBanner: String
+    val onboardingNewCodeDesc: String
+    val onboardingAccessCodeHeading: String
+    val onboardingServerUrlHeading: String
+    val onboardingReturningDesc: String
+    val onboardingReturningCodeHeading: String
+    val onboardingAdminDesc: String
+    val onboardingAdminPasscodeHeading: String
+    val onboardingAdminPasscodePlaceholder: String
+    val onboardingActivatingBtn: String
+    val onboardingActivateAccountBtn: String
+    val onboardingRestoringBtn: String
+    val onboardingRestoreAccountBtn: String
+    val onboardingSignInAsAdminBtn: String
+    val onboardingHideRequestBtn: String
+    val onboardingRequestCodeBtn: String
+    val onboardingUsePhoneBtn: String
+    val onboardingHideServerBtn: String
+    val onboardingServerUrlBtn: String
+    val onboardingRequestModalTitle: String
+    val onboardingRequestModalDesc: String
+    val onboardingRequestNamePlaceholder: String
+    val onboardingRequestNotePlaceholder: String
+    val onboardingSendingBtn: String
+    val onboardingSendRequestBtn: String
+    val onboardingWelcomeBackTemplate: String
+    val onboardingRestoredSubtitle: String
+    val onboardingRestoredStreaming: String
+    val onboardingRestoredPlayback: String
+    val onboardingRestoredHistoryTemplate: String
+    val onboardingRestoredSimklTemplate: String
+    val onboardingStartWatchingBtn: String
+    val onboardingWelcomeReadyTemplate: String
+    val onboardingSimklDesc: String
+    val onboardingSimklConnectedTemplate: String
+    val onboardingSimklMemberFallback: String
+    val onboardingPhoneSignInTitle: String
+    val onboardingPhoneSignInBody: String
+    val onboardingStartingServer: String
+    val onboardingModeNew: String
+    val onboardingModeReturning: String
+    val onboardingModeAdmin: String
+    val sourcesTitle: String
+    val sourcesSubtitle: String
+    val sourcesPhoneSetupBtn: String
+    val sourcesConnectedHeading: String
+    val sourcesAddConnectionHeading: String
+    val sourcesTorboxTitle: String
+    val sourcesTorboxDesc: String
+    val sourcesTorboxNamePlaceholder: String
+    val sourcesVerifyTorboxBtn: String
+    val sourcesStremioTitle: String
+    val sourcesStremioDesc: String
+    val sourcesStremioUrlPlaceholder: String
+    val sourcesStremioNamePlaceholder: String
+    val sourcesAddStremioBtn: String
+    val sourcesJellyfinTitle: String
+    val sourcesJellyfinUrlPlaceholder: String
+    val sourcesJellyfinNamePlaceholder: String
+    val sourcesUsernamePlaceholder: String
+    val sourcesPasswordPlaceholder: String
+    val sourcesConnectJellyfinBtn: String
+    val sourcesQuickSetupTitle: String
+    val sourcesQuickSetupDesc: String
+    val okToTypeHint: String
+    // Video Player Overlays
+    val playerUnableToPlayServer: String
+    val playerSwitchServer: String
+    val playerBackToDetails: String
+    val playerUnavailable: String
+    val playerTrailerUnavailable: String
+    val playerVideoPlaybackError: String
+    val playerBuffering: String
+    val playerPlay: String
+    val playerPause: String
+    val playerBack10s: String
+    val playerForward10s: String
+    val playerSubtitles: String
+    val playerSubtitlesAndStyle: String
+    val playerSubtitlesEnFr: String
+    val playerAudio: String
+    val playerAudioTracks: String
+    val playerAudioTracksEnFr: String
+    val playerSpeed: String
+    val playerPlaybackSpeed: String
+    val playerQuality: String
+    val playerServers: String
+    val playerServersAndSources: String
+    val playerEpisodes: String
+    val playerExit: String
+    val playerOff: String
+    val playerDefault: String
+    val playerNoSubtitlesAvailable: String
+    val playerCaptionStyleHeading: String
+    val playerSubtitleSizeHeading: String
+    val playerOnlineSubtitlesHeading: String
+    val playerEmbeddedTag: String
+    val playerSizeLabel: String
+    val playerColorLabel: String
+    val playerBackgroundLabel: String
+    val playerBgNone: String
+    val playerBgSoft: String
+    val playerBgDark: String
+    val playerEdgeAndPosition: String
+    val playerEdgeOutline: String
+    val playerEdgeShadow: String
+    val playerEdgeNone: String
+    val playerBottomLow: String
+    val playerBottomRaised: String
+    val playerDefaultAudioOnly: String
+    val playerNoAudioDetected: String
+    val playerSpeedNormal: String
+    val playerAutoTestNextServer: String
+    val playerNextEpisodePrefix: String
+    val playerNextEpisodeCountdownTemplate: String
+    val playerPlayNowBtn: String
+    val playerLoadingQualityTemplate: String
 
     fun categoryLabel(category: ContentCategory): String = when (category) {
         ContentCategory.MOVIES -> catMovies
@@ -623,6 +874,250 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val changeAvatarBtn = "Change Avatar"
     override val saveAvatarBtn = "Save Avatar"
     override val profileSectionTitle = "Profile & Avatar"
+    override val closeBtn = "Close"
+    override val resumeBtn = "Resume"
+    override val seasonLabel = "Season"
+    override val seasonSpecialsLabel = "Specials"
+    override val episodeLabel = "Episode"
+    override val episodesTitle = "Episodes"
+    override val serversBtn = "Servers"
+    override val watchTrailerBtn = "Watch Trailer"
+    override val checkServersBtn = "Check Servers"
+    override val mediaTypeMovie = "Movie"
+    override val mediaTypeTvShow = "TV Show"
+    override val badgeUnreleased = "UNRELEASED"
+    override val badgeWatched = "Watched"
+    override val badgeWatchedUpper = "WATCHED"
+    override val badgeOutUpper = "OUT"
+    override val badgeSoonUpper = "SOON"
+    override val comingSoonLabel = "Coming Soon"
+    override val comingSoonUpper = "COMING SOON"
+    override val notYetReleasedLabel = "Not yet released"
+    override val outOnPrefix = "Out"
+    override val directedByPrefix = "Directed by"
+    override val starringPrefix = "Starring"
+    override val timeRemainingShortSuffix = "m left"
+    override val timeRemainingSuffix = "m remaining"
+    override val clearBtn = "Clear"
+    override val titlesCountSingular = "title"
+    override val titlesCountPlural = "titles"
+    override val noTitlesAvailable = "No titles available right now."
+    override val noBrandTitlesTemplate = "No titles found for {brand} with this filter."
+    override val discoverAvailableLabel = "AVAILABLE"
+    override val detailNoServersFound = "No servers returned by active sources. Add a TorBox key, Stremio stream addon, or Jellyfin server in Settings → Sources."
+    override val streamInstantTag = "Instant"
+    override val streamSubtitlesTag = "Subtitles"
+    override val streamQualitiesPrefix = "Qualities:"
+    override val streamSeedersSuffix = "seeders"
+    override val detailSelectStreamDesc = "Select stream"
+    override val detailMarkWatchedShort = "Mark Watched"
+    override val homeSimklMoviesToWatch = "Simkl · Movies to Watch"
+    override val homeSimklShowsToWatch = "Simkl · Shows to Watch"
+    override val homeMySimklWatchlist = "My Simkl Watchlist"
+    override val homeSimklWatchlistEmpty = "Your Plan to Watch list is empty — add movies or shows on Simkl and sync to see them here."
+    override val homeSimklConnectPrompt = "Connect Simkl to browse the movies and TV shows you want to watch right on Home."
+    override val homeSimklSettingsBtn = "Simkl Settings"
+    override val homeConnectSimklBtn = "Connect Simkl"
+    override val homePrevSlideDesc = "Previous slide"
+    override val homeNextSlideDesc = "Next slide"
+    override val navReleaseAlertsDesc = "Release Notifications"
+    override val navReleaseAlertsTitle = "Simkl Release Alerts"
+    override val navMarkAllReadDesc = "Mark all read"
+    override val navRefreshReleasesDesc = "Refresh releases"
+    override val navTrackDropsTitle = "Track Episode & Movie Drops"
+    override val navTrackDropsBody = "Connect your Simkl account to get notified right here whenever a show you watch or a movie on your list releases."
+    override val navAllCaughtUpTitle = "All caught up"
+    override val navAllCaughtUpBody = "No new or upcoming releases matched your Simkl lists this month."
+    override val simklAiredToday = "Aired Today"
+    override val simklOutToday = "Out Today"
+    override val simklAirsPrefix = "Airs"
+    override val simklReleasedPrefix = "Released"
+    override val simklReleasesPrefix = "Releases"
+    override val simklSyncedLabel = "Simkl Synced"
+    override val simklUpNextPrefix = "UP NEXT IN"
+    override val simklPlayNextBtn = "Play Next"
+    override val simklSessionExpiredTitle = "Simkl session expired — Reconnect"
+    override val simklSessionExpiredBody = "Your Simkl access token expired or was revoked. Reconnect your account to restore your Watchlist, Watched history, and Favorites."
+    override val simklReconnectBtn = "Reconnect Simkl"
+    override val simklSyncingLibrary = "Syncing your Simkl library..."
+    override val simklRateLimitedTitle = "Simkl API limit temporarily reached"
+    override val simklRateLimitedBody = "Simkl temporarily rate-limited requests for this account. Try syncing again shortly."
+    override val simklRetrySyncBtn = "Retry Sync"
+    override val libSectionFavMovies = "Favorite Movies"
+    override val libSectionFavShows = "Favorite TV Shows"
+    override val libSectionFavAnime = "Favorite Anime"
+    override val libSectionUpcomingMovies = "Upcoming Movies"
+    override val libSectionUpcomingShows = "Upcoming TV Shows"
+    override val libSectionUpcomingAnime = "Upcoming Anime"
+    override val libSectionUpcomingDocs = "Upcoming Documentaries"
+    override val sportsConfigureInAdminBtn = "Configure in Settings → Admin"
+    override val sportsNoStreamsReturned = "No live streams returned by the add-on for this match right now."
+    override val searchTvOkHint = "OK to search"
+    override val searchInputPrompt = "Type a title and press Search..."
+    override val searchClearDesc = "Clear search"
+    override val searchNoMatchesTemplate = "No matches for \"{q}\"."
+    override val searchPlaceholderExtended = "Search movies, shows, TMDB, TorBox, Jellyfin..."
+    override val settingsCloseDesc = "Close Settings"
+    override val settingsRoleAdmin = "Admin"
+    override val settingsRoleMember = "Member"
+    override val settingsLastCheckedPrefix = "Last checked:"
+    override val settingsAutoUpdatesEnabled = "Automatic updates enabled"
+    override val settingsDefaultStreamQuality = "Default Stream Quality"
+    override val settingsDefaultStreamQualityDesc = "Choose Auto / Best, 1080p, or 720p for smooth playback on any internet speed."
+    override val settingsAutoBestOption = "Auto / Best"
+    override val settingsHomeLayoutLandscape = "16:9 Landscape"
+    override val settingsSimklGeneratePinBtn = "Generate PIN"
+    override val settingsSimklGetPinBtn = "Get PIN"
+    override val settingsSimklPersonalClientIdHeading = "PERSONAL SIMKL CLIENT ID"
+    override val settingsSimklHideGuide = "Hide setup guide"
+    override val settingsSimklShowGuide = "How to get a Client ID?"
+    override val settingsSimklClientIdPlaceholder = "Paste your 64-character Simkl Client ID"
+    override val settingsWatchCompletionTitle = "Watch Completion Prompt"
+    override val settingsWatchCompletionDesc = "Ask to mark movies and episodes watched near the end of playback."
+    override val settingsPromptThresholdTitle = "Prompt Threshold"
+    override val settingsPromptThresholdDesc = "Trigger the completion pill once playback reaches this progress."
+    override val settingsAutoPlayNextTitle = "Auto-Play Next Episode"
+    override val settingsAutoPlayNextDesc = "Automatically queue the next episode with a countdown near credits."
+    override val switchProfileTitle = "Switch Profile"
+    override val joinWithInviteBtn = "Join with Invite"
+    override val tvModeOverlayHint = "TV MODE · ↑↓←→ Enter Esc · ⌘⇧T"
+    override val updateGeneralFallbackNote = "General improvements and stability updates."
+    override val updateInstallerLaunchedMsg = "Installer launched. Follow the on-screen prompt to finish."
+    override val scrollLeftDesc = "Scroll left"
+    override val scrollRightDesc = "Scroll right"
+    override val onboardingWelcomeTitle = "Welcome to Andromeda"
+    override val onboardingSubtitleAccountRestored = "Account Restored"
+    override val onboardingSubtitleSimkl = "Optional Simkl Watch Tracking"
+    override val onboardingSubtitleReturning = "Returning Viewer Sign-In"
+    override val onboardingSubtitleAdmin = "Administrator Sign-In"
+    override val onboardingSubtitlePrivateAccess = "Private Access Activation"
+    override val onboardingModeNewViewer = "New Viewer"
+    override val onboardingModeReturningViewer = "Returning Viewer"
+    override val onboardingRequestNewAccountTitle = "Request an Account & Access Code"
+    override val onboardingRestoredProfile = "Account profile restored"
+    override val onboardingWelcomeActiveTemplate = "Welcome, {name}! Your account is active."
+    override val onboardingStepAccess = "Access"
+    override val onboardingStepAvatar = "Avatar"
+    override val onboardingStepReady = "Ready"
+    override val onboardingStepPreferences = "Preferences"
+    override val onboardingStepSimkl = "Simkl"
+    override val onboardingProfileSwitcherHeading = "PROFILE SWITCHER"
+    override val onboardingInviteOnlyBanner = "Andromeda is invite-only. Please contact your Admin to request your account and a one-time access code."
+    override val onboardingNewCodeDesc = "Enter the single-use access code created for you by your Admin. Your username and streaming access will be configured automatically."
+    override val onboardingAccessCodeHeading = "ONE-TIME ACCESS CODE"
+    override val onboardingServerUrlHeading = "ANDROMEDA CLOUD SERVER URL"
+    override val onboardingReturningDesc = "Returning after an update, reset, or setting up a new device? Request a fresh one-time code from your Admin and enter it below — your profile, preferences, watch history, Simkl account, and streaming access will be restored automatically."
+    override val onboardingReturningCodeHeading = "NEW ONE-TIME ACCESS CODE FROM ADMIN"
+    override val onboardingAdminDesc = "Sign in with your Andromeda Cloud URL and Admin passcode to create accounts, manage one-time invite codes, and sync your streaming vault."
+    override val onboardingAdminPasscodeHeading = "ADMIN PASSCODE"
+    override val onboardingAdminPasscodePlaceholder = "Enter your Admin passcode"
+    override val onboardingActivatingBtn = "Activating..."
+    override val onboardingActivateAccountBtn = "Activate Account"
+    override val onboardingRestoringBtn = "Restoring..."
+    override val onboardingRestoreAccountBtn = "Restore My Account"
+    override val onboardingSignInAsAdminBtn = "Sign In as Admin"
+    override val onboardingHideRequestBtn = "Hide Request"
+    override val onboardingRequestCodeBtn = "Request Code"
+    override val onboardingUsePhoneBtn = "Use Phone"
+    override val onboardingHideServerBtn = "Hide Server"
+    override val onboardingServerUrlBtn = "Server URL"
+    override val onboardingRequestModalTitle = "Request a New Code from Admin"
+    override val onboardingRequestModalDesc = "Enter your real name so your Admin knows it's you. Once approved, your Admin will text you your one-time access code."
+    override val onboardingRequestNamePlaceholder = "Your real name (e.g. Alex Tremblay)"
+    override val onboardingRequestNotePlaceholder = "Optional note (e.g. Just updated my Chromecast)"
+    override val onboardingSendingBtn = "Sending..."
+    override val onboardingSendRequestBtn = "Send Request to Admin"
+    override val onboardingWelcomeBackTemplate = "Welcome back, {name}!"
+    override val onboardingRestoredSubtitle = "Your account has been fully restored from Andromeda Cloud."
+    override val onboardingRestoredStreaming = "Streaming access automatically activated"
+    override val onboardingRestoredPlayback = "Playback & subtitle preferences restored"
+    override val onboardingRestoredHistoryTemplate = "Watch history restored ({count} saved titles)"
+    override val onboardingRestoredSimklTemplate = "Simkl account reconnected automatically ({user})"
+    override val onboardingStartWatchingBtn = "Start Watching"
+    override val onboardingWelcomeReadyTemplate = "Welcome, {name}! Instant streaming is ready."
+    override val onboardingSimklDesc = "Connect your personal Simkl account to sync your watchlist, track watched episodes, and get release alerts — your setup will be backed up automatically so you never have to reconfigure it again."
+    override val onboardingSimklConnectedTemplate = "Simkl connected as {user} (saved to cloud)"
+    override val onboardingSimklMemberFallback = "Simkl Member"
+    override val onboardingPhoneSignInTitle = "Sign In from Your Phone"
+    override val onboardingPhoneSignInBody = "Open this address in any browser on the same Wi-Fi to enter your one-time access code from your Admin:"
+    override val onboardingStartingServer = "Starting local server..."
+    override val onboardingModeNew = "I have a Code"
+    override val onboardingModeReturning = "Returning User"
+    override val onboardingModeAdmin = "Admin"
+    override val sourcesTitle = "Media Sources"
+    override val sourcesSubtitle = "Modular connections for TorBox Cloud, Stremio addons, and Jellyfin servers."
+    override val sourcesPhoneSetupBtn = "Phone Setup"
+    override val sourcesConnectedHeading = "CONNECTED LIBRARIES"
+    override val sourcesAddConnectionHeading = "ADD CONNECTION"
+    override val sourcesTorboxTitle = "TorBox Streaming"
+    override val sourcesTorboxDesc = "Enter your TorBox API key from torbox.app/settings to enable instant 4K and HD streaming across the catalog."
+    override val sourcesTorboxNamePlaceholder = "Display Name (e.g. TorBox Cloud)"
+    override val sourcesVerifyTorboxBtn = "Verify & Connect TorBox"
+    override val sourcesStremioTitle = "Stremio-Compatible Addon"
+    override val sourcesStremioDesc = "Add any Stremio catalog or stream addon manifest URL (Comet, AIOStreams, MediaFusion)."
+    override val sourcesStremioUrlPlaceholder = "Manifest URL (https://.../manifest.json)"
+    override val sourcesStremioNamePlaceholder = "Display Name (optional — auto-detected)"
+    override val sourcesAddStremioBtn = "Add Stremio Addon"
+    override val sourcesJellyfinTitle = "Jellyfin Media Server"
+    override val sourcesJellyfinUrlPlaceholder = "Server URL (e.g. http://192.168.0.50:8096)"
+    override val sourcesJellyfinNamePlaceholder = "Server Name"
+    override val sourcesUsernamePlaceholder = "Username"
+    override val sourcesPasswordPlaceholder = "Password"
+    override val sourcesConnectJellyfinBtn = "Sign In & Connect Jellyfin"
+    override val sourcesQuickSetupTitle = "Quick Setup from Phone or Mac"
+    override val sourcesQuickSetupDesc = "Open this URL in any browser on the same Wi-Fi to paste your TorBox API key, Stremio addon URLs, Jellyfin credentials, or Simkl Client ID:"
+    override val okToTypeHint = "OK to type"
+    override val playerUnableToPlayServer = "Unable to Play Server"
+    override val playerSwitchServer = "Switch Server"
+    override val playerBackToDetails = "Back to Details"
+    override val playerUnavailable = "Player Unavailable"
+    override val playerTrailerUnavailable = "Embedded Trailer Player Unavailable"
+    override val playerVideoPlaybackError = "Video Playback Error"
+    override val playerBuffering = "Buffering..."
+    override val playerPlay = "Play"
+    override val playerPause = "Pause"
+    override val playerBack10s = "Back 10s"
+    override val playerForward10s = "Forward 10s"
+    override val playerSubtitles = "Subtitles"
+    override val playerSubtitlesAndStyle = "Subtitles & Style"
+    override val playerSubtitlesEnFr = "Subtitles (EN / FR)"
+    override val playerAudio = "Audio"
+    override val playerAudioTracks = "Audio Tracks"
+    override val playerAudioTracksEnFr = "Audio Tracks (EN / FR)"
+    override val playerSpeed = "Speed"
+    override val playerPlaybackSpeed = "Playback Speed"
+    override val playerQuality = "Quality"
+    override val playerServers = "Servers"
+    override val playerServersAndSources = "Servers / Sources"
+    override val playerEpisodes = "Episodes"
+    override val playerExit = "Exit"
+    override val playerOff = "Off"
+    override val playerDefault = "Default"
+    override val playerNoSubtitlesAvailable = "No English or French subtitles available"
+    override val playerCaptionStyleHeading = "CAPTION STYLE"
+    override val playerSubtitleSizeHeading = "SUBTITLE SIZE"
+    override val playerOnlineSubtitlesHeading = "ONLINE SUBTITLES"
+    override val playerEmbeddedTag = "Embedded"
+    override val playerSizeLabel = "Size"
+    override val playerColorLabel = "Color"
+    override val playerBackgroundLabel = "Background"
+    override val playerBgNone = "None"
+    override val playerBgSoft = "Soft"
+    override val playerBgDark = "Dark"
+    override val playerEdgeAndPosition = "Edge & Position"
+    override val playerEdgeOutline = "Outline"
+    override val playerEdgeShadow = "Shadow"
+    override val playerEdgeNone = "No Edge"
+    override val playerBottomLow = "Bottom: Low"
+    override val playerBottomRaised = "Bottom: Raised"
+    override val playerDefaultAudioOnly = "Default audio track only."
+    override val playerNoAudioDetected = "No audio tracks detected yet."
+    override val playerSpeedNormal = "1.0× Normal"
+    override val playerAutoTestNextServer = "⚡ Auto-Test Next Server"
+    override val playerNextEpisodePrefix = "Next:"
+    override val playerNextEpisodeCountdownTemplate = "Next episode in {s}s"
+    override val playerPlayNowBtn = "Play Now"
+    override val playerLoadingQualityTemplate = "Loading {q} stream..."
 }
 
 val FrenchStrings: AppStrings = object : AppStrings {
@@ -896,7 +1391,7 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val episodeRatingsActionBtn = "Notes"
     override val episodeRatingsTitle = "Notes par épisode"
     override val ratingTierAwesome = "Exceptionnel"
-    override val ratingTierGreat = "Excellent"
+    override val ratingTierGreat = "Très bon"
     override val ratingTierGood = "Bon"
     override val ratingTierAverage = "Moyen"
     override val ratingTierBad = "Mauvais"
@@ -918,6 +1413,250 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val changeAvatarBtn = "Changer d'avatar"
     override val saveAvatarBtn = "Enregistrer"
     override val profileSectionTitle = "Profil et avatar"
+    override val closeBtn = "Fermer"
+    override val resumeBtn = "Reprendre"
+    override val seasonLabel = "Saison"
+    override val seasonSpecialsLabel = "Épisodes spéciaux"
+    override val episodeLabel = "Épisode"
+    override val episodesTitle = "Épisodes"
+    override val serversBtn = "Serveurs"
+    override val watchTrailerBtn = "Bande-annonce"
+    override val checkServersBtn = "Serveurs"
+    override val mediaTypeMovie = "Film"
+    override val mediaTypeTvShow = "Série TV"
+    override val badgeUnreleased = "À VENIR"
+    override val badgeWatched = "Vu"
+    override val badgeWatchedUpper = "VU"
+    override val badgeOutUpper = "SORTI"
+    override val badgeSoonUpper = "BIENTÔT"
+    override val comingSoonLabel = "Bientôt"
+    override val comingSoonUpper = "BIENTÔT"
+    override val notYetReleasedLabel = "Bientôt disponible"
+    override val outOnPrefix = "Sorti le"
+    override val directedByPrefix = "Réalisé par"
+    override val starringPrefix = "Avec"
+    override val timeRemainingShortSuffix = " min"
+    override val timeRemainingSuffix = " min restantes"
+    override val clearBtn = "Effacer"
+    override val titlesCountSingular = "titre"
+    override val titlesCountPlural = "titres"
+    override val noTitlesAvailable = "Aucun titre disponible pour le moment."
+    override val noBrandTitlesTemplate = "Aucun titre trouvé pour {brand} avec ce filtre."
+    override val discoverAvailableLabel = "DISPONIBLES"
+    override val detailNoServersFound = "Aucun serveur retourné par vos sources actives. Ajoutez une clé TorBox, un module Stremio ou un serveur Jellyfin dans Paramètres."
+    override val streamInstantTag = "Instantané"
+    override val streamSubtitlesTag = "Sous-titres"
+    override val streamQualitiesPrefix = "Qualités :"
+    override val streamSeedersSuffix = "sources"
+    override val detailSelectStreamDesc = "Choisir un flux"
+    override val detailMarkWatchedShort = "Marquer vu"
+    override val homeSimklMoviesToWatch = "Simkl · Films à voir"
+    override val homeSimklShowsToWatch = "Simkl · Séries à voir"
+    override val homeMySimklWatchlist = "Ma liste Simkl"
+    override val homeSimklWatchlistEmpty = "Votre liste À voir est vide — ajoutez des films ou séries sur Simkl et synchronisez pour les voir ici."
+    override val homeSimklConnectPrompt = "Connectez Simkl pour retrouver vos films et séries à voir directement sur l'accueil."
+    override val homeSimklSettingsBtn = "Paramètres Simkl"
+    override val homeConnectSimklBtn = "Connecter Simkl"
+    override val homePrevSlideDesc = "Diapositive précédente"
+    override val homeNextSlideDesc = "Diapositive suivante"
+    override val navReleaseAlertsDesc = "Alertes de sorties"
+    override val navReleaseAlertsTitle = "Alertes de sorties Simkl"
+    override val navMarkAllReadDesc = "Tout marquer comme lu"
+    override val navRefreshReleasesDesc = "Actualiser les sorties"
+    override val navTrackDropsTitle = "Suivez les sorties d'épisodes et de films"
+    override val navTrackDropsBody = "Connectez votre compte Simkl pour être averti ici dès qu'une série suivie ou un film de votre liste sort."
+    override val navAllCaughtUpTitle = "Tout est à jour"
+    override val navAllCaughtUpBody = "Aucune sortie récente ou à venir ne correspond à vos listes Simkl ce mois-ci."
+    override val simklAiredToday = "Diffusé aujourd'hui"
+    override val simklOutToday = "Sorti aujourd'hui"
+    override val simklAirsPrefix = "Diffusion le"
+    override val simklReleasedPrefix = "Sorti le"
+    override val simklReleasesPrefix = "Sortie le"
+    override val simklSyncedLabel = "Synchronisé Simkl"
+    override val simklUpNextPrefix = "SUIVANT DANS"
+    override val simklPlayNextBtn = "Épisode suivant"
+    override val simklSessionExpiredTitle = "Session Simkl expirée — Reconnectez-vous"
+    override val simklSessionExpiredBody = "Votre jeton d'accès Simkl a expiré ou a été révoqué. Reconnectez votre compte pour restaurer votre liste, votre historique et vos favoris."
+    override val simklReconnectBtn = "Reconnecter Simkl"
+    override val simklSyncingLibrary = "Synchronisation de votre bibliothèque Simkl..."
+    override val simklRateLimitedTitle = "Limite de l'API Simkl atteinte"
+    override val simklRateLimitedBody = "Simkl limite temporairement les requêtes pour ce compte. Réessayez de synchroniser dans un instant."
+    override val simklRetrySyncBtn = "Réessayer la sync"
+    override val libSectionFavMovies = "Films favoris"
+    override val libSectionFavShows = "Séries favorites"
+    override val libSectionFavAnime = "Anime favoris"
+    override val libSectionUpcomingMovies = "Films à venir"
+    override val libSectionUpcomingShows = "Séries TV à venir"
+    override val libSectionUpcomingAnime = "Anime à venir"
+    override val libSectionUpcomingDocs = "Documentaires à venir"
+    override val sportsConfigureInAdminBtn = "Configurer dans Paramètres → Admin"
+    override val sportsNoStreamsReturned = "Aucun flux en direct retourné par le module pour ce match."
+    override val searchTvOkHint = "OK pour chercher"
+    override val searchInputPrompt = "Tapez un titre et appuyez sur Rechercher..."
+    override val searchClearDesc = "Effacer la recherche"
+    override val searchNoMatchesTemplate = "Aucun résultat pour « {q} »."
+    override val searchPlaceholderExtended = "Rechercher films, séries, TMDB, TorBox, Jellyfin..."
+    override val settingsCloseDesc = "Fermer les paramètres"
+    override val settingsRoleAdmin = "Admin"
+    override val settingsRoleMember = "Membre"
+    override val settingsLastCheckedPrefix = "Dernière vérification :"
+    override val settingsAutoUpdatesEnabled = "Mises à jour automatiques activées"
+    override val settingsDefaultStreamQuality = "Qualité de flux par défaut"
+    override val settingsDefaultStreamQualityDesc = "Choisissez Auto / Meilleure, 1080p ou 720p pour une lecture fluide selon votre connexion."
+    override val settingsAutoBestOption = "Auto / Meilleure"
+    override val settingsHomeLayoutLandscape = "Paysage 16:9"
+    override val settingsSimklGeneratePinBtn = "Générer un PIN"
+    override val settingsSimklGetPinBtn = "Obtenir un PIN"
+    override val settingsSimklPersonalClientIdHeading = "CLIENT ID SIMKL PERSONNEL"
+    override val settingsSimklHideGuide = "Masquer le guide"
+    override val settingsSimklShowGuide = "Comment obtenir un Client ID ?"
+    override val settingsSimklClientIdPlaceholder = "Collez votre Client ID Simkl (64 caractères)"
+    override val settingsWatchCompletionTitle = "Invitation de fin de visionnage"
+    override val settingsWatchCompletionDesc = "Proposer de marquer films et épisodes comme vus vers la fin de la lecture."
+    override val settingsPromptThresholdTitle = "Seuil de déclenchement"
+    override val settingsPromptThresholdDesc = "Afficher la pastille de fin lorsque la lecture atteint ce pourcentage."
+    override val settingsAutoPlayNextTitle = "Lecture auto de l'épisode suivant"
+    override val settingsAutoPlayNextDesc = "Lancer automatiquement l'épisode suivant avec un compte à rebours près du générique."
+    override val switchProfileTitle = "Changer de profil"
+    override val joinWithInviteBtn = "Rejoindre avec un code"
+    override val tvModeOverlayHint = "MODE TV · ↑↓←→ Entrée Échap · ⌘⇧T"
+    override val updateGeneralFallbackNote = "Améliorations générales et correctifs de stabilité."
+    override val updateInstallerLaunchedMsg = "Programme d'installation ouvert. Suivez les étapes à l'écran."
+    override val scrollLeftDesc = "Défiler à gauche"
+    override val scrollRightDesc = "Défiler à droite"
+    override val onboardingWelcomeTitle = "Bienvenue sur Andromeda"
+    override val onboardingSubtitleAccountRestored = "Compte restauré"
+    override val onboardingSubtitleSimkl = "Suivi Simkl (facultatif)"
+    override val onboardingSubtitleReturning = "Connexion membre existant"
+    override val onboardingSubtitleAdmin = "Connexion administrateur"
+    override val onboardingSubtitlePrivateAccess = "Activation d'accès privé"
+    override val onboardingModeNewViewer = "Nouveau membre"
+    override val onboardingModeReturningViewer = "Membre existant"
+    override val onboardingRequestNewAccountTitle = "Demander un compte et un code d'accès"
+    override val onboardingRestoredProfile = "Profil restauré"
+    override val onboardingWelcomeActiveTemplate = "Bienvenue, {name} ! Votre compte est actif."
+    override val onboardingStepAccess = "Accès"
+    override val onboardingStepAvatar = "Avatar"
+    override val onboardingStepReady = "Prêt"
+    override val onboardingStepPreferences = "Préférences"
+    override val onboardingStepSimkl = "Simkl"
+    override val onboardingProfileSwitcherHeading = "CHANGER DE PROFIL"
+    override val onboardingInviteOnlyBanner = "Andromeda est sur invitation uniquement. Contactez votre Admin pour demander un compte et un code d'accès unique."
+    override val onboardingNewCodeDesc = "Entrez le code d'accès unique créé par votre Admin. Votre profil et votre accès au streaming seront configurés automatiquement."
+    override val onboardingAccessCodeHeading = "CODE D'ACCÈS UNIQUE"
+    override val onboardingServerUrlHeading = "URL DU SERVEUR ANDROMEDA CLOUD"
+    override val onboardingReturningDesc = "De retour après une mise à jour, une réinitialisation ou sur un nouvel appareil ? Demandez un nouveau code unique à votre Admin — votre profil, vos préférences, votre historique, votre compte Simkl et vos accès seront restaurés automatiquement."
+    override val onboardingReturningCodeHeading = "NOUVEAU CODE D'ACCÈS UNIQUE DE L'ADMIN"
+    override val onboardingAdminDesc = "Connectez-vous avec l'URL Andromeda Cloud et votre code Admin pour créer des comptes, gérer les codes d'invitation et synchroniser votre coffre."
+    override val onboardingAdminPasscodeHeading = "CODE D'ACCÈS ADMIN"
+    override val onboardingAdminPasscodePlaceholder = "Entrez votre code Admin"
+    override val onboardingActivatingBtn = "Activation..."
+    override val onboardingActivateAccountBtn = "Activer le compte"
+    override val onboardingRestoringBtn = "Restauration..."
+    override val onboardingRestoreAccountBtn = "Restaurer mon compte"
+    override val onboardingSignInAsAdminBtn = "Connexion Admin"
+    override val onboardingHideRequestBtn = "Masquer"
+    override val onboardingRequestCodeBtn = "Demander un code"
+    override val onboardingUsePhoneBtn = "Via téléphone"
+    override val onboardingHideServerBtn = "Masquer serveur"
+    override val onboardingServerUrlBtn = "URL serveur"
+    override val onboardingRequestModalTitle = "Demander un code à l'Admin"
+    override val onboardingRequestModalDesc = "Entrez votre vrai nom afin que votre Admin vous reconnaisse. Une fois approuvé, il vous enverra votre code d'accès unique."
+    override val onboardingRequestNamePlaceholder = "Votre vrai nom (ex. Alex Tremblay)"
+    override val onboardingRequestNotePlaceholder = "Note facultative (ex. Mise à jour du Chromecast)"
+    override val onboardingSendingBtn = "Envoi..."
+    override val onboardingSendRequestBtn = "Envoyer la demande"
+    override val onboardingWelcomeBackTemplate = "Bon retour, {name} !"
+    override val onboardingRestoredSubtitle = "Votre compte a été entièrement restauré depuis Andromeda Cloud."
+    override val onboardingRestoredStreaming = "Accès au streaming activé automatiquement"
+    override val onboardingRestoredPlayback = "Préférences de lecture et sous-titres restaurées"
+    override val onboardingRestoredHistoryTemplate = "Historique restauré ({count} titres enregistrés)"
+    override val onboardingRestoredSimklTemplate = "Compte Simkl reconnecté automatiquement ({user})"
+    override val onboardingStartWatchingBtn = "Commencer"
+    override val onboardingWelcomeReadyTemplate = "Bienvenue, {name} ! Le streaming instantané est prêt."
+    override val onboardingSimklDesc = "Connectez votre compte Simkl personnel pour synchroniser votre liste, suivre vos épisodes vus et recevoir les alertes de sorties — votre configuration est sauvegardée automatiquement."
+    override val onboardingSimklConnectedTemplate = "Simkl connecté en tant que {user} (sauvegardé)"
+    override val onboardingSimklMemberFallback = "Membre Simkl"
+    override val onboardingPhoneSignInTitle = "Connexion depuis votre téléphone"
+    override val onboardingPhoneSignInBody = "Ouvrez cette adresse dans un navigateur sur le même Wi-Fi pour entrer le code d'accès unique de votre Admin :"
+    override val onboardingStartingServer = "Démarrage du serveur local..."
+    override val onboardingModeNew = "J'ai un code"
+    override val onboardingModeReturning = "Déjà inscrit"
+    override val onboardingModeAdmin = "Admin"
+    override val sourcesTitle = "Sources multimédias"
+    override val sourcesSubtitle = "Connexions modulaires pour TorBox Cloud, modules Stremio et serveurs Jellyfin."
+    override val sourcesPhoneSetupBtn = "Config. téléphone"
+    override val sourcesConnectedHeading = "BIBLIOTHÈQUES CONNECTÉES"
+    override val sourcesAddConnectionHeading = "AJOUTER UNE CONNEXION"
+    override val sourcesTorboxTitle = "Streaming TorBox"
+    override val sourcesTorboxDesc = "Entrez votre clé API TorBox depuis torbox.app/settings pour activer le streaming 4K et HD instantané."
+    override val sourcesTorboxNamePlaceholder = "Nom affiché (ex. TorBox Cloud)"
+    override val sourcesVerifyTorboxBtn = "Vérifier et connecter TorBox"
+    override val sourcesStremioTitle = "Module compatible Stremio"
+    override val sourcesStremioDesc = "Ajoutez l'URL de manifeste d'un module Stremio de catalogue ou de flux (Comet, AIOStreams, MediaFusion)."
+    override val sourcesStremioUrlPlaceholder = "URL du manifeste (https://.../manifest.json)"
+    override val sourcesStremioNamePlaceholder = "Nom affiché (facultatif — détecté automatiquement)"
+    override val sourcesAddStremioBtn = "Ajouter le module Stremio"
+    override val sourcesJellyfinTitle = "Serveur multimédia Jellyfin"
+    override val sourcesJellyfinUrlPlaceholder = "URL du serveur (ex. http://192.168.0.50:8096)"
+    override val sourcesJellyfinNamePlaceholder = "Nom du serveur"
+    override val sourcesUsernamePlaceholder = "Nom d'utilisateur"
+    override val sourcesPasswordPlaceholder = "Mot de passe"
+    override val sourcesConnectJellyfinBtn = "Se connecter à Jellyfin"
+    override val sourcesQuickSetupTitle = "Configuration rapide (téléphone ou Mac)"
+    override val sourcesQuickSetupDesc = "Ouvrez cette URL dans un navigateur sur le même Wi-Fi pour coller votre clé API TorBox, vos modules Stremio, identifiants Jellyfin ou Client ID Simkl :"
+    override val okToTypeHint = "OK pour saisir"
+    override val playerUnableToPlayServer = "Impossible de lire ce serveur"
+    override val playerSwitchServer = "Changer de serveur"
+    override val playerBackToDetails = "Retour aux détails"
+    override val playerUnavailable = "Lecteur indisponible"
+    override val playerTrailerUnavailable = "Lecteur de bande-annonce indisponible"
+    override val playerVideoPlaybackError = "Erreur du lecteur vidéo"
+    override val playerBuffering = "Mise en mémoire tampon..."
+    override val playerPlay = "Lire"
+    override val playerPause = "Pause"
+    override val playerBack10s = "Reculer de 10 s"
+    override val playerForward10s = "Avancer de 10 s"
+    override val playerSubtitles = "Sous-titres"
+    override val playerSubtitlesAndStyle = "Sous-titres et style"
+    override val playerSubtitlesEnFr = "Sous-titres (EN / FR)"
+    override val playerAudio = "Audio"
+    override val playerAudioTracks = "Pistes audio"
+    override val playerAudioTracksEnFr = "Pistes audio (EN / FR)"
+    override val playerSpeed = "Vitesse"
+    override val playerPlaybackSpeed = "Vitesse de lecture"
+    override val playerQuality = "Qualité"
+    override val playerServers = "Serveurs"
+    override val playerServersAndSources = "Serveurs / Sources"
+    override val playerEpisodes = "Épisodes"
+    override val playerExit = "Quitter"
+    override val playerOff = "Désactivés"
+    override val playerDefault = "Par défaut"
+    override val playerNoSubtitlesAvailable = "Aucun sous-titre français ou anglais disponible"
+    override val playerCaptionStyleHeading = "STYLE DES SOUS-TITRES"
+    override val playerSubtitleSizeHeading = "TAILLE DES SOUS-TITRES"
+    override val playerOnlineSubtitlesHeading = "SOUS-TITRES EN LIGNE"
+    override val playerEmbeddedTag = "Intégré"
+    override val playerSizeLabel = "Taille"
+    override val playerColorLabel = "Couleur"
+    override val playerBackgroundLabel = "Arrière-plan"
+    override val playerBgNone = "Aucun"
+    override val playerBgSoft = "Léger"
+    override val playerBgDark = "Sombre"
+    override val playerEdgeAndPosition = "Contour et position"
+    override val playerEdgeOutline = "Contour"
+    override val playerEdgeShadow = "Ombre"
+    override val playerEdgeNone = "Aucun"
+    override val playerBottomLow = "Position : Bas"
+    override val playerBottomRaised = "Position : Relevée"
+    override val playerDefaultAudioOnly = "Piste audio par défaut uniquement."
+    override val playerNoAudioDetected = "Aucune piste audio détectée."
+    override val playerSpeedNormal = "1.0× Normale"
+    override val playerAutoTestNextServer = "⚡ Tester le serveur suivant"
+    override val playerNextEpisodePrefix = "Suivant :"
+    override val playerNextEpisodeCountdownTemplate = "Épisode suivant dans {s} s"
+    override val playerPlayNowBtn = "Lire maintenant"
+    override val playerLoadingQualityTemplate = "Chargement du flux {q}..."
 }
 
 fun stringsForLanguage(code: String): AppStrings =

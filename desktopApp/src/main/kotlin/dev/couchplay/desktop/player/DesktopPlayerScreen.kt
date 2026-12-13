@@ -386,9 +386,9 @@ fun DesktopPlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.padding(32.dp),
             ) {
-                Text("Player Unavailable", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                Text(strings.playerUnavailable, style = MaterialTheme.typography.headlineMedium, color = Color.White)
                 Text(err, style = MaterialTheme.typography.bodyLarge, color = CouchColors.TextSecondary)
-                TvActionButton(label = "Back to Details", primary = true, onClick = onExit)
+                TvActionButton(label = strings.playerBackToDetails, primary = true, onClick = onExit)
             }
         } else {
             WiseBatCubeLoader(size = 44.dp)
@@ -407,6 +407,7 @@ fun DesktopTrailerScreen(
     onExit: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val strings = LocalAppStrings.current
     var failed by remember { mutableStateOf(false) }
 
     DisposableEffect(youtubeId) {
@@ -454,8 +455,8 @@ fun DesktopTrailerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Embedded Trailer Player Unavailable", style = MaterialTheme.typography.titleLarge)
-                TvActionButton("Back", primary = true, onClick = onExit)
+                Text(strings.playerTrailerUnavailable, style = MaterialTheme.typography.titleLarge)
+                TvActionButton(strings.backBtn, primary = true, onClick = onExit)
             }
         } else {
             WiseBatCubeLoader(size = 44.dp)

@@ -493,13 +493,13 @@ fun SimklScreen(
                     val favShows = displayedItems.filter { it.type == MediaType.SERIES && !it.isAnime }
                     val favAnime = displayedItems.filter { it.type == MediaType.SERIES && it.isAnime }
                     if (favMovies.isNotEmpty()) {
-                        add(LibrarySection("fav_movies", if (strings.isFrench) "Films favoris" else "Favorite Movies", favMovies))
+                        add(LibrarySection("fav_movies", strings.libSectionFavMovies, favMovies))
                     }
                     if (favShows.isNotEmpty()) {
-                        add(LibrarySection("fav_shows", if (strings.isFrench) "Séries favorites" else "Favorite TV Shows", favShows))
+                        add(LibrarySection("fav_shows", strings.libSectionFavShows, favShows))
                     }
                     if (favAnime.isNotEmpty()) {
-                        add(LibrarySection("fav_anime", if (strings.isFrench) "Anime favoris" else "Favorite Anime", favAnime))
+                        add(LibrarySection("fav_anime", strings.libSectionFavAnime, favAnime))
                     }
                 }
                 LibraryStatusFilter.UPCOMING -> buildList {
@@ -510,16 +510,16 @@ fun SimklScreen(
                     val upMovies = remaining.filter { it.type == MediaType.MOVIE && !it.isAnime }
                     val upShows = remaining.filter { it.type == MediaType.SERIES && (!showAnimePill || !it.isAnime) }
                     if (upMovies.isNotEmpty()) {
-                        add(LibrarySection("up_movies", if (strings.isFrench) "Films à venir" else "Upcoming Movies", upMovies))
+                        add(LibrarySection("up_movies", strings.libSectionUpcomingMovies, upMovies))
                     }
                     if (upShows.isNotEmpty()) {
-                        add(LibrarySection("up_shows", if (strings.isFrench) "Séries TV à venir" else "Upcoming TV Shows", upShows))
+                        add(LibrarySection("up_shows", strings.libSectionUpcomingShows, upShows))
                     }
                     if (upAnime.isNotEmpty()) {
-                        add(LibrarySection("up_anime", if (strings.isFrench) "Anime à venir" else "Upcoming Anime", upAnime))
+                        add(LibrarySection("up_anime", strings.libSectionUpcomingAnime, upAnime))
                     }
                     if (upDocs.isNotEmpty()) {
-                        add(LibrarySection("up_docs", if (strings.isFrench) "Documentaires à venir" else "Upcoming Documentaries", upDocs))
+                        add(LibrarySection("up_docs", strings.libSectionUpcomingDocs, upDocs))
                     }
                 }
                 else -> emptyList()
@@ -888,18 +888,18 @@ fun SimklScreen(
                                 )
                             }
                             Text(
-                                text = "Simkl session expired — Reconnect",
+                                text = strings.simklSessionExpiredTitle,
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White,
                             )
                             Text(
-                                text = "Your Simkl access token expired or was revoked. Reconnect your account to restore your Watchlist, Watched history, and Favorites.",
+                                text = strings.simklSessionExpiredBody,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CouchColors.TextSecondary,
                             )
                             Spacer(Modifier.height(4.dp))
                             TvActionButton(
-                                label = "Reconnect Simkl",
+                                label = strings.simklReconnectBtn,
                                 primary = true,
                                 leadingIcon = Icons.Rounded.AutoAwesome,
                                 onClick = onOpenSimklSettings,
@@ -922,7 +922,7 @@ fun SimklScreen(
                                 modifier = Modifier.size(32.dp),
                             )
                             Text(
-                                text = if (strings.isFrench) "Synchronisation de votre bibliothèque Simkl..." else "Syncing your Simkl library...",
+                                text = strings.simklSyncingLibrary,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = CouchColors.TextSecondary,
                             )
@@ -955,18 +955,18 @@ fun SimklScreen(
                                 )
                             }
                             Text(
-                                text = "Simkl API limit temporarily reached",
+                                text = strings.simklRateLimitedTitle,
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White,
                             )
                             Text(
-                                text = syncErrorMessage ?: "Simkl temporarily rate-limited requests for this account. Try syncing again shortly.",
+                                text = syncErrorMessage ?: strings.simklRateLimitedBody,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CouchColors.TextSecondary,
                             )
                             Spacer(Modifier.height(4.dp))
                             TvActionButton(
-                                label = "Retry Sync",
+                                label = strings.simklRetrySyncBtn,
                                 primary = true,
                                 leadingIcon = Icons.Rounded.Refresh,
                                 onClick = onSyncNow,

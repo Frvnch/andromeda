@@ -59,9 +59,16 @@ fun localDateIsoToday(): String {
     return "${dt.year}-${dt.monthNumber.p2()}-${dt.dayOfMonth.p2()}"
 }
 
-fun formatEpochDateTime(epochMs: Long?): String {
-    if (epochMs == null || epochMs <= 0L) return "Never"
+fun formatEpochDateTime(epochMs: Long?, isFrench: Boolean = false): String {
+    if (epochMs == null || epochMs <= 0L) return if (isFrench) "Jamais" else "Never"
     val dt = Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(TimeZone.currentSystemDefault())
+    val minPad = dt.minute.toString().padStart(2, '0')
+    if (isFrench) {
+        val monthsFr = listOf("janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc.")
+        val monFr = monthsFr.getOrElse(dt.monthNumber - 1) { "janv." }
+        val hour24 = dt.hour.toString().padStart(2, '0')
+        return "${dt.dayOfMonth} $monFr ${dt.year} · ${hour24}h$minPad"
+    }
     val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
     val mon = months.getOrElse(dt.monthNumber - 1) { "Jan" }
     val hour12 = when {
@@ -70,7 +77,6 @@ fun formatEpochDateTime(epochMs: Long?): String {
         else -> dt.hour
     }
     val amPm = if (dt.hour >= 12) "PM" else "AM"
-    val minPad = dt.minute.toString().padStart(2, '0')
     return "$mon ${dt.dayOfMonth}, ${dt.year} · $hour12:$minPad $amPm"
 }
 

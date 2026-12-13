@@ -57,7 +57,7 @@ internal fun resolvePlaybackLaunchStatusText(
     PlaybackLaunchStage.SELECTING_QUALITY -> {
         val q = state.qualityLabel?.takeIf { it.isNotBlank() }
         if (q != null) {
-            if (strings.isFrench) "Chargement du flux $q..." else "Loading $q stream..."
+            strings.playerLoadingQualityTemplate.replace("{q}", q)
         } else {
             strings.launchSelectingQuality
         }

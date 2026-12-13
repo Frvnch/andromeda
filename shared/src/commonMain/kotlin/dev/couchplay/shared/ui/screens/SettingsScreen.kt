@@ -334,7 +334,7 @@ fun SettingsScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close Settings",
+                                contentDescription = strings.settingsCloseDesc,
                                 tint = CouchColors.TextSecondary,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -544,11 +544,9 @@ fun SettingsScreen(
                                             ) {
                                                 Text(
                                                     text = if (profileState.profile.isAdmin) {
-                                                        "Admin"
-                                                    } else if (strings.isFrench) {
-                                                        "Membre"
+                                                        strings.settingsRoleAdmin
                                                     } else {
-                                                        "Member"
+                                                        strings.settingsRoleMember
                                                     },
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
@@ -590,16 +588,10 @@ fun SettingsScreen(
                                     if (!statusMsg.isNullOrBlank()) {
                                         append(statusMsg)
                                     } else if (updateUi.lastCheckedMs > 0L) {
-                                        append(if (strings.isFrench) "Dernière vérification : " else "Last checked: ")
-                                        append(formatEpochDateTime(updateUi.lastCheckedMs))
+                                        append("${strings.settingsLastCheckedPrefix} ")
+                                        append(formatEpochDateTime(updateUi.lastCheckedMs, strings.isFrench))
                                     } else {
-                                        append(
-                                            if (strings.isFrench) {
-                                                "Mises à jour automatiques activées"
-                                            } else {
-                                                "Automatic cloud updates enabled"
-                                            },
-                                        )
+                                        append(strings.settingsAutoUpdatesEnabled)
                                     }
                                 }
                                 Column(
@@ -730,16 +722,12 @@ fun SettingsScreen(
                                     else -> "Auto"
                                 }
                                 CineLiteSettingRow(
-                                    title = if (strings.isFrench) "Qualité de flux par défaut" else "Default Stream Quality",
-                                    subtitle = if (strings.isFrench) {
-                                        "Choisissez Auto / Meilleure, 1080p ou 720p pour éviter la mise en mémoire tampon."
-                                    } else {
-                                        "Choose Auto / Best, 1080p, or 720p for smooth playback on any internet speed."
-                                    },
+                                    title = strings.settingsDefaultStreamQuality,
+                                    subtitle = strings.settingsDefaultStreamQualityDesc,
                                 ) {
                                     SegmentedPillRow(
                                         options = listOf(
-                                            "Auto" to if (strings.isFrench) "Auto / Meilleure" else "Auto / Best",
+                                            "Auto" to strings.settingsAutoBestOption,
                                             "1080p" to "1080p",
                                             "720p" to "720p",
                                         ),
@@ -902,7 +890,7 @@ fun SettingsScreen(
                                                     fontWeight = FontWeight.Medium,
                                                 )
                                                 Text(
-                                                    text = rowDesc.layoutDesc,
+                                                    text = strings.settingsHomeLayoutLandscape,
                                                     color = CouchColors.TextMuted,
                                                     fontSize = 12.sp,
                                                 )
@@ -1037,7 +1025,7 @@ fun SettingsScreen(
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             if (simkl.connected) {
                                                 TvActionButton(
-                                                    label = "Sync",
+                                                    label = strings.librarySyncBtn,
                                                     leadingIcon = Icons.Rounded.Refresh,
                                                     compact = true,
                                                     onClick = onSyncSimklNow,
@@ -1055,7 +1043,7 @@ fun SettingsScreen(
                                                 )
                                             } else {
                                                 TvActionButton(
-                                                    label = if (strings.isFrench) "Générer un PIN" else "Generate PIN",
+                                                    label = strings.settingsSimklGeneratePinBtn,
                                                     primary = true,
                                                     compact = true,
                                                     onClick = {
@@ -1081,7 +1069,7 @@ fun SettingsScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = "PERSONAL SIMKL CLIENT ID",
+                                                text = strings.settingsSimklPersonalClientIdHeading,
                                                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.9.sp),
                                                 color = CouchColors.TextMuted,
                                             )
@@ -1095,9 +1083,9 @@ fun SettingsScreen(
                                             ) { focused ->
                                                 Text(
                                                     text = if (showSimklGuide) {
-                                                        if (strings.isFrench) "Masquer le guide" else "Hide setup guide"
+                                                        strings.settingsSimklHideGuide
                                                     } else {
-                                                        if (strings.isFrench) "Comment obtenir un Client ID ?" else "How to get a Client ID?"
+                                                        strings.settingsSimklShowGuide
                                                     },
                                                     color = if (focused) CouchColors.BgVoid else CouchColors.AccentStarlight,
                                                     fontSize = 12.sp,
@@ -1113,22 +1101,18 @@ fun SettingsScreen(
                                             TvTextField(
                                                 value = simklClientIdInput,
                                                 onValueChange = { simklClientIdInput = it },
-                                                placeholder = if (strings.isFrench) {
-                                                    "Collez votre Client ID Simkl (64 caractères)"
-                                                } else {
-                                                    "Paste your 64-character Simkl Client ID"
-                                                },
+                                                placeholder = strings.settingsSimklClientIdPlaceholder,
                                                 isPassword = false,
                                                 modifier = Modifier.weight(1f),
                                             )
                                             TvActionButton(
-                                                label = if (strings.isFrench) "Enregistrer" else "Save",
+                                                label = strings.adminSaveBtn,
                                                 compact = true,
                                                 onClick = { onSaveSimklClientId(simklClientIdInput) },
                                             )
                                             if (!simkl.connected && !simklAuthUi.polling) {
                                                 TvActionButton(
-                                                    label = if (strings.isFrench) "Générer un PIN" else "Get PIN",
+                                                    label = strings.settingsSimklGetPinBtn,
                                                     primary = true,
                                                     compact = true,
                                                     onClick = {
@@ -1160,8 +1144,8 @@ fun SettingsScreen(
                                     if (simkl.connected) {
                                         HorizontalDivider(color = Color(0x12FFFFFF))
                                         CineLiteSettingRow(
-                                            title = "Watch Completion Prompt",
-                                            subtitle = "Ask to mark movies and episodes watched near the end of playback.",
+                                            title = strings.settingsWatchCompletionTitle,
+                                            subtitle = strings.settingsWatchCompletionDesc,
                                         ) {
                                             TvToggleSwitch(
                                                 checked = simkl.enabled,
@@ -1170,8 +1154,8 @@ fun SettingsScreen(
                                             )
                                         }
                                         CineLiteSettingRow(
-                                            title = "Prompt Threshold",
-                                            subtitle = "Trigger the completion pill once playback reaches this progress.",
+                                            title = strings.settingsPromptThresholdTitle,
+                                            subtitle = strings.settingsPromptThresholdDesc,
                                         ) {
                                             SegmentedPillRow(
                                                 options = listOf(80 to "80%", 85 to "85%", 90 to "90%", 95 to "95%"),
@@ -1295,8 +1279,8 @@ fun SettingsScreen(
 
                             item {
                                 CineLiteSettingRow(
-                                    title = "Auto-Play Next Episode",
-                                    subtitle = "Automatically queue the next episode with a countdown near credits.",
+                                    title = strings.settingsAutoPlayNextTitle,
+                                    subtitle = strings.settingsAutoPlayNextDesc,
                                 ) {
                                     TvToggleSwitch(
                                         checked = playerSettings.autoPlayNext,
@@ -1685,7 +1669,7 @@ fun SettingsScreen(
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(req.requesterName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                                             Text(
-                                                                "${if (req.requestType == "returning") strings.adminRequestReturning else strings.adminRequestNew} · ${formatEpochDateTime(req.createdAt)}",
+                                                                "${if (req.requestType == "returning") strings.adminRequestReturning else strings.adminRequestNew} · ${formatEpochDateTime(req.createdAt, strings.isFrench)}",
                                                                 color = CouchColors.TextMuted,
                                                                 fontSize = 12.sp,
                                                             )
@@ -2053,7 +2037,7 @@ private fun AdminManagedUserRow(
                 }
             }
             val codeText = user.activeCode?.let { "${strings.adminUnusedCode} $it" }
-                ?: user.lastCodeGeneratedAt?.let { "${strings.adminLastCode} ${formatEpochDateTime(it)}" }
+                ?: user.lastCodeGeneratedAt?.let { "${strings.adminLastCode} ${formatEpochDateTime(it, strings.isFrench)}" }
                 ?: strings.adminNoCodeYet
             Text(codeText, color = CouchColors.TextMuted, fontSize = 11.5.sp)
         }

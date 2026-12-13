@@ -81,6 +81,7 @@ import dev.couchplay.shared.data.simkl.SimklClient
 import dev.couchplay.shared.data.simkl.SimklPlanToWatch
 import dev.couchplay.shared.data.simkl.SimklWatchingShow
 import dev.couchplay.shared.data.sources.DiscoverSortOption
+import dev.couchplay.shared.data.sources.TmdbCatalogProvider
 import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.ContentCategory
@@ -512,7 +513,7 @@ fun HomeScreen(
                         ) {
                             TvIconCircleButton(
                                 icon = Icons.Rounded.ChevronLeft,
-                                contentDescription = "Previous slide",
+                                contentDescription = strings.homePrevSlideDesc,
                                 sizeDp = 30,
                                 onClick = {
                                     focusedShelfHero = null
@@ -561,7 +562,7 @@ fun HomeScreen(
 
                             TvIconCircleButton(
                                 icon = Icons.Rounded.ChevronRight,
-                                contentDescription = "Next slide",
+                                contentDescription = strings.homeNextSlideDesc,
                                 sizeDp = 30,
                                 onClick = {
                                     focusedShelfHero = null
@@ -800,7 +801,7 @@ fun HomeScreen(
                         HomePosterShelf(
                             row = CatalogRow(
                                 id = "simkl_ptw_movies",
-                                title = "Simkl · Movies to Watch",
+                                title = strings.homeSimklMoviesToWatch,
                                 sourceId = "simkl",
                                 items = simklPlanToWatch.movies,
                                 mediaType = MediaType.MOVIE,
@@ -820,7 +821,7 @@ fun HomeScreen(
                         HomePosterShelf(
                             row = CatalogRow(
                                 id = "simkl_ptw_shows",
-                                title = "Simkl · Shows to Watch",
+                                title = strings.homeSimklShowsToWatch,
                                 sourceId = "simkl",
                                 items = simklPlanToWatch.shows,
                                 mediaType = MediaType.SERIES,
@@ -858,7 +859,7 @@ private fun HomePosterShelf(
 
     FluidShelfSection(
         title = row.title,
-        subtitle = if (row.id == "discovery_coming_soon") "Not yet released" else null,
+        subtitle = if (row.id == "discovery_coming_soon") strings.notYetReleasedLabel else null,
         axisLockDesktopScroll = isDesktop,
         shelfStateKey = "${pageKey}::${row.id}",
         trailingAction = {
@@ -874,7 +875,7 @@ private fun HomePosterShelf(
                             id = "home_${row.id}",
                             title = row.title,
                             eyebrow = strings.navHome,
-                            subtitle = "Not yet released",
+                            subtitle = strings.notYetReleasedLabel,
                             source = CategoryGridSource.FIXED_LIST,
                             rowId = row.id,
                             mediaType = row.mediaType ?: row.items.firstOrNull()?.type ?: MediaType.MOVIE,
@@ -952,6 +953,7 @@ private fun SimklWatchlistPromptCard(
     connected: Boolean,
     onConnectClick: () -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     Row(
         modifier = Modifier
             .padding(start = 48.dp, end = 48.dp, top = 28.dp)
@@ -973,22 +975,22 @@ private fun SimklWatchlistPromptCard(
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "My Simkl Watchlist",
+                text = strings.homeMySimklWatchlist,
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White,
             )
             Text(
                 text = if (connected) {
-                    "Your Plan to Watch list is empty — add movies or shows on Simkl and sync to see them here."
+                    strings.homeSimklWatchlistEmpty
                 } else {
-                    "Connect Simkl to browse the movies and TV shows you want to watch right on Home."
+                    strings.homeSimklConnectPrompt
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = CouchColors.TextSecondary,
             )
         }
         TvActionButton(
-            label = if (connected) "Simkl Settings" else "Connect Simkl",
+            label = if (connected) strings.homeSimklSettingsBtn else strings.homeConnectSimklBtn,
             primary = !connected,
             compact = true,
             onClick = onConnectClick,
@@ -1008,6 +1010,7 @@ private fun HeroShowcaseOverlay(
 ) {
     if (item == null) return
     val isTv = LocalIsTvDevice.current
+    val strings = LocalAppStrings.current
     var logoFailed by remember(item.logoUrl) { mutableStateOf(false) }
 
     val logoModel = rememberOptimizedImageModel(item.logoUrl, tvWidthPx = 480, tvHeightPx = 140)
@@ -1063,7 +1066,7 @@ private fun HeroShowcaseOverlay(
             },
         ) {
             TvActionButton(
-                label = "Play",
+                label = strings.heroPlay,
                 primary = true,
                 leadingIcon = Icons.Rounded.PlayArrow,
                 modifier = if (playFocusRequester != null) Modifier.focusRequester(playFocusRequester) else Modifier,
@@ -1071,19 +1074,30 @@ private fun HeroShowcaseOverlay(
             )
             if (!item.trailerYoutubeId.isNullOrBlank()) {
                 TvActionButton(
-                    label = "Trailer",
+                    label = strings.heroTrailer,
                     primary = false,
                     leadingIcon = Icons.Rounded.PlayCircleOutline,
                     onClick = onTrailer,
                 )
             }
             TvActionButton(
-                label = "Details",
+                label = strings.heroDetails,
                 primary = false,
                 leadingIcon = Icons.Rounded.Info,
                 onClick = onMoreInfo,
             )
         }
+    }
+}
+
+private fun localizeGenreName(genre: String, isFrench: Boolean): String {
+    if (!isFrench) return genre
+    val chip = TmdbCatalogProvider.DISCOVER_GENRES.firstOrNull { it.nameEn.equals(genre, ignoreCase = true) }
+    if (chip != null) return chip.nameFr
+    return when {
+        genre.equals("TV Movie", ignoreCase = true) -> "Téléfilm"
+        genre.equals("Sci-Fi", ignoreCase = true) -> "Science-Fiction"
+        else -> genre
     }
 }
 
@@ -1094,16 +1108,21 @@ fun InlineHeroMetadata(
     availableLanguagesBadge: String? = null,
     hasVfq: Boolean = false,
 ) {
+    val strings = LocalAppStrings.current
     val parts = buildList {
-        add(if (item.type == MediaType.SERIES) "TV Show" else "Movie")
+        add(if (item.type == MediaType.SERIES) strings.mediaTypeTvShow else strings.mediaTypeMovie)
         item.year?.let { add(it.toString()) }
         item.runtimeMinutes?.takeIf { it > 0 }?.let { mins ->
             val h = mins / 60
             val m = mins % 60
-            add(if (h > 0) "${h}h ${m}m" else "${m}m")
+            if (strings.isFrench) {
+                add(if (h > 0) "${h}h ${m} min" else "$m min")
+            } else {
+                add(if (h > 0) "${h}h ${m}m" else "${m}m")
+            }
         }
         if (item.genres.isNotEmpty()) {
-            add(item.genres.take(2).joinToString(", "))
+            add(item.genres.take(2).joinToString(", ") { localizeGenreName(it, strings.isFrench) })
         }
     }
 

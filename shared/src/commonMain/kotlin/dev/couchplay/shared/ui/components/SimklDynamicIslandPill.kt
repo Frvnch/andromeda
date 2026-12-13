@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.model.Episode
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 
 @Composable
@@ -68,6 +69,7 @@ fun SimklDynamicIslandPill(
     modifier: Modifier = Modifier,
 ) {
     val reduceAnimations = LocalReduceAnimations.current
+    val strings = LocalAppStrings.current
     AnimatedVisibility(
         visible = visible && candidate != null,
         enter = if (reduceAnimations) {
@@ -141,7 +143,7 @@ fun SimklDynamicIslandPill(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (confirmed) "Simkl Synced" else candidate.subtitleLabel(),
+                    text = if (confirmed) strings.simklSyncedLabel else candidate.subtitleLabel(),
                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
                     color = CouchColors.TextSecondary,
                     maxLines = 1,
@@ -157,7 +159,7 @@ fun SimklDynamicIslandPill(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = if (confirmed) "Watched" else "Mark Watched",
+                    text = if (confirmed) strings.badgeWatched else strings.detailMarkWatchedShort,
                     color = accent,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -178,6 +180,7 @@ fun AutoPlayNextOverlay(
     modifier: Modifier = Modifier,
 ) {
     val reduceAnimations = LocalReduceAnimations.current
+    val strings = LocalAppStrings.current
     val playNowFocus = remember { FocusRequester() }
     LaunchedEffect(visible) {
         if (visible) runCatching { playNowFocus.requestFocus() }
@@ -215,7 +218,7 @@ fun AutoPlayNextOverlay(
                         .padding(16.dp),
                 ) {
             Text(
-                text = "UP NEXT IN ${secondsRemaining}S",
+                text = "${strings.simklUpNextPrefix} ${secondsRemaining}S",
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 1.1.sp,
@@ -274,7 +277,7 @@ fun AutoPlayNextOverlay(
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvActionButton(
-                    label = "Play Next",
+                    label = strings.simklPlayNextBtn,
                     primary = true,
                     leadingIcon = Icons.Rounded.PlayArrow,
                     compact = true,
@@ -282,7 +285,7 @@ fun AutoPlayNextOverlay(
                     modifier = Modifier.focusRequester(playNowFocus),
                 )
                 TvActionButton(
-                    label = "Cancel",
+                    label = strings.cancelBtn,
                     primary = false,
                     compact = true,
                     onClick = onCancel,

@@ -75,6 +75,7 @@ import dev.couchplay.shared.data.sources.LiveSportsProvider
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.platform.formatEpochDateTime
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
 import dev.couchplay.shared.ui.components.CrtWarpBackground
@@ -319,7 +320,7 @@ fun LiveSportsScreen(
                         )
                         if (canAccessAdmin) {
                             TvActionButton(
-                                label = "Configure in Settings → Admin",
+                                label = strings.sportsConfigureInAdminBtn,
                                 primary = true,
                                 compact = true,
                                 onClick = onOpenAdminSettings,
@@ -804,7 +805,7 @@ fun LiveSportsScreen(
                                 focusedContainerColor = Color.White,
                                 contentAlignment = Alignment.Center,
                             ) { focused ->
-                                Icon(Icons.Rounded.Close, "Close", tint = if (focused) CouchColors.BgVoid else Color.White, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Close, strings.closeBtn, tint = if (focused) CouchColors.BgVoid else Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
 
@@ -813,7 +814,7 @@ fun LiveSportsScreen(
                                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
                             }
                             pickerStreams.isEmpty() -> Text(
-                                text = "No live streams returned by the add-on for this match right now.",
+                                text = strings.sportsNoStreamsReturned,
                                 color = CouchColors.TextSecondary,
                             )
                             else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1075,9 +1076,13 @@ fun LiveSportEventCard(
                     }
 
                     // Top-left subtle status tag (zero red dots)
+                    val localizedStartTime = remember(event.startTimeEpochMs, event.startTimeLabel, strings.isFrench) {
+                        event.startTimeEpochMs?.let { formatEpochDateTime(it, strings.isFrench) }
+                            ?: event.startTimeLabel
+                    }
                     val topTag = when {
                         event.isLiveNow -> strings.sportsLiveBadge
-                        !event.startTimeLabel.isNullOrBlank() -> event.startTimeLabel
+                        !localizedStartTime.isNullOrBlank() -> localizedStartTime
                         else -> null
                     }
                     if (!topTag.isNullOrBlank()) {
@@ -1121,7 +1126,11 @@ fun LiveSportEventCard(
                 lineHeight = 17.sp,
             )
             val sportLabel = event.sportCategory?.let { strings.sportLabel(it) }.orEmpty()
-            val statusLabel = if (event.isLiveNow) strings.sportsLiveNow else (event.startTimeLabel ?: strings.sportsUpcomingBadge)
+            val localizedStart = remember(event.startTimeEpochMs, event.startTimeLabel, strings.isFrench) {
+                event.startTimeEpochMs?.let { formatEpochDateTime(it, strings.isFrench) }
+                    ?: event.startTimeLabel
+            }
+            val statusLabel = if (event.isLiveNow) strings.sportsLiveNow else (localizedStart ?: strings.sportsUpcomingBadge)
             val metaLine = listOf(statusLabel, sportLabel).filter { it.isNotBlank() }.joinToString(" · ")
             if (metaLine.isNotBlank()) {
                 Text(

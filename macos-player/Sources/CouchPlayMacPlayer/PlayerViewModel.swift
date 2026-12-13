@@ -391,7 +391,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             .replacingOccurrences(of: "\r\n", with: " · ")
             .replacingOccurrences(of: "\n", with: " · ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = single.isEmpty ? "Server \(index + 1)" : String(single.prefix(28))
+        let serverWord = config.isFrench ? "Serveur" : "Server"
+        let prefix = single.isEmpty ? "\(serverWord) \(index + 1)" : String(single.prefix(28))
         return st.qualityTag.isEmpty || prefix.lowercased().contains(st.qualityTag.lowercased())
             ? prefix
             : "\(prefix) \(st.qualityTag)"
@@ -414,10 +415,11 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
         let idx = streams.firstIndex(where: { $0.id == streamId }) ?? 0
         let total = max(1, streams.count)
-        let label = streams.indices.contains(idx) ? cleanServerShortName(streams[idx], index: idx) : "Server 1"
+        let serverWord = config.isFrench ? "Serveur" : "Server"
+        let label = streams.indices.contains(idx) ? cleanServerShortName(streams[idx], index: idx) : "\(serverWord) 1"
         statusNote = total > 1
-            ? "Testing Server \(idx + 1)/\(total) · \(label)..."
-            : "Connecting to server..."
+            ? (config.isFrench ? "Test du serveur \(idx + 1)/\(total) · \(label)..." : "Testing Server \(idx + 1)/\(total) · \(label)...")
+            : (config.isFrench ? "Connexion au serveur..." : "Connecting to server...")
         notifyState()
 
         // 10s connection watchdog: if this server doesn't open playable video within 10s, auto-advance!
@@ -441,7 +443,10 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         if didFailoverFromInitial {
             let idx = streams.firstIndex(where: { $0.id == currentStreamId }) ?? 0
             let total = max(1, streams.count)
-            showToast(symbol: "checkmark.circle.fill", text: "Connected · Server \(idx + 1)/\(total)")
+            showToast(
+                symbol: "checkmark.circle.fill",
+                text: config.isFrench ? "Connecté · Serveur \(idx + 1)/\(total)" : "Connected · Server \(idx + 1)/\(total)"
+            )
             didFailoverFromInitial = false
         }
         emitJson(["type": "activeStreamChanged", "streamId": currentStreamId])
@@ -668,7 +673,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         engine.onTracksUpdated = { [weak self] audio, subs in
             guard let self, !self.isCleanedUp else { return }
             self.audioTracks = audio.isEmpty
-                ? [TrackOption(id: 1, label: "Default Audio", selected: true)]
+                ? [TrackOption(id: 1, label: self.config.isFrench ? "Audio par défaut" : "Default Audio", selected: true)]
                 : audio
             self.embeddedSubTracks = subs
             if let activeEmb = subs.first(where: { $0.selected }) {
@@ -791,7 +796,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 isPlaying = false
                 mpv.setPaused(true)
             }
-            showToast(symbol: "pause.fill", text: "Paused")
+            showToast(symbol: "pause.fill", text: config.isFrench ? "En pause" : "Paused")
             revealHud(autoHide: false)
             updateNowPlayingInfo()
             notifyState()
@@ -801,7 +806,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             player.pause()
             isPlaying = false
         }
-        showToast(symbol: "pause.fill", text: "Paused")
+        showToast(symbol: "pause.fill", text: config.isFrench ? "En pause" : "Paused")
         revealHud(autoHide: false)
         updateNowPlayingInfo()
         notifyState()
@@ -814,7 +819,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 isPlaying = true
                 isBuffering = true
                 mpv.replayFromStart()
-                showToast(symbol: "play.fill", text: "Replaying")
+                showToast(symbol: "play.fill", text: config.isFrench ? "Relecture" : "Replaying")
                 revealHud(autoHide: true)
                 updateNowPlayingInfo()
                 notifyState()
@@ -824,7 +829,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 isPlaying = true
                 mpv.setPaused(false)
             }
-            showToast(symbol: "play.fill", text: "Playing")
+            showToast(symbol: "play.fill", text: config.isFrench ? "Lecture" : "Playing")
             revealHud(autoHide: true)
             updateNowPlayingInfo()
             notifyState()
@@ -833,7 +838,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         player.play()
         if abs(speed - 1.0) > 0.01 { player.rate = speed }
         isPlaying = true
-        showToast(symbol: "play.fill", text: "Playing")
+        showToast(symbol: "play.fill", text: config.isFrench ? "Lecture" : "Playing")
         revealHud(autoHide: true)
         updateNowPlayingInfo()
         notifyState()
@@ -937,7 +942,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 isPlaying = true
                 isBuffering = true
                 mpv.replayFromStart()
-                showToast(symbol: "play.fill", text: "Replaying")
+                showToast(symbol: "play.fill", text: config.isFrench ? "Relecture" : "Replaying")
                 revealHud(autoHide: true)
                 updateNowPlayingInfo()
                 notifyState()
@@ -946,7 +951,10 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             let nextPlaying = !isPlaying
             isPlaying = nextPlaying
             mpv.setPaused(!nextPlaying)
-            showToast(symbol: nextPlaying ? "play.fill" : "pause.fill", text: nextPlaying ? "Playing" : "Paused")
+            showToast(
+                symbol: nextPlaying ? "play.fill" : "pause.fill",
+                text: nextPlaying ? (config.isFrench ? "Lecture" : "Playing") : (config.isFrench ? "En pause" : "Paused")
+            )
             revealHud(autoHide: nextPlaying)
             updateNowPlayingInfo()
             notifyState()
@@ -955,13 +963,13 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         if player.rate > 0.01 {
             player.pause()
             isPlaying = false
-            showToast(symbol: "pause.fill", text: "Paused")
+            showToast(symbol: "pause.fill", text: config.isFrench ? "En pause" : "Paused")
             revealHud(autoHide: false)
         } else {
             player.play()
             if abs(speed - 1.0) > 0.01 { player.rate = speed }
             isPlaying = true
-            showToast(symbol: "play.fill", text: "Playing")
+            showToast(symbol: "play.fill", text: config.isFrench ? "Lecture" : "Playing")
             revealHud(autoHide: true)
         }
         updateNowPlayingInfo()
@@ -1131,7 +1139,10 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         } else {
             player.isMuted = isMuted
         }
-        showToast(symbol: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", text: isMuted ? "Muted" : "Audio On")
+        showToast(
+            symbol: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+            text: isMuted ? (config.isFrench ? "Muet" : "Muted") : (config.isFrench ? "Son activé" : "Audio On")
+        )
         notifyState()
     }
 
@@ -1289,7 +1300,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             item.select(nil, in: group)
         }
         for i in embeddedSubTracks.indices { embeddedSubTracks[i].selected = false }
-        showToast(symbol: "captions.bubble", text: "Subtitles Off")
+        showToast(symbol: "captions.bubble", text: config.isFrench ? "Sous-titres désactivés" : "Subtitles Off")
         onPopoverChanged?()
         notifyState()
     }
@@ -1810,9 +1821,10 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 }()
                 let codecPretty = cName.uppercased()
                 let classifiedAudio = classifyAudioTrack(language: langRaw, label: nil, title: titleRaw)
+                let trackWord = config.isFrench ? "Piste" : "Track"
                 let baseName = !titleRaw.isEmpty
                     ? (langLabel.isEmpty || titleRaw.lowercased().contains(langLabel.lowercased()) ? titleRaw : "\(langLabel) · \(titleRaw)")
-                    : (classifiedAudio?.cleanLanguageLabel ?? (!langLabel.isEmpty ? langLabel : "Track \(audioList.count + 1)"))
+                    : (classifiedAudio?.cleanLanguageLabel ?? (!langLabel.isEmpty ? langLabel : "\(trackWord) \(audioList.count + 1)"))
                 let fullLabel = "\(baseName) (\(codecPretty) \(chLabel))"
                 audioList.append(ProbedAudioStream(
                     ordinal: audioList.count,
@@ -2315,7 +2327,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 }
                 self.emitReadyTracks(item: curItem)
             } else if curItem.status == .failed {
-                let err = curItem.error?.localizedDescription ?? "Playback failed"
+                let err = curItem.error?.localizedDescription ?? (self.config.isFrench ? "Échec de la lecture" : "Playback failed")
                 self.isBuffering = false
                 self.errorMessage = err
                 self.emitJson(["type": "error", "message": err])
@@ -2393,7 +2405,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         if isUsingRemux, let info = probedInfo {
             // Preserve the rich multi-track audio & embedded subtitle metadata discovered by ffprobe
             if info.audioStreams.isEmpty && audioTracks.isEmpty {
-                audioTracks = [TrackOption(id: 0, label: "Default Audio (AAC 2.0)", selected: true)]
+                audioTracks = [TrackOption(id: 0, label: config.isFrench ? "Audio par défaut (AAC 2.0)" : "Default Audio (AAC 2.0)", selected: true)]
             }
             let audioPayload: [[String: Any]] = audioTracks.map {
                 ["index": $0.id, "label": $0.label, "selected": $0.selected]
@@ -2424,13 +2436,14 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                     let option: AVMediaSelectionOption?
                 }
                 var rawAvAudio: [AvAudioCandidate] = []
+                let audioTrackWord = self.config.isFrench ? "Piste audio" : "Audio Track"
                 if let group = audGroup, !group.options.isEmpty {
                     let currentSelectedOpt = item.currentMediaSelection.selectedMediaOption(in: group)
                     for (idx, opt) in group.options.enumerated() {
                         let lang = opt.extendedLanguageTag ?? opt.locale?.identifier ?? ""
                         let sel = (currentSelectedOpt == opt) || (idx == 0 && currentSelectedOpt == nil)
                         let cls = classifyAudioTrack(language: lang, label: opt.displayName)
-                        let lbl = opt.displayName.isEmpty ? (cls?.cleanLanguageLabel ?? "Audio Track \(idx + 1)") : opt.displayName
+                        let lbl = opt.displayName.isEmpty ? (cls?.cleanLanguageLabel ?? "\(audioTrackWord) \(idx + 1)") : opt.displayName
                         rawAvAudio.append(AvAudioCandidate(index: idx, label: lbl, selected: sel, classified: cls, option: opt))
                     }
                 } else {
@@ -2439,7 +2452,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                         let lang = tr.assetTrack?.languageCode ?? ""
                         let cls = classifyAudioTrack(language: lang, label: nil)
                         let nice = cls?.cleanLanguageLabel ?? self.friendlyLanguageName(lang)
-                        let lbl = nice.isEmpty ? "Audio Track \(idx + 1)" : nice
+                        let lbl = nice.isEmpty ? "\(audioTrackWord) \(idx + 1)" : nice
                         rawAvAudio.append(AvAudioCandidate(index: idx, label: lbl, selected: tr.isEnabled || idx == 0, classified: cls, option: nil))
                     }
                 }
@@ -2476,8 +2489,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                     ["index": $0.id, "label": $0.label, "selected": $0.selected]
                 }
                 if audioOut.isEmpty {
-                    audioOut = [TrackOption(id: 0, label: "Default Audio", selected: true)]
-                    audioPayload = [["index": 0, "label": "Default Audio", "selected": true]]
+                    let defLbl = self.config.isFrench ? "Audio par défaut" : "Default Audio"
+                    audioOut = [TrackOption(id: 0, label: defLbl, selected: true)]
+                    audioPayload = [["index": 0, "label": defLbl, "selected": true]]
                 }
                 self.audioTracks = audioOut
 
@@ -2609,7 +2623,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             "fi": "Finnish", "fin": "Finnish",
         ]
         if let hit = map[clean] { return hit }
-        if let localized = Locale(identifier: "en_US").localizedString(forLanguageCode: clean), !localized.isEmpty {
+        if let localized = Locale(identifier: config.isFrench ? "fr_CA" : "en_US").localizedString(forLanguageCode: clean), !localized.isEmpty {
             return localized.capitalized
         }
         return clean.uppercased()

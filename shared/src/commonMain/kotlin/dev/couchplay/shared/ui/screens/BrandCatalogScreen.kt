@@ -208,7 +208,7 @@ fun BrandCatalogScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "No titles found for ${brand.name} with this filter.",
+                        text = strings.noBrandTitlesTemplate.replace("{brand}", brand.name),
                         color = CouchColors.TextSecondary,
                     )
                 }

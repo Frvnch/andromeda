@@ -1314,15 +1314,23 @@ class CouchPlayController(
         }
     }
 
+    private fun isUiFrench(): Boolean =
+        activeProfileState.value.preferences.uiLanguage.equals("fr", ignoreCase = true)
+
     fun resetAllSettings() {
         scope.launch {
+            val wasFrench = isUiFrench()
             store.resetAllSettings()
             _categoryRowsByCategory.value = emptyMap()
             _discoverItems.value = emptyList()
             _preSearchRows.value = emptyList()
             _preSearchItems.value = emptyList()
             scheduleCloudBackup()
-            _statusBanner.value = "All settings restored to defaults"
+            _statusBanner.value = if (wasFrench) {
+                "Tous les paramètres ont été réinitialisés"
+            } else {
+                "All settings restored to defaults"
+            }
             refreshHome()
             if (_selectedTab.value == NavTab.DISCOVER) {
                 ensureDiscoverLoaded()
@@ -1621,7 +1629,11 @@ class CouchPlayController(
                 if (streams.isNotEmpty()) {
                     startPlaybackWithStream(item, null, streams.first(), streams, 0, 0, "")
                 } else {
-                    _statusBanner.value = "No live streams returned for ${item.title}"
+                    _statusBanner.value = if (isUiFrench()) {
+                        "Aucun flux en direct disponible pour ${item.title}"
+                    } else {
+                        "No live streams returned for ${item.title}"
+                    }
                 }
             }
             return
@@ -2177,7 +2189,11 @@ class CouchPlayController(
         startPositionMs: Long? = null,
     ) {
         if (!stream.isDirectPlayable) {
-            _statusBanner.value = "Magnet/torrent streams require a Debrid HTTP addon."
+            _statusBanner.value = if (isUiFrench()) {
+                "Les flux magnet/torrent nécessitent un module Debrid HTTP."
+            } else {
+                "Magnet/torrent streams require a Debrid HTTP addon."
+            }
             return
         }
         val alreadyInPlayer = _destination.value is AppDestination.Player
@@ -2631,7 +2647,11 @@ class CouchPlayController(
                 store.removeProgress(wp.canonicalId)
             }
             scheduleCloudBackup()
-            _statusBanner.value = "Removed \"${wp.title}\" from Currently Watching"
+            _statusBanner.value = if (isUiFrench()) {
+                "« ${wp.title} » retiré de En cours de lecture"
+            } else {
+                "Removed \"${wp.title}\" from Currently Watching"
+            }
         }
     }
 
@@ -2645,10 +2665,11 @@ class CouchPlayController(
             }
             matchingLocal.forEach { wp -> store.removeProgress(wp.canonicalId) }
             val synced = simklManager.removeFromCurrentlyWatching(show)
+            val fr = isUiFrench()
             _statusBanner.value = if (synced) {
-                "Removed \"${show.title}\" from Currently Watching"
+                if (fr) "« ${show.title} » retiré de En cours de lecture" else "Removed \"${show.title}\" from Currently Watching"
             } else {
-                "Removed \"${show.title}\" locally (Simkl offline)"
+                if (fr) "« ${show.title} » retiré localement (Simkl hors ligne)" else "Removed \"${show.title}\" locally (Simkl offline)"
             }
         }
     }
@@ -3149,10 +3170,11 @@ class CouchPlayController(
                     refreshHome()
                 }
             } else {
+                val fr = isUiFrench()
                 _statusBanner.value = if (restoredAdminProfile) {
-                    "Admin profile synced from Andromeda Cloud"
+                    if (fr) "Profil Admin synchronisé depuis Andromeda Cloud" else "Admin profile synced from Andromeda Cloud"
                 } else {
-                    "Admin account connected & backed up to Andromeda Cloud"
+                    if (fr) "Compte Admin connecté et sauvegardé sur Andromeda Cloud" else "Admin account connected & backed up to Andromeda Cloud"
                 }
             }
         }
@@ -3164,7 +3186,7 @@ class CouchPlayController(
             signedIn = false,
             cloudBaseUrl = store.cloudBaseUrl.value,
         )
-        _statusBanner.value = "Signed out of Admin session"
+        _statusBanner.value = if (isUiFrench()) "Session Admin déconnectée" else "Signed out of Admin session"
     }
 
     fun refreshAdminOverview(silent: Boolean = false) {
@@ -3256,7 +3278,11 @@ class CouchPlayController(
                 statusMessage = "Installed Live Sports add-on: ${res.manifest?.name ?: "OK"}",
             )
             _runtimeSportsAddons.value = res.sportsAddons.filter { it.enabled }
-            _statusBanner.value = "Live Sports add-on added for all users"
+            _statusBanner.value = if (isUiFrench()) {
+                "Module Sports en direct ajouté pour tous les utilisateurs"
+            } else {
+                "Live Sports add-on added for all users"
+            }
             refreshLiveSports()
         }
     }
@@ -3386,13 +3412,14 @@ class CouchPlayController(
                 _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
                 return@launch
             }
+            val savedMsg = if (isUiFrench()) "Clé API TorBox enregistrée." else "TorBox API key saved."
             _adminUi.value = _adminUi.value.copy(
                 loading = false,
                 hasTorboxKey = true,
                 torboxUpdatedAt = res.timestampMs,
-                statusMessage = "TorBox API key saved.",
+                statusMessage = savedMsg,
             )
-            _statusBanner.value = "TorBox API key saved."
+            _statusBanner.value = savedMsg
         }
     }
 
@@ -3414,14 +3441,15 @@ class CouchPlayController(
             }
             val updatedUsers = res.user?.let { listOf(it) + _adminUi.value.users.filterNot { u -> u.id == it.id } }
                 ?: _adminUi.value.users
+            val fr = isUiFrench()
             _adminUi.value = _adminUi.value.copy(
                 loading = false,
                 users = updatedUsers,
                 latestGeneratedCode = res.code,
                 latestGeneratedForUsername = clean,
-                statusMessage = "Created account for $clean with one-time code ${res.code}",
+                statusMessage = if (fr) "Compte créé pour $clean avec le code unique ${res.code}" else "Created account for $clean with one-time code ${res.code}",
             )
-            _statusBanner.value = "One-time code created for $clean"
+            _statusBanner.value = if (fr) "Code unique créé pour $clean" else "One-time code created for $clean"
         }
     }
 
@@ -3439,14 +3467,19 @@ class CouchPlayController(
             val updatedUsers = res.user?.let { u ->
                 _adminUi.value.users.map { if (it.id == u.id) u else it }
             } ?: _adminUi.value.users
+            val newCodeMsg = if (isUiFrench()) {
+                "Nouveau code unique généré pour $username"
+            } else {
+                "New one-time code generated for $username"
+            }
             _adminUi.value = _adminUi.value.copy(
                 loading = false,
                 users = updatedUsers,
                 latestGeneratedCode = res.code,
                 latestGeneratedForUsername = username,
-                statusMessage = "New one-time code generated for $username",
+                statusMessage = newCodeMsg,
             )
-            _statusBanner.value = "New one-time code generated for $username"
+            _statusBanner.value = newCodeMsg
         }
     }
 
@@ -3462,7 +3495,12 @@ class CouchPlayController(
                 return@launch
             }
             refreshAdminOverview(silent = false)
-            _statusBanner.value = if (revoked) "Viewer access revoked" else "Viewer access restored"
+            val fr = isUiFrench()
+            _statusBanner.value = if (revoked) {
+                if (fr) "Accès utilisateur révoqué" else "Viewer access revoked"
+            } else {
+                if (fr) "Accès utilisateur rétabli" else "Viewer access restored"
+            }
         }
     }
 
@@ -3477,12 +3515,13 @@ class CouchPlayController(
                 _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
                 return@launch
             }
+            val fr = isUiFrench()
             _adminUi.value = _adminUi.value.copy(
                 loading = false,
                 users = _adminUi.value.users.filterNot { it.id == userId },
-                statusMessage = "Deleted account \"$username\"",
+                statusMessage = if (fr) "Compte « $username » supprimé" else "Deleted account \"$username\"",
             )
-            _statusBanner.value = "Deleted \"$username\""
+            _statusBanner.value = if (fr) "« $username » supprimé" else "Deleted \"$username\""
         }
     }
 
@@ -3500,15 +3539,20 @@ class CouchPlayController(
             val updatedUsers = res.user?.let { approvedUser ->
                 listOf(approvedUser) + _adminUi.value.users.filterNot { it.id == approvedUser.id }
             } ?: _adminUi.value.users
+            val fr = isUiFrench()
             _adminUi.value = _adminUi.value.copy(
                 loading = false,
                 pendingRequests = _adminUi.value.pendingRequests.filterNot { it.id == requestId },
                 users = updatedUsers,
                 latestGeneratedCode = res.code,
                 latestGeneratedForUsername = res.user?.username ?: requesterName,
-                statusMessage = "Approved $requesterName — one-time code ${res.code} ready to text",
+                statusMessage = if (fr) {
+                    "$requesterName approuvé — code unique ${res.code} prêt à envoyer"
+                } else {
+                    "Approved $requesterName — one-time code ${res.code} ready to text"
+                },
             )
-            _statusBanner.value = "Approved $requesterName · code ${res.code}"
+            _statusBanner.value = if (fr) "$requesterName approuvé · code ${res.code}" else "Approved $requesterName · code ${res.code}"
         }
     }
 
@@ -3527,7 +3571,7 @@ class CouchPlayController(
                 loading = false,
                 pendingRequests = _adminUi.value.pendingRequests.filterNot { it.id == requestId },
             )
-            _statusBanner.value = "Request declined"
+            _statusBanner.value = if (isUiFrench()) "Demande refusée" else "Request declined"
         }
     }
 
@@ -3547,12 +3591,13 @@ class CouchPlayController(
                 _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
                 return@launch
             }
+            val fr = isUiFrench()
             _adminUi.value = _adminUi.value.copy(
                 loading = false,
                 notifications = res.notifications,
-                statusMessage = "Free phone notifications enabled",
+                statusMessage = if (fr) "Notifications téléphone activées" else "Free phone notifications enabled",
             )
-            _statusBanner.value = "Phone notifications enabled"
+            _statusBanner.value = if (fr) "Notifications téléphone activées" else "Phone notifications enabled"
         }
     }
 
@@ -3575,7 +3620,7 @@ class CouchPlayController(
                 loading = false,
                 notifications = res.notifications,
             )
-            _statusBanner.value = "Phone notifications disabled"
+            _statusBanner.value = if (isUiFrench()) "Notifications téléphone désactivées" else "Phone notifications disabled"
         }
     }
 
@@ -3590,11 +3635,12 @@ class CouchPlayController(
                 _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
                 return@launch
             }
+            val fr = isUiFrench()
             _adminUi.value = _adminUi.value.copy(
                 loading = false,
-                statusMessage = "Test notification sent to your phone!",
+                statusMessage = if (fr) "Alerte de test envoyée sur votre téléphone !" else "Test notification sent to your phone!",
             )
-            _statusBanner.value = "Test alert sent to your phone!"
+            _statusBanner.value = if (fr) "Alerte de test envoyée sur votre téléphone !" else "Test alert sent to your phone!"
         }
     }
 
@@ -3716,7 +3762,11 @@ class CouchPlayController(
                 state.sources.filter { it.type == SourceType.TORBOX }.forEach { tb ->
                     store.removeSource(tb.id)
                 }
-                _statusBanner.value = "Session expired or revoked. Ask your Admin for a new one-time code."
+                _statusBanner.value = if (isUiFrench()) {
+                    "Session expirée ou révoquée. Demandez un nouveau code unique à votre Admin."
+                } else {
+                    "Session expired or revoked. Ask your Admin for a new one-time code."
+                }
             }
             return false
         }
@@ -3823,7 +3873,7 @@ class CouchPlayController(
         scope.launch {
             val base = StremioAddonProvider.normalizeAddonBaseUrl(rawUrl)
             if (base.isBlank()) {
-                _statusBanner.value = "Enter a valid Stremio addon URL"
+                _statusBanner.value = if (isUiFrench()) "Entrez une URL de module Stremio valide" else "Enter a valid Stremio addon URL"
                 return@launch
             }
             val probe = StremioAddonProvider("tmp", customName.ifBlank { "Stremio Addon" }, base)
@@ -3839,7 +3889,7 @@ class CouchPlayController(
                 ),
             )
             scheduleCloudBackup()
-            _statusBanner.value = "Added $finalName"
+            _statusBanner.value = if (isUiFrench()) "$finalName ajouté" else "Added $finalName"
             refreshHome()
         }
     }
@@ -3848,7 +3898,7 @@ class CouchPlayController(
         scope.launch {
             val res = JellyfinProvider.authenticate(url, username, password)
             if (!res.success) {
-                _statusBanner.value = "Jellyfin login failed: ${res.error}"
+                _statusBanner.value = if (isUiFrench()) "Échec connexion Jellyfin : ${res.error}" else "Jellyfin login failed: ${res.error}"
                 return@launch
             }
             val srcId = "src_jf_${randomShortId(6)}"
@@ -3865,7 +3915,11 @@ class CouchPlayController(
                     jellyfinTokenKey = tokenKey,
                 ),
             )
-            _statusBanner.value = "Connected Jellyfin: ${name.ifBlank { "Jellyfin" }}"
+            _statusBanner.value = if (isUiFrench()) {
+                "Jellyfin connecté : ${name.ifBlank { "Jellyfin" }}"
+            } else {
+                "Connected Jellyfin: ${name.ifBlank { "Jellyfin" }}"
+            }
             refreshHome()
         }
     }
@@ -3875,7 +3929,7 @@ class CouchPlayController(
             val cleanKey = apiKey.trim()
             val user = TorBoxProvider.verifyApiKey(cleanKey)
             if (!user.success) {
-                _statusBanner.value = "TorBox check failed: ${user.error}"
+                _statusBanner.value = if (isUiFrench()) "Échec vérification TorBox : ${user.error}" else "TorBox check failed: ${user.error}"
                 return@launch
             }
             val srcId = "src_tb_${randomShortId(6)}"
@@ -3894,7 +3948,11 @@ class CouchPlayController(
                     torboxUserEmail = user.email,
                 ),
             )
-            _statusBanner.value = "Connected $label${if (user.email.isNotBlank()) " · ${user.email}" else ""}"
+            _statusBanner.value = if (isUiFrench()) {
+                "$label connecté${if (user.email.isNotBlank()) " · ${user.email}" else ""}"
+            } else {
+                "Connected $label${if (user.email.isNotBlank()) " · ${user.email}" else ""}"
+            }
             refreshHome()
         }
     }
@@ -3906,7 +3964,7 @@ class CouchPlayController(
     fun saveSimklClientId(clientId: String) {
         scope.launch {
             simklManager.saveClientId(clientId)
-            _statusBanner.value = "Simkl API key saved"
+            _statusBanner.value = if (isUiFrench()) "Clé API Simkl enregistrée" else "Simkl API key saved"
         }
     }
 
@@ -3935,7 +3993,11 @@ class CouchPlayController(
     fun syncSimklWatching() {
         scope.launch {
             val count = simklManager.syncWatchingNow(forceRefreshUpcoming = true)
-            _statusBanner.value = "Synced Simkl ($count watching · ${simklReleaseNotifications.value.size} release alerts)"
+            _statusBanner.value = if (isUiFrench()) {
+                "Simkl synchronisé ($count en cours · ${simklReleaseNotifications.value.size} alertes de sorties)"
+            } else {
+                "Synced Simkl ($count watching · ${simklReleaseNotifications.value.size} release alerts)"
+            }
         }
     }
 
@@ -3995,21 +4057,30 @@ class CouchPlayController(
                         val res = simklManager.markWatched(candidate)
                         if (res.status == SimklMarkStatus.OK || res.status == SimklMarkStatus.QUEUED_OFFLINE) {
                             simklManager.syncWatchingNow()
-                            _statusBanner.value = "Marked \"${item.title}\" as watched (synced to Simkl)"
+                            _statusBanner.value = if (isUiFrench()) {
+                                "« ${item.title} » marqué comme vu (synchronisé Simkl)"
+                            } else {
+                                "Marked \"${item.title}\" as watched (synced to Simkl)"
+                            }
                             return@launch
                         }
                     }
                 }
-                _statusBanner.value = "Marked \"${item.title}\" as watched"
+                _statusBanner.value = if (isUiFrench()) {
+                    "« ${item.title} » marqué comme vu"
+                } else {
+                    "Marked \"${item.title}\" as watched"
+                }
             } else {
                 store.removeProgress(item.canonicalKey())
                 scheduleCloudBackup()
                 val simklConnected = activeProfileState.value.simkl.connected
                 val synced = if (simklConnected) simklManager.unmarkWatched(item) else false
+                val fr = isUiFrench()
                 _statusBanner.value = if (synced) {
-                    "Marked \"${item.title}\" as unwatched (synced to Simkl)"
+                    if (fr) "« ${item.title} » marqué comme non vu (synchronisé Simkl)" else "Marked \"${item.title}\" as unwatched (synced to Simkl)"
                 } else {
-                    "Marked \"${item.title}\" as unwatched"
+                    if (fr) "« ${item.title} » marqué comme non vu" else "Marked \"${item.title}\" as unwatched"
                 }
             }
         }
@@ -4022,17 +4093,22 @@ class CouchPlayController(
     fun toggleItemWatchlist(item: MediaItem) {
         val add = !simklManager.isInWatchlist(item)
         scope.launch {
+            val fr = isUiFrench()
             val simklConnected = activeProfileState.value.simkl.connected
             if (!simklConnected) {
-                _statusBanner.value = "Connect Simkl in Settings → Connections to sync your watchlist"
+                _statusBanner.value = if (fr) {
+                    "Connectez Simkl dans Paramètres → Connexions pour synchroniser votre liste"
+                } else {
+                    "Connect Simkl in Settings → Connections to sync your watchlist"
+                }
                 return@launch
             }
             val synced = simklManager.toggleWatchlist(item, add = add)
             _statusBanner.value = when {
-                add && synced -> "Added \"${item.title}\" to Watchlist (Simkl)"
-                add -> "Added \"${item.title}\" to Watchlist (offline)"
-                synced -> "Removed \"${item.title}\" from Watchlist (Simkl)"
-                else -> "Removed \"${item.title}\" from Watchlist (offline)"
+                add && synced -> if (fr) "« ${item.title} » ajouté à la liste (Simkl)" else "Added \"${item.title}\" to Watchlist (Simkl)"
+                add -> if (fr) "« ${item.title} » ajouté à la liste (hors ligne)" else "Added \"${item.title}\" to Watchlist (offline)"
+                synced -> if (fr) "« ${item.title} » retiré de la liste (Simkl)" else "Removed \"${item.title}\" from Watchlist (Simkl)"
+                else -> if (fr) "« ${item.title} » retiré de la liste (hors ligne)" else "Removed \"${item.title}\" from Watchlist (offline)"
             }
         }
     }
@@ -4040,17 +4116,22 @@ class CouchPlayController(
     fun toggleItemFavorite(item: MediaItem) {
         val add = !simklManager.isInFavorites(item)
         scope.launch {
+            val fr = isUiFrench()
             val simklConnected = activeProfileState.value.simkl.connected
             if (!simklConnected) {
-                _statusBanner.value = "Connect Simkl in Settings → Connections to sync favorites"
+                _statusBanner.value = if (fr) {
+                    "Connectez Simkl dans Paramètres → Connexions pour synchroniser vos favoris"
+                } else {
+                    "Connect Simkl in Settings → Connections to sync favorites"
+                }
                 return@launch
             }
             val synced = simklManager.toggleFavorite(item, add = add)
             _statusBanner.value = when {
-                add && synced -> "Added \"${item.title}\" to Favorites (Simkl)"
-                add -> "Added \"${item.title}\" to Favorites (offline)"
-                synced -> "Removed \"${item.title}\" from Favorites (Simkl)"
-                else -> "Removed \"${item.title}\" from Favorites (offline)"
+                add && synced -> if (fr) "« ${item.title} » ajouté aux favoris (Simkl)" else "Added \"${item.title}\" to Favorites (Simkl)"
+                add -> if (fr) "« ${item.title} » ajouté aux favoris (hors ligne)" else "Added \"${item.title}\" to Favorites (offline)"
+                synced -> if (fr) "« ${item.title} » retiré des favoris (Simkl)" else "Removed \"${item.title}\" from Favorites (Simkl)"
+                else -> if (fr) "« ${item.title} » retiré des favoris (hors ligne)" else "Removed \"${item.title}\" from Favorites (offline)"
             }
         }
     }
@@ -4343,7 +4424,7 @@ class CouchPlayController(
                 throw ce
             } catch (t: Throwable) {
                 UpdateInstallOutcome.Error(
-                    message = t.message ?: "Update failed.",
+                    message = t.message ?: if (isUiFrench()) "Échec de la mise à jour." else "Update failed.",
                     fallbackUrl = artifact.directFallbackUrl(),
                 )
             }

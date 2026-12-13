@@ -99,9 +99,10 @@ fun AndroidTrailerPlayer(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val trailerStrings = dev.couchplay.shared.ui.i18n.LocalAppStrings.current
             TvIconCircleButton(
                 icon = Icons.Rounded.ArrowBackIosNew,
-                contentDescription = "Back",
+                contentDescription = trailerStrings.backBtn,
                 sizeDp = 34,
                 onClick = onExit,
             )

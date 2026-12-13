@@ -94,6 +94,7 @@ fun PosterCard(
     modifier: Modifier = Modifier,
 ) {
     val isTv = LocalIsTvDevice.current
+    val strings = LocalAppStrings.current
     val reduceAnimations = LocalReduceAnimations.current
     val quickActions = LocalCardQuickActions.current
     val effectiveFocusRequester = focusRequester ?: if (isTv && quickActions != null) remember(item.id) { FocusRequester() } else null
@@ -229,7 +230,7 @@ fun PosterCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "NEW SEASON",
+                                text = strings.badgeNewSeason,
                                 color = CouchColors.AccentStarlight,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -249,7 +250,7 @@ fun PosterCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "UNRELEASED",
+                                text = strings.badgeUnreleased,
                                 color = CouchColors.AccentStarlight,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -294,12 +295,12 @@ fun PosterCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
-                                contentDescription = "Watched",
+                                contentDescription = strings.badgeWatched,
                                 tint = CouchColors.WatchedEmerald,
                                 modifier = Modifier.size(11.dp),
                             )
                             Text(
-                                text = "WATCHED",
+                                text = strings.badgeWatchedUpper,
                                 color = CouchColors.WatchedEmerald,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -328,11 +329,11 @@ fun PosterCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            val typeLabel = if (item.type == MediaType.SERIES) "TV Show" else "Movie"
+            val typeLabel = if (item.type == MediaType.SERIES) strings.mediaTypeTvShow else strings.mediaTypeMovie
             if (item.isUnreleased || item.isNewSeason) {
-                val shortDt = item.releaseDate?.let { DiscoveryFeedProvider.formatShortDate(it) }
+                val shortDt = item.releaseDate?.let { DiscoveryFeedProvider.formatShortDate(it, strings.isFrench) }
                 Text(
-                    text = if (shortDt != null) "Out $shortDt" else "Coming Soon",
+                    text = if (shortDt != null) "${strings.outOnPrefix} $shortDt" else strings.comingSoonLabel,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = CouchColors.AccentStarlight.copy(alpha = 0.92f),
                     maxLines = 1,
@@ -403,10 +404,11 @@ fun UnreleasedBadge(
     releaseDate: String?,
     modifier: Modifier = Modifier,
 ) {
+    val strings = LocalAppStrings.current
     val label = if (!releaseDate.isNullOrBlank()) {
-        "UNRELEASED · ${DiscoveryFeedProvider.formatShortDate(releaseDate)}"
+        "${strings.badgeUnreleased} · ${DiscoveryFeedProvider.formatShortDate(releaseDate, strings.isFrench)}"
     } else {
-        "UNRELEASED · COMING SOON"
+        "${strings.badgeUnreleased} · ${strings.comingSoonUpper}"
     }
     Row(
         modifier = modifier
@@ -441,6 +443,7 @@ fun UnreleasedBadge(
 fun WatchedBadge(
     modifier: Modifier = Modifier,
 ) {
+    val strings = LocalAppStrings.current
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
@@ -457,7 +460,7 @@ fun WatchedBadge(
             modifier = Modifier.size(12.dp),
         )
         Text(
-            text = "WATCHED",
+            text = strings.badgeWatchedUpper,
             color = CouchColors.WatchedEmerald,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
@@ -475,6 +478,7 @@ fun RemoveWatchingChipButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val strings = LocalAppStrings.current
     FocusableSurface(
         onClick = onClick,
         modifier = modifier.size(26.dp),
@@ -489,7 +493,7 @@ fun RemoveWatchingChipButton(
     ) { highlighted ->
         Icon(
             imageVector = Icons.Rounded.Close,
-            contentDescription = "Remove from Currently Watching",
+            contentDescription = strings.quickActionsRemoveCurrentlyWatching,
             tint = if (highlighted) CouchColors.BgVoid else Color.White,
             modifier = Modifier.size(14.dp),
         )
@@ -515,16 +519,16 @@ fun ContinueWatchingCard(
             append("S${progress.season} E${progress.episode}")
             if (progress.episodeTitle.isNotBlank()) append(" · ${progress.episodeTitle}")
             if (remainMin > 0) {
-                append(" · ${remainMin}m left")
+                append(" · $remainMin${strings.timeRemainingShortSuffix}")
             } else if (progress.isRewatch && progress.positionMs <= 0L) {
                 append(" · ${strings.rewatchStartLabel}")
             }
         } else if (remainMin > 0) {
-            append("${remainMin}m remaining")
+            append("$remainMin${strings.timeRemainingSuffix}")
         } else if (progress.isRewatch && progress.positionMs <= 0L) {
             append(strings.rewatchStartLabel)
         } else {
-            append("Resume")
+            append(strings.resumeBtn)
         }
     }
     val mediaItem = remember(progress) {
@@ -573,6 +577,7 @@ fun CurrentlyWatchingCard(
     modifier: Modifier = Modifier,
 ) {
     val isTv = LocalIsTvDevice.current
+    val strings = LocalAppStrings.current
     val reduceAnimations = LocalReduceAnimations.current
     val quickActions = LocalCardQuickActions.current
     val effectiveFocusRequester = focusRequester ?: if (isTv && quickActions != null && mediaItem != null) remember(title) { FocusRequester() } else null

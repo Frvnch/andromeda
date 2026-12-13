@@ -231,19 +231,19 @@ fun OnboardingScreen(
                         AndromedaEmblem(modifier = Modifier.size(38.dp))
                         Column {
                             Text(
-                                text = "Welcome to Andromeda",
+                                text = strings.onboardingWelcomeTitle,
                                 style = MaterialTheme.typography.headlineMedium.copy(fontSize = 22.sp),
                                 color = Color.White,
                             )
                             Text(
                                 text = when {
                                     uiState.step == OnboardingUiState.STEP_AVATAR -> strings.chooseYourCharacterTitle
-                                    uiState.step == OnboardingUiState.STEP_PREFERENCES && uiState.isReturningRestore -> "Account Restored"
+                                    uiState.step == OnboardingUiState.STEP_PREFERENCES && uiState.isReturningRestore -> strings.onboardingSubtitleAccountRestored
                                     uiState.step == OnboardingUiState.STEP_PREFERENCES -> strings.onboardingPrefsTitle
-                                    uiState.step == OnboardingUiState.STEP_SIMKL -> "Optional Simkl Watch Tracking"
-                                    uiState.mode == OnboardingMode.RETURNING_VIEWER -> "Returning Viewer Sign-In"
-                                    uiState.mode == OnboardingMode.ADMIN_LOGIN -> "Administrator Sign-In"
-                                    else -> "Private Access Activation"
+                                    uiState.step == OnboardingUiState.STEP_SIMKL -> strings.onboardingSubtitleSimkl
+                                    uiState.mode == OnboardingMode.RETURNING_VIEWER -> strings.onboardingSubtitleReturning
+                                    uiState.mode == OnboardingMode.ADMIN_LOGIN -> strings.onboardingSubtitleAdmin
+                                    else -> strings.onboardingSubtitlePrivateAccess
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CouchColors.TextSecondary,
@@ -253,34 +253,34 @@ fun OnboardingScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StepBadge(
-                            label = "1. Access",
+                            label = "1. ${strings.onboardingStepAccess}",
                             active = uiState.step == OnboardingUiState.STEP_ACCESS,
                             completed = uiState.step > OnboardingUiState.STEP_ACCESS,
                         )
                         if (uiState.isAdminSetup) {
                             StepBadge(
-                                label = "2. Avatar",
+                                label = "2. ${strings.onboardingStepAvatar}",
                                 active = uiState.step == OnboardingUiState.STEP_AVATAR,
                                 completed = uiState.step > OnboardingUiState.STEP_AVATAR,
                             )
                         } else if (uiState.isReturningRestore) {
                             if (uiState.needsAvatarSelection) {
                                 StepBadge(
-                                    label = "2. Avatar",
+                                    label = "2. ${strings.onboardingStepAvatar}",
                                     active = uiState.step == OnboardingUiState.STEP_AVATAR,
                                     completed = uiState.step > OnboardingUiState.STEP_AVATAR,
                                 )
                             }
                             val readyNum = if (uiState.needsAvatarSelection) 3 else 2
                             StepBadge(
-                                label = "$readyNum. Ready",
+                                label = "$readyNum. ${strings.onboardingStepReady}",
                                 active = uiState.step >= OnboardingUiState.STEP_PREFERENCES,
                                 completed = uiState.step >= OnboardingUiState.STEP_PREFERENCES,
                             )
                         } else {
                             if (uiState.needsAvatarSelection) {
                                 StepBadge(
-                                    label = "2. Avatar",
+                                    label = "2. ${strings.onboardingStepAvatar}",
                                     active = uiState.step == OnboardingUiState.STEP_AVATAR,
                                     completed = uiState.step > OnboardingUiState.STEP_AVATAR,
                                 )
@@ -288,12 +288,12 @@ fun OnboardingScreen(
                             val prefsNum = if (uiState.needsAvatarSelection) 3 else 2
                             val simklNum = if (uiState.needsAvatarSelection) 4 else 3
                             StepBadge(
-                                label = "$prefsNum. Preferences",
+                                label = "$prefsNum. ${strings.onboardingStepPreferences}",
                                 active = uiState.step == OnboardingUiState.STEP_PREFERENCES,
                                 completed = uiState.step > OnboardingUiState.STEP_PREFERENCES,
                             )
                             StepBadge(
-                                label = "$simklNum. Simkl",
+                                label = "$simklNum. ${strings.onboardingStepSimkl}",
                                 active = uiState.step == OnboardingUiState.STEP_SIMKL,
                                 completed = uiState.step == OnboardingUiState.STEP_SIMKL && simklConfig.connected,
                             )
@@ -308,7 +308,7 @@ fun OnboardingScreen(
                     if (savedProfiles.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = if (uiState.loggedOut) "PROFILE SWITCHER" else strings.savedAccountsHeading,
+                                text = if (uiState.loggedOut) strings.onboardingProfileSwitcherHeading else strings.savedAccountsHeading,
                                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                                 color = CouchColors.TextMuted,
                             )
@@ -370,7 +370,7 @@ fun OnboardingScreen(
                             modifier = Modifier.padding(top = 1.dp).size(18.dp),
                         )
                         Text(
-                            text = "Andromeda is invite-only. Please contact your Admin to request your account and a one-time access code.",
+                            text = strings.onboardingInviteOnlyBanner,
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 color = Color(0xFFE4ECFF),
                                 fontWeight = FontWeight.Medium,
@@ -381,9 +381,9 @@ fun OnboardingScreen(
                     // Mode Switcher: New Viewer | Returning Viewer | Admin
                     SegmentedPillRow(
                         options = listOf(
-                            OnboardingMode.NEW_VIEWER to "New Viewer",
-                            OnboardingMode.RETURNING_VIEWER to "Returning Viewer",
-                            OnboardingMode.ADMIN_LOGIN to "Admin",
+                            OnboardingMode.NEW_VIEWER to strings.onboardingModeNewViewer,
+                            OnboardingMode.RETURNING_VIEWER to strings.onboardingModeReturningViewer,
+                            OnboardingMode.ADMIN_LOGIN to strings.onboardingModeAdmin,
                         ),
                         selected = uiState.mode,
                         onSelect = { onSelectMode(it) },
@@ -404,14 +404,14 @@ fun OnboardingScreen(
                     when (uiState.mode) {
                         OnboardingMode.NEW_VIEWER -> {
                             Text(
-                                text = "Enter the single-use access code created for you by your Admin. Your username and streaming access will be configured automatically.",
+                                text = strings.onboardingNewCodeDesc,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = CouchColors.TextSecondary,
                             )
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "ONE-TIME ACCESS CODE",
+                                    text = strings.onboardingAccessCodeHeading,
                                     style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                                     color = CouchColors.TextMuted,
                                 )
@@ -428,7 +428,7 @@ fun OnboardingScreen(
                             if (showServerUrlField) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = "ANDROMEDA CLOUD SERVER URL",
+                                        text = strings.onboardingServerUrlHeading,
                                         style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                                         color = CouchColors.TextMuted,
                                     )
@@ -443,14 +443,14 @@ fun OnboardingScreen(
 
                         OnboardingMode.RETURNING_VIEWER -> {
                             Text(
-                                text = "Returning after an update, reset, or setting up a new device? Request a fresh one-time code from your Admin and enter it below — your profile, preferences, watch history, Simkl account, and streaming access will be restored automatically.",
+                                text = strings.onboardingReturningDesc,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = CouchColors.TextSecondary,
                             )
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "NEW ONE-TIME ACCESS CODE FROM ADMIN",
+                                    text = strings.onboardingReturningCodeHeading,
                                     style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                                     color = CouchColors.TextMuted,
                                 )
@@ -467,7 +467,7 @@ fun OnboardingScreen(
                             if (showServerUrlField) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = "ANDROMEDA CLOUD SERVER URL",
+                                        text = strings.onboardingServerUrlHeading,
                                         style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                                         color = CouchColors.TextMuted,
                                     )
@@ -482,14 +482,14 @@ fun OnboardingScreen(
 
                         OnboardingMode.ADMIN_LOGIN -> {
                             Text(
-                                text = "Sign in with your Andromeda Cloud URL and Admin passcode to create accounts, manage one-time invite codes, and sync your streaming vault.",
+                                text = strings.onboardingAdminDesc,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = CouchColors.TextSecondary,
                             )
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "ANDROMEDA CLOUD SERVER URL",
+                                    text = strings.onboardingServerUrlHeading,
                                     style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                                     color = CouchColors.TextMuted,
                                 )
@@ -505,14 +505,14 @@ fun OnboardingScreen(
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "ADMIN PASSCODE",
+                                    text = strings.onboardingAdminPasscodeHeading,
                                     style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                                     color = CouchColors.TextMuted,
                                 )
                                 TvTextField(
                                     value = adminPasscode,
                                     onValueChange = { adminPasscode = it },
-                                    placeholder = "Enter your Admin passcode",
+                                    placeholder = strings.onboardingAdminPasscodePlaceholder,
                                     isPassword = true,
                                 )
                             }
@@ -535,7 +535,7 @@ fun OnboardingScreen(
                         when (uiState.mode) {
                             OnboardingMode.NEW_VIEWER -> {
                                 TvActionButton(
-                                    label = if (uiState.verifying) "Activating..." else "Activate Account",
+                                    label = if (uiState.verifying) strings.onboardingActivatingBtn else strings.onboardingActivateAccountBtn,
                                     leadingIcon = Icons.Rounded.Key,
                                     primary = true,
                                     onClick = {
@@ -548,7 +548,7 @@ fun OnboardingScreen(
 
                             OnboardingMode.RETURNING_VIEWER -> {
                                 TvActionButton(
-                                    label = if (uiState.verifying) "Restoring..." else "Restore My Account",
+                                    label = if (uiState.verifying) strings.onboardingRestoringBtn else strings.onboardingRestoreAccountBtn,
                                     leadingIcon = Icons.Rounded.Restore,
                                     primary = true,
                                     onClick = {
@@ -561,7 +561,7 @@ fun OnboardingScreen(
 
                             OnboardingMode.ADMIN_LOGIN -> {
                                 TvActionButton(
-                                    label = if (uiState.verifying) "Signing In..." else "Sign In as Admin",
+                                    label = if (uiState.verifying) strings.adminSigningInBtn else strings.onboardingSignInAsAdminBtn,
                                     leadingIcon = Icons.Rounded.AdminPanelSettings,
                                     primary = true,
                                     onClick = {
@@ -575,7 +575,7 @@ fun OnboardingScreen(
 
                         if (uiState.mode != OnboardingMode.ADMIN_LOGIN) {
                             TvActionButton(
-                                label = if (uiState.requestSheetOpen) "Hide Request" else "Request Code",
+                                label = if (uiState.requestSheetOpen) strings.onboardingHideRequestBtn else strings.onboardingRequestCodeBtn,
                                 leadingIcon = Icons.Rounded.NotificationsActive,
                                 primary = false,
                                 compact = true,
@@ -585,7 +585,7 @@ fun OnboardingScreen(
 
                         if (onStartCompanion != null && uiState.mode != OnboardingMode.ADMIN_LOGIN) {
                             TvActionButton(
-                                label = "Use Phone",
+                                label = strings.onboardingUsePhoneBtn,
                                 leadingIcon = Icons.Rounded.QrCode2,
                                 primary = false,
                                 compact = true,
@@ -599,7 +599,7 @@ fun OnboardingScreen(
 
                         if (cloudBaseUrl.isNotBlank() && uiState.mode != OnboardingMode.ADMIN_LOGIN) {
                             TvActionButton(
-                                label = if (showServerUrlField) "Hide Server" else "Server URL",
+                                label = if (showServerUrlField) strings.onboardingHideServerBtn else strings.onboardingServerUrlBtn,
                                 primary = false,
                                 compact = true,
                                 onClick = { showServerUrlField = !showServerUrlField },
@@ -610,7 +610,7 @@ fun OnboardingScreen(
 
                         if (!uiState.isFirstLaunch && !uiState.loggedOut) {
                             TvActionButton(
-                                label = "Cancel",
+                                label = strings.cancelBtn,
                                 primary = false,
                                 compact = true,
                                 onClick = onCancel,
@@ -628,27 +628,27 @@ fun OnboardingScreen(
                         ) {
                             Text(
                                 text = if (uiState.mode == OnboardingMode.RETURNING_VIEWER) {
-                                    "Request a New Code from Admin"
+                                    strings.onboardingRequestModalTitle
                                 } else {
-                                    "Request an Account & Access Code"
+                                    strings.onboardingRequestNewAccountTitle
                                 },
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
                             )
                             Text(
-                                text = "Enter your real name so your Admin knows it's you. Once approved, your Admin will text you your one-time access code.",
+                                text = strings.onboardingRequestModalDesc,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CouchColors.TextSecondary,
                             )
                             TvTextField(
                                 value = requestRealName,
                                 onValueChange = { requestRealName = it },
-                                placeholder = "Your real name (e.g. Alex Tremblay)",
+                                placeholder = strings.onboardingRequestNamePlaceholder,
                             )
                             TvTextField(
                                 value = requestNote,
                                 onValueChange = { requestNote = it },
-                                placeholder = "Optional note (e.g. Just updated my Chromecast)",
+                                placeholder = strings.onboardingRequestNotePlaceholder,
                             )
                             if (uiState.requestErrorMessage.isNotBlank()) {
                                 Text(
@@ -685,7 +685,7 @@ fun OnboardingScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 TvActionButton(
-                                    label = if (uiState.requestSubmitting) "Sending..." else "Send Request to Admin",
+                                    label = if (uiState.requestSubmitting) strings.onboardingSendingBtn else strings.onboardingSendRequestBtn,
                                     leadingIcon = Icons.Rounded.Send,
                                     primary = true,
                                     compact = true,
@@ -701,7 +701,7 @@ fun OnboardingScreen(
                                     },
                                 )
                                 TvActionButton(
-                                    label = "Close",
+                                    label = strings.closeBtn,
                                     compact = true,
                                     onClick = { onSetRequestSheetOpen(false) },
                                 )
@@ -742,12 +742,12 @@ fun OnboardingScreen(
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Welcome back, ${uiState.activatedProfileName}!",
+                                text = strings.onboardingWelcomeBackTemplate.replace("{name}", uiState.activatedProfileName),
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
                             )
                             Text(
-                                text = "Your account has been fully restored from Andromeda Cloud.",
+                                text = strings.onboardingRestoredSubtitle,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CouchColors.WatchedEmerald,
                             )
@@ -769,20 +769,20 @@ fun OnboardingScreen(
                     ) {
                         RestoreCheckRow(
                             label = if (uiState.streamingActivated) {
-                                "Streaming access automatically activated"
+                                strings.onboardingRestoredStreaming
                             } else {
-                                "Account profile restored"
+                                strings.onboardingRestoredProfile
                             },
                         )
-                        RestoreCheckRow(label = "Playback & subtitle preferences restored")
+                        RestoreCheckRow(label = strings.onboardingRestoredPlayback)
                         if (uiState.restoredProgressCount > 0) {
                             RestoreCheckRow(
-                                label = "Watch history restored (${uiState.restoredProgressCount} saved titles)",
+                                label = strings.onboardingRestoredHistoryTemplate.replace("{count}", uiState.restoredProgressCount.toString()),
                             )
                         }
                         if (uiState.restoredSimklConnected) {
-                            val uname = uiState.restoredSimklUsername.ifBlank { "Simkl Member" }
-                            RestoreCheckRow(label = "Simkl account reconnected automatically ($uname)")
+                            val uname = uiState.restoredSimklUsername.ifBlank { strings.onboardingSimklMemberFallback }
+                            RestoreCheckRow(label = strings.onboardingRestoredSimklTemplate.replace("{user}", uname))
                         }
                     }
 
@@ -791,7 +791,7 @@ fun OnboardingScreen(
                         horizontalArrangement = Arrangement.End,
                     ) {
                         TvActionButton(
-                            label = "Start Watching",
+                            label = strings.onboardingStartWatchingBtn,
                             primary = true,
                             onClick = onFinish,
                             modifier = Modifier.focusRequester(initialFocus),
@@ -817,9 +817,9 @@ fun OnboardingScreen(
                         )
                         Text(
                             text = if (uiState.streamingActivated) {
-                                "Welcome, ${uiState.activatedProfileName}! Instant streaming is ready."
+                                strings.onboardingWelcomeReadyTemplate.replace("{name}", uiState.activatedProfileName)
                             } else {
-                                "Welcome, ${uiState.activatedProfileName}! Your account is active."
+                                strings.onboardingWelcomeActiveTemplate.replace("{name}", uiState.activatedProfileName)
                             },
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = CouchColors.WatchedEmerald,
@@ -915,7 +915,7 @@ fun OnboardingScreen(
                     // Step 3 (New Viewer): Optional Personal Simkl Setup with Guide
                     val strings = LocalAppStrings.current
                     Text(
-                        text = "Connect your personal Simkl account to sync your watchlist, track watched episodes, and get release alerts — your setup will be backed up automatically so you never have to reconfigure it again.",
+                        text = strings.onboardingSimklDesc,
                         style = MaterialTheme.typography.bodyLarge,
                         color = CouchColors.TextSecondary,
                     )
@@ -941,7 +941,10 @@ fun OnboardingScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "Simkl connected as ${simklConfig.username.ifBlank { "Simkl Member" }} (saved to cloud)",
+                                text = strings.onboardingSimklConnectedTemplate.replace(
+                                    "{user}",
+                                    simklConfig.username.ifBlank { strings.onboardingSimklMemberFallback },
+                                ),
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = CouchColors.WatchedEmerald,
                             )
@@ -955,11 +958,7 @@ fun OnboardingScreen(
                             TvTextField(
                                 value = simklApiKey,
                                 onValueChange = { simklApiKey = it },
-                                placeholder = if (strings.isFrench) {
-                                    "Collez votre Client ID Simkl (64 caractères)"
-                                } else {
-                                    "Paste your 64-character Simkl Client ID"
-                                },
+                                placeholder = strings.settingsSimklClientIdPlaceholder,
                                 isPassword = false,
                                 modifier = Modifier.weight(1f),
                             )
@@ -971,7 +970,7 @@ fun OnboardingScreen(
                                 )
                             } else {
                                 TvActionButton(
-                                    label = if (strings.isFrench) "Générer un PIN" else "Generate PIN",
+                                    label = strings.settingsSimklGeneratePinBtn,
                                     leadingIcon = Icons.Rounded.AutoAwesome,
                                     primary = true,
                                     compact = true,
@@ -992,7 +991,7 @@ fun OnboardingScreen(
                         horizontalArrangement = Arrangement.End,
                     ) {
                         TvActionButton(
-                            label = if (simklConfig.connected) "Start Watching" else "Skip for Now",
+                            label = if (simklConfig.connected) strings.onboardingStartWatchingBtn else strings.skipForNowBtn,
                             primary = simklConfig.connected,
                             onClick = onFinish,
                             modifier = Modifier.focusRequester(initialFocus),
@@ -1026,9 +1025,9 @@ fun OnboardingScreen(
                             .padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Sign In from Your Phone", style = MaterialTheme.typography.titleLarge)
+                        Text(strings.onboardingPhoneSignInTitle, style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "Open this address in any browser on the same Wi-Fi to enter your one-time access code from your Admin:",
+                            strings.onboardingPhoneSignInBody,
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         Box(
@@ -1039,14 +1038,14 @@ fun OnboardingScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = companionUrl ?: "Starting local server...",
+                                text = companionUrl ?: strings.onboardingStartingServer,
                                 color = Color.White,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
                         TvActionButton(
-                            label = "Done",
+                            label = strings.updateDoneBtn,
                             primary = true,
                             onClick = {
                                 showCompanionModal = false

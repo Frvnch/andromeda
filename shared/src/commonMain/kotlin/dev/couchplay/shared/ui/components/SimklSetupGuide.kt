@@ -483,7 +483,7 @@ fun SimklPinAuthorizationCard(
                                 ) { focused ->
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy PIN",
+                                        contentDescription = if (isFrench) "Copier le PIN" else "Copy PIN",
                                         tint = if (focused) CouchColors.BgVoid else Color.White,
                                         modifier = Modifier.size(18.dp),
                                     )

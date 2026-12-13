@@ -245,7 +245,7 @@ fun EpisodeRatingsScreen(
                         id = "sg_${seasonNum}_${ep.episode}",
                         season = seasonNum,
                         episode = ep.episode,
-                        title = if (strings.isFrench) "Épisode ${ep.episode}" else "Episode ${ep.episode}",
+                        title = "${strings.episodeLabel} ${ep.episode}",
                     )
                 }
                 val avg = if (ratedEps.isNotEmpty()) ratedEps.map { it.rating }.average() else null
@@ -974,7 +974,7 @@ private fun EpisodeInspectionStrip(
                 if (info.isWatched) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = if (strings.isFrench) "Vu" else "Watched",
+                        contentDescription = strings.badgeWatched,
                         tint = CouchColors.WatchedEmerald,
                         modifier = Modifier.size(16.dp),
                     )
@@ -985,7 +985,9 @@ private fun EpisodeInspectionStrip(
 
             val metaParts = buildList {
                 val airDate = info.episode.released?.trim()?.take(10)?.takeIf { it.isNotBlank() }
-                if (airDate != null) add(airDate)
+                if (airDate != null) {
+                    add(dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(airDate, strings.isFrench))
+                }
                 if (rating != null) {
                     val vLabel = if (rating.votes == 1) strings.ratingsVotesSingular else strings.ratingsVotesPlural
                     add("${formatVoteCount(rating.votes, strings.isFrench)} $vLabel")

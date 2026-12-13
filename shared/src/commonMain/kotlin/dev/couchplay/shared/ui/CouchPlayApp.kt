@@ -803,7 +803,7 @@ fun CouchPlayApp(
                             .padding(horizontal = 11.dp, vertical = 5.dp),
                     ) {
                         Text(
-                            text = "TV MODE · ↑↓←→ Enter Esc · ⌘⇧T",
+                            text = appStrings.tvModeOverlayHint,
                             color = CouchColors.AccentStarlight,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1273,7 +1273,7 @@ private fun ProfileSwitcherModal(
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Switch Profile", style = MaterialTheme.typography.titleLarge)
+                Text(strings.switchProfileTitle, style = MaterialTheme.typography.titleLarge)
                 profiles.forEachIndexed { idx, prof ->
                     val isSel = prof.id == activeProfile.id
                     FocusableSurface(
@@ -1328,14 +1328,14 @@ private fun ProfileSwitcherModal(
                         onClick = onChangeAvatar,
                     )
                     TvActionButton(
-                        label = "Join with Invite",
+                        label = strings.joinWithInviteBtn,
                         leadingIcon = Icons.Rounded.PersonAdd,
                         compact = true,
                         onClick = onJoinWithInvite,
                     )
                     Spacer(Modifier.weight(1f))
                     TvActionButton(
-                        label = "Close",
+                        label = strings.closeBtn,
                         compact = true,
                         onClick = onClose,
                         modifier = if (profiles.isEmpty()) Modifier.focusRequester(initialFocus) else Modifier,

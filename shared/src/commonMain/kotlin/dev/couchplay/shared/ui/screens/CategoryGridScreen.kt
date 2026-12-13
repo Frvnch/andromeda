@@ -124,7 +124,8 @@ fun CategoryGridScreen(
                             color = Color.White,
                         )
                         val metaSub = spec.subtitle ?: if (uiState.items.isNotEmpty()) {
-                            "${uiState.items.size} titles"
+                            val unit = if (uiState.items.size == 1) strings.titlesCountSingular else strings.titlesCountPlural
+                            "${uiState.items.size} $unit"
                         } else {
                             null
                         }
@@ -170,7 +171,7 @@ fun CategoryGridScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("No titles available right now.", color = CouchColors.TextSecondary)
+                    Text(strings.noTitlesAvailable, color = CouchColors.TextSecondary)
                 }
                 else -> {
                     LazyVerticalGrid(

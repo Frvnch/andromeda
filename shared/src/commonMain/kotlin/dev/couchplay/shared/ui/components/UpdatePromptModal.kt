@@ -117,8 +117,9 @@ fun UpdatePromptModal(
     val summaryPill = remember(manifest, strings.isFrench) {
         manifest.summaryHighlightTag(strings.isFrench)
     }
-    val pubDateShort = remember(manifest.pub_date) {
+    val pubDateShort = remember(manifest.pub_date, strings.isFrench) {
         manifest.pub_date.take(10).takeIf { it.length == 10 && it[4] == '-' }
+            ?.let { dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(it, strings.isFrench) }
     }
 
     TvDialogWrapper(
@@ -284,13 +285,7 @@ fun UpdatePromptModal(
                     ) {
                         if (changes.isEmpty()) {
                             Text(
-                                text = manifest.notes.ifBlank {
-                                    if (strings.isFrench) {
-                                        "Améliorations générales et correctifs de stabilité."
-                                    } else {
-                                        "General improvements and stability updates."
-                                    }
-                                },
+                                text = manifest.notes.ifBlank { strings.updateGeneralFallbackNote },
                                 color = CouchColors.TextSecondary,
                                 fontSize = 13.5.sp,
                                 lineHeight = 19.sp,
@@ -510,11 +505,7 @@ fun UpdatePromptModal(
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
-                                text = uiState.guidedInstallMessage ?: if (strings.isFrench) {
-                                    "Programme d'installation ouvert. Suivez les étapes à l'écran."
-                                } else {
-                                    "Installer launched. Follow the on-screen prompt to finish."
-                                },
+                                text = uiState.guidedInstallMessage ?: strings.updateInstallerLaunchedMsg,
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
                                 color = Color(0xFFD1FAE5),

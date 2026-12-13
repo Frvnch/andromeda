@@ -211,7 +211,7 @@ fun DetailScreen(
     val selectedSeason = detail.seasons.firstOrNull { it.number == selectedSeasonNum }
         ?: detail.seasons.firstOrNull()
     val primaryTrailer = detail.trailers.firstOrNull()
-        ?: item.trailerYoutubeId?.let { dev.couchplay.shared.model.TrailerInfo(it, "${item.title} — Trailer") }
+        ?: item.trailerYoutubeId?.let { dev.couchplay.shared.model.TrailerInfo(it, "${item.title} — ${strings.heroTrailer}") }
 
     val hasBelowFoldContent = detail.seasons.isNotEmpty() || (loading && item.type == MediaType.SERIES)
 
@@ -355,10 +355,10 @@ fun DetailScreen(
                         if (detail.cast.isNotEmpty() || !detail.director.isNullOrBlank()) {
                             Spacer(Modifier.height(8.dp))
                             val credits = buildString {
-                                detail.director?.takeIf { it.isNotBlank() }?.let { append("Directed by $it") }
+                                detail.director?.takeIf { it.isNotBlank() }?.let { append("${strings.directedByPrefix} $it") }
                                 if (detail.cast.isNotEmpty()) {
                                     if (isNotEmpty()) append("  ·  ")
-                                    append("Starring ${detail.cast.take(4).joinToString(", ")}")
+                                    append("${strings.starringPrefix} ${detail.cast.take(4).joinToString(", ")}")
                                 }
                             }
                             Text(
@@ -398,14 +398,14 @@ fun DetailScreen(
 
                             if (item.isUnreleased && primaryTrailer != null) {
                                 TvActionButton(
-                                    label = "Watch Trailer",
+                                    label = strings.watchTrailerBtn,
                                     primary = true,
                                     leadingIcon = Icons.Rounded.PlayCircleOutline,
                                     onClick = { onPlayTrailer(primaryTrailer.youtubeId, "${item.title} — ${primaryTrailer.title}") },
                                     modifier = Modifier.focusRequester(primaryFocus),
                                 )
                                 TvActionButton(
-                                    label = "Check Servers",
+                                    label = strings.checkServersBtn,
                                     primary = false,
                                     leadingIcon = Icons.Rounded.Tune,
                                     onClick = {
@@ -434,7 +434,7 @@ fun DetailScreen(
                                     }
                                 } else {
                                     TvActionButton(
-                                        label = if (item.isUnreleased) "Check Servers" else primaryLabel,
+                                        label = if (item.isUnreleased) strings.checkServersBtn else primaryLabel,
                                         primary = true,
                                         leadingIcon = Icons.Rounded.PlayArrow,
                                         onClick = {
@@ -454,7 +454,7 @@ fun DetailScreen(
                                     )
                                 }
                                 TvActionButton(
-                                    label = if (strings.isFrench) "Serveurs" else "Servers",
+                                    label = strings.serversBtn,
                                     primary = false,
                                     leadingIcon = Icons.Rounded.Tune,
                                     modifier = Modifier
@@ -515,9 +515,9 @@ fun DetailScreen(
                                     } else {
                                         TvActionButton(
                                             label = if (fullyWatched) {
-                                                if (strings.isFrench) "Vu ✓" else "Watched ✓"
+                                                "${strings.badgeWatched} ✓"
                                             } else {
-                                                if (strings.isFrench) "Marquer vu" else "Mark Watched"
+                                                strings.detailMarkWatchedShort
                                             },
                                             primary = false,
                                             leadingIcon = Icons.Rounded.CheckCircle,
@@ -562,7 +562,7 @@ fun DetailScreen(
             if (detail.seasons.isNotEmpty()) {
                 item(key = "seasons_bar") {
                     Column(modifier = Modifier.padding(horizontal = 48.dp, vertical = 12.dp)) {
-                        Text(if (strings.isFrench) "Épisodes" else "Episodes", style = MaterialTheme.typography.titleLarge)
+                        Text(strings.episodesTitle, style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         val axisLock = LocalDesktopScrollAxisLock.current
                         LazyRow(
@@ -582,7 +582,7 @@ fun DetailScreen(
                                 val isSelected = s.number == selectedSeasonNum
                                 val isSeasonWatched = s.number in progressResolution.watchedSeasonNumbers
                                 TvActionButton(
-                                    label = s.name,
+                                    label = localizedSeasonLabel(s.number, s.name, strings),
                                     primary = isSelected,
                                     trailingIcon = if (isSeasonWatched) Icons.Rounded.CheckCircle else null,
                                     trailingIconTint = CouchColors.WatchedEmerald,
@@ -633,7 +633,7 @@ fun DetailScreen(
         // Top-left floating circular Liquid Glass Back button with deterministic ArrowDown -> Play routing
         TvIconCircleButton(
             icon = Icons.Rounded.ArrowBackIosNew,
-            contentDescription = "Back",
+            contentDescription = strings.backBtn,
             onClick = onBack,
             sizeDp = 40,
             modifier = Modifier
@@ -685,6 +685,8 @@ fun DetailScreen(
 
 @Composable
 private fun DetailWatchedStatusPill(isFrench: Boolean) {
+    val strings = LocalAppStrings.current
+    val _unused = isFrench
     Row(
         modifier = Modifier
             .height(44.dp)
@@ -702,11 +704,38 @@ private fun DetailWatchedStatusPill(isFrench: Boolean) {
             modifier = Modifier.size(18.dp),
         )
         Text(
-            text = if (isFrench) "Vu" else "Watched",
+            text = strings.badgeWatched,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
             color = CouchColors.WatchedEmerald,
         )
     }
+}
+
+private fun localizedSeasonLabel(
+    seasonNumber: Int,
+    rawName: String,
+    strings: dev.couchplay.shared.ui.i18n.AppStrings,
+): String {
+    val trimmed = rawName.trim()
+    if (!strings.isFrench) return trimmed.ifBlank { "${strings.seasonLabel} $seasonNumber" }
+    if (trimmed.isBlank()) return "${strings.seasonLabel} $seasonNumber"
+    if (trimmed.equals("Specials", ignoreCase = true)) return strings.seasonSpecialsLabel
+    val match = Regex("^Season\\s+(\\d+)$", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+    if (match != null) return "${strings.seasonLabel} ${match.groupValues[1]}"
+    return trimmed
+}
+
+private fun localizedEpisodeTitle(
+    episodeNumber: Int,
+    rawTitle: String,
+    strings: dev.couchplay.shared.ui.i18n.AppStrings,
+): String {
+    val trimmed = rawTitle.trim()
+    if (!strings.isFrench) return trimmed.ifBlank { "${strings.episodeLabel} $episodeNumber" }
+    if (trimmed.isBlank()) return "${strings.episodeLabel} $episodeNumber"
+    val match = Regex("^Episode\\s+(\\d+)$", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+    if (match != null) return "${strings.episodeLabel} ${match.groupValues[1]}"
+    return trimmed
 }
 
 @Composable
@@ -720,6 +749,7 @@ private fun EpisodeRow(
     onPickStreams: () -> Unit,
 ) {
     val playbackReturnFocus = LocalPlaybackReturnFocus.current
+    val strings = LocalAppStrings.current
     val epFocus = firstEpisodeFocusRequester ?: remember(episode.id) { FocusRequester() }
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -811,7 +841,7 @@ private fun EpisodeRow(
                             color = CouchColors.TextMuted,
                         )
                         Text(
-                            text = episode.title,
+                            text = localizedEpisodeTitle(episode.episode, episode.title, strings),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = CouchColors.TextPrimary,
                             maxLines = 1,
@@ -821,7 +851,7 @@ private fun EpisodeRow(
                         if (isWatched) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Watched",
+                                contentDescription = strings.badgeWatched,
                                 tint = CouchColors.WatchedEmerald,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -843,7 +873,7 @@ private fun EpisodeRow(
 
         TvIconCircleButton(
             icon = Icons.Rounded.Tune,
-            contentDescription = "Select stream",
+            contentDescription = strings.detailSelectStreamDesc,
             onClick = onPickStreams,
             sizeDp = 38,
         )
@@ -861,6 +891,7 @@ fun StreamPickerModal(
     onClose: () -> Unit,
     returnFocusRequester: FocusRequester? = null,
 ) {
+    val strings = LocalAppStrings.current
     val closeFocus = remember { FocusRequester() }
     val firstStreamFocus = remember { FocusRequester() }
     val serverGroups = remember(streams, preferredLanguage) {
@@ -897,7 +928,7 @@ fun StreamPickerModal(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Servers", style = MaterialTheme.typography.titleLarge)
+                    Text(strings.serversBtn, style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(2.dp))
                     Text(
                         title,
@@ -909,7 +940,7 @@ fun StreamPickerModal(
                 }
                 TvIconCircleButton(
                     icon = Icons.Rounded.Close,
-                    contentDescription = "Close",
+                    contentDescription = strings.closeBtn,
                     onClick = onClose,
                     sizeDp = 34,
                     modifier = Modifier.focusRequester(closeFocus),
@@ -939,7 +970,7 @@ fun StreamPickerModal(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "No servers returned by active sources. Add a TorBox key, Stremio stream addon, or Jellyfin server in Settings → Sources.",
+                        strings.detailNoServersFound,
                         style = MaterialTheme.typography.bodyLarge,
                         color = CouchColors.TextSecondary,
                     )
@@ -982,7 +1013,7 @@ fun StreamPickerModal(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
-                                        if (group.isCached) TagChip("Instant", highlighted)
+                                        if (group.isCached) TagChip(strings.streamInstantTag, highlighted)
                                         if (group.audioLanguage.isNotBlank()) TagChip(group.audioLanguage, highlighted)
                                         if (group.audioChannels.isNotBlank()) TagChip(group.audioChannels, highlighted)
                                         if (group.hdrTag.isNotBlank()) TagChip(group.hdrTag, highlighted)
@@ -990,12 +1021,12 @@ fun StreamPickerModal(
                                         if (group.forcedSubtitlesLabel.isNotBlank()) {
                                             TagChip(group.forcedSubtitlesLabel, highlighted)
                                         } else if (group.hasSubtitles) {
-                                            TagChip("Subtitles", highlighted)
+                                            TagChip(strings.streamSubtitlesTag, highlighted)
                                         }
                                     }
                                     val subMeta = buildList {
-                                        add("Qualities: ${group.availableQualities.joinToString(", ")}")
-                                        if (!group.isCached && group.seeders != null) add("${group.seeders} seeders")
+                                        add("${strings.streamQualitiesPrefix} ${group.availableQualities.joinToString(", ")}")
+                                        if (!group.isCached && group.seeders != null) add("${group.seeders} ${strings.streamSeedersSuffix}")
                                     }.joinToString("  ·  ")
                                     if (subMeta.isNotBlank()) {
                                         Spacer(Modifier.height(4.dp))

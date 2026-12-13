@@ -223,7 +223,7 @@ fun SearchScreen(
                 .padding(top = if (isTv) 72.dp else 82.dp),
         ) {
             Column(modifier = Modifier.padding(horizontal = 48.dp)) {
-            Text("Search", style = MaterialTheme.typography.headlineMedium)
+            Text(strings.searchTitle, style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(14.dp))
 
             Row(
@@ -322,7 +322,7 @@ fun SearchScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Clear",
+                                    contentDescription = strings.clearBtn,
                                     tint = CouchColors.TextPrimary,
                                     modifier = Modifier.size(14.dp),
                                 )
@@ -406,7 +406,7 @@ fun SearchScreen(
                                     ) {
                                         Text(
                                             text = if (query.isEmpty()) {
-                                                "Search movies, shows, TMDB, TorBox, Jellyfin..."
+                                                strings.searchPlaceholderExtended
                                             } else {
                                                 query
                                             },
@@ -418,7 +418,7 @@ fun SearchScreen(
                                         )
                                         if (inputFocused) {
                                             Text(
-                                                text = "OK to search",
+                                                text = strings.searchTvOkHint,
                                                 color = CouchColors.TextSecondary,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Medium,
@@ -432,7 +432,7 @@ fun SearchScreen(
                                 } else {
                                     if (query.isEmpty()) {
                                         Text(
-                                            text = "Type a title and press Search...",
+                                            text = strings.searchInputPrompt,
                                             color = CouchColors.TextMuted,
                                             fontSize = 14.sp,
                                         )
@@ -522,7 +522,7 @@ fun SearchScreen(
                             ) { highlighted ->
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Clear search",
+                                    contentDescription = strings.searchClearDesc,
                                     tint = if (highlighted) CouchColors.BgVoid else CouchColors.TextPrimary,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -794,7 +794,7 @@ fun SearchScreen(
                     }
                 }
                 results.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No matches for \"$query\".", style = MaterialTheme.typography.bodyLarge)
+                    Text(strings.searchNoMatchesTemplate.replace("{q}", query), style = MaterialTheme.typography.bodyLarge)
                 }
                 else -> {
                     val resGridKey = "${pageKey}::res"

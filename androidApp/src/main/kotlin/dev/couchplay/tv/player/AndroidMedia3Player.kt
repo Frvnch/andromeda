@@ -1448,7 +1448,7 @@ fun AndroidMedia3Player(
             ) { highlighted ->
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Play",
+                    contentDescription = strings.playerPlay,
                     tint = if (highlighted) CouchColors.BgVoid else Color.White,
                     modifier = Modifier.size(36.dp),
                 )
@@ -1465,11 +1465,11 @@ fun AndroidMedia3Player(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Unable to Play Server", style = MaterialTheme.typography.titleLarge)
+                Text(strings.playerUnableToPlayServer, style = MaterialTheme.typography.titleLarge)
                 Text(playerError ?: "", style = MaterialTheme.typography.bodyLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton("Switch Server", primary = true, compact = true, onClick = { openPlayerSheet(PlayerSheet.STREAMS) })
-                    TvActionButton("Back", compact = true, onClick = onExit)
+                    TvActionButton(strings.playerSwitchServer, primary = true, compact = true, onClick = { openPlayerSheet(PlayerSheet.STREAMS) })
+                    TvActionButton(strings.backBtn, compact = true, onClick = onExit)
                 }
             }
         }
@@ -1626,7 +1626,7 @@ fun AndroidMedia3Player(
                             }
                             if (nextEpisode != null) {
                                 TvActionButton(
-                                    label = "Next: S${nextEpisode.season}E${nextEpisode.episode}",
+                                    label = "${strings.playerNextEpisodePrefix} S${nextEpisode.season}E${nextEpisode.episode}",
                                     compact = true,
                                     onClick = { onPlayEpisode(nextEpisode) },
                                 )
@@ -1756,7 +1756,7 @@ fun AndroidMedia3Player(
                             if (hasSeekableTimeline) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.Replay10,
-                                    contentDescription = "Back 10s",
+                                    contentDescription = strings.playerBack10s,
                                     onClick = { performAcceleratedSeek(-1) },
                                     modifier = hudControlModifier(PlayerHudControlId.REPLAY_10),
                                 )
@@ -1770,7 +1770,7 @@ fun AndroidMedia3Player(
                             if (hasSeekableTimeline) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.Forward10,
-                                    contentDescription = "Forward 10s",
+                                    contentDescription = strings.playerForward10s,
                                     onClick = { performAcceleratedSeek(+1) },
                                     modifier = hudControlModifier(PlayerHudControlId.FORWARD_10),
                                 )
@@ -1795,20 +1795,20 @@ fun AndroidMedia3Player(
                         ) {
                             HudIconCircle(
                                 icon = Icons.Rounded.Subtitles,
-                                contentDescription = "Subtitles",
+                                contentDescription = strings.playerSubtitles,
                                 onClick = { openPlayerSheet(PlayerSheet.SUBTITLES) },
                                 modifier = hudControlModifier(PlayerHudControlId.SUBTITLES),
                             )
                             HudIconCircle(
                                 icon = Icons.Rounded.GraphicEq,
-                                contentDescription = "Audio",
+                                contentDescription = strings.playerAudio,
                                 onClick = { openPlayerSheet(PlayerSheet.AUDIO) },
                                 modifier = hudControlModifier(PlayerHudControlId.AUDIO),
                             )
                             if (!isLiveStream) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.Speed,
-                                    contentDescription = "Speed",
+                                    contentDescription = strings.playerSpeed,
                                     onClick = { openPlayerSheet(PlayerSheet.SPEED) },
                                     modifier = hudControlModifier(PlayerHudControlId.SPEED),
                                 )
@@ -1816,7 +1816,7 @@ fun AndroidMedia3Player(
                             if (allStreams.isNotEmpty() && !isLiveStream) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.HighQuality,
-                                    contentDescription = "Quality",
+                                    contentDescription = strings.playerQuality,
                                     onClick = { openPlayerSheet(PlayerSheet.QUALITY) },
                                     modifier = hudControlModifier(PlayerHudControlId.QUALITY),
                                 )
@@ -1824,7 +1824,7 @@ fun AndroidMedia3Player(
                             if (allStreams.isNotEmpty()) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.Layers,
-                                    contentDescription = "Servers",
+                                    contentDescription = strings.playerServers,
                                     onClick = { openPlayerSheet(PlayerSheet.STREAMS) },
                                     modifier = hudControlModifier(PlayerHudControlId.SERVERS),
                                 )
@@ -1832,14 +1832,14 @@ fun AndroidMedia3Player(
                             if (detail != null && detail.seasons.isNotEmpty() && !isLiveStream) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.VideoLibrary,
-                                    contentDescription = "Episodes",
+                                    contentDescription = strings.playerEpisodes,
                                     onClick = { openPlayerSheet(PlayerSheet.EPISODES) },
                                     modifier = hudControlModifier(PlayerHudControlId.EPISODES),
                                 )
                             }
                             HudIconCircle(
                                 icon = Icons.Rounded.Close,
-                                contentDescription = "Exit",
+                                contentDescription = strings.playerExit,
                                 onClick = onExit,
                                 modifier = hudControlModifier(PlayerHudControlId.EXIT),
                             )
@@ -2168,9 +2168,10 @@ private fun HudPrimaryPlayButton(
         scaleOnFocus = 1.08f,
     ) { focused ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val playStrings = LocalAppStrings.current
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
+                contentDescription = if (isPlaying) playStrings.playerPause else playStrings.playerPlay,
                 tint = if (focused || accentColor == Color.White) CouchColors.BgVoid else Color.White,
                 modifier = Modifier.size(22.dp),
             )
@@ -2218,6 +2219,7 @@ private fun PlayerSideSheet(
     onClose: () -> Unit,
     returnFocusRequester: FocusRequester? = null,
 ) {
+    val strings = LocalAppStrings.current
     val closeFocus = remember { FocusRequester() }
     val activeItemFocus = remember { FocusRequester() }
     val sheetListState = rememberLazyListState()
@@ -2306,19 +2308,19 @@ private fun PlayerSideSheet(
                 ) {
                     Text(
                         text = when (sheet) {
-                            PlayerSheet.SUBTITLES -> "Subtitles & Style"
-                            PlayerSheet.AUDIO -> "Audio Tracks"
-                            PlayerSheet.SPEED -> "Playback Speed"
-                            PlayerSheet.QUALITY -> "Quality"
-                            PlayerSheet.STREAMS -> "Servers"
-                            PlayerSheet.EPISODES -> "Season $currentSeason"
+                            PlayerSheet.SUBTITLES -> strings.playerSubtitlesAndStyle
+                            PlayerSheet.AUDIO -> strings.playerAudioTracks
+                            PlayerSheet.SPEED -> strings.playerPlaybackSpeed
+                            PlayerSheet.QUALITY -> strings.playerQuality
+                            PlayerSheet.STREAMS -> strings.playerServers
+                            PlayerSheet.EPISODES -> "${strings.seasonLabel} $currentSeason"
                             PlayerSheet.NONE -> ""
                         },
                         style = MaterialTheme.typography.titleLarge,
                     )
                     TvIconCircleButton(
                         icon = Icons.Rounded.Close,
-                        contentDescription = "Close",
+                        contentDescription = strings.closeBtn,
                         sizeDp = 34,
                         onClick = onClose,
                         modifier = Modifier.focusRequester(closeFocus),
@@ -2338,7 +2340,7 @@ private fun PlayerSideSheet(
                             val isOffSelected = subtitlesDisabled || activeSubId == null
                             item {
                                 SheetChoiceRow(
-                                    label = "Off",
+                                    label = strings.playerOff,
                                     selected = isOffSelected,
                                     modifier = if (isOffSelected) Modifier.focusRequester(activeItemFocus) else Modifier,
                                     onClick = onDisableSubtitles,
@@ -2347,7 +2349,7 @@ private fun PlayerSideSheet(
                             if (subtitleTracks.isEmpty()) {
                                 item {
                                     Text(
-                                        text = "No English or French subtitles available",
+                                        text = strings.playerNoSubtitlesAvailable,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = CouchColors.TextMuted,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -2370,14 +2372,14 @@ private fun PlayerSideSheet(
                             HorizontalDivider(color = Color(0x14FFFFFF))
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "CAPTION STYLE",
+                                strings.playerCaptionStyleHeading,
                                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                                 color = CouchColors.TextMuted,
                             )
                         }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Size", style = MaterialTheme.typography.titleMedium)
+                                Text(strings.playerSizeLabel, style = MaterialTheme.typography.titleMedium)
                                 SegmentedPillRow(
                                     options = listOf(18f to "S", 24f to "M", 30f to "L", 36f to "XL"),
                                     selected = when {
@@ -2394,7 +2396,7 @@ private fun PlayerSideSheet(
                         }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Color", style = MaterialTheme.typography.titleMedium)
+                                Text(strings.playerColorLabel, style = MaterialTheme.typography.titleMedium)
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     TV_SUB_COLOR_SWATCHES.forEach { (argb, name) ->
                                         val isSel = subtitleStyle.textColorArgb == argb
@@ -2419,9 +2421,13 @@ private fun PlayerSideSheet(
                         }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Background", style = MaterialTheme.typography.titleMedium)
+                                Text(strings.playerBackgroundLabel, style = MaterialTheme.typography.titleMedium)
                                 SegmentedPillRow(
-                                    options = listOf(0.0f to "None", 0.35f to "Soft", 0.75f to "Dark"),
+                                    options = listOf(
+                                        0.0f to strings.playerBgNone,
+                                        0.35f to strings.playerBgSoft,
+                                        0.75f to strings.playerBgDark,
+                                    ),
                                     selected = when {
                                         subtitleStyle.bgOpacity < 0.15f -> 0.0f
                                         subtitleStyle.bgOpacity < 0.55f -> 0.35f
@@ -2435,19 +2441,19 @@ private fun PlayerSideSheet(
                         }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Edge & Position", style = MaterialTheme.typography.titleMedium)
+                                Text(strings.playerEdgeAndPosition, style = MaterialTheme.typography.titleMedium)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TvActionButton(
                                         label = when (subtitleStyle.edgeType) {
-                                            1 -> "Outline"
-                                            2 -> "Shadow"
-                                            else -> "No Edge"
+                                            1 -> strings.playerEdgeOutline
+                                            2 -> strings.playerEdgeShadow
+                                            else -> strings.playerEdgeNone
                                         },
                                         compact = true,
                                         onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(edgeType = (subtitleStyle.edgeType + 1) % 3)) },
                                     )
                                     TvActionButton(
-                                        label = if (subtitleStyle.bottomMarginPct < 0.12f) "Bottom: Low" else "Bottom: Raised",
+                                        label = if (subtitleStyle.bottomMarginPct < 0.12f) strings.playerBottomLow else strings.playerBottomRaised,
                                         compact = true,
                                         onClick = {
                                             val nextMargin = if (subtitleStyle.bottomMarginPct < 0.12f) 0.14f else 0.06f
@@ -2461,7 +2467,7 @@ private fun PlayerSideSheet(
 
                     PlayerSheet.AUDIO -> {
                         if (audioTracks.isEmpty()) {
-                            item { Text("Default audio track only.", style = MaterialTheme.typography.bodyLarge) }
+                            item { Text(strings.playerDefaultAudioOnly, style = MaterialTheme.typography.bodyLarge) }
                         } else {
                             val activeAudioId = audioTracks.firstOrNull { it.selected }?.id ?: audioTracks.first().id
                             items(audioTracks, key = { it.id }) { tr ->
@@ -2479,7 +2485,7 @@ private fun PlayerSideSheet(
                         items(speeds) { spd ->
                             val isSel = kotlin.math.abs(currentSpeed - spd) < 0.01f
                             SheetChoiceRow(
-                                label = if (spd == 1.0f) "1.0× Normal" else "${spd}×",
+                                label = if (spd == 1.0f) strings.playerSpeedNormal else "${spd}×",
                                 selected = isSel,
                                 modifier = if (spd == activeSpeed) Modifier.focusRequester(activeItemFocus) else Modifier,
                             ) { onSelectSpeed(spd) }
@@ -2503,7 +2509,7 @@ private fun PlayerSideSheet(
                         if (playableStreams.size > 1) {
                             item {
                                 SheetChoiceRow(
-                                    label = "⚡ Auto-Test Next Server",
+                                    label = strings.playerAutoTestNextServer,
                                     selected = false,
                                 ) {
                                     val next = playableStreams.firstOrNull { it.id != currentStream.id } ?: playableStreams.first()
@@ -2516,12 +2522,12 @@ private fun PlayerSideSheet(
                         items(serverGroups, key = { it.groupKey }) { group ->
                             val chosen = group.bestVariantFor(currentStream.qualityTag.ifBlank { "1080p" })
                             val tags = listOfNotNull(
-                                "Instant".takeIf { group.isCached },
+                                strings.streamInstantTag.takeIf { group.isCached },
                                 group.audioLanguage.takeIf { it.isNotBlank() },
                                 group.audioChannels.takeIf { it.isNotBlank() },
                                 group.hdrTag.takeIf { it.isNotBlank() },
                                 group.forcedSubtitlesLabel.takeIf { it.isNotBlank() },
-                                group.seeders?.takeIf { !group.isCached }?.let { "$it seeders" },
+                                group.seeders?.takeIf { !group.isCached }?.let { "$it ${strings.streamSeedersSuffix}" },
                             ).joinToString(" · ")
                             SheetChoiceRow(
                                 label = if (tags.isNotBlank()) "${group.displayName} · $tags" else group.displayName,

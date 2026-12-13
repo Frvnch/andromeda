@@ -82,6 +82,7 @@ import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.groupedSurface
 import dev.couchplay.shared.ui.components.isTvSelectKey
 import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.delay
 
@@ -100,6 +101,7 @@ fun SourcesScreen(
     onStopCompanion: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val strings = LocalAppStrings.current
     var activeAddTab by remember { mutableStateOf(StandaloneSourceTab.TORBOX) }
 
     var torboxApiKey by remember { mutableStateOf("") }
@@ -138,17 +140,17 @@ fun SourcesScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Media Sources", style = MaterialTheme.typography.headlineMedium)
+                        Text(strings.sourcesTitle, style = MaterialTheme.typography.headlineMedium)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Modular connections for TorBox Cloud, Stremio addons, and Jellyfin servers.",
+                            strings.sourcesSubtitle,
                             style = MaterialTheme.typography.bodyLarge,
                         )
                     }
                     if (onStartCompanion != null) {
                         Spacer(Modifier.width(12.dp))
                         TvActionButton(
-                            label = "Phone Setup",
+                            label = strings.sourcesPhoneSetupBtn,
                             leadingIcon = Icons.Rounded.QrCode2,
                             primary = false,
                             compact = true,
@@ -165,7 +167,7 @@ fun SourcesScreen(
             item(key = "connected_sources") {
                 Column(modifier = Modifier.widthIn(max = 920.dp).fillMaxWidth()) {
                     Text(
-                        "CONNECTED LIBRARIES",
+                        strings.sourcesConnectedHeading,
                         style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                         color = CouchColors.TextMuted,
                         modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
@@ -230,7 +232,7 @@ fun SourcesScreen(
                                 if (src.type != SourceType.DEMO) {
                                     TvIconCircleButton(
                                         icon = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Remove",
+                                        contentDescription = strings.adminRemoveBtn,
                                         sizeDp = 34,
                                         onClick = { onRemoveSource(src.id) },
                                     )
@@ -258,14 +260,14 @@ fun SourcesScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            "ADD CONNECTION",
+                            strings.sourcesAddConnectionHeading,
                             style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                             color = CouchColors.TextMuted,
                         )
                         SegmentedPillRow(
                             options = listOf(
                                 StandaloneSourceTab.TORBOX to "TorBox",
-                                StandaloneSourceTab.STREMIO to "Stremio Addon",
+                                StandaloneSourceTab.STREMIO to if (strings.isFrench) "Module Stremio" else "Stremio Addon",
                                 StandaloneSourceTab.JELLYFIN to "Jellyfin",
                             ),
                             selected = activeAddTab,
@@ -282,25 +284,25 @@ fun SourcesScreen(
                     ) {
                         when (activeAddTab) {
                             StandaloneSourceTab.TORBOX -> {
-                                Text("TorBox Streaming", style = MaterialTheme.typography.titleLarge)
+                                Text(strings.sourcesTorboxTitle, style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    "Enter your TorBox API key from torbox.app/settings to enable instant 4K and HD streaming across the catalog.",
+                                    strings.sourcesTorboxDesc,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                                 TvTextField(
                                     value = torboxApiKey,
                                     onValueChange = { torboxApiKey = it },
-                                    placeholder = "TorBox API Key",
+                                    placeholder = strings.adminTorboxTitle,
                                     isPassword = true,
                                 )
                                 TvTextField(
                                     value = torboxName,
                                     onValueChange = { torboxName = it },
-                                    placeholder = "Display Name (e.g. TorBox Cloud)",
+                                    placeholder = strings.sourcesTorboxNamePlaceholder,
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 TvActionButton(
-                                    label = "Verify & Connect TorBox",
+                                    label = strings.sourcesVerifyTorboxBtn,
                                     leadingIcon = Icons.Rounded.Add,
                                     primary = true,
                                     onClick = {
@@ -311,24 +313,24 @@ fun SourcesScreen(
                             }
 
                             StandaloneSourceTab.STREMIO -> {
-                                Text("Stremio-Compatible Addon", style = MaterialTheme.typography.titleLarge)
+                                Text(strings.sourcesStremioTitle, style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    "Add any Stremio catalog or stream addon manifest URL (Comet, AIOStreams, MediaFusion).",
+                                    strings.sourcesStremioDesc,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                                 TvTextField(
                                     value = stremioUrl,
                                     onValueChange = { stremioUrl = it },
-                                    placeholder = "Manifest URL (https://.../manifest.json)",
+                                    placeholder = strings.sourcesStremioUrlPlaceholder,
                                 )
                                 TvTextField(
                                     value = stremioName,
                                     onValueChange = { stremioName = it },
-                                    placeholder = "Display Name (optional — auto-detected)",
+                                    placeholder = strings.sourcesStremioNamePlaceholder,
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 TvActionButton(
-                                    label = "Add Stremio Addon",
+                                    label = strings.sourcesAddStremioBtn,
                                     leadingIcon = Icons.Rounded.Add,
                                     primary = true,
                                     onClick = {
@@ -340,35 +342,35 @@ fun SourcesScreen(
                             }
 
                             StandaloneSourceTab.JELLYFIN -> {
-                                Text("Jellyfin Media Server", style = MaterialTheme.typography.titleLarge)
+                                Text(strings.sourcesJellyfinTitle, style = MaterialTheme.typography.titleLarge)
                                 TvTextField(
                                     value = jfUrl,
                                     onValueChange = { jfUrl = it },
-                                    placeholder = "Server URL (e.g. http://192.168.0.50:8096)",
+                                    placeholder = strings.sourcesJellyfinUrlPlaceholder,
                                 )
                                 TvTextField(
                                     value = jfName,
                                     onValueChange = { jfName = it },
-                                    placeholder = "Server Name",
+                                    placeholder = strings.sourcesJellyfinNamePlaceholder,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     TvTextField(
                                         value = jfUser,
                                         onValueChange = { jfUser = it },
-                                        placeholder = "Username",
+                                        placeholder = strings.sourcesUsernamePlaceholder,
                                         modifier = Modifier.weight(1f),
                                     )
                                     TvTextField(
                                         value = jfPass,
                                         onValueChange = { jfPass = it },
-                                        placeholder = "Password",
+                                        placeholder = strings.sourcesPasswordPlaceholder,
                                         isPassword = true,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
                                 Spacer(Modifier.height(2.dp))
                                 TvActionButton(
-                                    label = "Sign In & Connect Jellyfin",
+                                    label = strings.sourcesConnectJellyfinBtn,
                                     leadingIcon = Icons.Rounded.Add,
                                     primary = true,
                                     onClick = {
@@ -405,9 +407,9 @@ fun SourcesScreen(
                             .padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Quick Setup from Phone or Mac", style = MaterialTheme.typography.titleLarge)
+                        Text(strings.sourcesQuickSetupTitle, style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "Open this URL in any browser on the same Wi-Fi to paste your TorBox API key, Stremio addon URLs, Jellyfin credentials, or Simkl Client ID:",
+                            strings.sourcesQuickSetupDesc,
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         Box(
@@ -418,14 +420,14 @@ fun SourcesScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = companionUrl ?: "Starting local server...",
+                                text = companionUrl ?: strings.onboardingStartingServer,
                                 color = Color.White,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
                         TvActionButton(
-                            label = "Done",
+                            label = strings.updateDoneBtn,
                             primary = true,
                             onClick = {
                                 showCompanionModal = false
@@ -619,8 +621,9 @@ fun TvTextField(
                     modifier = Modifier.weight(1f),
                 )
                 if (containerFocused) {
+                    val tvStrings = LocalAppStrings.current
                     Text(
-                        text = "OK to type",
+                        text = tvStrings.okToTypeHint,
                         color = CouchColors.TextSecondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
