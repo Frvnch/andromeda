@@ -1,5 +1,6 @@
 package dev.couchplay.shared.data.cloud
 
+import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.platform.createPlatformHttpClient
 import dev.couchplay.shared.platform.urlEncode
 import io.ktor.client.HttpClient
@@ -580,14 +581,17 @@ class CloudAccountClient(
         snapshot: CloudProfileSnapshot,
         simklSecrets: CloudSimklSecrets,
         username: String? = null,
+        avatarId: String? = null,
     ): CloudActionResult = withContext(Dispatchers.Default) {
         val base = normalizeBaseUrl(rawBaseUrl)
         if (base.isBlank() || sessionToken.isBlank()) {
             return@withContext CloudActionResult(false)
         }
         try {
+            val cleanAvatarId = ProfileAvatarCatalog.sanitizeAvatarId(avatarId)
             val payload = buildJsonObject {
                 if (!username.isNullOrBlank()) put("username", username.trim())
+                if (cleanAvatarId != null) put("avatarId", cleanAvatarId)
                 put("avatarColorHex", avatarColorHex)
                 if (avatarImageUrl != null &&
                     (avatarImageUrl.startsWith("http://", true) || avatarImageUrl.startsWith("https://", true))

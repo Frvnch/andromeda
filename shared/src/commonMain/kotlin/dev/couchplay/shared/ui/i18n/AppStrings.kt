@@ -297,6 +297,13 @@ data class AppStrings(
     val ratingsClickToPlay: String,
     val ratingsUpcomingEpisode: String,
     val ratingsPoweredBy: String,
+    // Character Profile Avatars
+    val chooseYourCharacterTitle: String,
+    val chooseYourCharacterSubtitle: String,
+    val skipForNowBtn: String,
+    val changeAvatarBtn: String,
+    val saveAvatarBtn: String,
+    val profileSectionTitle: String,
 ) {
     fun categoryLabel(category: ContentCategory): String = when (category) {
         ContentCategory.MOVIES -> catMovies
@@ -596,6 +603,12 @@ val EnglishStrings = AppStrings(
     ratingsClickToPlay = "Click to play",
     ratingsUpcomingEpisode = "Upcoming episode",
     ratingsPoweredBy = "Ratings by",
+    chooseYourCharacterTitle = "Choose Your Character",
+    chooseYourCharacterSubtitle = "Pick a character avatar for your profile. It syncs across all your devices.",
+    skipForNowBtn = "Skip for Now",
+    changeAvatarBtn = "Change Avatar",
+    saveAvatarBtn = "Save Avatar",
+    profileSectionTitle = "Profile & Avatar",
 )
 
 val FrenchStrings = AppStrings(
@@ -879,6 +892,12 @@ val FrenchStrings = AppStrings(
     ratingsClickToPlay = "Cliquez pour lire",
     ratingsUpcomingEpisode = "Épisode à venir",
     ratingsPoweredBy = "Notes par",
+    chooseYourCharacterTitle = "Choisissez votre personnage",
+    chooseYourCharacterSubtitle = "Choisissez un personnage pour votre profil. Il se synchronise sur tous vos appareils.",
+    skipForNowBtn = "Passer",
+    changeAvatarBtn = "Changer d'avatar",
+    saveAvatarBtn = "Enregistrer",
+    profileSectionTitle = "Profil et avatar",
 )
 
 fun stringsForLanguage(code: String): AppStrings =

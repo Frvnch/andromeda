@@ -119,6 +119,7 @@ data class UserPreferences(
 data class UserProfile(
     val id: String,
     val name: String,
+    val avatarId: String? = null,
     val avatarColorHex: String = "#FFAC30",
     val avatarImagePath: String? = null,
     val isOwner: Boolean = false,

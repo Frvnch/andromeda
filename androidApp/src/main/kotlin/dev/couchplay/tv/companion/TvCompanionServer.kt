@@ -137,6 +137,7 @@ class TvCompanionServer(
                     avatarImageUrl = cloudUser.avatarImageUrl,
                     snapshot = res.profileState,
                     replaceInitialProfile = replaceInitial,
+                    avatarId = cloudUser.avatarId,
                 )
                 if (res.sessionToken.isNotBlank()) {
                     secretStore.putSecret("cloud_session_${created.id}", res.sessionToken)

@@ -646,8 +646,9 @@ private fun HeaderBellButton(
 }
 
 /**
- * Shared circular avatar renderer supporting custom local/remote profile pictures (PFP)
- * with graceful fallback to the profile's accent color + uppercase initial.
+ * Shared Netflix-style rounded-square character avatar renderer.
+ * Uses the profile's validated character [UserProfile.avatarId] with graceful fallback
+ * to `classic_red_smile` for legacy profiles without a chosen character.
  */
 @Composable
 fun ProfileAvatarView(
@@ -656,43 +657,14 @@ fun ProfileAvatarView(
     invertedFallback: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val avatarColor = remember(profile.avatarColorHex) { parseHexColor(profile.avatarColorHex) }
-    val rawPath = profile.avatarImagePath?.trim().orEmpty()
-    val model = remember(rawPath) {
-        when {
-            rawPath.isEmpty() -> null
-            rawPath.startsWith("/") -> "file://$rawPath"
-            else -> rawPath
-        }
-    }
-    var imageFailed by remember(model) { mutableStateOf(false) }
-
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(if (invertedFallback) CouchColors.BgVoid else avatarColor),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (model != null && !imageFailed) {
-            AsyncImage(
-                model = model,
-                contentDescription = "${profile.name} profile picture",
-                contentScale = ContentScale.Crop,
-                onError = { imageFailed = true },
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            val fontSp = (size.value * 0.42f).coerceIn(11f, 30f).sp
-            Text(
-                text = profile.name.take(1).uppercase(),
-                color = if (invertedFallback) Color.White else CouchColors.BgVoid,
-                fontWeight = FontWeight.Bold,
-                fontSize = fontSp,
-                lineHeight = (fontSp.value + 1f).sp,
-            )
-        }
-    }
+    val _unused = invertedFallback
+    ProfileAvatar(
+        avatarId = profile.avatarId,
+        size = size,
+        contentDescription = "${profile.name} profile picture",
+        cornerRadius = if (size <= 36.dp) 9.dp else 11.dp,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -704,7 +676,7 @@ private fun ProfileAvatarButton(
     FocusableSurface(
         onClick = onClick,
         modifier = modifier.size(38.dp),
-        shape = CircleShape,
+        shape = RoundedCornerShape(10.dp),
         containerColor = Color(0x28FFFFFF),
         focusedContainerColor = CouchColors.FocusWhite,
         border = BorderStroke(0.75.dp, Color(0x38FFFFFF)),

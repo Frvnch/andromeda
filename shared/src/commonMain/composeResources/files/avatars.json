@@ -1,0 +1,271 @@
+{
+  "categories": [
+    {
+      "id": "dune",
+      "label_en": "Dune / Arrakis",
+      "label_fr": "Dune / Arrakis"
+    },
+    {
+      "id": "classics",
+      "label_en": "Classic Faces",
+      "label_fr": "Classiques"
+    },
+    {
+      "id": "animals",
+      "label_en": "Animals",
+      "label_fr": "Animaux"
+    },
+    {
+      "id": "scifi",
+      "label_en": "Sci-Fi & Cosmic",
+      "label_fr": "Sci-Fi & Espace"
+    },
+    {
+      "id": "heroes",
+      "label_en": "Heroes & Legends",
+      "label_fr": "Héros & Légendes"
+    }
+  ],
+  "avatars": [
+    {
+      "id": "dune_paul",
+      "category": "dune",
+      "label_en": "Paul Atreides",
+      "label_fr": "Paul Atréides",
+      "svg": "avatar_dune_paul.svg",
+      "png": "avatar_dune_paul.png"
+    },
+    {
+      "id": "dune_sandworm",
+      "category": "dune",
+      "label_en": "Sandworm",
+      "label_fr": "Ver des sables",
+      "svg": "avatar_dune_sandworm.svg",
+      "png": "avatar_dune_sandworm.png"
+    },
+    {
+      "id": "dune_chani",
+      "category": "dune",
+      "label_en": "Chani",
+      "label_fr": "Chani",
+      "svg": "avatar_dune_chani.svg",
+      "png": "avatar_dune_chani.png"
+    },
+    {
+      "id": "dune_stilgar",
+      "category": "dune",
+      "label_en": "Stilgar",
+      "label_fr": "Stilgar",
+      "svg": "avatar_dune_stilgar.svg",
+      "png": "avatar_dune_stilgar.png"
+    },
+    {
+      "id": "dune_jessica",
+      "category": "dune",
+      "label_en": "Lady Jessica",
+      "label_fr": "Dame Jessica",
+      "svg": "avatar_dune_jessica.svg",
+      "png": "avatar_dune_jessica.png"
+    },
+    {
+      "id": "dune_feyd",
+      "category": "dune",
+      "label_en": "Feyd-Rautha",
+      "label_fr": "Feyd-Rautha",
+      "svg": "avatar_dune_feyd.svg",
+      "png": "avatar_dune_feyd.png"
+    },
+    {
+      "id": "classic_red_smile",
+      "category": "classics",
+      "label_en": "Crimson Smile",
+      "label_fr": "Sourire Rouge",
+      "svg": "avatar_classic_red_smile.svg",
+      "png": "avatar_classic_red_smile.png"
+    },
+    {
+      "id": "classic_blue_cool",
+      "category": "classics",
+      "label_en": "Cobalt Cool",
+      "label_fr": "Bleu Cool",
+      "svg": "avatar_classic_blue_cool.svg",
+      "png": "avatar_classic_blue_cool.png"
+    },
+    {
+      "id": "classic_teal_wink",
+      "category": "classics",
+      "label_en": "Teal Wink",
+      "label_fr": "Clin d'œil",
+      "svg": "avatar_classic_teal_wink.svg",
+      "png": "avatar_classic_teal_wink.png"
+    },
+    {
+      "id": "classic_gold_joy",
+      "category": "classics",
+      "label_en": "Sunny Grin",
+      "label_fr": "Sourire Soleil",
+      "svg": "avatar_classic_gold_joy.svg",
+      "png": "avatar_classic_gold_joy.png"
+    },
+    {
+      "id": "classic_purple_chill",
+      "category": "classics",
+      "label_en": "Violet Chill",
+      "label_fr": "Violet Détendu",
+      "svg": "avatar_classic_purple_chill.svg",
+      "png": "avatar_classic_purple_chill.png"
+    },
+    {
+      "id": "classic_coral_star",
+      "category": "classics",
+      "label_en": "Coral Star",
+      "label_fr": "Étoile Corail",
+      "svg": "avatar_classic_coral_star.svg",
+      "png": "avatar_classic_coral_star.png"
+    },
+    {
+      "id": "char_fox",
+      "category": "animals",
+      "label_en": "Fox",
+      "label_fr": "Renard",
+      "svg": "avatar_char_fox.svg",
+      "png": "avatar_char_fox.png"
+    },
+    {
+      "id": "char_cat",
+      "category": "animals",
+      "label_en": "Midnight Cat",
+      "label_fr": "Chat Nocturne",
+      "svg": "avatar_char_cat.svg",
+      "png": "avatar_char_cat.png"
+    },
+    {
+      "id": "char_panda",
+      "category": "animals",
+      "label_en": "Panda",
+      "label_fr": "Panda",
+      "svg": "avatar_char_panda.svg",
+      "png": "avatar_char_panda.png"
+    },
+    {
+      "id": "char_owl",
+      "category": "animals",
+      "label_en": "Night Owl",
+      "label_fr": "Hibou",
+      "svg": "avatar_char_owl.svg",
+      "png": "avatar_char_owl.png"
+    },
+    {
+      "id": "char_bear",
+      "category": "animals",
+      "label_en": "Grizzly Bear",
+      "label_fr": "Ours",
+      "svg": "avatar_char_bear.svg",
+      "png": "avatar_char_bear.png"
+    },
+    {
+      "id": "char_penguin",
+      "category": "animals",
+      "label_en": "Ice Penguin",
+      "label_fr": "Pingouin",
+      "svg": "avatar_char_penguin.svg",
+      "png": "avatar_char_penguin.png"
+    },
+    {
+      "id": "char_astronaut",
+      "category": "scifi",
+      "label_en": "Astronaut",
+      "label_fr": "Astronaute",
+      "svg": "avatar_char_astronaut.svg",
+      "png": "avatar_char_astronaut.png"
+    },
+    {
+      "id": "char_alien",
+      "category": "scifi",
+      "label_en": "Cosmic Alien",
+      "label_fr": "Extraterrestre",
+      "svg": "avatar_char_alien.svg",
+      "png": "avatar_char_alien.png"
+    },
+    {
+      "id": "char_robot",
+      "category": "scifi",
+      "label_en": "Mecha Bot",
+      "label_fr": "Robot",
+      "svg": "avatar_char_robot.svg",
+      "png": "avatar_char_robot.png"
+    },
+    {
+      "id": "char_cyber",
+      "category": "scifi",
+      "label_en": "Cyber Hero",
+      "label_fr": "Cyber Héros",
+      "svg": "avatar_char_cyber.svg",
+      "png": "avatar_char_cyber.png"
+    },
+    {
+      "id": "char_monster",
+      "category": "scifi",
+      "label_en": "Star Monster",
+      "label_fr": "Petit Monstre",
+      "svg": "avatar_char_monster.svg",
+      "png": "avatar_char_monster.png"
+    },
+    {
+      "id": "char_ghost",
+      "category": "scifi",
+      "label_en": "Boo Ghost",
+      "label_fr": "Fantôme",
+      "svg": "avatar_char_ghost.svg",
+      "png": "avatar_char_ghost.png"
+    },
+    {
+      "id": "char_ninja",
+      "category": "heroes",
+      "label_en": "Shadow Ninja",
+      "label_fr": "Ninja",
+      "svg": "avatar_char_ninja.svg",
+      "png": "avatar_char_ninja.png"
+    },
+    {
+      "id": "char_wizard",
+      "category": "heroes",
+      "label_en": "Wizard",
+      "label_fr": "Sorcier",
+      "svg": "avatar_char_wizard.svg",
+      "png": "avatar_char_wizard.png"
+    },
+    {
+      "id": "char_pirate",
+      "category": "heroes",
+      "label_en": "Sea Pirate",
+      "label_fr": "Pirate",
+      "svg": "avatar_char_pirate.svg",
+      "png": "avatar_char_pirate.png"
+    },
+    {
+      "id": "char_dragon",
+      "category": "heroes",
+      "label_en": "Baby Dragon",
+      "label_fr": "Dragon",
+      "svg": "avatar_char_dragon.svg",
+      "png": "avatar_char_dragon.png"
+    },
+    {
+      "id": "char_knight",
+      "category": "heroes",
+      "label_en": "Silver Knight",
+      "label_fr": "Chevalier",
+      "svg": "avatar_char_knight.svg",
+      "png": "avatar_char_knight.png"
+    },
+    {
+      "id": "char_hero",
+      "category": "heroes",
+      "label_en": "Super Mask",
+      "label_fr": "Super Héros",
+      "svg": "avatar_char_hero.svg",
+      "png": "avatar_char_hero.png"
+    }
+  ]
+}

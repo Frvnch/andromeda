@@ -97,6 +97,7 @@ interface ParsedStremioManifest {
 interface UserRow {
   id: string;
   username: string;
+  avatar_id?: string | null;
   avatar_color: string;
   avatar_image_url: string | null;
   role: string;
@@ -153,6 +154,62 @@ interface CodeRequestRow {
 }
 
 const AVATAR_PALETTE = ["#8AB4F8", "#30D158", "#F5C518", "#FF6B6B", "#BF5AF2"];
+
+const VALID_AVATAR_IDS = new Set<string>([
+  // Dune / Arrakis
+  "dune_paul",
+  "dune_sandworm",
+  "dune_chani",
+  "dune_stilgar",
+  "dune_jessica",
+  "dune_feyd",
+  // Classic Faces
+  "classic_red_smile",
+  "classic_blue_cool",
+  "classic_teal_wink",
+  "classic_gold_joy",
+  "classic_purple_chill",
+  "classic_coral_star",
+  // Animals
+  "char_fox",
+  "char_cat",
+  "char_panda",
+  "char_owl",
+  "char_bear",
+  "char_penguin",
+  // Sci-Fi & Cosmic
+  "char_astronaut",
+  "char_alien",
+  "char_robot",
+  "char_cyber",
+  "char_monster",
+  "char_ghost",
+  // Heroes & Legends
+  "char_ninja",
+  "char_wizard",
+  "char_pirate",
+  "char_dragon",
+  "char_knight",
+  "char_hero",
+]);
+
+function sanitizeAvatarId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return VALID_AVATAR_IDS.has(trimmed) ? trimmed : null;
+}
+
+let usersAvatarColumnEnsured = false;
+
+async function ensureUsersAvatarColumn(env: Env): Promise<void> {
+  if (usersAvatarColumnEnsured) return;
+  try {
+    await env.DB.prepare("ALTER TABLE users ADD COLUMN avatar_id TEXT").run();
+  } catch {
+    // Column already exists or handled by schema.sql
+  }
+  usersAvatarColumnEnsured = true;
+}
 const IP_COOLDOWN_MS = 15 * 60 * 1000; // 1 request per 15 min per IP
 const IP_DAILY_LIMIT = 3; // max 3 requests per 24h per IP
 const NAME_COOLDOWN_MS = 30 * 60 * 1000; // 30 min per name
@@ -917,6 +974,7 @@ async function buildManagedUserDto(env: Env, user: UserRow) {
   return {
     id: user.id,
     username: user.username,
+    avatarId: sanitizeAvatarId(user.avatar_id),
     avatarColorHex: user.avatar_color,
     avatarImageUrl: user.avatar_image_url,
     status: user.status,
@@ -2360,12 +2418,13 @@ export async function handleRequest(
       const auth = await requireSession(request, env, "admin");
       if ("response" in auth) return auth.response;
 
-      const body = await readJsonBody<{ username?: string; avatarColorHex?: string }>(request);
+      const body = await readJsonBody<{ username?: string; avatarColorHex?: string; avatarId?: string | null }>(request);
       const username = (body?.username ?? "").trim();
       if (username.length < 2 || username.length > 32) {
         return errorResponse("Username must be between 2 and 32 characters.", 400);
       }
       const color = (body?.avatarColorHex ?? "#8AB4F8").trim() || "#8AB4F8";
+      const avatarId = sanitizeAvatarId(body?.avatarId);
 
       const existing = await env.DB.prepare(
         "SELECT id FROM users WHERE username = ? COLLATE NOCASE"
@@ -2376,12 +2435,13 @@ export async function handleRequest(
         return errorResponse(`A viewer named "${username}" already exists.`, 409, "duplicate_username");
       }
 
+      await ensureUsersAvatarColumn(env);
       const now = Date.now();
       const userId = randomId("usr", 8);
       await env.DB.prepare(
-        "INSERT INTO users (id, username, avatar_color, avatar_image_url, role, status, profile_state_json, encrypted_secrets_json, last_code_generated_at, last_redeemed_at, last_synced_at, created_at, updated_at) VALUES (?, ?, ?, NULL, 'viewer', 'active', '{}', '', ?, NULL, NULL, ?, ?)"
+        "INSERT INTO users (id, username, avatar_id, avatar_color, avatar_image_url, role, status, profile_state_json, encrypted_secrets_json, last_code_generated_at, last_redeemed_at, last_synced_at, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, 'viewer', 'active', '{}', '', ?, NULL, NULL, ?, ?)"
       )
-        .bind(userId, username, color, now, now, now)
+        .bind(userId, username, avatarId, color, now, now, now)
         .run();
 
       const { codeDisplay } = await createUniqueInviteCode(env, userId, "initial", now);
@@ -2601,6 +2661,7 @@ export async function handleRequest(
         user: {
           id: userRow.id,
           username: userRow.username,
+          avatarId: sanitizeAvatarId(userRow.avatar_id),
           avatarColorHex: userRow.avatar_color,
           avatarImageUrl: userRow.avatar_image_url,
           lastCodeGeneratedAt: userRow.last_code_generated_at,
@@ -2665,6 +2726,7 @@ export async function handleRequest(
         user: {
           id: userRow.id,
           username: userRow.username,
+          avatarId: sanitizeAvatarId(userRow.avatar_id),
           avatarColorHex: userRow.avatar_color,
           avatarImageUrl: userRow.avatar_image_url,
           lastCodeGeneratedAt: userRow.last_code_generated_at,
@@ -2761,6 +2823,7 @@ export async function handleRequest(
 
       const body = await readJsonBody<{
         username?: string;
+        avatarId?: string | null;
         avatarColorHex?: string;
         avatarImageUrl?: string | null;
         profileState?: Record<string, unknown>;
@@ -2770,6 +2833,7 @@ export async function handleRequest(
         return errorResponse("Invalid JSON payload.", 400);
       }
 
+      await ensureUsersAvatarColumn(env);
       const now = Date.now();
       const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
         .bind(auth.session.user_id)
@@ -2780,6 +2844,7 @@ export async function handleRequest(
           return errorResponse("Account disabled by Admin.", 403, "account_revoked");
         }
         const adminName = (body.username ?? "Admin").trim().slice(0, 32) || "Admin";
+        const adminAvatarId = sanitizeAvatarId(body.avatarId);
         const adminColor = (body.avatarColorHex ?? "#8AB4F8").trim() || "#8AB4F8";
         const rawImg = body.avatarImageUrl;
         const adminImg =
@@ -2793,9 +2858,9 @@ export async function handleRequest(
             : "";
 
         await env.DB.prepare(
-          "INSERT INTO users (id, username, avatar_color, avatar_image_url, role, status, profile_state_json, encrypted_secrets_json, last_code_generated_at, last_redeemed_at, last_synced_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'admin', 'active', ?, ?, NULL, NULL, ?, ?, ?)"
+          "INSERT INTO users (id, username, avatar_id, avatar_color, avatar_image_url, role, status, profile_state_json, encrypted_secrets_json, last_code_generated_at, last_redeemed_at, last_synced_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'admin', 'active', ?, ?, NULL, NULL, ?, ?, ?)"
         )
-          .bind(auth.session.user_id, adminName, adminColor, adminImg, profileStateJson, encryptedSecrets, now, now, now)
+          .bind(auth.session.user_id, adminName, adminAvatarId, adminColor, adminImg, profileStateJson, encryptedSecrets, now, now, now)
           .run();
 
         return jsonResponse({ ok: true, lastSyncedAt: now });
@@ -2809,6 +2874,10 @@ export async function handleRequest(
         auth.session.role === "admin" && body.username && body.username.trim().length > 0
           ? body.username.trim().slice(0, 32)
           : userRow.username;
+      const nextAvatarId =
+        body.avatarId !== undefined
+          ? (sanitizeAvatarId(body.avatarId) ?? (body.avatarId === null ? null : sanitizeAvatarId(userRow.avatar_id)))
+          : sanitizeAvatarId(userRow.avatar_id);
       const nextColor = (body.avatarColorHex ?? userRow.avatar_color).trim() || userRow.avatar_color;
       const rawImg = body.avatarImageUrl;
       const nextImg =
@@ -2825,9 +2894,9 @@ export async function handleRequest(
           : userRow.encrypted_secrets_json;
 
       await env.DB.prepare(
-        "UPDATE users SET username = ?, avatar_color = ?, avatar_image_url = ?, profile_state_json = ?, encrypted_secrets_json = ?, last_synced_at = ?, updated_at = ? WHERE id = ?"
+        "UPDATE users SET username = ?, avatar_id = ?, avatar_color = ?, avatar_image_url = ?, profile_state_json = ?, encrypted_secrets_json = ?, last_synced_at = ?, updated_at = ? WHERE id = ?"
       )
-        .bind(nextUsername, nextColor, nextImg, profileStateJson, encryptedSecrets, now, now, userRow.id)
+        .bind(nextUsername, nextAvatarId, nextColor, nextImg, profileStateJson, encryptedSecrets, now, now, userRow.id)
         .run();
 
       for (const key of simklLibraryCache.keys()) {

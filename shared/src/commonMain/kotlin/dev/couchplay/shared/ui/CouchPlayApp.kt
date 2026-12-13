@@ -72,6 +72,7 @@ import dev.couchplay.shared.ui.components.CardQuickActionsRequest
 import dev.couchplay.shared.ui.components.DesktopCardContextMenu
 import dev.couchplay.shared.ui.components.DesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.FocusTrapRegistry
+import dev.couchplay.shared.ui.components.CharacterAvatarPickerModal
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalCardQuickActions
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
@@ -186,6 +187,7 @@ fun CouchPlayApp(
         }
 
         var showProfileSwitcher by remember { mutableStateOf(false) }
+        var showQuickAvatarPicker by remember { mutableStateOf(false) }
         var showNotifications by remember { mutableStateOf(false) }
         var activeQuickActions by remember { mutableStateOf<CardQuickActionsRequest?>(null) }
         var pendingQuickActionDetail by remember { mutableStateOf<MediaItem?>(null) }
@@ -405,9 +407,9 @@ fun CouchPlayApp(
                                 }
 
                                 // Pointer / Trackpad top-edge hover intent (Mac Desktop only)
-                                LaunchedEffect(topEdgeHovered, navBarHovered, showNotifications, showProfileSwitcher, isTvDevice) {
+                                LaunchedEffect(topEdgeHovered, navBarHovered, showNotifications, showProfileSwitcher, showQuickAvatarPicker, isTvDevice) {
                                     if (!isTvDevice) {
-                                        if (showNotifications || showProfileSwitcher) {
+                                        if (showNotifications || showProfileSwitcher || showQuickAvatarPicker) {
                                             topNavScrollState.reveal()
                                         } else {
                                             topNavScrollState.onTopHoverChanged(topEdgeHovered || navBarHovered)
@@ -544,7 +546,7 @@ fun CouchPlayApp(
                                                 }
                                             }
                                         },
-                                        hidden = topNavScrollState.isHidden && !navBarHasFocus && !showNotifications && !showProfileSwitcher,
+                                        hidden = topNavScrollState.isHidden && !navBarHasFocus && !showNotifications && !showProfileSwitcher && !showQuickAvatarPicker,
                                         modifier = Modifier.align(Alignment.TopCenter),
                                     )
                                 }
@@ -583,11 +585,28 @@ fun CouchPlayApp(
                             showProfileSwitcher = false
                             controller.switchProfile(it.id)
                         },
+                        onChangeAvatar = {
+                            showProfileSwitcher = false
+                            showQuickAvatarPicker = true
+                        },
                         onJoinWithInvite = {
                             showProfileSwitcher = false
                             controller.openInviteOnboarding()
                         },
                         onClose = { showProfileSwitcher = false },
+                        returnFocusRequester = profileBtnFocus,
+                    )
+                }
+
+                if (showQuickAvatarPicker) {
+                    CharacterAvatarPickerModal(
+                        profileName = profileState.profile.name,
+                        currentAvatarId = profileState.profile.avatarId,
+                        onSave = { avatarId ->
+                            showQuickAvatarPicker = false
+                            controller.updateProfileAvatarId(profileState.profile.id, avatarId)
+                        },
+                        onDismiss = { showQuickAvatarPicker = false },
                         returnFocusRequester = profileBtnFocus,
                     )
                 }
@@ -618,6 +637,9 @@ fun CouchPlayApp(
                         },
                         onAdminSignIn = { url, pass ->
                             controller.adminLogin(url, pass, fromOnboarding = true)
+                        },
+                        onCompleteAvatarStep = { avatarId ->
+                            controller.completeOnboardingAvatarStep(avatarId)
                         },
                         onUpdatePreferences = { controller.updateUserPreferences(it) },
                         onContinueToSimklStep = { controller.advanceOnboardingToSimklStep() },
@@ -1154,9 +1176,7 @@ private fun BrowseTabHost(
                 onSwitchProfile = { controller.switchProfile(it) },
                 onCreateProfile = { n, c -> controller.createProfile(n, c) },
                 onDeleteProfile = { controller.deleteProfile(it) },
-                onPickProfilePhoto = { controller.pickProfileAvatarFromDevice(it) },
-                onUpdateProfilePhotoUrl = { pid, url -> controller.updateProfileAvatarImage(pid, url) },
-                onClearProfilePhoto = { controller.clearProfileAvatarImage(it) },
+                onUpdateProfileAvatar = { pid, avatarId -> controller.updateProfileAvatarId(pid, avatarId) },
                 onUpdateProfileColor = { pid, hex -> controller.updateProfileAvatarColor(pid, hex) },
                 onOpenOnboarding = { mode -> controller.openInviteOnboarding(mode) },
                 onAdminLogin = { url, pass -> controller.adminLogin(url, pass, fromOnboarding = false) },
@@ -1205,10 +1225,12 @@ private fun ProfileSwitcherModal(
     profiles: List<UserProfile>,
     activeProfile: UserProfile,
     onSelect: (UserProfile) -> Unit,
+    onChangeAvatar: () -> Unit,
     onJoinWithInvite: () -> Unit,
     onClose: () -> Unit,
     returnFocusRequester: FocusRequester? = null,
 ) {
+    val strings = LocalAppStrings.current
     val initialFocus = remember { FocusRequester() }
     val targetIndex = remember(profiles, activeProfile.id) {
         profiles.indexOfFirst { it.id == activeProfile.id }.takeIf { it >= 0 } ?: 0
@@ -1228,7 +1250,7 @@ private fun ProfileSwitcherModal(
         ) {
             Column(
                 modifier = Modifier
-                    .width(420.dp)
+                    .width(520.dp)
                     .liquidGlassSurface(
                         shape = RoundedCornerShape(22.dp),
                         tint = Color(0xEA12141C),
@@ -1283,15 +1305,21 @@ private fun ProfileSwitcherModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    TvActionButton(
+                        label = strings.changeAvatarBtn,
+                        compact = true,
+                        onClick = onChangeAvatar,
+                    )
                     TvActionButton(
                         label = "Join with Invite",
                         leadingIcon = Icons.Rounded.PersonAdd,
                         compact = true,
                         onClick = onJoinWithInvite,
                     )
+                    Spacer(Modifier.weight(1f))
                     TvActionButton(
                         label = "Close",
                         compact = true,

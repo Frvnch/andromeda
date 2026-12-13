@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.data.simkl.SimklAuthUiState
 import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.UserProfile
@@ -61,10 +62,12 @@ import dev.couchplay.shared.ui.OnboardingMode
 import dev.couchplay.shared.ui.OnboardingUiState
 import dev.couchplay.shared.ui.components.AndromedaEmblem
 import dev.couchplay.shared.ui.components.CategoryThumbnailPicker
+import dev.couchplay.shared.ui.components.CharacterAvatarPickerContent
 import dev.couchplay.shared.ui.components.CrtWarpBackground
 import dev.couchplay.shared.ui.components.FocusTrappedOverlay
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
+import dev.couchplay.shared.ui.components.ProfileAvatar
 import dev.couchplay.shared.ui.components.ProfileAvatarView
 import dev.couchplay.shared.ui.components.SegmentedPillRow
 import dev.couchplay.shared.ui.components.SimklPinAuthorizationCard
@@ -96,6 +99,7 @@ fun OnboardingScreen(
     onSubmitCodeRequest: (realName: String, mode: OnboardingMode, note: String, serverUrl: String) -> Unit = { _, _, _, _ -> },
     onRedeemCode: (code: String, mode: OnboardingMode, serverUrl: String) -> Unit,
     onAdminSignIn: (serverUrl: String, passcode: String) -> Unit,
+    onCompleteAvatarStep: (avatarId: String) -> Unit = {},
     onUpdatePreferences: (UserPreferences) -> Unit = {},
     onContinueToSimklStep: () -> Unit = {},
     onConnectSimklWithKey: (clientId: String) -> Unit,
@@ -117,6 +121,9 @@ fun OnboardingScreen(
     var requestNote by remember { mutableStateOf("") }
     var simklApiKey by remember { mutableStateOf("") }
     var showCompanionModal by remember { mutableStateOf(false) }
+    var selectedOnboardingAvatarId by remember(uiState.activatedProfileName, uiState.activatedAvatarId) {
+        mutableStateOf(ProfileAvatarCatalog.resolveOrDefault(uiState.activatedAvatarId))
+    }
 
     // Guard initial focus so it runs ONCE per step mount/transition — never on uiState.mode
     // switches, text entry, or recompositions (preventing focus from bouncing back to New Viewer).
@@ -182,25 +189,34 @@ fun OnboardingScreen(
     ) {
         CrtWarpBackground(intensity = 0.22f)
 
+        val isAvatarStep = uiState.step == OnboardingUiState.STEP_AVATAR
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xA606070B))
-                .padding(horizontal = 32.dp, vertical = 28.dp),
+                .padding(horizontal = if (isAvatarStep) 28.dp else 32.dp, vertical = if (isAvatarStep) 20.dp else 28.dp),
             contentAlignment = Alignment.Center,
         ) {
+            val strings = LocalAppStrings.current
             Column(
                 modifier = Modifier
-                    .widthIn(max = if (isTv) 760.dp else 660.dp)
+                    .widthIn(
+                        max = when {
+                            isAvatarStep && isTv -> 940.dp
+                            isAvatarStep -> 860.dp
+                            isTv -> 760.dp
+                            else -> 660.dp
+                        },
+                    )
                     .fillMaxWidth()
                     .liquidGlassSurface(
                         shape = RoundedCornerShape(26.dp),
                         tint = Color(0xE810131C),
                         elevation = 28.dp,
                     )
-                    .verticalScroll(rememberScrollState())
-                    .padding(30.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                    .then(if (isAvatarStep) Modifier else Modifier.verticalScroll(rememberScrollState()))
+                    .padding(if (isAvatarStep) 24.dp else 30.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isAvatarStep) 14.dp else 18.dp),
             ) {
                 // Branded Header + Step Indicators
                 Row(
@@ -221,8 +237,10 @@ fun OnboardingScreen(
                             )
                             Text(
                                 text = when {
-                                    uiState.step == 2 && uiState.isReturningRestore -> "Account Restored"
-                                    uiState.step == 2 -> "Optional Simkl Watch Tracking"
+                                    uiState.step == OnboardingUiState.STEP_AVATAR -> strings.chooseYourCharacterTitle
+                                    uiState.step == OnboardingUiState.STEP_PREFERENCES && uiState.isReturningRestore -> "Account Restored"
+                                    uiState.step == OnboardingUiState.STEP_PREFERENCES -> strings.onboardingPrefsTitle
+                                    uiState.step == OnboardingUiState.STEP_SIMKL -> "Optional Simkl Watch Tracking"
                                     uiState.mode == OnboardingMode.RETURNING_VIEWER -> "Returning Viewer Sign-In"
                                     uiState.mode == OnboardingMode.ADMIN_LOGIN -> "Administrator Sign-In"
                                     else -> "Private Access Activation"
@@ -234,23 +252,50 @@ fun OnboardingScreen(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StepBadge(label = "1. Access", active = uiState.step == 1, completed = uiState.step > 1)
-                        if (uiState.isReturningRestore) {
+                        StepBadge(
+                            label = "1. Access",
+                            active = uiState.step == OnboardingUiState.STEP_ACCESS,
+                            completed = uiState.step > OnboardingUiState.STEP_ACCESS,
+                        )
+                        if (uiState.isAdminSetup) {
                             StepBadge(
-                                label = "2. Ready",
-                                active = uiState.step >= 2,
-                                completed = uiState.step >= 2,
+                                label = "2. Avatar",
+                                active = uiState.step == OnboardingUiState.STEP_AVATAR,
+                                completed = uiState.step > OnboardingUiState.STEP_AVATAR,
+                            )
+                        } else if (uiState.isReturningRestore) {
+                            if (uiState.needsAvatarSelection) {
+                                StepBadge(
+                                    label = "2. Avatar",
+                                    active = uiState.step == OnboardingUiState.STEP_AVATAR,
+                                    completed = uiState.step > OnboardingUiState.STEP_AVATAR,
+                                )
+                            }
+                            val readyNum = if (uiState.needsAvatarSelection) 3 else 2
+                            StepBadge(
+                                label = "$readyNum. Ready",
+                                active = uiState.step >= OnboardingUiState.STEP_PREFERENCES,
+                                completed = uiState.step >= OnboardingUiState.STEP_PREFERENCES,
                             )
                         } else {
+                            if (uiState.needsAvatarSelection) {
+                                StepBadge(
+                                    label = "2. Avatar",
+                                    active = uiState.step == OnboardingUiState.STEP_AVATAR,
+                                    completed = uiState.step > OnboardingUiState.STEP_AVATAR,
+                                )
+                            }
+                            val prefsNum = if (uiState.needsAvatarSelection) 3 else 2
+                            val simklNum = if (uiState.needsAvatarSelection) 4 else 3
                             StepBadge(
-                                label = "2. Preferences",
-                                active = uiState.step == 2,
-                                completed = uiState.step > 2,
+                                label = "$prefsNum. Preferences",
+                                active = uiState.step == OnboardingUiState.STEP_PREFERENCES,
+                                completed = uiState.step > OnboardingUiState.STEP_PREFERENCES,
                             )
                             StepBadge(
-                                label = "3. Simkl",
-                                active = uiState.step == 3,
-                                completed = uiState.step == 3 && simklConfig.connected,
+                                label = "$simklNum. Simkl",
+                                active = uiState.step == OnboardingUiState.STEP_SIMKL,
+                                completed = uiState.step == OnboardingUiState.STEP_SIMKL && simklConfig.connected,
                             )
                         }
                     }
@@ -258,7 +303,7 @@ fun OnboardingScreen(
 
                 HorizontalDivider(color = Color(0x14FFFFFF))
 
-                if (uiState.step == 1) {
+                if (uiState.step == OnboardingUiState.STEP_ACCESS) {
                     val strings = LocalAppStrings.current
                     if (savedProfiles.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -663,8 +708,23 @@ fun OnboardingScreen(
                             }
                         }
                     }
+                } else if (uiState.step == OnboardingUiState.STEP_AVATAR) {
+                    // Step 2 (First Login / No Avatar Set): Choose Your Character
+                    CharacterAvatarPickerContent(
+                        profileName = uiState.activatedProfileName,
+                        selectedAvatarId = selectedOnboardingAvatarId,
+                        onSelectAvatar = { selectedOnboardingAvatarId = it },
+                        primaryActionLabel = strings.continueBtn,
+                        onPrimaryAction = { onCompleteAvatarStep(selectedOnboardingAvatarId) },
+                        secondaryActionLabel = strings.skipForNowBtn,
+                        onSecondaryAction = { onCompleteAvatarStep(ProfileAvatarCatalog.DEFAULT_AVATAR_ID) },
+                        title = strings.chooseYourCharacterTitle,
+                        subtitle = strings.chooseYourCharacterSubtitle,
+                        initialFocusRequester = initialFocus,
+                        gridMaxHeight = if (isTv) 355.dp else 390.dp,
+                    )
                 } else if (uiState.isReturningRestore) {
-                    // Step 2 (Returning Viewer): Everything Restored Summary!
+                    // Returning Viewer Summary (after hydrating synced avatar or completing avatar step)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -674,13 +734,13 @@ fun OnboardingScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudDone,
-                            contentDescription = null,
-                            tint = CouchColors.WatchedEmerald,
-                            modifier = Modifier.size(24.dp),
+                        ProfileAvatar(
+                            avatarId = uiState.activatedAvatarId,
+                            size = 44.dp,
+                            cornerRadius = 10.dp,
+                            contentDescription = uiState.activatedProfileName,
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Welcome back, ${uiState.activatedProfileName}!",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -692,6 +752,12 @@ fun OnboardingScreen(
                                 color = CouchColors.WatchedEmerald,
                             )
                         }
+                        Icon(
+                            imageVector = Icons.Rounded.CloudDone,
+                            contentDescription = null,
+                            tint = CouchColors.WatchedEmerald,
+                            modifier = Modifier.size(24.dp),
+                        )
                     }
 
                     Column(
@@ -731,8 +797,8 @@ fun OnboardingScreen(
                             modifier = Modifier.focusRequester(initialFocus),
                         )
                     }
-                } else if (uiState.step == 2) {
-                    // Step 2 (New Viewer): Preferred Content Language, UI Language & Visual Category Picker (SPEC §3)
+                } else if (uiState.step == OnboardingUiState.STEP_PREFERENCES) {
+                    // New Viewer: Preferred Content Language, UI Language & Visual Category Picker (SPEC §3)
                     val strings = LocalAppStrings.current
                     Row(
                         modifier = Modifier

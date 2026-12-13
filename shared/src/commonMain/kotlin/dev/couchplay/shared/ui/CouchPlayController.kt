@@ -53,6 +53,7 @@ import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaSourceConfig
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.model.ProfileDataState
 import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.model.ShowWatchedHistory
@@ -71,7 +72,6 @@ import dev.couchplay.shared.platform.InMemoryFileStore
 import dev.couchplay.shared.platform.KeyValueSecretStore
 import dev.couchplay.shared.platform.TextFileStore
 import dev.couchplay.shared.platform.currentTimeMillis
-import dev.couchplay.shared.platform.pickLocalProfileImage
 import dev.couchplay.shared.platform.platformDeviceLabel
 import dev.couchplay.shared.platform.randomShortId
 import kotlinx.coroutines.CancellationException
@@ -109,7 +109,7 @@ enum class OnboardingMode {
 data class OnboardingUiState(
     val active: Boolean = false,
     val mode: OnboardingMode = OnboardingMode.NEW_VIEWER,
-    val step: Int = 1,
+    val step: Int = STEP_ACCESS,
     val isFirstLaunch: Boolean = false,
     val loggedOut: Boolean = false,
     val verifying: Boolean = false,
@@ -119,12 +119,23 @@ data class OnboardingUiState(
     val requestErrorMessage: String = "",
     val requestSuccessMessage: String = "",
     val activatedProfileName: String = "",
+    val activatedAvatarId: String? = null,
+    val needsAvatarSelection: Boolean = false,
+    val isAdminSetup: Boolean = false,
+    val adminRestoredProfile: Boolean = false,
     val streamingActivated: Boolean = false,
     val isReturningRestore: Boolean = false,
     val restoredSimklConnected: Boolean = false,
     val restoredSimklUsername: String = "",
     val restoredProgressCount: Int = 0,
-)
+) {
+    companion object {
+        const val STEP_ACCESS = 1
+        const val STEP_AVATAR = 2
+        const val STEP_PREFERENCES = 3
+        const val STEP_SIMKL = 4
+    }
+}
 
 enum class PlaybackLaunchStage {
     FINDING_STREAMS,
@@ -1287,7 +1298,34 @@ class CouchPlayController(
     }
 
     fun advanceOnboardingToSimklStep() {
-        _onboardingUi.value = _onboardingUi.value.copy(step = 3)
+        _onboardingUi.value = _onboardingUi.value.copy(step = OnboardingUiState.STEP_SIMKL)
+    }
+
+    fun completeOnboardingAvatarStep(avatarId: String) {
+        val resolvedId = ProfileAvatarCatalog.resolveOrDefault(avatarId)
+        val cur = _onboardingUi.value
+        val activeProfile = activeProfileState.value.profile
+        scope.launch {
+            if (activeProfile.id != LocalProfileStore.SIGNED_OUT_GUEST_ID) {
+                store.updateProfileAvatar(profileId = activeProfile.id, avatarId = resolvedId)
+                scheduleCloudBackup()
+            }
+            if (cur.isAdminSetup) {
+                store.markOnboardingCompleted()
+                _onboardingUi.value = OnboardingUiState(active = false)
+                if (cur.adminRestoredProfile) {
+                    selectTab(NavTab.HOME)
+                } else {
+                    openSettingsSection("ADMIN")
+                }
+                refreshHome()
+            } else {
+                _onboardingUi.value = cur.copy(
+                    step = OnboardingUiState.STEP_PREFERENCES,
+                    activatedAvatarId = resolvedId,
+                )
+            }
+        }
     }
 
     private suspend fun refreshRuntimeConfigSilent() {
@@ -2733,6 +2771,7 @@ class CouchPlayController(
                 return@launch
             }
 
+            val hydratedAvatarId = ProfileAvatarCatalog.sanitizeAvatarId(res.user.avatarId)
             val profile = store.upsertCloudViewerProfile(
                 cloudUserId = res.user.id,
                 username = res.user.username,
@@ -2740,6 +2779,7 @@ class CouchPlayController(
                 avatarImageUrl = res.user.avatarImageUrl,
                 snapshot = res.profileState,
                 replaceInitialProfile = isFirst,
+                avatarId = hydratedAvatarId,
             )
             if (res.sessionToken.isNotBlank()) {
                 secretStore.putSecret(cloudSessionKey(profile.id), res.sessionToken)
@@ -2762,14 +2802,18 @@ class CouchPlayController(
 
             val isReturning = mode == OnboardingMode.RETURNING_VIEWER ||
                 (res.isReturningUser && res.profileState.simkl.connected)
+            val effectiveAvatarId = ProfileAvatarCatalog.sanitizeAvatarId(profile.avatarId)
+            val needsAvatarStep = effectiveAvatarId == null
 
             _onboardingUi.value = OnboardingUiState(
                 active = true,
                 mode = if (isReturning) OnboardingMode.RETURNING_VIEWER else OnboardingMode.NEW_VIEWER,
-                step = 2,
+                step = if (needsAvatarStep) OnboardingUiState.STEP_AVATAR else OnboardingUiState.STEP_PREFERENCES,
                 isFirstLaunch = isFirst,
                 verifying = false,
                 activatedProfileName = profile.name,
+                activatedAvatarId = effectiveAvatarId,
+                needsAvatarSelection = needsAvatarStep,
                 streamingActivated = streamingReady,
                 isReturningRestore = isReturning,
                 restoredSimklConnected = res.profileState.simkl.connected,
@@ -2879,14 +2923,31 @@ class CouchPlayController(
             refreshAdminOverview(silent = true)
 
             if (fromOnboarding) {
-                store.markOnboardingCompleted()
-                _onboardingUi.value = OnboardingUiState(active = false)
-                if (restoredAdminProfile) {
-                    selectTab(NavTab.HOME)
+                val activeProf = activeProfileState.value.profile
+                val syncedAdminAvatar = ProfileAvatarCatalog.sanitizeAvatarId(activeProf.avatarId)
+                if (syncedAdminAvatar == null) {
+                    _onboardingUi.value = OnboardingUiState(
+                        active = true,
+                        mode = OnboardingMode.ADMIN_LOGIN,
+                        step = OnboardingUiState.STEP_AVATAR,
+                        isFirstLaunch = _onboardingUi.value.isFirstLaunch,
+                        verifying = false,
+                        activatedProfileName = activeProf.name,
+                        activatedAvatarId = null,
+                        needsAvatarSelection = true,
+                        isAdminSetup = true,
+                        adminRestoredProfile = restoredAdminProfile,
+                    )
                 } else {
-                    openSettingsSection("ADMIN")
+                    store.markOnboardingCompleted()
+                    _onboardingUi.value = OnboardingUiState(active = false)
+                    if (restoredAdminProfile) {
+                        selectTab(NavTab.HOME)
+                    } else {
+                        openSettingsSection("ADMIN")
+                    }
+                    refreshHome()
                 }
-                refreshHome()
             } else {
                 _statusBanner.value = if (restoredAdminProfile) {
                     "Admin profile synced from Andromeda Cloud"
@@ -3408,6 +3469,7 @@ class CouchPlayController(
             snapshot = snapshot,
             simklSecrets = simklSecrets,
             username = state.profile.name,
+            avatarId = state.profile.avatarId,
         )
         if (recordLastSyncLocally && res.success && res.timestampMs != null) {
             store.updateProfileLastSync(state.profile.id, res.timestampMs)
@@ -3478,20 +3540,25 @@ class CouchPlayController(
             snapshot = res.profileState,
             lastSyncedAtMs = res.user.lastSyncedAt ?: 0L,
             forceOverwrite = forceOverwrite,
+            avatarId = res.user.avatarId,
         )
         return true
     }
 
     fun onCompanionStateChanged() {
         val cur = _onboardingUi.value
-        if (cur.active && cur.step == 1 && store.onboardingCompleted.value) {
+        if (cur.active && cur.step == OnboardingUiState.STEP_ACCESS && store.onboardingCompleted.value) {
             val state = activeProfileState.value
             val hasTb = state.sources.any { it.type == SourceType.TORBOX && it.enabled }
+            val syncedAvatar = ProfileAvatarCatalog.sanitizeAvatarId(state.profile.avatarId)
+            val needsAvatar = syncedAvatar == null
             _onboardingUi.value = cur.copy(
-                step = 2,
+                step = if (needsAvatar) OnboardingUiState.STEP_AVATAR else OnboardingUiState.STEP_PREFERENCES,
                 verifying = false,
                 errorMessage = "",
                 activatedProfileName = state.profile.name,
+                activatedAvatarId = syncedAvatar,
+                needsAvatarSelection = needsAvatar,
                 streamingActivated = hasTb,
                 isReturningRestore = state.simkl.connected || state.progress.isNotEmpty(),
                 restoredSimklConnected = state.simkl.connected,
@@ -3512,39 +3579,20 @@ class CouchPlayController(
         private const val KEY_ADMIN_TOKEN = "cloud_admin_token"
     }
 
+    fun updateProfileAvatarId(profileId: String, avatarId: String) {
+        val validId = ProfileAvatarCatalog.sanitizeAvatarId(avatarId) ?: return
+        val isFrench = activeProfileState.value.preferences.uiLanguage.equals("fr", ignoreCase = true)
+        scope.launch {
+            store.updateProfileAvatar(profileId = profileId, avatarId = validId)
+            scheduleCloudBackup()
+            _statusBanner.value = if (isFrench) "Avatar mis à jour" else "Avatar updated"
+        }
+    }
+
     fun updateProfileAvatarColor(profileId: String, colorHex: String) {
         scope.launch {
             store.updateProfileAvatar(profileId = profileId, avatarColorHex = colorHex)
             scheduleCloudBackup()
-        }
-    }
-
-    fun updateProfileAvatarImage(profileId: String, rawPathOrUrl: String) {
-        val clean = rawPathOrUrl.trim()
-        if (clean.isEmpty()) return
-        scope.launch {
-            store.updateProfileAvatar(profileId = profileId, avatarImagePath = clean)
-            scheduleCloudBackup()
-            _statusBanner.value = "Updated profile picture"
-        }
-    }
-
-    fun clearProfileAvatarImage(profileId: String) {
-        scope.launch {
-            store.updateProfileAvatar(profileId = profileId, clearImage = true)
-            scheduleCloudBackup()
-            _statusBanner.value = "Removed profile picture"
-        }
-    }
-
-    fun pickProfileAvatarFromDevice(profileId: String) {
-        scope.launch {
-            val pickedUri = pickLocalProfileImage(profileId)
-            if (!pickedUri.isNullOrBlank()) {
-                store.updateProfileAvatar(profileId = profileId, avatarImagePath = pickedUri)
-                scheduleCloudBackup()
-                _statusBanner.value = "Updated profile picture"
-            }
         }
     }
 

@@ -8,6 +8,7 @@ import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaSourceConfig
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.model.ProfileDataState
 import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.model.SimklProfileConfig
@@ -63,12 +64,18 @@ class LocalProfileStore(
         }
     }
 
-    override suspend fun createProfile(name: String, avatarColorHex: String): UserProfile {
+    override suspend fun createProfile(
+        name: String,
+        avatarColorHex: String,
+        avatarId: String?,
+    ): UserProfile {
         val cleanName = name.trim().ifEmpty { "Friend" }
+        val cleanAvatarId = ProfileAvatarCatalog.sanitizeAvatarId(avatarId)
         val now = currentTimeMillis()
         val profile = UserProfile(
             id = "prof_${randomShortId(8)}",
             name = cleanName,
+            avatarId = cleanAvatarId,
             avatarColorHex = avatarColorHex,
             isOwner = false,
             createdAtMs = now,
@@ -94,14 +101,17 @@ class LocalProfileStore(
         name: String,
         avatarColorHex: String,
         replaceInitialProfile: Boolean,
+        avatarId: String?,
     ): UserProfile {
         val cleanName = name.trim().ifEmpty { "Member" }
+        val cleanAvatarId = ProfileAvatarCatalog.sanitizeAvatarId(avatarId)
         val now = currentTimeMillis()
         mutex.withLock {
             if (replaceInitialProfile && root.profiles.size == 1) {
                 val existing = root.profiles.first()
                 val updatedProfile = existing.profile.copy(
                     name = cleanName,
+                    avatarId = cleanAvatarId ?: existing.profile.avatarId,
                     avatarColorHex = avatarColorHex,
                     updatedAtMs = now,
                 )
@@ -117,6 +127,7 @@ class LocalProfileStore(
             val profile = UserProfile(
                 id = "prof_${randomShortId(8)}",
                 name = cleanName,
+                avatarId = cleanAvatarId,
                 avatarColorHex = avatarColorHex,
                 isOwner = root.profiles.isEmpty(),
                 createdAtMs = now,
@@ -162,8 +173,10 @@ class LocalProfileStore(
         avatarImageUrl: String?,
         snapshot: CloudProfileSnapshot,
         replaceInitialProfile: Boolean,
+        avatarId: String?,
     ): UserProfile {
         val cleanName = username.trim().ifEmpty { "Viewer" }
+        val cleanAvatarId = ProfileAvatarCatalog.sanitizeAvatarId(avatarId)
         val now = currentTimeMillis()
         mutex.withLock {
             val existingByCloud = root.profiles.firstOrNull { it.profile.cloudUserId == cloudUserId }
@@ -178,6 +191,7 @@ class LocalProfileStore(
                     .mapIndexed { idx, s -> s.copy(sortOrder = idx) }
                 val updatedProfile = existingByCloud.profile.copy(
                     name = cleanName,
+                    avatarId = cleanAvatarId ?: existingByCloud.profile.avatarId,
                     avatarColorHex = avatarColorHex.ifBlank { existingByCloud.profile.avatarColorHex },
                     avatarImagePath = avatarImageUrl ?: existingByCloud.profile.avatarImagePath,
                     lastCloudSyncMs = now,
@@ -211,6 +225,7 @@ class LocalProfileStore(
                 val initial = root.profiles.first()
                 val updatedProfile = initial.profile.copy(
                     name = cleanName,
+                    avatarId = cleanAvatarId,
                     avatarColorHex = avatarColorHex.ifBlank { "#8AB4F8" },
                     avatarImagePath = avatarImageUrl,
                     isOwner = false,
@@ -239,6 +254,7 @@ class LocalProfileStore(
             val profile = UserProfile(
                 id = "prof_${randomShortId(8)}",
                 name = cleanName,
+                avatarId = cleanAvatarId,
                 avatarColorHex = avatarColorHex.ifBlank { "#8AB4F8" },
                 avatarImagePath = avatarImageUrl,
                 isOwner = false,
@@ -274,8 +290,10 @@ class LocalProfileStore(
         snapshot: CloudProfileSnapshot,
         lastSyncedAtMs: Long,
         forceOverwrite: Boolean,
+        avatarId: String?,
     ) {
         val now = currentTimeMillis()
+        val cleanAvatarId = ProfileAvatarCatalog.sanitizeAvatarId(avatarId)
         mutex.withLock {
             val safeCustom = snapshot.customSources.filterNot {
                 isBuiltInCatalogSource(it) || it.type == SourceType.TORBOX || it.type == SourceType.DEMO
@@ -295,6 +313,7 @@ class LocalProfileStore(
                     state.copy(
                         profile = state.profile.copy(
                             name = username?.trim()?.takeIf { it.isNotEmpty() } ?: state.profile.name,
+                            avatarId = cleanAvatarId ?: state.profile.avatarId,
                             avatarColorHex = avatarColorHex?.takeIf { it.isNotBlank() } ?: state.profile.avatarColorHex,
                             avatarImagePath = avatarImageUrl ?: state.profile.avatarImagePath,
                             lastCloudSyncMs = maxOf(lastSyncedAtMs, state.profile.lastCloudSyncMs),
@@ -374,8 +393,10 @@ class LocalProfileStore(
         avatarColorHex: String?,
         avatarImagePath: String?,
         clearImage: Boolean,
+        avatarId: String?,
     ) {
         val now = currentTimeMillis()
+        val sanitizedAvatarId = if (avatarId != null) ProfileAvatarCatalog.sanitizeAvatarId(avatarId) else null
         mutex.withLock {
             val updatedProfiles = root.profiles.map { state ->
                 if (state.profile.id != profileId) {
@@ -386,8 +407,13 @@ class LocalProfileStore(
                         avatarImagePath != null -> avatarImagePath.trim().ifEmpty { null }
                         else -> state.profile.avatarImagePath
                     }
+                    val nextAvatarId = when {
+                        sanitizedAvatarId != null -> sanitizedAvatarId
+                        else -> state.profile.avatarId
+                    }
                     state.copy(
                         profile = state.profile.copy(
+                            avatarId = nextAvatarId,
                             avatarColorHex = avatarColorHex ?: state.profile.avatarColorHex,
                             avatarImagePath = nextImage,
                             updatedAtMs = now,
@@ -771,10 +797,17 @@ class LocalProfileStore(
             } else {
                 pState.preferences
             }
+            val sanitizedAvatarId = ProfileAvatarCatalog.sanitizeAvatarId(pState.profile.avatarId)
+            val cleanedProfile = if (sanitizedAvatarId != pState.profile.avatarId) {
+                changed = true
+                pState.profile.copy(avatarId = sanitizedAvatarId)
+            } else {
+                pState.profile
+            }
             if (cleanedProgress.size != pState.progress.size) changed = true
             if (withoutLegacy.size != pState.sources.size) changed = true
-            if (rebuiltSources != pState.sources || cleanedProgress.size != pState.progress.size || cleanedPrefs != pState.preferences) {
-                pState.copy(sources = rebuiltSources, progress = cleanedProgress, preferences = cleanedPrefs)
+            if (rebuiltSources != pState.sources || cleanedProgress.size != pState.progress.size || cleanedPrefs != pState.preferences || cleanedProfile != pState.profile) {
+                pState.copy(profile = cleanedProfile, sources = rebuiltSources, progress = cleanedProgress, preferences = cleanedPrefs)
             } else {
                 pState
             }

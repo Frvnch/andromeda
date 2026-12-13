@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS app_vault (
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    avatar_id TEXT,
     avatar_color TEXT NOT NULL DEFAULT '#8AB4F8',
     avatar_image_url TEXT,
     role TEXT NOT NULL DEFAULT 'viewer',            -- 'admin' | 'viewer'

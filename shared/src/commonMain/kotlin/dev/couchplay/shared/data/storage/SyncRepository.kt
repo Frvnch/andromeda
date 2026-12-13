@@ -19,11 +19,16 @@ interface SyncRepository {
     val cloudBaseUrl: StateFlow<String>
 
     suspend fun switchProfile(profileId: String)
-    suspend fun createProfile(name: String, avatarColorHex: String = "#FFAC30"): UserProfile
+    suspend fun createProfile(
+        name: String,
+        avatarColorHex: String = "#FFAC30",
+        avatarId: String? = null,
+    ): UserProfile
     suspend fun completeOnboardingProfile(
         name: String,
         avatarColorHex: String = "#8AB4F8",
         replaceInitialProfile: Boolean = false,
+        avatarId: String? = null,
     ): UserProfile
     suspend fun upsertCloudViewerProfile(
         cloudUserId: String,
@@ -32,6 +37,7 @@ interface SyncRepository {
         avatarImageUrl: String?,
         snapshot: CloudProfileSnapshot,
         replaceInitialProfile: Boolean = false,
+        avatarId: String? = null,
     ): UserProfile
     suspend fun applyCloudStateToProfile(
         profileId: String,
@@ -41,6 +47,7 @@ interface SyncRepository {
         snapshot: CloudProfileSnapshot,
         lastSyncedAtMs: Long,
         forceOverwrite: Boolean = false,
+        avatarId: String? = null,
     )
     suspend fun markActiveProfileAsAdmin(isAdmin: Boolean)
     suspend fun setCloudBaseUrl(url: String)
@@ -52,6 +59,7 @@ interface SyncRepository {
         avatarColorHex: String? = null,
         avatarImagePath: String? = null,
         clearImage: Boolean = false,
+        avatarId: String? = null,
     )
     suspend fun deleteProfile(profileId: String)
     suspend fun signOutAndRemoveProfile(profileId: String): List<UserProfile>

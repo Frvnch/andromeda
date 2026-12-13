@@ -93,6 +93,7 @@ data class CloudSimklSecrets(
 data class AdminManagedUser(
     val id: String,
     val username: String,
+    val avatarId: String? = null,
     val avatarColorHex: String = "#8AB4F8",
     val avatarImageUrl: String? = null,
     val status: String = "active", // "active" | "revoked"
@@ -113,6 +114,7 @@ data class AdminManagedUser(
 data class CloudRedeemedUserInfo(
     val id: String,
     val username: String,
+    val avatarId: String? = null,
     val avatarColorHex: String = "#8AB4F8",
     val avatarImageUrl: String? = null,
     val lastCodeGeneratedAt: Long? = null,

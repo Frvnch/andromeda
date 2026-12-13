@@ -264,12 +264,36 @@ class MockD1Database {
           }
           return { meta: { changes: r ? 1 : 0 } };
         }
+        if (norm.startsWith("ALTER TABLE users ADD COLUMN avatar_id")) {
+          return { meta: { changes: 0 } };
+        }
         if (norm.startsWith("INSERT INTO users")) {
           if (norm.includes("'admin'")) {
+            if (norm.includes("avatar_id")) {
+              const [id, username, avatar_id, avatar_color, avatar_image_url, profile_state_json, encrypted_secrets_json, last_synced_at, created_at, updated_at] = bound;
+              db.users.set(String(id), {
+                id: String(id),
+                username: String(username),
+                avatar_id: avatar_id ?? null,
+                avatar_color: String(avatar_color),
+                avatar_image_url: avatar_image_url ?? null,
+                role: "admin",
+                status: "active",
+                profile_state_json: String(profile_state_json ?? "{}"),
+                encrypted_secrets_json: String(encrypted_secrets_json ?? ""),
+                last_code_generated_at: null,
+                last_redeemed_at: null,
+                last_synced_at: Number(last_synced_at),
+                created_at: Number(created_at),
+                updated_at: Number(updated_at),
+              });
+              return { meta: { changes: 1 } };
+            }
             const [id, username, avatar_color, avatar_image_url, profile_state_json, encrypted_secrets_json, last_synced_at, created_at, updated_at] = bound;
             db.users.set(String(id), {
               id: String(id),
               username: String(username),
+              avatar_id: null,
               avatar_color: String(avatar_color),
               avatar_image_url: avatar_image_url ?? null,
               role: "admin",
@@ -284,10 +308,31 @@ class MockD1Database {
             });
             return { meta: { changes: 1 } };
           }
+          if (norm.includes("avatar_id")) {
+            const [id, username, avatar_id, avatar_color, last_code_generated_at, created_at, updated_at] = bound;
+            db.users.set(String(id), {
+              id: String(id),
+              username: String(username),
+              avatar_id: avatar_id ?? null,
+              avatar_color: String(avatar_color),
+              avatar_image_url: null,
+              role: "viewer",
+              status: "active",
+              profile_state_json: "{}",
+              encrypted_secrets_json: "",
+              last_code_generated_at: Number(last_code_generated_at),
+              last_redeemed_at: null,
+              last_synced_at: null,
+              created_at: Number(created_at),
+              updated_at: Number(updated_at),
+            });
+            return { meta: { changes: 1 } };
+          }
           const [id, username, avatar_color, last_code_generated_at, created_at, updated_at] = bound;
           db.users.set(String(id), {
             id: String(id),
             username: String(username),
+            avatar_id: null,
             avatar_color: String(avatar_color),
             avatar_image_url: null,
             role: "viewer",
@@ -372,6 +417,20 @@ class MockD1Database {
           if (u) {
             u.last_redeemed_at = Number(bound[0]);
             u.updated_at = Number(bound[1]);
+          }
+          return { meta: { changes: u ? 1 : 0 } };
+        }
+        if (norm.startsWith("UPDATE users SET username = ?, avatar_id = ?")) {
+          const u = db.users.get(String(bound[8]));
+          if (u) {
+            u.username = bound[0];
+            u.avatar_id = bound[1] ?? null;
+            u.avatar_color = bound[2];
+            u.avatar_image_url = bound[3];
+            u.profile_state_json = bound[4];
+            u.encrypted_secrets_json = bound[5];
+            u.last_synced_at = bound[6];
+            u.updated_at = bound[7];
           }
           return { meta: { changes: u ? 1 : 0 } };
         }

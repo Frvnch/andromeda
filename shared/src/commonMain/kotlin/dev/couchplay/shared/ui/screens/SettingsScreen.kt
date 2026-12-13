@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -83,6 +84,7 @@ import dev.couchplay.shared.data.sources.EspnTeam
 import dev.couchplay.shared.data.update.AppUpdateUiState
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.model.ProfileDataState
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.UserProfile
@@ -90,8 +92,10 @@ import dev.couchplay.shared.platform.formatEpochDateTime
 import dev.couchplay.shared.ui.OnboardingMode
 import dev.couchplay.shared.ui.components.CategoryThumbnailPicker
 import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.CharacterAvatarPickerModal
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
+import dev.couchplay.shared.ui.components.ProfileAvatar
 import dev.couchplay.shared.ui.components.ProfileAvatarView
 import dev.couchplay.shared.ui.components.RequestInitialFocusEffect
 import dev.couchplay.shared.ui.components.SegmentedPillRow
@@ -176,9 +180,7 @@ fun SettingsScreen(
     onSwitchProfile: (String) -> Unit,
     onCreateProfile: (String, String) -> Unit,
     onDeleteProfile: (String) -> Unit,
-    onPickProfilePhoto: (String) -> Unit = {},
-    onUpdateProfilePhotoUrl: (String, String) -> Unit = { _, _ -> },
-    onClearProfilePhoto: (String) -> Unit = {},
+    onUpdateProfileAvatar: (String, String) -> Unit = { _, _ -> },
     onUpdateProfileColor: (String, String) -> Unit = { _, _ -> },
     onOpenOnboarding: (OnboardingMode) -> Unit = {},
     onAdminLogin: (serverUrl: String, passcode: String) -> Unit = { _, _ -> },
@@ -241,7 +243,9 @@ fun SettingsScreen(
     }
 
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showAvatarPicker by remember { mutableStateOf(false) }
     val resetBtnFocus = remember { FocusRequester() }
+    val changeAvatarBtnFocus = remember { FocusRequester() }
     val activeTabSidebarFocus = remember { FocusRequester() }
     RequestInitialFocusEffect(
         focusRequester = activeTabSidebarFocus,
@@ -342,7 +346,46 @@ fun SettingsScreen(
                         )
                     }
 
-                    Spacer(Modifier.height(8.dp))
+                    // Active Profile Header Badge in Settings Sidebar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF151822))
+                            .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ProfileAvatar(
+                            avatarId = profileState.profile.avatarId,
+                            size = 36.dp,
+                            cornerRadius = 9.dp,
+                            contentDescription = profileState.profile.name,
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = profileState.profile.name,
+                                color = Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = ProfileAvatarCatalog.specFor(profileState.profile.avatarId).localizedLabel(strings.isFrench),
+                                color = CouchColors.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
 
                     visibleTabs.forEach { tab ->
                         val selected = activeTab == tab
@@ -455,6 +498,82 @@ fun SettingsScreen(
                                 )
                             }
                             item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            // Profile & Character Avatar Section
+                            item {
+                                val avatarSpec = remember(profileState.profile.avatarId) {
+                                    ProfileAvatarCatalog.specFor(profileState.profile.avatarId)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0x0DFFFFFF))
+                                        .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    ProfileAvatar(
+                                        avatarId = profileState.profile.avatarId,
+                                        size = 56.dp,
+                                        cornerRadius = 12.dp,
+                                        contentDescription = avatarSpec.localizedLabel(strings.isFrench),
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = profileState.profile.name,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(Color(0x18FFFFFF))
+                                                    .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(999.dp))
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (profileState.profile.isAdmin) {
+                                                        "Admin"
+                                                    } else if (strings.isFrench) {
+                                                        "Membre"
+                                                    } else {
+                                                        "Member"
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color(0xFFE5E9F2),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "${avatarSpec.localizedLabel(strings.isFrench)} · ${avatarSpec.category.localizedLabel(strings.isFrench)}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = CouchColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    TvActionButton(
+                                        label = strings.changeAvatarBtn,
+                                        primary = false,
+                                        compact = true,
+                                        onClick = { showAvatarPicker = true },
+                                        modifier = Modifier.focusRequester(changeAvatarBtnFocus),
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
 
                             // App Version & Cloud Updates (always visible & immediately focusable on Mac, Windows & TV)
                             item {
@@ -1732,6 +1851,20 @@ fun SettingsScreen(
             }
         }
 
+        // Character Avatar Picker Modal (focus-trapped; restores focus to Change Avatar button)
+        if (showAvatarPicker) {
+            CharacterAvatarPickerModal(
+                profileName = profileState.profile.name,
+                currentAvatarId = profileState.profile.avatarId,
+                onSave = { selectedAvatarId ->
+                    showAvatarPicker = false
+                    onUpdateProfileAvatar(profileState.profile.id, selectedAvatarId)
+                },
+                onDismiss = { showAvatarPicker = false },
+                returnFocusRequester = changeAvatarBtnFocus,
+            )
+        }
+
         // Confirmation Dialog for Reset All Settings (focus-trapped; restores focus to Reset button)
         if (showResetConfirm) {
             TvDialogWrapper(
@@ -1886,6 +2019,7 @@ private fun AdminManagedUserRow(
             profile = UserProfile(
                 id = user.id,
                 name = user.username,
+                avatarId = user.avatarId,
                 avatarColorHex = user.avatarColorHex,
                 avatarImagePath = user.avatarImageUrl,
             ),
