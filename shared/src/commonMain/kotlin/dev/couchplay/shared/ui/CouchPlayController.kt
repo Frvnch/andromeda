@@ -1,12 +1,15 @@
 package dev.couchplay.shared.ui
 
+import dev.couchplay.shared.data.cloud.AdminFeedbackToastState
 import dev.couchplay.shared.data.cloud.AdminUiState
 import dev.couchplay.shared.data.cloud.AiSearchBannerState
 import dev.couchplay.shared.data.cloud.CloudAccountClient
 import dev.couchplay.shared.data.cloud.CloudProfileSnapshot
 import dev.couchplay.shared.data.cloud.CloudSimklSecrets
+import dev.couchplay.shared.data.cloud.FeedbackReportDto
 import dev.couchplay.shared.data.cloud.SeriesGraphShowRatings
 import dev.couchplay.shared.data.cloud.SportsAddonDto
+import dev.couchplay.shared.data.cloud.SubmitFeedbackResult
 import dev.couchplay.shared.data.simkl.SimklAuthUiState
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
@@ -75,7 +78,9 @@ import dev.couchplay.shared.platform.KeyValueSecretStore
 import dev.couchplay.shared.platform.TextFileStore
 import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.platform.platformDeviceLabel
+import dev.couchplay.shared.platform.platformFeedbackKey
 import dev.couchplay.shared.platform.randomShortId
+import dev.couchplay.shared.platform.showNativeDesktopNotification
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -473,6 +478,12 @@ class CouchPlayController(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val _feedbackSubmitting = MutableStateFlow(false)
+    val feedbackSubmitting: StateFlow<Boolean> = _feedbackSubmitting.asStateFlow()
+
+    private val _adminFeedbackToast = MutableStateFlow<AdminFeedbackToastState?>(null)
+    val adminFeedbackToast: StateFlow<AdminFeedbackToastState?> = _adminFeedbackToast.asStateFlow()
+
     private fun requiresAuthenticationGate(): Boolean {
         val profiles = store.allProfiles.value
         val activeId = store.activeProfileState.value.profile.id
@@ -508,6 +519,11 @@ class CouchPlayController(
     )
     val updateUi: StateFlow<AppUpdateUiState> = _updateUi.asStateFlow()
 
+    private data class TimedCacheEntry<T>(
+        val value: T,
+        val cachedAtMs: Long,
+    )
+
     private var searchJob: Job? = null
     private var aiSearchJob: Job? = null
     private var inFlightAiKey: Pair<String, MediaType?>? = null
@@ -517,22 +533,68 @@ class CouchPlayController(
     private var lastAiQuery: String = ""
     private var lastAiRawResults: List<MediaItem> = emptyList()
     private var cloudSyncJob: Job? = null
+    private var homeRefreshJob: Job? = null
+    private var deferredPreSearchJob: Job? = null
     private var categoryLoadJob: Job? = null
     private var discoverJob: Job? = null
     private var brandCatalogJob: Job? = null
     private var categoryGridJob: Job? = null
+    private var detailLoadJob: Job? = null
+    private var detailSeasonsJob: Job? = null
+    private var detailStreamsJob: Job? = null
+    private var liveSportsJob: Job? = null
+    private var espnTeamsJob: Job? = null
+    private var brandLogosJob: Job? = null
     private var episodeRatingsJob: Job? = null
+    private var feedbackPollJob: Job? = null
+    private var feedbackDestinationWatcherJob: Job? = null
+    private var pendingFeedbackToastWhilePlaying: AdminFeedbackToastState? = null
     private var updateCheckJob: Job? = null
     private var updateInstallJob: Job? = null
     private var sessionDismissedUpdateCode: Int = 0
     private val loadingMoreCategoryRows = HashSet<String>()
+    private val categoryCacheTimestamps = HashMap<ContentCategory, Long>()
+    private var inFlightCategoryKey: Pair<ContentCategory, String>? = null
+    private val discoverPage1Cache = LinkedHashMap<String, TimedCacheEntry<TmdbCatalogProvider.PagedMediaResult>>()
+    private val detailCache = LinkedHashMap<String, TimedCacheEntry<MediaDetail>>()
+    private var liveSportsLastFetchedMs: Long = 0L
+    private var liveSportsLastAddonsKey: String = ""
+
+    private fun clearDetachedDetailState() {
+        detailLoadJob?.cancel()
+        detailSeasonsJob?.cancel()
+        detailStreamsJob?.cancel()
+        episodeRatingsJob?.cancel()
+        _detailState.value = null
+        _detailLoading.value = false
+        _loadedStreams.value = emptyList()
+        _streamsLoading.value = false
+        _detailTorBoxChecked.value = false
+        _detailTorBoxUnavailable.value = false
+        _detailAvailableLanguages.value = AvailableLanguagesInfo()
+    }
+
+    private fun clearTransientBrowseCaches() {
+        categoryCacheKeys.clear()
+        categoryCacheTimestamps.clear()
+        inFlightCategoryKey = null
+        discoverPage1Cache.clear()
+        detailCache.clear()
+        episodeRatingsCache.clear()
+        liveSportsLastFetchedMs = 0L
+        liveSportsLastAddonsKey = ""
+    }
 
     init {
         simklManager.onStateChanged = { scheduleCloudBackup() }
         if (!requiresAuthenticationGate()) {
             refreshHome()
-            if (secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() && store.cloudBaseUrl.value.isNotBlank()) {
+            if (isCurrentProfileAdminCapable() &&
+                secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() &&
+                store.cloudBaseUrl.value.isNotBlank()
+            ) {
                 refreshAdminOverview(silent = true)
+                startAdminFeedbackPolling()
             }
         }
         if (autoCheckUpdatesOnStartup) {
@@ -557,6 +619,32 @@ class CouchPlayController(
     fun selectTab(tab: NavTab) {
         if (tab != NavTab.SETTINGS) _settingsInitialSection.value = null
         destinationBackStack.clear()
+        // Cancel off-tab in-flight fetches and release detached Detail payloads so fast D-pad
+        // tab switching on Chromecast never piles up stale coroutines or retains unused RAM.
+        clearDetachedDetailState()
+        brandCatalogJob?.cancel()
+        categoryGridJob?.cancel()
+        if (tab != NavTab.DISCOVER) {
+            discoverJob?.cancel()
+            _discoverLoading.value = false
+            _discoverUiState.value = _discoverUiState.value.copy(loadingMore = false)
+        }
+        if (tab != NavTab.MOVIES && tab != NavTab.SHOWS && tab != NavTab.ANIME && tab != NavTab.DOCUMENTARY) {
+            categoryLoadJob?.cancel()
+            inFlightCategoryKey = null
+            _categoryLoading.value = false
+        }
+        if (tab != NavTab.SEARCH) {
+            searchJob?.cancel()
+            aiSearchJob?.cancel()
+            preSearchJob?.cancel()
+            _searchLoading.value = false
+            _preSearchLoading.value = false
+        }
+        if (tab != NavTab.LIVE_SPORTS) {
+            liveSportsJob?.cancel()
+            _liveSportsLoading.value = false
+        }
         _selectedTab.value = tab
         _destination.value = AppDestination.Browse
         when (tab) {
@@ -590,7 +678,7 @@ class CouchPlayController(
             NavTab.DOCUMENTARY -> loadCategoryTab(ContentCategory.DOCUMENTARY)
             NavTab.LIVE_SPORTS -> {
                 ensureEspnTeamsLoaded()
-                if (_liveSportsSnapshot.value.allEvents.isEmpty()) refreshLiveSports()
+                refreshLiveSports(forceRefresh = false)
             }
             NavTab.SIMKL -> {
                 // Re-allow smart default tab selection when entering Library so empty tabs are skipped automatically
@@ -609,6 +697,7 @@ class CouchPlayController(
                 }
             }
             NavTab.SEARCH -> {
+                deferredPreSearchJob?.cancel()
                 if (_preSearchRows.value.isEmpty() && !_preSearchLoading.value) refreshPreSearch()
             }
             NavTab.SETTINGS -> ensureEspnTeamsLoaded()
@@ -635,24 +724,28 @@ class CouchPlayController(
     }
 
     fun ensureEspnTeamsLoaded(forceRefresh: Boolean = false) {
-        if (_espnTeamsLoading.value && !forceRefresh) return
-        if (!forceRefresh && _espnTeams.value.isNotEmpty()) return
-        scope.launch {
+        if (!forceRefresh && (espnTeamsJob?.isActive == true || _espnTeams.value.isNotEmpty())) return
+        espnTeamsJob?.cancel()
+        espnTeamsJob = scope.launch {
             _espnTeamsLoading.value = true
-            val loaded = runCatching { espnSportsDirectory.loadTeams(forceRefresh = forceRefresh) }
-                .getOrDefault(_espnTeams.value)
-            if (loaded.isNotEmpty()) {
-                _espnTeams.value = loaded
+            try {
+                val loaded = runCatching { espnSportsDirectory.loadTeams(forceRefresh = forceRefresh) }
+                    .getOrDefault(_espnTeams.value)
+                if (loaded.isNotEmpty()) {
+                    _espnTeams.value = loaded
+                }
+            } finally {
+                _espnTeamsLoading.value = false
             }
-            _espnTeamsLoading.value = false
         }
     }
 
     fun ensureBrandLogosLoaded() {
         if (_brandLogos.value.size >= (TmdbCatalogProvider.STREAMING_NETWORKS.size + TmdbCatalogProvider.FILM_STUDIOS.size)) return
+        if (brandLogosJob?.isActive == true) return
         val baseUrl = store.cloudBaseUrl.value
         if (baseUrl.isBlank()) return
-        scope.launch {
+        brandLogosJob = scope.launch {
             val loaded = runCatching { tmdbCatalog.loadBrandLogos(baseUrl) }.getOrDefault(emptyMap())
             if (loaded.isNotEmpty()) {
                 _brandLogos.value = _brandLogos.value + loaded
@@ -911,53 +1004,75 @@ class CouchPlayController(
         if (sectionKey.equals("LIVE_SPORTS", ignoreCase = true) || sectionKey.equals("SPORTS", ignoreCase = true)) {
             ensureEspnTeamsLoaded()
         }
+        if ((sectionKey.equals("ADMIN_FEEDBACK", ignoreCase = true) || sectionKey.equals("ADMIN", ignoreCase = true)) &&
+            isCurrentProfileAdminCapable() &&
+            secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank()
+        ) {
+            loadAdminFeedback(silent = true)
+        }
     }
 
     fun refreshHome() {
-        scope.launch {
+        homeRefreshJob?.cancel()
+        deferredPreSearchJob?.cancel()
+        homeRefreshJob = scope.launch {
             _homeLoading.value = true
-            pullActiveCloudStateSilent()
-            refreshRuntimeConfigSilent()
+            try {
+                pullActiveCloudStateSilent()
+                refreshRuntimeConfigSilent()
 
-            val prefs = activeProfileState.value.preferences
-            val baseUrl = store.cloudBaseUrl.value
-            val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
+                val prefs = activeProfileState.value.preferences
+                val baseUrl = store.cloudBaseUrl.value
+                val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
 
-            val simklJob = launch { simklManager.syncWatchingNow() }
-            val heroJob = launch {
-                _heroSlides.value = runCatching {
-                    tmdbCatalog.loadTrendingTodayHero(baseUrl, prefs)
-                }.getOrDefault(emptyList())
-            }
-            val sportsJob = launch {
-                if (prefs.isCategoryEnabled(ContentCategory.LIVE_SPORTS) && _runtimeSportsAddons.value.isNotEmpty()) {
-                    _liveSportsSnapshot.value = runCatching {
-                        liveSportsProvider.loadSportsSnapshot(_runtimeSportsAddons.value)
-                    }.getOrDefault(LiveSportsProvider.LiveSportsSnapshot(configured = true))
-                } else {
-                    _liveSportsSnapshot.value = LiveSportsProvider.LiveSportsSnapshot(
-                        configured = _runtimeSportsAddons.value.isNotEmpty(),
-                    )
+                val simklJob = launch { simklManager.syncWatchingNow() }
+                val heroJob = launch {
+                    _heroSlides.value = runCatching {
+                        tmdbCatalog.loadTrendingTodayHero(baseUrl, prefs)
+                    }.getOrDefault(emptyList())
                 }
-            }
+                val sportsJob = launch {
+                    if (prefs.isCategoryEnabled(ContentCategory.LIVE_SPORTS) && _runtimeSportsAddons.value.isNotEmpty()) {
+                        val addonsKey = _runtimeSportsAddons.value.joinToString("|") { "${it.id}:${it.manifestUrl}:${it.enabled}" }
+                        val snap = runCatching {
+                            liveSportsProvider.loadSportsSnapshot(_runtimeSportsAddons.value)
+                        }.getOrDefault(LiveSportsProvider.LiveSportsSnapshot(configured = true))
+                        _liveSportsSnapshot.value = snap
+                        liveSportsLastFetchedMs = currentTimeMillis()
+                        liveSportsLastAddonsKey = addonsKey
+                    } else {
+                        _liveSportsSnapshot.value = LiveSportsProvider.LiveSportsSnapshot(
+                            configured = _runtimeSportsAddons.value.isNotEmpty(),
+                        )
+                    }
+                }
 
-            val rawRows = sourceManager.loadHomeCatalogRows(activeProfileState.value.sources, baseUrl, prefs)
-            val animeRow = if (prefs.isCategoryEnabled(ContentCategory.ANIME)) {
-                runCatching { aniListProvider.loadHomeAnimeRow(isFrench) }.getOrNull()
-            } else {
-                null
-            }
-            val filteredRows = (rawRows + listOfNotNull(animeRow)).mapNotNull { row ->
-                val cleanItems = TmdbCatalogProvider.filterByPreferences(row.items, prefs)
-                if (cleanItems.isEmpty()) null else row.copy(items = cleanItems)
-            }
-            _homeRows.value = filteredRows
+                val rawRows = sourceManager.loadHomeCatalogRows(activeProfileState.value.sources, baseUrl, prefs)
+                val animeRow = if (prefs.isCategoryEnabled(ContentCategory.ANIME)) {
+                    runCatching { aniListProvider.loadHomeAnimeRow(isFrench) }.getOrNull()
+                } else {
+                    null
+                }
+                val filteredRows = (rawRows + listOfNotNull(animeRow)).mapNotNull { row ->
+                    val cleanItems = TmdbCatalogProvider.filterByPreferences(row.items, prefs)
+                    if (cleanItems.isEmpty()) null else row.copy(items = cleanItems)
+                }
+                _homeRows.value = filteredRows
 
-            simklJob.join()
-            heroJob.join()
-            sportsJob.join()
-            refreshPreSearch()
-            _homeLoading.value = false
+                simklJob.join()
+                heroJob.join()
+                sportsJob.join()
+                // Defer off-screen Search shelf prefetching until after Home's initial frames settle
+                // so cold launch on Chromecast never competes with off-screen TMDB requests.
+                deferredPreSearchJob = scope.launch {
+                    delay(2_000L)
+                    if (_preSearchRows.value.isEmpty() && !_preSearchLoading.value) {
+                        refreshPreSearch()
+                    }
+                }
+            } finally {
+                _homeLoading.value = false
+            }
         }
     }
 
@@ -967,63 +1082,81 @@ class CouchPlayController(
     fun loadCategoryTab(category: ContentCategory, forceRefresh: Boolean = false) {
         val prefs = activeProfileState.value.preferences
         val cacheScopeKey = "${category.name}:${prefs.tmdbLanguageTag()}:${prefs.uiLanguage}:${prefs.isCategoryEnabled(ContentCategory.ANIMATION)}"
+        val now = currentTimeMillis()
         val cached = _categoryRowsByCategory.value[category]
-        if (!forceRefresh && !cached.isNullOrEmpty() && categoryCacheKeys[category] == cacheScopeKey) {
+        val cachedAt = categoryCacheTimestamps[category] ?: 0L
+        if (!forceRefresh &&
+            !cached.isNullOrEmpty() &&
+            categoryCacheKeys[category] == cacheScopeKey &&
+            (now - cachedAt) < CATEGORY_TAB_CACHE_TTL_MS
+        ) {
             _categoryRows.value = cached
             _categoryLoading.value = false
             return
         }
+        // Deduplicate concurrent identical tab-load requests
+        if (!forceRefresh && categoryLoadJob?.isActive == true && inFlightCategoryKey == (category to cacheScopeKey)) {
+            return
+        }
         val reqSeq = ++categoryLoadSeq
         categoryLoadJob?.cancel()
+        inFlightCategoryKey = category to cacheScopeKey
         loadingMoreCategoryRows.clear()
         categoryLoadJob = scope.launch {
             _categoryLoading.value = true
             _categoryRows.value = emptyList()
-            val baseUrl = store.cloudBaseUrl.value
-            val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
+            try {
+                val baseUrl = store.cloudBaseUrl.value
+                val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
 
-            val rows = when (category) {
-                ContentCategory.ANIME -> aniListProvider.loadAnimeCategoryRows(isFrench = isFrench)
-                ContentCategory.TV_SERIES -> {
-                    val tmdbRows = tmdbCatalog.loadCategoryRows(ContentCategory.TV_SERIES, baseUrl, prefs)
-                    val airingItems = if (activeProfileState.value.simkl.connected) {
-                        simklWatchingShows.value
-                            .filter { it.hasUnwatchedEpisodes }
-                            .map { it.toMediaItem() }
-                            .let { TmdbCatalogProvider.filterByPreferences(it, prefs) }
+                val rows = when (category) {
+                    ContentCategory.ANIME -> aniListProvider.loadAnimeCategoryRows(isFrench = isFrench)
+                    ContentCategory.TV_SERIES -> {
+                        val tmdbRows = tmdbCatalog.loadCategoryRows(ContentCategory.TV_SERIES, baseUrl, prefs)
+                        val airingItems = if (activeProfileState.value.simkl.connected) {
+                            simklWatchingShows.value
+                                .filter { it.hasUnwatchedEpisodes }
+                                .map { it.toMediaItem() }
+                                .let { TmdbCatalogProvider.filterByPreferences(it, prefs) }
+                        } else {
+                            emptyList()
+                        }
+                        val airingRow = airingItems.takeIf { it.isNotEmpty() }?.let {
+                            CatalogRow(
+                                id = "tv_airing_next",
+                                title = if (isFrench) "Prochains épisodes" else "Airing Next",
+                                sourceId = "simkl",
+                                items = it,
+                                mediaType = MediaType.SERIES,
+                            )
+                        }
+                        listOfNotNull(airingRow) + tmdbRows
+                    }
+                    else -> tmdbCatalog.loadCategoryRows(category, baseUrl, prefs)
+                }
+                if (categoryLoadSeq != reqSeq) return@launch
+                rows.forEach { row ->
+                    val startPage = if (category == ContentCategory.ANIME) {
+                        val maxP = aniListProvider.rowSpecs.firstOrNull { it.id == row.id }?.maxRotationPages ?: 5
+                        aniListProvider.rotatedPageFor(row.id, maxP)
                     } else {
-                        emptyList()
+                        val maxP = (tmdbCatalog.movieRowDefs + tmdbCatalog.tvRowDefs + tmdbCatalog.documentaryRowDefs)
+                            .firstOrNull { it.id == row.id }?.maxRotationPages ?: 5
+                        tmdbCatalog.rotatedPageFor(row.id, maxP)
                     }
-                    val airingRow = airingItems.takeIf { it.isNotEmpty() }?.let {
-                        CatalogRow(
-                            id = "tv_airing_next",
-                            title = if (isFrench) "Prochains épisodes" else "Airing Next",
-                            sourceId = "simkl",
-                            items = it,
-                            mediaType = MediaType.SERIES,
-                        )
-                    }
-                    listOfNotNull(airingRow) + tmdbRows
+                    categoryPageCounters[row.id] = startPage
                 }
-                else -> tmdbCatalog.loadCategoryRows(category, baseUrl, prefs)
-            }
-            if (categoryLoadSeq != reqSeq) return@launch
-            rows.forEach { row ->
-                val startPage = if (category == ContentCategory.ANIME) {
-                    val maxP = aniListProvider.rowSpecs.firstOrNull { it.id == row.id }?.maxRotationPages ?: 5
-                    aniListProvider.rotatedPageFor(row.id, maxP)
-                } else {
-                    val maxP = (tmdbCatalog.movieRowDefs + tmdbCatalog.tvRowDefs + tmdbCatalog.documentaryRowDefs)
-                        .firstOrNull { it.id == row.id }?.maxRotationPages ?: 5
-                    tmdbCatalog.rotatedPageFor(row.id, maxP)
+                val nonEmpty = rows.filter { it.items.isNotEmpty() }
+                categoryCacheKeys[category] = cacheScopeKey
+                categoryCacheTimestamps[category] = currentTimeMillis()
+                _categoryRows.value = nonEmpty
+                _categoryRowsByCategory.value = _categoryRowsByCategory.value + (category to nonEmpty)
+            } finally {
+                if (categoryLoadSeq == reqSeq) {
+                    inFlightCategoryKey = null
+                    _categoryLoading.value = false
                 }
-                categoryPageCounters[row.id] = startPage
             }
-            val nonEmpty = rows.filter { it.items.isNotEmpty() }
-            categoryCacheKeys[category] = cacheScopeKey
-            _categoryRows.value = nonEmpty
-            _categoryRowsByCategory.value = _categoryRowsByCategory.value + (category to nonEmpty)
-            _categoryLoading.value = false
         }
     }
 
@@ -1139,6 +1272,25 @@ class CouchPlayController(
             return
         }
 
+        val prefsSnapshot = activeProfileState.value.preferences
+        val discoverCacheKey = "${prefsSnapshot.tmdbLanguageTag()}|${prefsSnapshot.uiLanguage}|${prefsSnapshot.isCategoryEnabled(ContentCategory.ANIMATION)}|${mediaFilter.name}|${sortOption.name}|${effectiveGenreId ?: "all"}|$effectiveQuebec"
+        if (!append && page == 1) {
+            val cached = discoverPage1Cache[discoverCacheKey]
+            val now = currentTimeMillis()
+            if (cached != null && cached.value.items.isNotEmpty() && (now - cached.cachedAtMs) < DISCOVER_CACHE_TTL_MS) {
+                discoverRequestSeq++
+                discoverJob?.cancel()
+                _discoverItems.value = cached.value.items
+                activeDiscoverPage = 1
+                _discoverLoading.value = false
+                _discoverUiState.value = _discoverUiState.value.copy(
+                    loadingMore = false,
+                    hasMore = cached.value.hasMore,
+                )
+                return
+            }
+        }
+
         val reqSeq = ++discoverRequestSeq
         discoverJob?.cancel()
         if (!append) {
@@ -1168,6 +1320,15 @@ class CouchPlayController(
                     _discoverItems.value = merged
                     if (!append) {
                         activeDiscoverPage = 1
+                        if (page == 1 && merged.isNotEmpty()) {
+                            if (discoverPage1Cache.size >= MAX_DISCOVER_CACHE_ENTRIES) {
+                                discoverPage1Cache.keys.firstOrNull()?.let { discoverPage1Cache.remove(it) }
+                            }
+                            discoverPage1Cache[discoverCacheKey] = TimedCacheEntry(
+                                value = TmdbCatalogProvider.PagedMediaResult(merged, hasMore = paged.hasMore),
+                                cachedAtMs = currentTimeMillis(),
+                            )
+                        }
                     } else if (addedCount > 0) {
                         activeDiscoverPage = page
                     }
@@ -1202,14 +1363,31 @@ class CouchPlayController(
         )
     }
 
-    fun refreshLiveSports() {
-        scope.launch {
+    fun refreshLiveSports(forceRefresh: Boolean = true) {
+        val addonsKey = _runtimeSportsAddons.value.joinToString("|") { "${it.id}:${it.manifestUrl}:${it.enabled}" }
+        val now = currentTimeMillis()
+        if (!forceRefresh &&
+            _liveSportsSnapshot.value.allEvents.isNotEmpty() &&
+            liveSportsLastAddonsKey == addonsKey &&
+            (now - liveSportsLastFetchedMs) < LIVE_SPORTS_CACHE_TTL_MS
+        ) {
+            return
+        }
+        if (!forceRefresh && liveSportsJob?.isActive == true) return
+        liveSportsJob?.cancel()
+        liveSportsJob = scope.launch {
             _liveSportsLoading.value = true
-            refreshRuntimeConfigSilent()
-            _liveSportsSnapshot.value = runCatching {
-                liveSportsProvider.loadSportsSnapshot(_runtimeSportsAddons.value)
-            }.getOrDefault(LiveSportsProvider.LiveSportsSnapshot(configured = _runtimeSportsAddons.value.isNotEmpty()))
-            _liveSportsLoading.value = false
+            try {
+                refreshRuntimeConfigSilent()
+                val updatedAddonsKey = _runtimeSportsAddons.value.joinToString("|") { "${it.id}:${it.manifestUrl}:${it.enabled}" }
+                _liveSportsSnapshot.value = runCatching {
+                    liveSportsProvider.loadSportsSnapshot(_runtimeSportsAddons.value)
+                }.getOrDefault(LiveSportsProvider.LiveSportsSnapshot(configured = _runtimeSportsAddons.value.isNotEmpty()))
+                liveSportsLastFetchedMs = currentTimeMillis()
+                liveSportsLastAddonsKey = updatedAddonsKey
+            } finally {
+                _liveSportsLoading.value = false
+            }
         }
     }
 
@@ -1324,7 +1502,7 @@ class CouchPlayController(
                 _discoverUiState.value = curDisc.copy(quebecOnly = false)
                 _discoverItems.value = emptyList()
             }
-            categoryCacheKeys.clear()
+            clearTransientBrowseCaches()
             _categoryRowsByCategory.value = emptyMap()
             _discoverItems.value = emptyList()
             _preSearchRows.value = emptyList()
@@ -1868,57 +2046,78 @@ class CouchPlayController(
         if (cur !is AppDestination.Detail) {
             destinationBackStack.addLast(cur)
         }
-        _detailState.value = MediaDetail(item = item)
+        detailLoadJob?.cancel()
+        detailSeasonsJob?.cancel()
+        detailStreamsJob?.cancel()
+        val prefsSnapshot = activeProfileState.value.preferences
+        val detailCacheKey = "${item.type}:${item.canonicalKey()}:${prefsSnapshot.tmdbLanguageTag()}"
+        val cachedDetail = detailCache[detailCacheKey]?.takeIf {
+            (currentTimeMillis() - it.cachedAtMs) < DETAIL_CACHE_TTL_MS
+        }?.value
+        _detailState.value = cachedDetail ?: MediaDetail(item = item)
         _detailReturnFocusTarget.value = null
         _loadedStreams.value = emptyList()
         _detailTorBoxChecked.value = false
         _detailTorBoxUnavailable.value = false
         _detailAvailableLanguages.value = AvailableLanguagesInfo()
         _destination.value = AppDestination.Detail(item)
-        scope.launch {
-            _detailLoading.value = true
+        detailLoadJob = scope.launch {
             val prefs = activeProfileState.value.preferences
             val isFrenchMeta = prefs.tmdbLanguageTag().startsWith("fr", ignoreCase = true)
-            val preFrOverlayDef = if (
-                isFrenchMeta &&
-                (!item.tmdbId.isNullOrBlank() || item.id.startsWith("tmdb:") || !item.imdbId.isNullOrBlank())
-            ) {
-                async {
-                    runCatching {
-                        tmdbCatalog.fetchLocalizedDetailOverlay(cloudBaseUrl.value, item, prefs)
-                    }.getOrNull()
+            val loaded: MediaDetail = if (cachedDetail != null) {
+                _detailLoading.value = false
+                cachedDetail
+            } else {
+                _detailLoading.value = true
+                try {
+                    val preFrOverlayDef = if (
+                        isFrenchMeta &&
+                        (!item.tmdbId.isNullOrBlank() || item.id.startsWith("tmdb:") || !item.imdbId.isNullOrBlank())
+                    ) {
+                        async {
+                            runCatching {
+                                tmdbCatalog.fetchLocalizedDetailOverlay(cloudBaseUrl.value, item, prefs)
+                            }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                    val rawLoaded = sourceManager.loadDetail(
+                        configs = activeProfileState.value.sources,
+                        item = item,
+                        langTag = prefs.tmdbLanguageTag(),
+                    )
+                    val frOverlay = preFrOverlayDef?.await() ?: if (isFrenchMeta) {
+                        runCatching {
+                            tmdbCatalog.fetchLocalizedDetailOverlay(cloudBaseUrl.value, rawLoaded.item, prefs)
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val resolved = if (frOverlay != null) {
+                        rawLoaded.copy(
+                            item = rawLoaded.item.copy(
+                                title = frOverlay.title ?: rawLoaded.item.title,
+                                overview = frOverlay.overview ?: rawLoaded.item.overview,
+                                tmdbId = rawLoaded.item.tmdbId ?: frOverlay.tmdbId,
+                            ),
+                        )
+                    } else {
+                        rawLoaded
+                    }
+                    if (detailCache.size >= MAX_DETAIL_CACHE_ENTRIES) {
+                        detailCache.keys.firstOrNull()?.let { detailCache.remove(it) }
+                    }
+                    detailCache[detailCacheKey] = TimedCacheEntry(resolved, currentTimeMillis())
+                    _detailState.value = resolved
+                    resolved
+                } finally {
+                    _detailLoading.value = false
                 }
-            } else {
-                null
             }
-            val rawLoaded = sourceManager.loadDetail(
-                configs = activeProfileState.value.sources,
-                item = item,
-                langTag = prefs.tmdbLanguageTag(),
-            )
-            val frOverlay = preFrOverlayDef?.await() ?: if (isFrenchMeta) {
-                runCatching {
-                    tmdbCatalog.fetchLocalizedDetailOverlay(cloudBaseUrl.value, rawLoaded.item, prefs)
-                }.getOrNull()
-            } else {
-                null
-            }
-            val loaded = if (frOverlay != null) {
-                rawLoaded.copy(
-                    item = rawLoaded.item.copy(
-                        title = frOverlay.title ?: rawLoaded.item.title,
-                        overview = frOverlay.overview ?: rawLoaded.item.overview,
-                        tmdbId = rawLoaded.item.tmdbId ?: frOverlay.tmdbId,
-                    ),
-                )
-            } else {
-                rawLoaded
-            }
-            _detailState.value = loaded
-            _detailLoading.value = false
 
             // Background French localization for TV season names and episode titles/overviews
-            val resolvedTmdbId = loaded.item.tmdbId ?: frOverlay?.tmdbId
+            val resolvedTmdbId = loaded.item.tmdbId
             if (isFrenchMeta && loaded.item.type == MediaType.SERIES && loaded.seasons.isNotEmpty() && !resolvedTmdbId.isNullOrBlank()) {
                 val targetCanonicalKey = loaded.item.canonicalKey()
                 val preferredSeason = ShowProgressResolver.resolve(
@@ -1926,7 +2125,8 @@ class CouchPlayController(
                     allProgress = activeProfileState.value.progress,
                     watchedIndex = combinedWatchedIndex(),
                 ).activeSeasonNumber
-                scope.launch {
+                detailSeasonsJob?.cancel()
+                detailSeasonsJob = scope.launch {
                     val localizedSeasons = runCatching {
                         tmdbCatalog.localizeSeasons(
                             cloudBaseUrl = cloudBaseUrl.value,
@@ -1937,7 +2137,11 @@ class CouchPlayController(
                         )
                     }.getOrNull()
                     if (localizedSeasons != null && _detailState.value?.item?.canonicalKey() == targetCanonicalKey) {
-                        _detailState.value = _detailState.value?.copy(seasons = localizedSeasons)
+                        val updated = _detailState.value?.copy(seasons = localizedSeasons)
+                        if (updated != null) {
+                            _detailState.value = updated
+                            detailCache[detailCacheKey] = TimedCacheEntry(updated, currentTimeMillis())
+                        }
                     }
                 }
             }
@@ -1948,37 +2152,40 @@ class CouchPlayController(
             }
             if (hasStreamSources) {
                 _streamsLoading.value = true
-                val resolvedProgress = ShowProgressResolver.resolve(
-                    detail = loaded,
-                    allProgress = activeProfileState.value.progress,
-                    watchedIndex = combinedWatchedIndex(),
-                )
-                val firstEp = loaded.seasons.firstOrNull { it.number > 0 && it.episodes.isNotEmpty() }?.episodes?.firstOrNull()
-                    ?: loaded.seasons.firstOrNull { it.episodes.isNotEmpty() }?.episodes?.firstOrNull()
-                val s = if (loaded.item.type == MediaType.SERIES) {
-                    resolvedProgress.targetSeason.takeIf { it > 0 } ?: (firstEp?.season ?: 1)
-                } else {
-                    0
-                }
-                val e = if (loaded.item.type == MediaType.SERIES) {
-                    resolvedProgress.targetEpisode.takeIf { it > 0 } ?: (firstEp?.episode ?: 1)
-                } else {
-                    0
-                }
-                val preferredLang = activeProfileState.value.preferences.contentLanguage
-                val rawStreams = runCatching {
-                    sourceManager.loadStreams(sources, loaded.item, s, e)
-                }.getOrDefault(emptyList())
-                val rankedStreams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
-                if (_detailState.value?.item?.canonicalKey() == loaded.item.canonicalKey()) {
-                    _loadedStreams.value = rankedStreams
-                    _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(rankedStreams, loaded.item)
-                    if (hasActiveTorBox()) {
-                        _detailTorBoxChecked.value = true
-                        _detailTorBoxUnavailable.value = rankedStreams.none { it.isDirectPlayable }
+                try {
+                    val resolvedProgress = ShowProgressResolver.resolve(
+                        detail = loaded,
+                        allProgress = activeProfileState.value.progress,
+                        watchedIndex = combinedWatchedIndex(),
+                    )
+                    val firstEp = loaded.seasons.firstOrNull { it.number > 0 && it.episodes.isNotEmpty() }?.episodes?.firstOrNull()
+                        ?: loaded.seasons.firstOrNull { it.episodes.isNotEmpty() }?.episodes?.firstOrNull()
+                    val s = if (loaded.item.type == MediaType.SERIES) {
+                        resolvedProgress.targetSeason.takeIf { it > 0 } ?: (firstEp?.season ?: 1)
+                    } else {
+                        0
                     }
+                    val e = if (loaded.item.type == MediaType.SERIES) {
+                        resolvedProgress.targetEpisode.takeIf { it > 0 } ?: (firstEp?.episode ?: 1)
+                    } else {
+                        0
+                    }
+                    val preferredLang = activeProfileState.value.preferences.contentLanguage
+                    val rawStreams = runCatching {
+                        sourceManager.loadStreams(sources, loaded.item, s, e)
+                    }.getOrDefault(emptyList())
+                    val rankedStreams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
+                    if (_detailState.value?.item?.canonicalKey() == loaded.item.canonicalKey()) {
+                        _loadedStreams.value = rankedStreams
+                        _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(rankedStreams, loaded.item)
+                        if (hasActiveTorBox()) {
+                            _detailTorBoxChecked.value = true
+                            _detailTorBoxUnavailable.value = rankedStreams.none { it.isDirectPlayable }
+                        }
+                    }
+                } finally {
+                    _streamsLoading.value = false
                 }
-                _streamsLoading.value = false
             }
         }
     }
@@ -2183,21 +2390,27 @@ class CouchPlayController(
     }
 
     fun fetchStreamsFor(item: MediaItem, season: Int, episode: Int) {
-        scope.launch {
+        detailStreamsJob?.cancel()
+        detailStreamsJob = scope.launch {
             _streamsLoading.value = true
-            val preferredLang = activeProfileState.value.preferences.contentLanguage
-            val rawStreams = sourceManager.loadStreams(
-                configs = activeProfileState.value.sources,
-                item = item,
-                season = season,
-                episode = episode,
-            )
-            val ranked = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
-            _loadedStreams.value = ranked
-            if (_detailState.value?.item?.canonicalKey() == item.canonicalKey() && ranked.isNotEmpty()) {
-                _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(ranked, item)
+            try {
+                val preferredLang = activeProfileState.value.preferences.contentLanguage
+                val rawStreams = sourceManager.loadStreams(
+                    configs = activeProfileState.value.sources,
+                    item = item,
+                    season = season,
+                    episode = episode,
+                )
+                val ranked = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
+                if (_detailState.value?.item?.canonicalKey() == item.canonicalKey()) {
+                    _loadedStreams.value = ranked
+                    if (ranked.isNotEmpty()) {
+                        _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(ranked, item)
+                    }
+                }
+            } finally {
+                _streamsLoading.value = false
             }
-            _streamsLoading.value = false
         }
     }
 
@@ -2634,6 +2847,7 @@ class CouchPlayController(
                 true
             }
             is AppDestination.Detail -> {
+                clearDetachedDetailState()
                 val prev = destinationBackStack.removeLastOrNull() ?: AppDestination.Browse
                 _destination.value = prev
                 browseViewState.triggerFocusRestoreFor(pageKeyForDestination(prev))
@@ -2979,6 +3193,8 @@ class CouchPlayController(
             store.switchProfile(profileId)
             browseViewState.clearAll()
             destinationBackStack.clear()
+            clearDetachedDetailState()
+            clearTransientBrowseCaches()
             _libraryUiState.value = LibraryUiState()
             _discoverUiState.value = DiscoverUiState()
             _categoryRowsByCategory.value = emptyMap()
@@ -2986,7 +3202,10 @@ class CouchPlayController(
             _preSearchRows.value = emptyList()
             _preSearchItems.value = emptyList()
             _destination.value = AppDestination.Browse
-            if (!isCurrentProfileAdminCapable() && _settingsInitialSection.value.equals("ADMIN", ignoreCase = true)) {
+            if (!isCurrentProfileAdminCapable() &&
+                (_settingsInitialSection.value.equals("ADMIN", ignoreCase = true) ||
+                    _settingsInitialSection.value.equals("ADMIN_FEEDBACK", ignoreCase = true))
+            ) {
                 _settingsInitialSection.value = null
             }
             if (isCurrentProfileAdminCapable() &&
@@ -2994,6 +3213,9 @@ class CouchPlayController(
                 store.cloudBaseUrl.value.isNotBlank()
             ) {
                 refreshAdminOverview(silent = true)
+                startAdminFeedbackPolling()
+            } else {
+                stopAdminFeedbackPolling()
             }
             simklManager.onActiveProfileChanged()
             refreshHome()
@@ -3016,7 +3238,10 @@ class CouchPlayController(
         scope.launch {
             store.switchProfile(target.id)
             store.markOnboardingCompleted()
-            if (!isCurrentProfileAdminCapable() && _settingsInitialSection.value.equals("ADMIN", ignoreCase = true)) {
+            if (!isCurrentProfileAdminCapable() &&
+                (_settingsInitialSection.value.equals("ADMIN", ignoreCase = true) ||
+                    _settingsInitialSection.value.equals("ADMIN_FEEDBACK", ignoreCase = true))
+            ) {
                 _settingsInitialSection.value = null
             }
             _onboardingUi.value = OnboardingUiState(active = false)
@@ -3027,6 +3252,9 @@ class CouchPlayController(
                 store.cloudBaseUrl.value.isNotBlank()
             ) {
                 refreshAdminOverview(silent = true)
+                startAdminFeedbackPolling()
+            } else {
+                stopAdminFeedbackPolling()
             }
             simklManager.onActiveProfileChanged()
             refreshHome()
@@ -3034,6 +3262,7 @@ class CouchPlayController(
     }
 
     fun logOut() {
+        stopAdminFeedbackPolling()
         cloudSyncJob?.cancel()
         searchJob?.cancel()
         aiSearchJob?.cancel()
@@ -3075,8 +3304,8 @@ class CouchPlayController(
         _settingsInitialSection.value = null
         _selectedTab.value = NavTab.HOME
         _destination.value = AppDestination.Browse
-        _detailState.value = null
-        _loadedStreams.value = emptyList()
+        clearDetachedDetailState()
+        clearTransientBrowseCaches()
         _searchQuery.value = ""
         _searchResults.value = emptyList()
         _aiSearchLoading.value = false
@@ -3438,6 +3667,7 @@ class CouchPlayController(
                 statusMessage = if (restoredAdminProfile) "Signed in & Admin profile restored" else "Signed in as Admin",
             )
             refreshAdminOverview(silent = true)
+            startAdminFeedbackPolling()
 
             if (fromOnboarding) {
                 val activeProf = activeProfileState.value.profile
@@ -3477,6 +3707,7 @@ class CouchPlayController(
     }
 
     fun adminSignOut() {
+        stopAdminFeedbackPolling()
         secretStore.removeSecret(KEY_ADMIN_TOKEN)
         _adminUi.value = AdminUiState(
             signedIn = false,
@@ -3526,6 +3757,8 @@ class CouchPlayController(
                 notifications = res.notifications,
                 pendingRequests = res.pendingRequests,
                 users = res.users,
+                feedbackUnreadCount = res.feedbackUnreadCount,
+                feedbackOpenCount = res.feedbackOpenCount,
                 errorMessage = "",
             )
             _streamRoutingMode.value = res.streamRoutingMode
@@ -4121,8 +4354,312 @@ class CouchPlayController(
 
     private fun cloudSessionKey(profileId: String) = "cloud_session_$profileId"
 
+    // ── User Feedback Submission & Admin-Only Live Feedback Notifications / Inbox ──
+
+    fun currentDiagnosticsLabel(): String {
+        val platName = when (platformFeedbackKey) {
+            "macos" -> "macOS"
+            "windows" -> "Windows"
+            else -> "Android TV"
+        }
+        val lang = if (isUiFrench()) "FR" else "EN"
+        return "v${platformUpdater.installedVersionName} · $platName · $lang"
+    }
+
+    suspend fun submitFeedbackReport(
+        category: String,
+        subject: String,
+        message: String,
+    ): SubmitFeedbackResult {
+        if (_feedbackSubmitting.value) {
+            return SubmitFeedbackResult(false, error = "")
+        }
+        val trimmedMsg = message.trim()
+        val fr = isUiFrench()
+        if (trimmedMsg.isEmpty()) {
+            return SubmitFeedbackResult(
+                success = false,
+                error = if (fr) "Veuillez décrire le problème ou votre commentaire." else "Please describe the issue or feedback.",
+            )
+        }
+        val activeProfile = activeProfileState.value.profile
+        val token = resolveCloudTokenForProfile(activeProfile.id)
+        val baseUrl = store.cloudBaseUrl.value.ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL }
+        if (token.isBlank()) {
+            return SubmitFeedbackResult(
+                success = false,
+                error = if (fr) {
+                    "Veuillez vous connecter à Andromeda Cloud avant d'envoyer un signalement."
+                } else {
+                    "Please sign in to Andromeda Cloud before submitting a report."
+                },
+            )
+        }
+        _feedbackSubmitting.value = true
+        return try {
+            val res = cloudClient.submitFeedback(
+                rawBaseUrl = baseUrl,
+                sessionToken = token,
+                category = category,
+                subject = subject,
+                message = trimmedMsg,
+                profileName = activeProfile.name,
+                platform = platformFeedbackKey,
+                appVersion = platformUpdater.installedVersionName,
+                appLanguage = if (fr) "fr" else "en",
+            )
+            if (res.success && isCurrentProfileAdminCapable() && secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank()) {
+                // Keep admin counters synced immediately if an admin submits a test report
+                pollAdminFeedbackUnreadOnce(allowNotification = false)
+            }
+            res
+        } finally {
+            _feedbackSubmitting.value = false
+        }
+    }
+
+    private fun isActivePlaybackDestination(dest: AppDestination = _destination.value): Boolean =
+        dest is AppDestination.Player || dest is AppDestination.Trailer
+
+    private fun startAdminFeedbackPolling() {
+        if (!isCurrentProfileAdminCapable()) {
+            stopAdminFeedbackPolling()
+            return
+        }
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        val baseUrl = store.cloudBaseUrl.value
+        if (adminToken.isBlank() || baseUrl.isBlank()) {
+            stopAdminFeedbackPolling()
+            return
+        }
+        feedbackPollJob?.cancel()
+        feedbackDestinationWatcherJob?.cancel()
+
+        // Watch destination transitions so notifications paused during full-screen playback
+        // surface cleanly right after the user exits the video player.
+        feedbackDestinationWatcherJob = scope.launch {
+            var wasPlaying = isActivePlaybackDestination()
+            _destination.collect { dest ->
+                val playing = isActivePlaybackDestination(dest)
+                if (wasPlaying && !playing) {
+                    val queued = pendingFeedbackToastWhilePlaying
+                    if (queued != null && isCurrentProfileAdminCapable()) {
+                        pendingFeedbackToastWhilePlaying = null
+                        _adminFeedbackToast.value = queued
+                    } else if (isCurrentProfileAdminCapable()) {
+                        pollAdminFeedbackUnreadOnce(allowNotification = true)
+                    }
+                }
+                wasPlaying = playing
+            }
+        }
+
+        feedbackPollJob = scope.launch {
+            delay(1_500L)
+            while (true) {
+                if (!isCurrentProfileAdminCapable() || secretStore.getSecret(KEY_ADMIN_TOKEN).isBlank()) {
+                    break
+                }
+                if (!isActivePlaybackDestination()) {
+                    pollAdminFeedbackUnreadOnce(allowNotification = true)
+                }
+                delay(ADMIN_FEEDBACK_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopAdminFeedbackPolling() {
+        feedbackPollJob?.cancel()
+        feedbackPollJob = null
+        feedbackDestinationWatcherJob?.cancel()
+        feedbackDestinationWatcherJob = null
+        pendingFeedbackToastWhilePlaying = null
+        _adminFeedbackToast.value = null
+    }
+
+    private suspend fun pollAdminFeedbackUnreadOnce(allowNotification: Boolean) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        if (baseUrl.isBlank() || adminToken.isBlank()) return
+
+        val res = cloudClient.fetchAdminFeedbackUnreadCount(baseUrl, adminToken)
+        if (!res.success) {
+            if (res.unauthorized) {
+                stopAdminFeedbackPolling()
+            }
+            return
+        }
+
+        _adminUi.value = _adminUi.value.copy(
+            feedbackUnreadCount = res.unreadCount,
+            feedbackOpenCount = res.openCount,
+        )
+
+        val latest = res.latestReport ?: return
+        val lastSeenId = secretStore.getSecret(KEY_LAST_SEEN_FEEDBACK_ID)
+        if (latest.id.isNotBlank() && latest.id != lastSeenId) {
+            secretStore.putSecret(KEY_LAST_SEEN_FEEDBACK_ID, latest.id)
+            if (allowNotification) {
+                val toastState = AdminFeedbackToastState(report = latest, unreadCount = res.unreadCount)
+                if (isActivePlaybackDestination()) {
+                    pendingFeedbackToastWhilePlaying = toastState
+                } else {
+                    _adminFeedbackToast.value = toastState
+                    val fr = isUiFrench()
+                    val who = latest.username.ifBlank { latest.profileName }.ifBlank { if (fr) "Utilisateur" else "User" }
+                    val plat = when (latest.platform) {
+                        "android-tv" -> "Android TV"
+                        "macos" -> "macOS"
+                        "windows" -> "Windows"
+                        else -> latest.platform
+                    }
+                    val notifTitle = if (fr) {
+                        "Nouveau signalement de $who • $plat"
+                    } else {
+                        "New problem report from $who • $plat"
+                    }
+                    val notifBody = latest.subject.ifBlank {
+                        if (fr) "Ouvrez Andromeda → Admin → Signalements pour le consulter."
+                        else "Open Andromeda → Admin → Feedback & Reports to view."
+                    }
+                    showNativeDesktopNotification(notifTitle, notifBody)
+                }
+            }
+        }
+    }
+
+    fun dismissAdminFeedbackToast() {
+        _adminFeedbackToast.value = null
+    }
+
+    fun openAdminFeedbackInbox() {
+        _adminFeedbackToast.value = null
+        pendingFeedbackToastWhilePlaying = null
+        if (!isCurrentProfileAdminCapable()) return
+        openSettingsSection("ADMIN_FEEDBACK")
+    }
+
+    fun loadAdminFeedback(
+        statusFilter: String = _adminUi.value.feedbackFilterStatus,
+        unreadOnly: Boolean = _adminUi.value.feedbackUnreadOnly,
+        silent: Boolean = false,
+    ) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        if (baseUrl.isBlank() || adminToken.isBlank()) return
+        _adminUi.value = _adminUi.value.copy(
+            feedbackFilterStatus = statusFilter,
+            feedbackUnreadOnly = unreadOnly,
+            feedbackLoading = !silent,
+            errorMessage = "",
+        )
+        scope.launch {
+            val res = cloudClient.fetchAdminFeedback(
+                rawBaseUrl = baseUrl,
+                adminToken = adminToken,
+                status = statusFilter,
+                unreadOnly = unreadOnly,
+            )
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(
+                    feedbackLoading = false,
+                    errorMessage = if (silent) _adminUi.value.errorMessage else res.error,
+                )
+                return@launch
+            }
+            res.reports.firstOrNull()?.id?.takeIf { it.isNotBlank() }?.let { newestId ->
+                secretStore.putSecret(KEY_LAST_SEEN_FEEDBACK_ID, newestId)
+            }
+            _adminUi.value = _adminUi.value.copy(
+                feedbackLoading = false,
+                feedbackReports = res.reports,
+                feedbackUnreadCount = res.unreadCount,
+                feedbackOpenCount = res.openCount,
+            )
+        }
+    }
+
+    fun adminUpdateFeedback(
+        reportId: String,
+        isRead: Boolean? = null,
+        status: String? = null,
+        adminNote: String? = null,
+    ) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        if (baseUrl.isBlank() || adminToken.isBlank()) return
+        scope.launch {
+            val res = cloudClient.updateAdminFeedback(
+                rawBaseUrl = baseUrl,
+                adminToken = adminToken,
+                reportId = reportId,
+                isRead = isRead,
+                status = status,
+                adminNote = adminNote,
+            )
+            if (!res.success || res.report == null) {
+                _adminUi.value = _adminUi.value.copy(errorMessage = res.error)
+                return@launch
+            }
+            val updated = res.report
+            val cur = _adminUi.value
+            val nextList = cur.feedbackReports
+                .map { if (it.id == updated.id) updated else it }
+                .filter { r ->
+                    (!cur.feedbackUnreadOnly || !r.isRead) &&
+                        (cur.feedbackFilterStatus == "all" || r.status == cur.feedbackFilterStatus)
+                }
+            _adminUi.value = cur.copy(
+                feedbackReports = nextList,
+                feedbackUnreadCount = res.unreadCount,
+                feedbackOpenCount = res.openCount,
+                errorMessage = "",
+            )
+            if (adminNote != null) {
+                _statusBanner.value = if (isUiFrench()) "Note admin enregistrée" else "Admin note saved"
+            }
+        }
+    }
+
+    fun adminDeleteFeedback(reportId: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        if (baseUrl.isBlank() || adminToken.isBlank()) return
+        scope.launch {
+            val res = cloudClient.deleteAdminFeedback(
+                rawBaseUrl = baseUrl,
+                adminToken = adminToken,
+                reportId = reportId,
+            )
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(errorMessage = res.error)
+                return@launch
+            }
+            val cur = _adminUi.value
+            _adminUi.value = cur.copy(
+                feedbackReports = cur.feedbackReports.filterNot { it.id == reportId },
+                feedbackUnreadCount = res.unreadCount,
+                feedbackOpenCount = res.openCount,
+                errorMessage = "",
+            )
+            _statusBanner.value = if (isUiFrench()) "Signalement supprimé" else "Report deleted"
+        }
+    }
+
     companion object {
         private const val KEY_ADMIN_TOKEN = "cloud_admin_token"
+        private const val KEY_LAST_SEEN_FEEDBACK_ID = "admin_last_seen_feedback_id"
+        private const val ADMIN_FEEDBACK_POLL_INTERVAL_MS = 75_000L
+        private const val CATEGORY_TAB_CACHE_TTL_MS = 10L * 60_000L
+        private const val DISCOVER_CACHE_TTL_MS = 5L * 60_000L
+        private const val DETAIL_CACHE_TTL_MS = 5L * 60_000L
+        private const val LIVE_SPORTS_CACHE_TTL_MS = 2L * 60_000L
+        private const val MAX_DISCOVER_CACHE_ENTRIES = 24
+        private const val MAX_DETAIL_CACHE_ENTRIES = 16
     }
 
     fun updateProfileAvatarId(profileId: String, avatarId: String) {
@@ -4822,6 +5359,24 @@ class CouchPlayController(
     }
 
     fun dispose() {
+        homeRefreshJob?.cancel()
+        deferredPreSearchJob?.cancel()
+        categoryLoadJob?.cancel()
+        discoverJob?.cancel()
+        brandCatalogJob?.cancel()
+        categoryGridJob?.cancel()
+        detailLoadJob?.cancel()
+        detailSeasonsJob?.cancel()
+        detailStreamsJob?.cancel()
+        liveSportsJob?.cancel()
+        espnTeamsJob?.cancel()
+        brandLogosJob?.cancel()
+        episodeRatingsJob?.cancel()
+        feedbackPollJob?.cancel()
+        feedbackDestinationWatcherJob?.cancel()
+        searchJob?.cancel()
+        aiSearchJob?.cancel()
+        preSearchJob?.cancel()
         updateCheckJob?.cancel()
         updateInstallJob?.cancel()
         scope.cancel()

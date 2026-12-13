@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -470,7 +471,11 @@ fun DiscoverScreen(
                             modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
                         )
                     }
-                    items(TmdbCatalogProvider.STREAMING_NETWORKS, key = { it.id }) { brand ->
+                    items(
+                        items = TmdbCatalogProvider.STREAMING_NETWORKS,
+                        key = { it.id },
+                        contentType = { "brand_card" },
+                    ) { brand ->
                         val cardKey = "brand_${brand.id}"
                         val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
                         BrandLogoCard(
@@ -488,7 +493,7 @@ fun DiscoverScreen(
                             },
                         )
                     }
-                    item(key = "hdr_film_studios", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "hdr_film_studios", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
                         Text(
                             text = strings.discoverFilmStudios,
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -496,7 +501,11 @@ fun DiscoverScreen(
                             modifier = Modifier.padding(top = 18.dp, bottom = 2.dp),
                         )
                     }
-                    items(TmdbCatalogProvider.FILM_STUDIOS, key = { it.id }) { brand ->
+                    items(
+                        items = TmdbCatalogProvider.FILM_STUDIOS,
+                        key = { it.id },
+                        contentType = { "brand_card" },
+                    ) { brand ->
                         val cardKey = "brand_${brand.id}"
                         val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
                         BrandLogoCard(
@@ -593,7 +602,11 @@ fun DiscoverScreen(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
-                        itemsIndexed(items, key = { _, m -> "${m.type}:${m.canonicalKey()}" }) { index, media ->
+                        itemsIndexed(
+                            items = items,
+                            key = { _, m -> "${m.type}:${m.canonicalKey()}" },
+                            contentType = { _, _ -> "poster_card" },
+                        ) { index, media ->
                             if (uiState.hasMore && index >= items.size - 6 && !loading && !uiState.loadingMore) {
                                 LaunchedEffect(items.size, filterLoadKey) { onLoadNextPage() }
                             }
@@ -614,7 +627,7 @@ fun DiscoverScreen(
                             )
                         }
                         if (uiState.hasMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
+                            item(key = "discover_load_more", span = { GridItemSpan(maxLineSpan) }, contentType = "load_more") {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -666,6 +679,7 @@ fun BrandLogoCard(
         focusedBorder = BorderStroke(2.dp, Color.White),
         scaleOnFocus = 1.04f,
         showGlassSheen = false,
+        recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -703,7 +717,7 @@ fun VerticalDiscoverPosterCard(
         !backdropFailed && !item.backdropUrl.isNullOrBlank() -> item.backdropUrl
         else -> null
     }
-    var cardFocused by remember { mutableStateOf(false) }
+    val cardFocusedState = remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -749,7 +763,7 @@ fun VerticalDiscoverPosterCard(
                 focusedBorder = BorderStroke(if (isTv) 3.dp else 2.5.dp, Color.White),
                 scaleOnFocus = 1.045f,
                 recomposeContentOnFocus = false,
-                onFocusedChange = { cardFocused = it },
+                onFocusedChange = { cardFocusedState.value = it },
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (art != null) {
@@ -843,13 +857,9 @@ fun VerticalDiscoverPosterCard(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = item.title,
-                color = if (cardFocused) CouchColors.FocusWhite else Color.White.copy(alpha = 0.90f),
-                fontSize = 13.sp,
-                fontWeight = if (cardFocused) FontWeight.Bold else FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            DiscoverPosterTitleText(
+                title = item.title,
+                focusedState = cardFocusedState,
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -904,6 +914,26 @@ fun VerticalDiscoverPosterCard(
             }
         }
     }
+}
+
+/**
+ * Isolated 1-node title leaf so D-pad focus changes only recompose the card's title text
+ * instead of recomposing [VerticalDiscoverPosterCard], its image painter, and badges.
+ */
+@Composable
+private fun DiscoverPosterTitleText(
+    title: String,
+    focusedState: State<Boolean>,
+) {
+    val focused = focusedState.value
+    Text(
+        text = title,
+        color = if (focused) CouchColors.FocusWhite else Color.White.copy(alpha = 0.90f),
+        fontSize = 13.sp,
+        fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

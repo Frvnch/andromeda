@@ -102,6 +102,7 @@ import dev.couchplay.shared.ui.components.desktopScrollAxisCoordinator
 import dev.couchplay.shared.ui.components.liquidGlassSurface
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.i18n.stringsForLanguage
+import dev.couchplay.shared.ui.screens.AdminFeedbackToastBanner
 import dev.couchplay.shared.ui.screens.BrandCatalogScreen
 import dev.couchplay.shared.ui.screens.CatalogScreen
 import dev.couchplay.shared.ui.screens.CategoryGridScreen
@@ -144,6 +145,8 @@ fun CouchPlayApp(
         val readNotificationIds by controller.readNotificationIds.collectAsState()
         val simklCompletedIndex by controller.simklCompletedIndex.collectAsState()
         val statusBanner by controller.statusBanner.collectAsState()
+        val adminUiTop by controller.adminUi.collectAsState()
+        val adminFeedbackToast by controller.adminFeedbackToast.collectAsState()
         val onboardingUi by controller.onboardingUi.collectAsState()
         val cloudBaseUrl by controller.cloudBaseUrl.collectAsState()
         val playbackLaunch by controller.playbackLaunch.collectAsState()
@@ -510,11 +513,18 @@ fun CouchPlayApp(
                                         )
                                     }
 
+                                    val canAccessAdminTop = controller.isCurrentProfileAdminCapable()
+                                    val adminSettingsBadgeCount = if (canAccessAdminTop && adminUiTop.signedIn) {
+                                        adminUiTop.feedbackUnreadCount
+                                    } else {
+                                        0
+                                    }
                                     TopNavBar(
                                         selectedTab = selectedTab,
                                         activeProfile = profileState.profile,
                                         preferences = profileState.preferences,
                                         unreadNotificationCount = unreadNotifCount,
+                                        settingsBadgeCount = adminSettingsBadgeCount,
                                         notificationsOpen = showNotifications,
                                         onSelectTab = {
                                             showNotifications = false
@@ -773,6 +783,24 @@ fun CouchPlayApp(
                     }
                 }
 
+                // Admin-only non-blocking floating notification for incoming feedback/problem reports
+                // (never displayed for non-admin accounts or during active video/trailer playback)
+                if (controller.isCurrentProfileAdminCapable() &&
+                    destination !is AppDestination.Player &&
+                    destination !is AppDestination.Trailer
+                ) {
+                    adminFeedbackToast?.let { toast ->
+                        AdminFeedbackToastBanner(
+                            toast = toast,
+                            onView = { controller.openAdminFeedbackInbox() },
+                            onDismiss = { controller.dismissAdminFeedbackToast() },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 74.dp, end = 28.dp, start = 28.dp),
+                        )
+                    }
+                }
+
                 statusBanner?.let { msg ->
                     Box(
                         modifier = Modifier
@@ -1004,10 +1032,13 @@ private fun BrowseTabHost(
                     profileState.preferences,
                 )
             }
+            val continueWatching = remember(profileState.progress) {
+                controller.getContinueWatching()
+            }
             HomeScreen(
                 rows = homeRows,
                 trendingHeroSlides = heroSlides,
-                continueWatching = controller.getContinueWatching(),
+                continueWatching = continueWatching,
                 simklConnected = profileState.simkl.connected,
                 simklWatchingShows = simklWatchingShows,
                 simklPlanToWatch = simklPlanToWatch,
@@ -1164,6 +1195,7 @@ private fun BrowseTabHost(
             val simklAuthUi by controller.simklAuthUi.collectAsState()
             val adminUi by controller.adminUi.collectAsState()
             val updateUi by controller.updateUi.collectAsState()
+            val feedbackSubmitting by controller.feedbackSubmitting.collectAsState()
             val espnTeams by controller.espnTeams.collectAsState()
             val espnTeamsLoading by controller.espnTeamsLoading.collectAsState()
             val settingsInitialSection by controller.settingsInitialSection.collectAsState()
@@ -1228,6 +1260,16 @@ private fun BrowseTabHost(
                 onCancelSimklSignIn = { controller.cancelSimklSignIn() },
                 onDisconnectSimkl = { controller.disconnectSimkl() },
                 onSyncSimklNow = { controller.syncSimklWatching() },
+                feedbackDiagnosticsLabel = controller.currentDiagnosticsLabel(),
+                feedbackSubmitting = feedbackSubmitting,
+                onSubmitFeedback = { cat, subj, msg -> controller.submitFeedbackReport(cat, subj, msg) },
+                onAdminLoadFeedback = { status, unreadOnly ->
+                    controller.loadAdminFeedback(statusFilter = status, unreadOnly = unreadOnly)
+                },
+                onAdminUpdateFeedback = { id, isRead, status, note ->
+                    controller.adminUpdateFeedback(reportId = id, isRead = isRead, status = status, adminNote = note)
+                },
+                onAdminDeleteFeedback = { id -> controller.adminDeleteFeedback(id) },
                 onNotifyStatus = { controller.showStatusMessage(it) },
             )
         }

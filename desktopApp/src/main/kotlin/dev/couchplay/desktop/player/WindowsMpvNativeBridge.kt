@@ -272,6 +272,16 @@ internal class WindowsMpvEngine(
     private var latestLiveEdgeMs: Long = 0L
     @Volatile
     private var latestBehindLiveSec: Long = 0L
+    private val pendingVolumePct = AtomicInteger(-1)
+    private val volumeUpdateScheduled = AtomicBoolean(false)
+    @Volatile
+    private var optimisticPlayUntilMs: Long = 0L
+    @Volatile
+    private var optimisticPlayValue: Boolean = false
+    @Volatile
+    private var optimisticSeekUntilMs: Long = 0L
+    @Volatile
+    private var optimisticSeekPosMs: Long = 0L
 
     private val _state = MutableStateFlow(WindowsMpvPlaybackState())
     val state: StateFlow<WindowsMpvPlaybackState> = _state.asStateFlow()
@@ -413,7 +423,12 @@ internal class WindowsMpvEngine(
             mpv.mpv_set_option_string(ctx, "vo", "gpu,direct3d")
             mpv.mpv_set_option_string(ctx, "gpu-api", "d3d11")
             mpv.mpv_set_option_string(ctx, "hwdec", "d3d11va,auto-safe")
+            mpv.mpv_set_option_string(ctx, "vd-lavc-dr", "yes")
             mpv.mpv_set_option_string(ctx, "video-sync", "audio")
+            mpv.mpv_set_option_string(ctx, "framedrop", "vo")
+            mpv.mpv_set_option_string(ctx, "keepaspect", "yes")
+            mpv.mpv_set_option_string(ctx, "d3d11-flip", "yes")
+            mpv.mpv_set_option_string(ctx, "d3d11-sync-interval", "1")
             mpv.mpv_set_option_string(ctx, "d3d11-exclusive-fs", "no")
             mpv.mpv_set_option_string(ctx, "d3d11-warp", "no")
             mpv.mpv_set_option_string(ctx, "swapchain-depth", "3")
@@ -630,18 +645,26 @@ internal class WindowsMpvEngine(
         }
     }
 
-    fun togglePlayPause() {
+    fun togglePlayPause(): Boolean {
+        val nextPlaying = !_state.value.playing
+        optimisticPlayValue = nextPlaying
+        optimisticPlayUntilMs = System.currentTimeMillis() + 450L
+        _state.value = _state.value.copy(playing = nextPlaying)
         runOffUiThread {
             synchronized(lock) {
                 val mpv = lib ?: return@synchronized
                 val ctx = handle ?: return@synchronized
-                val currentlyPaused = getPropLocked(mpv, ctx, "pause") == "yes"
-                mpv.mpv_set_property_string(ctx, "pause", if (currentlyPaused) "no" else "yes")
+                mpv.mpv_set_property_string(ctx, "pause", if (nextPlaying) "no" else "yes")
             }
         }
+        return nextPlaying
     }
 
     fun setPaused(paused: Boolean) {
+        val nextPlaying = !paused
+        optimisticPlayValue = nextPlaying
+        optimisticPlayUntilMs = System.currentTimeMillis() + 450L
+        _state.value = _state.value.copy(playing = nextPlaying)
         runOffUiThread {
             synchronized(lock) {
                 val mpv = lib ?: return@synchronized
@@ -652,7 +675,15 @@ internal class WindowsMpvEngine(
     }
 
     fun seekTo(positionMs: Long) {
-        val sec = (positionMs.coerceAtLeast(0L) / 1000.0).toString()
+        val dur = latestDurationMs
+        val clampedMs = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+        optimisticSeekPosMs = clampedMs
+        optimisticSeekUntilMs = System.currentTimeMillis() + 400L
+        latestPositionMs = clampedMs
+        if (hudVisibleForPolling) {
+            _timeline.value = _timeline.value.copy(positionMs = clampedMs)
+        }
+        val sec = (clampedMs / 1000.0).toString()
         runOffUiThread {
             synchronized(lock) {
                 val mpv = lib ?: return@synchronized
@@ -663,6 +694,17 @@ internal class WindowsMpvEngine(
     }
 
     fun seekBy(deltaSeconds: Double) {
+        val dur = latestDurationMs
+        val deltaMs = (deltaSeconds * 1000.0).toLong()
+        val optimistic = (latestPositionMs + deltaMs).let {
+            if (dur > 0L) it.coerceIn(0L, dur) else it.coerceAtLeast(0L)
+        }
+        optimisticSeekPosMs = optimistic
+        optimisticSeekUntilMs = System.currentTimeMillis() + 400L
+        latestPositionMs = optimistic
+        if (hudVisibleForPolling) {
+            _timeline.value = _timeline.value.copy(positionMs = optimistic)
+        }
         val deltaStr = deltaSeconds.toString()
         runOffUiThread {
             synchronized(lock) {
@@ -762,13 +804,44 @@ internal class WindowsMpvEngine(
     fun setVolume(volumePct: Int) {
         val clamped = volumePct.coerceIn(0, 150)
         _state.value = _state.value.copy(volume = clamped, muted = clamped == 0)
-        runOffUiThread {
-            synchronized(lock) {
-                val mpv = lib ?: return@synchronized
-                val ctx = handle ?: return@synchronized
-                mpv.mpv_set_property_string(ctx, "volume", clamped.toString())
-                if (clamped > 0) {
-                    mpv.mpv_set_property_string(ctx, "mute", "no")
+        pendingVolumePct.set(clamped)
+        if (volumeUpdateScheduled.compareAndSet(false, true)) {
+            runOffUiThread {
+                try {
+                    while (!disposed.get()) {
+                        val target = pendingVolumePct.getAndSet(-1)
+                        if (target < 0) break
+                        var hasHandle = true
+                        synchronized(lock) {
+                            val mpv = lib
+                            val ctx = handle
+                            if (mpv == null || ctx == null) {
+                                hasHandle = false
+                            } else {
+                                mpv.mpv_set_property_string(ctx, "volume", target.toString())
+                                if (target > 0) {
+                                    mpv.mpv_set_property_string(ctx, "mute", "no")
+                                }
+                            }
+                        }
+                        if (!hasHandle) break
+                    }
+                } finally {
+                    volumeUpdateScheduled.set(false)
+                    if (pendingVolumePct.get() >= 0 && volumeUpdateScheduled.compareAndSet(false, true)) {
+                        runOffUiThread {
+                            val latest = pendingVolumePct.getAndSet(-1)
+                            volumeUpdateScheduled.set(false)
+                            if (latest >= 0) {
+                                synchronized(lock) {
+                                    val mpv = lib ?: return@synchronized
+                                    val ctx = handle ?: return@synchronized
+                                    mpv.mpv_set_property_string(ctx, "volume", latest.toString())
+                                    if (latest > 0) mpv.mpv_set_property_string(ctx, "mute", "no")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -964,11 +1037,11 @@ internal class WindowsMpvEngine(
                     pollOnce(nowMs = System.currentTimeMillis(), last1sEmitMs = last1sEmitMs) { updatedEmit ->
                         last1sEmitMs = updatedEmit
                     }
-                    // Adaptive throttle: 300ms while connecting for fast first-frame detection,
-                    // 500ms while HUD is visible, 1000ms while HUD is hidden (zero UI churn).
+                    // Adaptive throttle: 250ms while connecting or HUD is visible (smooth progress rail),
+                    // 1000ms while HUD is hidden (zero UI churn, zero timeline emissions).
                     val sleepMs = when {
-                        !firstFrameNotified -> 300L
-                        hudVisibleForPolling -> 500L
+                        !firstFrameNotified -> 250L
+                        hudVisibleForPolling -> 250L
                         else -> 1_000L
                     }
                     Thread.sleep(sleepMs)
@@ -1068,7 +1141,8 @@ internal class WindowsMpvEngine(
                 prevState.speed
             }
 
-            val posMs = if (posSec != null && posSec >= 0.0) (posSec * 1000.0).toLong() else latestPositionMs
+            val rawPosMs = if (posSec != null && posSec >= 0.0) (posSec * 1000.0).toLong() else latestPositionMs
+            val posMs = if (!isLiveProfile && nowMs < optimisticSeekUntilMs) optimisticSeekPosMs else rawPosMs
             val durMs = if (durSec != null && durSec >= 0.0) (durSec * 1000.0).toLong() else latestDurationMs
             val cacheTimeMs = if (cacheTimeSec != null && cacheTimeSec > 0.0) (cacheTimeSec * 1000.0).toLong() else 0L
             // Strictly explicit live flag: never infer live mode from transient 0/unset VOD duration
@@ -1133,7 +1207,8 @@ internal class WindowsMpvEngine(
                 }
             }
 
-            val playing = !paused && !coreIdle && !eofReached
+            val rawPlaying = !paused && !coreIdle && !eofReached
+            val playing = if (nowMs < optimisticPlayUntilMs) optimisticPlayValue else rawPlaying
             val buffering = pausedForCache || (!firstFrameNotified && coreIdle && !eofReached)
 
             val hasVideoDimensions = vidW > 16 && vidH > 16

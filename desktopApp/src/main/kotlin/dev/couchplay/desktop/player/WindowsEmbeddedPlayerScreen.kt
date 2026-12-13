@@ -1,5 +1,7 @@
 package dev.couchplay.desktop.player
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,25 +14,29 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -39,21 +45,22 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.currentCompositionLocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,8 +72,10 @@ import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent as ComposeKeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -74,7 +83,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -91,7 +102,6 @@ import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleLanguageFilter
 import dev.couchplay.shared.model.SubtitleTrackOption
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
-import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.WiseBatCubeLoader
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
@@ -115,37 +125,84 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseMotionAdapter
 import java.awt.image.BufferedImage
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-private enum class WinPlayerDrawer {
+private enum class WinPlayerPopover {
     NONE,
-    AUDIO,
     SUBTITLES,
+    AUDIO,
+    SPEED,
     SERVERS,
     EPISODES,
 }
 
-private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private data class WinToastFeedback(
+    val icon: ImageVector,
+    val label: String,
+    val id: Long = System.nanoTime(),
+)
+
+private val WIN_PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val WIN_SUB_COLOR_SWATCHES = listOf(
+    0xFFFFFFFFL to "#FFFFFF",
+    0xFFFFD166L to "#FFD166",
+    0xFF7FA6FFL to "#7FA6FF",
+    0xFFFFF176L to "#FFF176",
+)
 
 private const val LIVE_SERVER_WATCHDOG_MS = 10_000L
 private const val VOD_SERVER_WATCHDOG_MS = 14_000L
-private const val HUD_AUTO_HIDE_MS = 2_200L
+private const val HUD_AUTO_HIDE_MS = 2_500L
 private const val MOUSE_MOVE_THRESHOLD_PX = 3
 
+// macOS / Android TV Cinema Palette (Zero Blur / Zero Heavy Shadow for 60fps+ Windows DWM)
+private val HudGlassSurface = Color(0xD410131C)
+private val HudPopoverSurface = Color(0xEE10131C)
+private val HudGlassRim = Color(0x30FFFFFF)
+private val HudGlassSheen = Brush.verticalGradient(
+    0.0f to Color(0x16FFFFFF),
+    0.45f to Color(0x04FFFFFF),
+    1.0f to Color.Transparent,
+)
+private val HudTopEdgeFade = Brush.verticalGradient(
+    0.0f to Color(0xC406070B),
+    0.55f to Color(0x5206070B),
+    1.0f to Color.Transparent,
+)
+private val HudBottomEdgeFade = Brush.verticalGradient(
+    0.0f to Color.Transparent,
+    0.42f to Color(0x5406070B),
+    1.0f to Color(0xC206070B),
+)
+private val HudActiveGold = Color(0xFFF5C518)
+private val HudLiveCrimson = Color(0xFFE50914)
+
+private class WinPlaybackTrackingRefs {
+    @Volatile var autoWatched90Triggered: Boolean = false
+    @Volatile var simklTriggered: Boolean = false
+    @Volatile var accumulatedPlayMs: Long = 0L
+}
+
 /**
- * Native In-Window Windows Cinema Player powered by bundled `libmpv-2.dll` (zero-copy D3D11VA).
+ * Native In-Window Windows Cinema Player powered by bundled `libmpv-2.dll` (zero-copy D3D11VA)
+ * with a macOS / Android TV parity floating transparent HUD overlay.
  *
- * - Slim macOS-parity bars: `44.dp` single-row top bar (Back + Title) and `~64.dp` unified bottom
- *   bar using custom `16.dp` scrub & `14.dp` volume rails (eliminating Material3 `48.dp` Slider bloat).
- * - Snappy `2.2s` HUD + cursor auto-hide with global screen-coordinate `>= 3px` delta filtering
- *   to ignore Windows synthetic `WM_MOUSEMOVE` events and AWT/Compose hover-exit gaps.
- * - Zero-stutter DWM frame pacing: root collects only structural `engine.state` (0 recompositions/sec
- *   while watching with HUD hidden); high-frequency timecode `engine.timeline` is collected solely
- *   inside the bottom bar while visible, and `canvas.ignoreRepaint` enables after first frame.
+ * Architecture:
+ * - Video surface (`SwingPanel` + AWT `Canvas` HWND) stays permanently locked at `100% x 100%`
+ *   of the player viewport at all times — showing or hiding controls, popovers, or loading cards
+ *   NEVER resizes, shifts, letterboxes, or squeezes the video frame by even 1 pixel.
+ * - Floating HUD renders inside an owned, modeless, per-pixel transparent [WindowsPlayerOverlayHost]
+ *   synced cleanly to the video `Canvas` screen bounds, animating visibility purely via GPU
+ *   `graphicsLayer { alpha }` and hiding the overlay window once faded out so Windows DWM engages
+ *   Direct Flip / MPO directly on `libmpv`'s D3D11 swapchain.
+ * - Snappy 2.5s HUD + cursor auto-hide with physical `>= 3px` screen-coordinate delta filtering
+ *   and zero Compose recompositions on mousemove or background playback ticks.
  */
 @Composable
 internal fun WindowsEmbeddedPlayerScreen(
@@ -174,36 +231,43 @@ internal fun WindowsEmbeddedPlayerScreen(
     val scope = rememberCoroutineScope()
     val strings = LocalAppStrings.current
     val focusTrapRegistry = LocalFocusTrapRegistry.current
+    val parentCompositionLocalContext = currentCompositionLocalContext
     val effectivePrefLang = remember(preferredLanguage, playerSettings.preferredAudioLang) {
         preferredLanguage.ifBlank { playerSettings.preferredAudioLang }
     }
 
+    // Strictly explicit live flag — never treat VOD movies/shows as live
     val initialIsLive = item.isLiveEvent || stream.isLive
 
-    // Immediately clear CouchPlayApp's lightweight PlaybackLoadingOverlay so the heavyweight
-    // Win32 SwingPanel HWND can NEVER punch a white rectangle over a stuck Compose loading dialog.
+    // Immediately dismiss CouchPlayApp's generic loading overlay so the heavyweight Win32 Canvas
+    // HWND never conflicts with a Compose dialog on hostWindow; the floating HUD renders our
+    // cinema cube loader / server search card directly over the black video canvas.
     LaunchedEffect(stream.id, season, episode) {
         onFirstFrameRendered()
     }
 
     val fullscreenController = remember(hostWindow) { WindowsFullscreenController(hostWindow) }
     var isFullscreen by remember { mutableStateOf(fullscreenController.isFullscreen) }
-    var activeDrawer by remember(item.canonicalKey(), season, episode) { mutableStateOf(WinPlayerDrawer.NONE) }
+    var activePopover by remember(item.canonicalKey(), season, episode) {
+        mutableStateOf(WinPlayerPopover.NONE)
+    }
     var controlsVisible by remember { mutableStateOf(true) }
-    var hoveringControls by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf(false) }
-    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var toastFeedback by remember { mutableStateOf<WinToastFeedback?>(null) }
 
-    // Track last physical screen pointer coordinates to ignore Windows synthetic WM_MOUSEMOVE
-    // events (fired on frame composition or HUD hide/show layout shifts with zero hand movement).
+    // Non-Compose interaction timestamp so 500-1000Hz Windows mouse moves trigger ZERO recompositions
+    val lastInteractionMsRef = remember { AtomicLong(System.currentTimeMillis()) }
+    val lastCanvasClickMsRef = remember { AtomicLong(0L) }
+    val exitGuard = remember(item.canonicalKey(), season, episode, stream.id) { AtomicBoolean(false) }
+
+    // Physical screen pointer coordinates to filter synthetic Windows WM_MOUSEMOVE events (< 3px)
     val lastMouseScreenCoords = remember {
         val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
         intArrayOf(pt?.x ?: Int.MIN_VALUE, pt?.y ?: Int.MIN_VALUE)
     }
 
-    var autoWatched90Triggered by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
-    var simklTriggered by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
-    var accumulatedPlayMs by remember(item.canonicalKey(), season, episode) { mutableLongStateOf(0L) }
+    // Plain non-Compose refs for background tick bookkeeping (0 Snapshot writes/sec while watching!)
+    val trackingRefs = remember(item.canonicalKey(), season, episode) { WinPlaybackTrackingRefs() }
 
     val nextEpisode = remember(detail, season, episode) { findWindowsNextEpisode(detail, season, episode) }
     var autoPlayDismissed by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
@@ -227,7 +291,7 @@ internal fun WindowsEmbeddedPlayerScreen(
         if (base.any { it.id == stream.id }) base else listOf(stream) + base
     }
 
-    // Active stream managed in-place so server failover never destroys/recreates the SwingPanel HWND
+    // Active stream managed in-place so server failover never tears down the locked Canvas HWND
     var activeStream by remember(item.canonicalKey(), season, episode, stream.id) { mutableStateOf(stream) }
     var failedStreamIds by remember(item.canonicalKey(), season, episode, stream.id) {
         mutableStateOf<Set<String>>(emptySet())
@@ -261,7 +325,10 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     val subtitleLabel = remember(season, episode, episodeTitle, activeStream.providerName, activeStream.qualityTag) {
         if (season > 0 && episode > 0) {
-            "S$season · E${episode.toString().padStart(2, '0')} $episodeTitle".trim()
+            buildString {
+                append("S$season · E${episode.toString().padStart(2, '0')}")
+                if (episodeTitle.isNotBlank()) append(" · $episodeTitle")
+            }
         } else {
             listOf(activeStream.providerName, activeStream.qualityTag)
                 .filter { it.isNotBlank() }
@@ -269,9 +336,22 @@ internal fun WindowsEmbeddedPlayerScreen(
         }
     }
 
+    // Always-fresh State holders for callbacks/parameters read inside the floating overlay window
     val latestActiveStream by rememberUpdatedState(activeStream)
+    val latestPlayerSettings by rememberUpdatedState(playerSettings)
+    val latestExternalSubs by rememberUpdatedState(filteredExternalSubs)
+    val latestBalancedStreams by rememberUpdatedState(balancedStreams)
+    val latestSeasonEpisodes by rememberUpdatedState(seasonEpisodes)
+    val latestNextEpisode by rememberUpdatedState(nextEpisode)
+    val latestSubtitleLabel by rememberUpdatedState(subtitleLabel)
+    val latestStrings by rememberUpdatedState(strings)
+    val latestOnUpdateSettings by rememberUpdatedState(onUpdateSettings)
+    val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
+    val latestOnSwitchStream by rememberUpdatedState(onSwitchStream)
+    val latestOnPlayEpisode by rememberUpdatedState(onPlayEpisode)
+    val latestOnExit by rememberUpdatedState(onExit)
 
-    // Single libmpv engine per media item / episode — server switches reuse the same HWND cleanly
+    // Single libmpv engine per media item / episode — server switches reuse the locked HWND cleanly
     val engine = remember(item.canonicalKey(), season, episode, stream.id) {
         var tickSaveCounter = 0
         var wasPlaying = true
@@ -284,31 +364,37 @@ internal fun WindowsEmbeddedPlayerScreen(
                 if (initialIsLive) return@WindowsMpvEngine
                 val urlForSave = latestActiveStream.url
                 if (playing) {
-                    accumulatedPlayMs += 1_000L
+                    trackingRefs.accumulatedPlayMs += 1_000L
                     tickSaveCounter++
                     if (tickSaveCounter % 10 == 0 && durMs > 0L) {
-                        onSaveProgress(posMs, durMs, urlForSave)
+                        latestOnSaveProgress(posMs, durMs, urlForSave)
                     }
                 } else if (wasPlaying && durMs > 0L) {
-                    onSaveProgress(posMs, durMs, urlForSave)
+                    latestOnSaveProgress(posMs, durMs, urlForSave)
                 }
                 wasPlaying = playing
 
-                // Auto-mark watched (local + cloud + Simkl) once playback reaches 90% of total duration
-                if (!autoWatched90Triggered &&
+                // Auto-mark watched (local + cloud + Simkl) once playback reaches 90%
+                if (!trackingRefs.autoWatched90Triggered &&
                     durMs >= 30_000L && (posMs.toFloat() / durMs.toFloat()) >= 0.90f
                 ) {
-                    autoWatched90Triggered = true
-                    simklTriggered = true
-                    onSaveProgress(posMs, durMs, urlForSave)
+                    trackingRefs.autoWatched90Triggered = true
+                    trackingRefs.simklTriggered = true
+                    latestOnSaveProgress(posMs, durMs, urlForSave)
                 }
 
                 // Secondary Simkl completion check if threshold < 90%
-                if (simklConfig.enabled && simklConfig.connected && !simklTriggered && !autoWatched90Triggered &&
+                if (simklConfig.enabled && simklConfig.connected &&
+                    !trackingRefs.simklTriggered && !trackingRefs.autoWatched90Triggered &&
                     durMs >= 180_000L && !autoPlayVisible &&
-                    SimklClient.shouldTriggerCompletionPrompt(posMs, durMs, accumulatedPlayMs, simklConfig.thresholdPct)
+                    SimklClient.shouldTriggerCompletionPrompt(
+                        posMs,
+                        durMs,
+                        trackingRefs.accumulatedPlayMs,
+                        simklConfig.thresholdPct,
+                    )
                 ) {
-                    simklTriggered = true
+                    trackingRefs.simklTriggered = true
                     scope.launch {
                         val cand = onResolveSimklCandidate(item, season, episode, episodeTitle)
                         if (cand != null && simklConfig.autoMark) {
@@ -317,11 +403,12 @@ internal fun WindowsEmbeddedPlayerScreen(
                     }
                 }
 
-                if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed &&
+                val upNext = latestNextEpisode
+                if (upNext != null && latestPlayerSettings.autoPlayNext && !autoPlayDismissed &&
                     !autoPlayVisible && durMs > 120_000L && (durMs - posMs) in 1L..15_000L
                 ) {
                     scope.launch(Dispatchers.Main) {
-                        autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
+                        autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
                         autoPlayVisible = true
                     }
                 }
@@ -329,12 +416,13 @@ internal fun WindowsEmbeddedPlayerScreen(
             onEnded = { dur ->
                 if (initialIsLive) return@WindowsMpvEngine
                 if (dur > 0L) {
-                    autoWatched90Triggered = true
-                    onSaveProgress(dur, dur, latestActiveStream.url)
+                    trackingRefs.autoWatched90Triggered = true
+                    latestOnSaveProgress(dur, dur, latestActiveStream.url)
                 }
-                if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
+                val upNext = latestNextEpisode
+                if (upNext != null && latestPlayerSettings.autoPlayNext && !autoPlayDismissed) {
                     scope.launch(Dispatchers.Main) {
-                        autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
+                        autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
                         autoPlayVisible = true
                     }
                 }
@@ -342,12 +430,16 @@ internal fun WindowsEmbeddedPlayerScreen(
         )
     }
 
-    // Structural state ONLY (never changes on per-second playback ticks -> 0 root recompositions while watching!)
+    // Structural state ONLY (never changes on per-second playback ticks -> 0 root recompositions)
     val playbackState by engine.state.collectAsState()
     val isLiveStream = initialIsLive
     val fatalErrorMessage = playbackState.errorMessage ?: allServersFailedError
+    val hasFatalError = fatalErrorMessage != null
 
     val canvasRef = remember(engine) { arrayOfNulls<Canvas>(1) }
+    val overlayHostRef = remember(engine) { arrayOfNulls<WindowsPlayerOverlayHost>(1) }
+    val attachedCanvasFlag = remember(engine) { booleanArrayOf(false) }
+
     val hiddenCursor = remember {
         runCatching {
             val blank = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
@@ -355,46 +447,30 @@ internal fun WindowsEmbeddedPlayerScreen(
         }.getOrNull()
     }
 
-    // Sync HUD visibility into libmpv poll loop so hidden HUD throttles polling & skips timeline emissions
-    LaunchedEffect(controlsVisible, engine) {
-        engine.setHudVisible(controlsVisible)
+    fun showToast(icon: ImageVector, label: String) {
+        toastFeedback = WinToastFeedback(icon = icon, label = label)
     }
 
-    // Once first video frame renders, enable ignoreRepaint on the AWT Canvas so Windows AWT
-    // WM_PAINT never collides with libmpv's D3D11 flip-model swapchain.
-    LaunchedEffect(playbackState.firstFrameReady, canvasRef[0]) {
-        val c = canvasRef[0] ?: return@LaunchedEffect
-        val ready = playbackState.firstFrameReady
-        SwingUtilities.invokeLater {
-            runCatching { c.ignoreRepaint = ready }
-        }
-    }
-
-    // Keep cursor hidden on BOTH the video Canvas and hostWindow when HUD is auto-hidden
-    LaunchedEffect(controlsVisible, playbackState.firstFrameReady, fatalErrorMessage) {
-        val shouldHide = !controlsVisible && playbackState.firstFrameReady && fatalErrorMessage == null
-        val targetCursor = if (shouldHide && hiddenCursor != null) hiddenCursor else Cursor.getDefaultCursor()
-        SwingUtilities.invokeLater {
-            runCatching {
-                canvasRef[0]?.cursor = targetCursor
-                hostWindow.cursor = targetCursor
-            }
+    // Auto-clear feedback toast after 850ms
+    LaunchedEffect(toastFeedback?.id) {
+        if (toastFeedback != null) {
+            delay(850L)
+            toastFeedback = null
         }
     }
 
     fun wakeControls() {
-        lastInteractionMs = System.currentTimeMillis()
-        if (!controlsVisible) controlsVisible = true
+        lastInteractionMsRef.set(System.currentTimeMillis())
+        if (!controlsVisible) {
+            controlsVisible = true
+        }
     }
 
     /**
-     * Ignores Windows synthetic WM_MOUSEMOVE events where physical cursor coordinates
-     * did not move by at least [MOUSE_MOVE_THRESHOLD_PX] pixels.
+     * Ignores synthetic Windows WM_MOUSEMOVE events where physical cursor coordinates
+     * moved by less than [MOUSE_MOVE_THRESHOLD_PX] pixels.
      */
-    fun handlePhysicalPointerMove(screenX: Int, screenY: Int, overVideoCanvas: Boolean) {
-        if (overVideoCanvas && hoveringControls) {
-            hoveringControls = false
-        }
+    fun handlePhysicalPointerMove(screenX: Int, screenY: Int) {
         val prevX = lastMouseScreenCoords[0]
         val prevY = lastMouseScreenCoords[1]
         if (prevX == Int.MIN_VALUE ||
@@ -410,28 +486,43 @@ internal fun WindowsEmbeddedPlayerScreen(
     fun toggleFullscreen() {
         isFullscreen = fullscreenController.toggle()
         wakeControls()
+        overlayHostRef[0]?.syncBounds(bringToFront = true)
+        // Follow-up sync after Windows DWM finishes frame-change layout transition
+        scope.launch(Dispatchers.Main) {
+            delay(60L)
+            overlayHostRef[0]?.syncBounds(bringToFront = true)
+            delay(140L)
+            overlayHostRef[0]?.syncBounds(bringToFront = true)
+        }
     }
 
     fun saveAndExit() {
+        if (!exitGuard.compareAndSet(false, true)) return
         val st = engine.state.value
         val posMs = engine.currentPositionMs()
         val durMs = engine.currentDurationMs()
         if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
-            onSaveProgress(posMs, durMs, activeStream.url)
+            latestOnSaveProgress(posMs, durMs, latestActiveStream.url)
         }
+        overlayHostRef[0]?.dispose()
+        overlayHostRef[0] = null
         SwingUtilities.invokeLater {
-            runCatching { hostWindow.cursor = Cursor.getDefaultCursor() }
+            runCatching {
+                canvasRef[0]?.cursor = Cursor.getDefaultCursor()
+                hostWindow.cursor = Cursor.getDefaultCursor()
+            }
         }
         fullscreenController.restoreIfNeeded()
         isFullscreen = false
-        onExit()
+        latestOnExit()
     }
 
     fun findNextUntriedServer(currentId: String, failed: Set<String>): StreamSource? {
-        if (balancedStreams.isEmpty()) return null
-        val startIdx = (balancedStreams.indexOfFirst { it.id == currentId } + 1).coerceAtLeast(0)
-        for (offset in balancedStreams.indices) {
-            val candidate = balancedStreams[(startIdx + offset) % balancedStreams.size]
+        val streams = latestBalancedStreams
+        if (streams.isEmpty()) return null
+        val startIdx = (streams.indexOfFirst { it.id == currentId } + 1).coerceAtLeast(0)
+        for (offset in streams.indices) {
+            val candidate = streams[(startIdx + offset) % streams.size]
             if (candidate.id !in failed && candidate.url.isNotBlank()) {
                 return candidate
             }
@@ -457,7 +548,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             url = chosen.url,
             headers = chosen.headers,
             startPositionMs = resumeMs,
-            defaultSpeed = if (isLiveStream) 1.0f else playerSettings.defaultSpeed,
+            defaultSpeed = if (isLiveStream) 1.0f else latestPlayerSettings.defaultSpeed,
             isLive = isLiveStream,
         )
         activeLoadGen = gen
@@ -466,16 +557,16 @@ internal fun WindowsEmbeddedPlayerScreen(
     }
 
     fun handleServerAttemptFailure(reason: String) {
-        val failedNow = failedStreamIds + activeStream.id
+        val failedNow = failedStreamIds + latestActiveStream.id
         failedStreamIds = failedNow
-        val next = if (autoFailoverEnabled) findNextUntriedServer(activeStream.id, failedNow) else null
+        val next = if (autoFailoverEnabled) findNextUntriedServer(latestActiveStream.id, failedNow) else null
         if (next != null) {
             switchServerInPlace(next, manual = false)
             return
         }
-        val total = balancedStreams.size.coerceAtLeast(1)
+        val total = latestBalancedStreams.size.coerceAtLeast(1)
         allServersFailedError = if (total > 1) {
-            if (strings.isFrench) {
+            if (latestStrings.isFrench) {
                 "Aucun serveur fonctionnel trouvé (${failedNow.size}/$total testés) — $reason"
             } else {
                 "No working server found (${failedNow.size}/$total tested) — $reason"
@@ -487,14 +578,204 @@ internal fun WindowsEmbeddedPlayerScreen(
     }
 
     fun restartAutoServerSearch() {
-        val next = findNextUntriedServer(activeStream.id, failedStreamIds)
-            ?: balancedStreams.firstOrNull().also { failedStreamIds = emptySet() }
+        val next = findNextUntriedServer(latestActiveStream.id, failedStreamIds)
+            ?: latestBalancedStreams.firstOrNull().also { failedStreamIds = emptySet() }
             ?: return
         autoFailoverEnabled = true
-        if (playbackState.errorMessage != null) {
-            onSwitchStream(next, if (isLiveStream) 0L else engine.currentPositionMs())
+        activePopover = WinPlayerPopover.NONE
+        if (engine.state.value.errorMessage != null) {
+            latestOnSwitchStream(next, if (isLiveStream) 0L else engine.currentPositionMs())
         } else {
             switchServerInPlace(next, manual = true)
+        }
+    }
+
+    fun handleUnifiedKeyCode(keyCode: Int): Boolean {
+        return when (keyCode) {
+            KeyEvent.VK_SPACE, KeyEvent.VK_K, WindowsMediaKeyBridge.VK_MEDIA_PLAY_PAUSE -> {
+                val nowPlaying = engine.togglePlayPause()
+                showToast(
+                    icon = if (nowPlaying) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    label = if (nowPlaying) latestStrings.playerPlay else latestStrings.playerPause,
+                )
+                wakeControls()
+                true
+            }
+            WindowsMediaKeyBridge.VK_MEDIA_STOP -> {
+                engine.setPaused(true)
+                val st = engine.state.value
+                val durMs = engine.currentDurationMs()
+                if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
+                    latestOnSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
+                }
+                wakeControls()
+                true
+            }
+            KeyEvent.VK_LEFT -> {
+                if (isLiveStream || engine.state.value.isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
+                showToast(Icons.Rounded.Replay10, "-10s")
+                wakeControls()
+                true
+            }
+            KeyEvent.VK_RIGHT -> {
+                if (isLiveStream || engine.state.value.isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
+                showToast(Icons.Rounded.Forward10, "+10s")
+                wakeControls()
+                true
+            }
+            KeyEvent.VK_UP -> {
+                val nextVol = (engine.state.value.volume + 5).coerceIn(0, 150)
+                engine.setVolume(nextVol)
+                showToast(Icons.AutoMirrored.Rounded.VolumeUp, "$nextVol%")
+                wakeControls()
+                true
+            }
+            KeyEvent.VK_DOWN -> {
+                val nextVol = (engine.state.value.volume - 5).coerceIn(0, 150)
+                engine.setVolume(nextVol)
+                showToast(
+                    icon = if (nextVol == 0) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeDown,
+                    label = "$nextVol%",
+                )
+                wakeControls()
+                true
+            }
+            KeyEvent.VK_M -> {
+                val willMute = !engine.state.value.muted
+                engine.toggleMute()
+                showToast(
+                    icon = if (willMute) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    label = if (willMute) {
+                        if (latestStrings.isFrench) "Muet" else "Muted"
+                    } else {
+                        "${engine.state.value.volume}%"
+                    },
+                )
+                wakeControls()
+                true
+            }
+            KeyEvent.VK_F -> {
+                toggleFullscreen()
+                true
+            }
+            KeyEvent.VK_ESCAPE -> {
+                when {
+                    activePopover != WinPlayerPopover.NONE -> {
+                        activePopover = WinPlayerPopover.NONE
+                        wakeControls()
+                    }
+                    fullscreenController.isFullscreen -> toggleFullscreen()
+                    else -> saveAndExit()
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun handleComposeKeyEvent(ev: ComposeKeyEvent): Boolean {
+        if (ev.type != KeyEventType.KeyDown) return false
+        val awtCode = when (ev.key) {
+            Key.Spacebar -> KeyEvent.VK_SPACE
+            Key.K -> KeyEvent.VK_K
+            Key.F -> KeyEvent.VK_F
+            Key.M -> KeyEvent.VK_M
+            Key.DirectionLeft -> KeyEvent.VK_LEFT
+            Key.DirectionRight -> KeyEvent.VK_RIGHT
+            Key.DirectionUp -> KeyEvent.VK_UP
+            Key.DirectionDown -> KeyEvent.VK_DOWN
+            Key.Escape, Key.Back -> KeyEvent.VK_ESCAPE
+            else -> return false
+        }
+        return handleUnifiedKeyCode(awtCode)
+    }
+
+    // Server search / connection overlay strings (centered glass card — never squeezes video)
+    val serverSearchStatus = remember(
+        playbackState.firstFrameReady,
+        fatalErrorMessage,
+        activeStream.id,
+        balancedStreams,
+        strings.isFrench,
+    ) {
+        if (playbackState.firstFrameReady || fatalErrorMessage != null) {
+            null
+        } else {
+            val total = balancedStreams.size.coerceAtLeast(1)
+            val idx = balancedStreams.indexOfFirst { it.id == activeStream.id }.coerceAtLeast(0) + 1
+            val shortName = activeStream.displayServerName.ifBlank { activeStream.title }
+                .replace("\r\n", " · ")
+                .replace("\n", " · ")
+                .trim()
+                .take(30)
+            val headline = if (strings.isFrench) {
+                if (total > 1) "Recherche d'un serveur fonctionnel…" else "Connexion au serveur…"
+            } else {
+                if (total > 1) "Looking for a working server…" else "Connecting to server…"
+            }
+            val detailLine = if (total > 1) {
+                val prefix = if (strings.isFrench) "Essai du serveur $idx sur $total" else "Trying Server $idx of $total"
+                if (shortName.isNotBlank()) "$prefix · $shortName" else prefix
+            } else {
+                shortName
+            }
+            headline to detailLine
+        }
+    }
+    val latestServerSearchStatus by rememberUpdatedState(serverSearchStatus)
+
+    val effectiveHudVisible = controlsVisible ||
+        !playbackState.playing ||
+        activePopover != WinPlayerPopover.NONE ||
+        hasFatalError
+
+    val hasNonHudOverlay = serverSearchStatus != null ||
+        (playbackState.buffering && playbackState.firstFrameReady && !hasFatalError) ||
+        toastFeedback != null ||
+        (autoPlayVisible && nextEpisode != null) ||
+        hasFatalError
+
+    val shouldOverlayWindowBeVisible = effectiveHudVisible || hasNonHudOverlay
+
+    // Sync HUD visibility into libmpv poll loop so hidden HUD skips timeline emissions completely
+    LaunchedEffect(effectiveHudVisible, engine) {
+        engine.setHudVisible(effectiveHudVisible)
+    }
+
+    // Once first video frame renders, enable ignoreRepaint on the AWT Canvas so Windows AWT
+    // WM_PAINT never collides with libmpv's D3D11 flip-model swapchain.
+    LaunchedEffect(playbackState.firstFrameReady, canvasRef[0]) {
+        val c = canvasRef[0] ?: return@LaunchedEffect
+        val ready = playbackState.firstFrameReady
+        SwingUtilities.invokeLater {
+            runCatching { c.ignoreRepaint = ready }
+        }
+    }
+
+    // Hide mouse cursor cleanly across Canvas, HostWindow, and Floating Overlay when HUD hides
+    LaunchedEffect(effectiveHudVisible, playbackState.firstFrameReady, hasFatalError) {
+        val shouldHide = !effectiveHudVisible && playbackState.firstFrameReady && !hasFatalError
+        val targetCursor = if (shouldHide && hiddenCursor != null) hiddenCursor else Cursor.getDefaultCursor()
+        overlayHostRef[0]?.setCursor(targetCursor)
+        SwingUtilities.invokeLater {
+            runCatching {
+                canvasRef[0]?.cursor = targetCursor
+                hostWindow.cursor = targetCursor
+            }
+        }
+    }
+
+    // Manage floating overlay window visibility:
+    // - Show immediately (0ms delay) whenever HUD or any overlay element becomes visible.
+    // - Wait for the 190ms GPU opacity fade-out + 1 frame flush before hiding the overlay window
+    //   so Windows DWM engages zero-overhead Direct Flip / MPO directly on libmpv's D3D11 surface.
+    LaunchedEffect(shouldOverlayWindowBeVisible) {
+        val host = overlayHostRef[0] ?: return@LaunchedEffect
+        if (shouldOverlayWindowBeVisible) {
+            host.setOverlayVisible(true)
+        } else {
+            delay(230L)
+            host.setOverlayVisible(false)
         }
     }
 
@@ -531,39 +812,39 @@ internal fun WindowsEmbeddedPlayerScreen(
         engine.applySubtitleStyle(playerSettings.subtitleStyle)
     }
 
-    // Snappy 2.2s HUD & cursor auto-hide decoupled strictly from playback position/timecode ticks
-    val hasFatalError = fatalErrorMessage != null
+    // Clean 2.5s auto-hide decoupled strictly from playback ticks AND high-frequency mouse moves
     LaunchedEffect(
+        controlsVisible,
         playbackState.playing,
         playbackState.firstFrameReady,
-        activeDrawer,
-        autoPlayVisible,
+        activePopover,
         scrubbing,
-        hoveringControls,
         hasFatalError,
-        lastInteractionMs,
     ) {
+        if (!controlsVisible) return@LaunchedEffect
         if (!playbackState.playing ||
             !playbackState.firstFrameReady ||
-            activeDrawer != WinPlayerDrawer.NONE ||
-            autoPlayVisible ||
+            activePopover != WinPlayerPopover.NONE ||
             scrubbing ||
-            hoveringControls ||
             hasFatalError
         ) {
-            controlsVisible = true
             return@LaunchedEffect
         }
-        delay(HUD_AUTO_HIDE_MS)
-        if (playbackState.playing &&
-            playbackState.firstFrameReady &&
-            activeDrawer == WinPlayerDrawer.NONE &&
-            !autoPlayVisible &&
-            !scrubbing &&
-            !hoveringControls &&
-            !hasFatalError
-        ) {
-            controlsVisible = false
+        while (true) {
+            val elapsed = System.currentTimeMillis() - lastInteractionMsRef.get()
+            val remaining = HUD_AUTO_HIDE_MS - elapsed
+            if (remaining <= 0L) {
+                if (playbackState.playing &&
+                    playbackState.firstFrameReady &&
+                    activePopover == WinPlayerPopover.NONE &&
+                    !scrubbing &&
+                    !hasFatalError
+                ) {
+                    controlsVisible = false
+                }
+                break
+            }
+            delay(remaining.coerceIn(50L, HUD_AUTO_HIDE_MS))
         }
     }
 
@@ -577,47 +858,160 @@ internal fun WindowsEmbeddedPlayerScreen(
         if (autoPlayVisible) {
             autoPlayVisible = false
             val durMs = engine.currentDurationMs()
-            if (durMs > 0L) onSaveProgress(engine.currentPositionMs(), durMs, activeStream.url)
+            if (durMs > 0L) latestOnSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
             fullscreenController.restoreIfNeeded()
-            onPlayEpisode(nextEpisode)
+            latestOnPlayEpisode(nextEpisode)
         }
     }
 
-    // Register Windows hardware headphone / media-key bridge (Bluetooth AVRCP Play/Pause & Stop)
-    DisposableEffect(engine) {
-        val bridge = WindowsMediaKeyBridge(
-            onPlayPause = {
-                val st = engine.state.value
-                val willPause = st.playing
-                engine.togglePlayPause()
-                val durMs = engine.currentDurationMs()
-                if (!initialIsLive && !st.isLiveStream && willPause && durMs > 0L) {
-                    onSaveProgress(engine.currentPositionMs(), durMs, activeStream.url)
-                }
-                wakeControls()
-            },
-            onStop = {
-                engine.setPaused(true)
-                val st = engine.state.value
-                val durMs = engine.currentDurationMs()
-                if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
-                    onSaveProgress(engine.currentPositionMs(), durMs, activeStream.url)
-                }
-                wakeControls()
+    // Owned per-pixel transparent floating HUD overlay synced to the locked 100% x 100% Canvas
+    DisposableEffect(hostWindow, engine) {
+        val host = WindowsPlayerOverlayHost(
+            hostWindow = hostWindow,
+            fullscreenController = fullscreenController,
+            compositionLocalContext = parentCompositionLocalContext,
+            anchorProvider = { canvasRef[0] },
+            onPreviewKeyEvent = { ev -> handleComposeKeyEvent(ev) },
+            content = {
+                val overlayState by engine.state.collectAsState()
+                val overlayFatalErr = overlayState.errorMessage ?: allServersFailedError
+                val showHudTarget = controlsVisible ||
+                    !overlayState.playing ||
+                    activePopover != WinPlayerPopover.NONE ||
+                    overlayFatalErr != null
+
+                WindowsFloatingPlayerHud(
+                    engine = engine,
+                    playbackState = overlayState,
+                    title = item.title,
+                    subtitleLabel = latestSubtitleLabel,
+                    isLiveStream = isLiveStream,
+                    isFullscreen = isFullscreen,
+                    showHudTarget = showHudTarget,
+                    activePopover = activePopover,
+                    serverSearchStatus = latestServerSearchStatus,
+                    toastFeedback = toastFeedback,
+                    fatalErrorMessage = overlayFatalErr,
+                    autoPlayVisible = autoPlayVisible,
+                    autoPlaySecondsLeft = autoPlaySecondsLeft,
+                    nextEpisode = latestNextEpisode,
+                    streams = latestBalancedStreams,
+                    activeStreamId = activeStream.id,
+                    failedStreamIds = failedStreamIds,
+                    externalSubtitles = latestExternalSubs,
+                    episodes = latestSeasonEpisodes,
+                    currentSeason = season,
+                    currentEpisode = episode,
+                    playerSettings = latestPlayerSettings,
+                    onPhysicalPointerMove = { sx, sy -> handlePhysicalPointerMove(sx, sy) },
+                    onWakeControls = { wakeControls() },
+                    onVideoSingleClick = {
+                        val now = System.currentTimeMillis()
+                        val prevCanvasClick = lastCanvasClickMsRef.getAndSet(0L)
+                        if (prevCanvasClick > 0L && now - prevCanvasClick <= 340L) {
+                            // Second click of a double-click started while overlay was hidden:
+                            // undo the first click's pause toggle and enter/exit fullscreen cleanly.
+                            engine.togglePlayPause()
+                            toggleFullscreen()
+                        } else {
+                            wakeControls()
+                            if (activePopover != WinPlayerPopover.NONE) {
+                                activePopover = WinPlayerPopover.NONE
+                            } else {
+                                engine.togglePlayPause()
+                            }
+                        }
+                    },
+                    onVideoDoubleClick = { toggleFullscreen() },
+                    onBack = { saveAndExit() },
+                    onScrubbingChanged = { active -> scrubbing = active },
+                    onTogglePopover = { target ->
+                        wakeControls()
+                        activePopover = if (activePopover == target) WinPlayerPopover.NONE else target
+                    },
+                    onClosePopover = {
+                        activePopover = WinPlayerPopover.NONE
+                        wakeControls()
+                    },
+                    onToggleFullscreen = { toggleFullscreen() },
+                    onSelectAudio = { trackId ->
+                        engine.selectAudioTrack(trackId)
+                        activePopover = WinPlayerPopover.NONE
+                        wakeControls()
+                    },
+                    onSelectEmbeddedSub = { trackId ->
+                        engine.selectEmbeddedSubtitleTrack(trackId)
+                        wakeControls()
+                    },
+                    onSelectExternalSub = { sub ->
+                        engine.loadExternalSubtitle(sub)
+                        wakeControls()
+                    },
+                    onSelectSpeed = { spd ->
+                        engine.setSpeed(spd)
+                        activePopover = WinPlayerPopover.NONE
+                        showToast(Icons.Rounded.Speed, formatSpeedLabel(spd))
+                        wakeControls()
+                    },
+                    onUpdateSettings = { updated ->
+                        latestOnUpdateSettings(updated)
+                        wakeControls()
+                    },
+                    onSwitchStream = { chosen ->
+                        val st = engine.state.value
+                        val liveNow = initialIsLive || st.isLiveStream
+                        val curPos = engine.currentPositionMs()
+                        val curDur = engine.currentDurationMs()
+                        if (!liveNow && curDur > 0L) {
+                            latestOnSaveProgress(curPos, curDur, latestActiveStream.url)
+                        }
+                        activePopover = WinPlayerPopover.NONE
+                        if (overlayState.errorMessage != null) {
+                            latestOnSwitchStream(chosen, if (liveNow) 0L else curPos)
+                        } else {
+                            switchServerInPlace(chosen, manual = true)
+                        }
+                    },
+                    onAutoTestServers = { restartAutoServerSearch() },
+                    onPlayEpisode = { ep ->
+                        val curDur = engine.currentDurationMs()
+                        if (curDur > 0L) latestOnSaveProgress(engine.currentPositionMs(), curDur, latestActiveStream.url)
+                        activePopover = WinPlayerPopover.NONE
+                        autoPlayVisible = false
+                        fullscreenController.restoreIfNeeded()
+                        latestOnPlayEpisode(ep)
+                    },
+                    onCancelAutoPlay = {
+                        autoPlayDismissed = true
+                        autoPlayVisible = false
+                    },
+                )
             },
         )
-        bridge.start()
+        overlayHostRef[0] = host
+        canvasRef[0]?.let { host.attachCanvas(it) }
         onDispose {
-            bridge.dispose()
+            overlayHostRef[0] = null
+            host.dispose()
         }
     }
 
-    // Register Escape / Back priority: close drawer -> exit fullscreen -> save progress & exit player
+    // Hardware Bluetooth AVRCP & media-key bridge (works regardless of which window holds focus)
+    DisposableEffect(engine) {
+        val bridge = WindowsMediaKeyBridge(
+            onPlayPause = { handleUnifiedKeyCode(WindowsMediaKeyBridge.VK_MEDIA_PLAY_PAUSE) },
+            onStop = { handleUnifiedKeyCode(WindowsMediaKeyBridge.VK_MEDIA_STOP) },
+        )
+        bridge.start()
+        onDispose { bridge.dispose() }
+    }
+
+    // Escape / Back priority: close popover -> exit fullscreen -> save progress & exit player
     DisposableEffect(focusTrapRegistry, engine, fullscreenController) {
         focusTrapRegistry.activePlayerBackHandler = {
             when {
-                activeDrawer != WinPlayerDrawer.NONE -> {
-                    activeDrawer = WinPlayerDrawer.NONE
+                activePopover != WinPlayerPopover.NONE -> {
+                    activePopover = WinPlayerPopover.NONE
                     wakeControls()
                     true
                 }
@@ -633,619 +1027,618 @@ internal fun WindowsEmbeddedPlayerScreen(
         }
         onDispose {
             focusTrapRegistry.activePlayerBackHandler = null
+            overlayHostRef[0]?.dispose()
+            overlayHostRef[0] = null
             SwingUtilities.invokeLater {
-                runCatching { hostWindow.cursor = Cursor.getDefaultCursor() }
+                runCatching {
+                    canvasRef[0]?.cursor = Cursor.getDefaultCursor()
+                    hostWindow.cursor = Cursor.getDefaultCursor()
+                }
             }
             fullscreenController.restoreIfNeeded()
-            val st = engine.state.value
-            val durMs = engine.currentDurationMs()
-            if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
-                onSaveProgress(engine.currentPositionMs(), durMs, activeStream.url)
+            if (exitGuard.compareAndSet(false, true)) {
+                val st = engine.state.value
+                val durMs = engine.currentDurationMs()
+                if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
+                    latestOnSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
+                }
             }
             engine.dispose()
         }
     }
 
-    val attachedCanvasFlag = remember(engine) { booleanArrayOf(false) }
-
-    val serverSearchStatusText = remember(
-        playbackState.firstFrameReady,
-        fatalErrorMessage,
-        activeStream.id,
-        balancedStreams,
-        strings.isFrench,
-    ) {
-        if (playbackState.firstFrameReady || fatalErrorMessage != null) {
-            null
-        } else {
-            val total = balancedStreams.size.coerceAtLeast(1)
-            val idx = balancedStreams.indexOfFirst { it.id == activeStream.id }.coerceAtLeast(0) + 1
-            val shortName = activeStream.displayServerName.ifBlank { activeStream.title }
-                .replace("\r\n", " · ")
-                .replace("\n", " · ")
-                .trim()
-                .take(28)
-            if (total > 1) {
-                val base = if (strings.isFrench) {
-                    "Recherche d'un serveur fonctionnel… ($idx/$total)"
-                } else {
-                    "Looking for a working server… ($idx/$total)"
-                }
-                if (shortName.isNotBlank()) "$base · $shortName" else base
-            } else {
-                if (strings.isFrench) "Connexion au serveur…" else "Connecting to server…"
-            }
-        }
-    }
-
-    Column(
+    // ── Locked 100% x 100% Native Video Viewport (ZERO Pushing, ZERO Squeezing, ZERO Reflows) ──
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        if (ev.type == PointerEventType.Press) {
-                            wakeControls()
-                        } else if (ev.type == PointerEventType.Move) {
-                            val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
-                            if (pt != null) {
-                                handlePhysicalPointerMove(pt.x, pt.y, overVideoCanvas = false)
-                            }
-                        }
-                    }
-                }
-            }
-            .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                wakeControls()
-                when (ev.key) {
-                    Key.Spacebar, Key.K -> {
-                        engine.togglePlayPause()
-                        true
-                    }
-                    Key.F -> {
-                        toggleFullscreen()
-                        true
-                    }
-                    Key.M -> {
-                        engine.toggleMute()
-                        true
-                    }
-                    Key.DirectionLeft -> {
-                        if (isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
-                        true
-                    }
-                    Key.DirectionRight -> {
-                        if (isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
-                        true
-                    }
-                    Key.DirectionUp -> {
-                        engine.setVolume(engine.state.value.volume + 5)
-                        true
-                    }
-                    Key.DirectionDown -> {
-                        engine.setVolume(engine.state.value.volume - 5)
-                        true
-                    }
-                    else -> false
-                }
-            },
+            .onPreviewKeyEvent { ev -> handleComposeKeyEvent(ev) },
     ) {
-        // ── Slim Auto-Hiding Top Bar (44dp single row: Back + Title only — macOS Parity) ──
-        if (controlsVisible || fatalErrorMessage != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color(0xFF0A0C12),
-                            1.0f to Color(0xFF06070B),
-                        ),
-                    )
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                when (ev.type) {
-                                    PointerEventType.Enter -> hoveringControls = true
-                                    PointerEventType.Move -> {
-                                        hoveringControls = true
-                                        val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
-                                        if (pt != null) {
-                                            handlePhysicalPointerMove(pt.x, pt.y, overVideoCanvas = false)
-                                        }
+        key(item.canonicalKey(), season, episode, stream.id) {
+            SwingPanel(
+                background = Color.Black,
+                modifier = Modifier.fillMaxSize(),
+                factory = {
+                    val container = JPanel(BorderLayout()).apply {
+                        background = AwtColor.BLACK
+                        isOpaque = true
+                    }
+                    val canvas = object : Canvas() {
+                        override fun paint(g: Graphics) {
+                            // Solid black ONLY before first frame so Windows never flashes white;
+                            // ignoreRepaint takes over once libmpv renders its first D3D11 frame.
+                            if (!engine.state.value.firstFrameReady) {
+                                g.color = AwtColor.BLACK
+                                g.fillRect(0, 0, width, height)
+                            }
+                        }
+
+                        override fun update(g: Graphics) {
+                            paint(g)
+                        }
+
+                        override fun addNotify() {
+                            super.addNotify()
+                            overlayHostRef[0]?.attachCanvas(this)
+                            if (!attachedCanvasFlag[0]) {
+                                attachedCanvasFlag[0] = true
+                                SwingUtilities.invokeLater {
+                                    if (isDisplayable) {
+                                        val initialStream = latestActiveStream
+                                        engine.attachAndPlay(
+                                            canvas = this,
+                                            url = initialStream.url,
+                                            headers = initialStream.headers,
+                                            startPositionMs = if (initialIsLive) 0L else startPositionMs,
+                                            defaultSpeed = if (initialIsLive) 1.0f else latestPlayerSettings.defaultSpeed,
+                                            subtitleStyle = latestPlayerSettings.subtitleStyle,
+                                            isLive = initialIsLive,
+                                        )
+                                        activeLoadGen = engine.state.value.loadGeneration
                                     }
-                                    PointerEventType.Exit -> hoveringControls = false
-                                    else -> Unit
                                 }
                             }
                         }
                     }
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PlayerIconPillButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    label = strings.backBtn,
-                    active = false,
-                    onClick = { saveAndExit() },
-                )
+                    canvas.background = AwtColor.BLACK
+                    canvas.isFocusable = true
+                    canvasRef[0] = canvas
+                    overlayHostRef[0]?.attachCanvas(canvas)
 
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = item.title,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (subtitleLabel.isNotBlank()) {
-                        Text(
-                            text = "· $subtitleLabel",
-                            color = CouchColors.TextSecondary,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(color = Color(0x14FFFFFF))
-        }
-
-        // ── Connecting / Live Server Search Status Strip (Compact 34dp) ──────
-        if (serverSearchStatusText != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .background(Color(0xFF0D1018))
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                WiseBatCubeLoader(size = 16.dp)
-                Text(
-                    text = serverSearchStatusText,
-                    color = Color(0xFFDBEAFE),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            HorizontalDivider(color = Color(0x14FFFFFF))
-        }
-
-        // ── Main Native Video Surface + Optional Side Drawer ────────────────
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(Color.Black),
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (fatalErrorMessage != null) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.padding(32.dp),
-                    ) {
-                        Text(
-                            text = strings.playerVideoPlaybackError,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = fatalErrorMessage,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = CouchColors.TextSecondary,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (balancedStreams.size > 1) {
-                                TvActionButton(
-                                    label = strings.playerAutoTestNextServer,
-                                    primary = false,
-                                    onClick = { restartAutoServerSearch() },
+                    canvas.addComponentListener(object : ComponentAdapter() {
+                        override fun componentShown(e: ComponentEvent?) {
+                            overlayHostRef[0]?.syncBounds(bringToFront = false)
+                            if (!attachedCanvasFlag[0] && canvas.isDisplayable) {
+                                attachedCanvasFlag[0] = true
+                                val initialStream = latestActiveStream
+                                engine.attachAndPlay(
+                                    canvas = canvas,
+                                    url = initialStream.url,
+                                    headers = initialStream.headers,
+                                    startPositionMs = if (initialIsLive) 0L else startPositionMs,
+                                    defaultSpeed = if (initialIsLive) 1.0f else latestPlayerSettings.defaultSpeed,
+                                    subtitleStyle = latestPlayerSettings.subtitleStyle,
+                                    isLive = initialIsLive,
                                 )
-                                TvActionButton(
-                                    label = strings.playerSwitchServer,
-                                    primary = false,
-                                    onClick = { activeDrawer = WinPlayerDrawer.SERVERS },
-                                )
+                                activeLoadGen = engine.state.value.loadGeneration
                             }
-                            TvActionButton(
-                                label = strings.playerBackToDetails,
-                                primary = true,
-                                onClick = { saveAndExit() },
-                            )
                         }
-                    }
-                } else {
-                    key(item.canonicalKey(), season, episode, stream.id) {
-                        SwingPanel(
-                            background = Color.Black,
-                            modifier = Modifier.fillMaxSize(),
-                            factory = {
-                                val container = JPanel(BorderLayout()).apply {
-                                    background = AwtColor.BLACK
-                                    isOpaque = true
+                    })
+
+                    canvas.addMouseListener(object : MouseAdapter() {
+                        override fun mouseClicked(e: MouseEvent) {
+                            canvas.requestFocusInWindow()
+                            val clickCount = e.clickCount
+                            val now = System.currentTimeMillis()
+                            SwingUtilities.invokeLater {
+                                wakeControls()
+                                if (clickCount >= 2) {
+                                    lastCanvasClickMsRef.set(0L)
+                                    toggleFullscreen()
+                                } else {
+                                    lastCanvasClickMsRef.set(now)
+                                    engine.togglePlayPause()
                                 }
-                                val canvas = object : Canvas() {
-                                    override fun paint(g: Graphics) {
-                                        // Paint solid black ONLY before first frame so Windows never
-                                        // flashes white; ignoreRepaint takes over once video renders.
-                                        if (!engine.state.value.firstFrameReady) {
-                                            g.color = AwtColor.BLACK
-                                            g.fillRect(0, 0, width, height)
-                                        }
-                                    }
-
-                                    override fun update(g: Graphics) {
-                                        paint(g)
-                                    }
-
-                                    override fun addNotify() {
-                                        super.addNotify()
-                                        if (!attachedCanvasFlag[0]) {
-                                            attachedCanvasFlag[0] = true
-                                            SwingUtilities.invokeLater {
-                                                if (isDisplayable) {
-                                                    val initialStream = latestActiveStream
-                                                    engine.attachAndPlay(
-                                                        canvas = this,
-                                                        url = initialStream.url,
-                                                        headers = initialStream.headers,
-                                                        startPositionMs = if (initialIsLive) 0L else startPositionMs,
-                                                        defaultSpeed = if (initialIsLive) 1.0f else playerSettings.defaultSpeed,
-                                                        subtitleStyle = playerSettings.subtitleStyle,
-                                                        isLive = initialIsLive,
-                                                    )
-                                                    activeLoadGen = engine.state.value.loadGeneration
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                canvas.background = AwtColor.BLACK
-                                canvas.isFocusable = true
-                                canvasRef[0] = canvas
-
-                                canvas.addComponentListener(object : ComponentAdapter() {
-                                    override fun componentShown(e: ComponentEvent?) {
-                                        if (!attachedCanvasFlag[0] && canvas.isDisplayable) {
-                                            attachedCanvasFlag[0] = true
-                                            val initialStream = latestActiveStream
-                                            engine.attachAndPlay(
-                                                canvas = canvas,
-                                                url = initialStream.url,
-                                                headers = initialStream.headers,
-                                                startPositionMs = if (initialIsLive) 0L else startPositionMs,
-                                                defaultSpeed = if (initialIsLive) 1.0f else playerSettings.defaultSpeed,
-                                                subtitleStyle = playerSettings.subtitleStyle,
-                                                isLive = initialIsLive,
-                                            )
-                                            activeLoadGen = engine.state.value.loadGeneration
-                                        }
-                                    }
-                                })
-
-                                canvas.addMouseListener(object : MouseAdapter() {
-                                    override fun mouseEntered(e: MouseEvent) {
-                                        // Clear any sticky Compose bar hover when pointer returns to video surface
-                                        SwingUtilities.invokeLater { hoveringControls = false }
-                                    }
-
-                                    override fun mouseClicked(e: MouseEvent) {
-                                        canvas.requestFocusInWindow()
-                                        SwingUtilities.invokeLater {
-                                            hoveringControls = false
-                                            wakeControls()
-                                            if (e.clickCount >= 2) {
-                                                toggleFullscreen()
-                                            } else {
-                                                engine.togglePlayPause()
-                                            }
-                                        }
-                                    }
-                                })
-
-                                canvas.addMouseMotionListener(object : MouseMotionAdapter() {
-                                    override fun mouseMoved(e: MouseEvent) {
-                                        val sx = e.xOnScreen
-                                        val sy = e.yOnScreen
-                                        SwingUtilities.invokeLater {
-                                            handlePhysicalPointerMove(sx, sy, overVideoCanvas = true)
-                                        }
-                                    }
-                                })
-
-                                canvas.addKeyListener(object : KeyAdapter() {
-                                    override fun keyPressed(e: KeyEvent) {
-                                        SwingUtilities.invokeLater {
-                                            wakeControls()
-                                            when (e.keyCode) {
-                                                KeyEvent.VK_SPACE,
-                                                KeyEvent.VK_K,
-                                                WindowsMediaKeyBridge.VK_MEDIA_PLAY_PAUSE,
-                                                -> engine.togglePlayPause()
-                                                WindowsMediaKeyBridge.VK_MEDIA_STOP -> {
-                                                    engine.setPaused(true)
-                                                    val st = engine.state.value
-                                                    val durMs = engine.currentDurationMs()
-                                                    if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
-                                                        onSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
-                                                    }
-                                                }
-                                                KeyEvent.VK_LEFT -> {
-                                                    val st = engine.state.value
-                                                    if (initialIsLive || st.isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
-                                                }
-                                                KeyEvent.VK_RIGHT -> {
-                                                    val st = engine.state.value
-                                                    if (initialIsLive || st.isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
-                                                }
-                                                KeyEvent.VK_UP -> engine.setVolume(engine.state.value.volume + 5)
-                                                KeyEvent.VK_DOWN -> engine.setVolume(engine.state.value.volume - 5)
-                                                KeyEvent.VK_M -> engine.toggleMute()
-                                                KeyEvent.VK_F -> toggleFullscreen()
-                                                KeyEvent.VK_ESCAPE -> {
-                                                    when {
-                                                        activeDrawer != WinPlayerDrawer.NONE -> activeDrawer = WinPlayerDrawer.NONE
-                                                        fullscreenController.isFullscreen -> toggleFullscreen()
-                                                        else -> saveAndExit()
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                })
-
-                                container.add(canvas, BorderLayout.CENTER)
-                                container
-                            },
-                        )
-                    }
-                }
-            }
-
-            // ── Slide-In Side Drawer (Audio / Subtitles / Servers / Episodes) ─
-            if (activeDrawer != WinPlayerDrawer.NONE) {
-                Box(
-                    modifier = Modifier
-                        .width(320.dp)
-                        .fillMaxHeight()
-                        .background(Color(0xFF0E1018))
-                        .border(BorderStroke(1.dp, Color(0x1EFFFFFF))),
-                ) {
-                    WindowsPlayerSideDrawer(
-                        drawer = activeDrawer,
-                        isFrench = strings.isFrench,
-                        playbackState = playbackState,
-                        externalSubtitles = filteredExternalSubs,
-                        streams = balancedStreams,
-                        activeStreamId = activeStream.id,
-                        failedStreamIds = failedStreamIds,
-                        episodes = seasonEpisodes,
-                        currentSeason = season,
-                        currentEpisode = episode,
-                        playerSettings = playerSettings,
-                        onClose = { activeDrawer = WinPlayerDrawer.NONE },
-                        onSelectAudio = { trackId -> engine.selectAudioTrack(trackId) },
-                        onSelectEmbeddedSub = { trackId -> engine.selectEmbeddedSubtitleTrack(trackId) },
-                        onSelectExternalSub = { sub -> engine.loadExternalSubtitle(sub) },
-                        onUpdateSettings = onUpdateSettings,
-                        onSwitchStream = { chosen ->
-                            val st = engine.state.value
-                            val liveNow = initialIsLive || st.isLiveStream
-                            val curPos = engine.currentPositionMs()
-                            val curDur = engine.currentDurationMs()
-                            if (!liveNow && curDur > 0L) {
-                                onSaveProgress(curPos, curDur, activeStream.url)
                             }
-                            activeDrawer = WinPlayerDrawer.NONE
-                            if (playbackState.errorMessage != null) {
-                                onSwitchStream(chosen, if (liveNow) 0L else curPos)
-                            } else {
-                                switchServerInPlace(chosen, manual = true)
+                        }
+                    })
+
+                    canvas.addMouseMotionListener(object : MouseMotionAdapter() {
+                        override fun mouseMoved(e: MouseEvent) {
+                            val sx = e.xOnScreen
+                            val sy = e.yOnScreen
+                            SwingUtilities.invokeLater {
+                                handlePhysicalPointerMove(sx, sy)
                             }
-                        },
-                        onPlayEpisode = { ep ->
-                            val curDur = engine.currentDurationMs()
-                            if (curDur > 0L) onSaveProgress(engine.currentPositionMs(), curDur, activeStream.url)
-                            activeDrawer = WinPlayerDrawer.NONE
-                            fullscreenController.restoreIfNeeded()
-                            onPlayEpisode(ep)
-                        },
-                    )
-                }
-            }
-        }
+                        }
+                    })
 
-        // ── Auto-Play Next Episode Banner ────────────────────────────────────
-        if (autoPlayVisible && nextEpisode != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF141826))
-                    .border(BorderStroke(1.dp, Color(0x338AB4F8)))
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = strings.playerNextEpisodeCountdownTemplate.replace("{s}", autoPlaySecondsLeft.toString()),
-                        color = Color(0xFF93C5FD),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "S${nextEpisode.season} · E${nextEpisode.episode} — ${nextEpisode.title}",
-                        color = Color.White,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvActionButton(
-                        label = strings.cancelBtn,
-                        primary = false,
-                        compact = true,
-                        onClick = {
-                            autoPlayDismissed = true
-                            autoPlayVisible = false
-                        },
-                    )
-                    TvActionButton(
-                        label = strings.playerPlayNowBtn,
-                        primary = true,
-                        compact = true,
-                        onClick = {
-                            autoPlayVisible = false
-                            val curDur = engine.currentDurationMs()
-                            if (curDur > 0L) onSaveProgress(engine.currentPositionMs(), curDur, activeStream.url)
-                            fullscreenController.restoreIfNeeded()
-                            onPlayEpisode(nextEpisode)
-                        },
-                    )
-                }
-            }
-        }
+                    canvas.addKeyListener(object : KeyAdapter() {
+                        override fun keyPressed(e: KeyEvent) {
+                            val code = e.keyCode
+                            SwingUtilities.invokeLater {
+                                handleUnifiedKeyCode(code)
+                            }
+                        }
+                    })
 
-        // ── Slim Unified Bottom Control Bar (~64dp total — Isolated Timeline Collection) ──
-        if (controlsVisible && fatalErrorMessage == null) {
-            WindowsPlayerBottomBar(
-                engine = engine,
-                playbackState = playbackState,
-                isLiveStream = isLiveStream,
-                isFullscreen = isFullscreen,
-                activeDrawer = activeDrawer,
-                hasMultipleServers = balancedStreams.size > 1,
-                hasEpisodes = seasonEpisodes.isNotEmpty(),
-                onHoverChanged = { hovered -> hoveringControls = hovered },
-                onScrubbingChanged = { active -> scrubbing = active },
-                onPhysicalMove = { sx, sy -> handlePhysicalPointerMove(sx, sy, overVideoCanvas = false) },
-                onWakeControls = { wakeControls() },
-                onToggleDrawer = { target ->
-                    wakeControls()
-                    activeDrawer = if (activeDrawer == target) WinPlayerDrawer.NONE else target
+                    container.add(canvas, BorderLayout.CENTER)
+                    container
                 },
-                onToggleFullscreen = { toggleFullscreen() },
             )
         }
     }
 }
 
+// ════════════════════════════════════════════════════════════════════════════════
+// Floating Per-Pixel Transparent Cinema HUD (1:1 macOS & Android TV Parity)
+// ════════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun WindowsFloatingPlayerHud(
+    engine: WindowsMpvEngine,
+    playbackState: WindowsMpvPlaybackState,
+    title: String,
+    subtitleLabel: String,
+    isLiveStream: Boolean,
+    isFullscreen: Boolean,
+    showHudTarget: Boolean,
+    activePopover: WinPlayerPopover,
+    serverSearchStatus: Pair<String, String>?,
+    toastFeedback: WinToastFeedback?,
+    fatalErrorMessage: String?,
+    autoPlayVisible: Boolean,
+    autoPlaySecondsLeft: Int,
+    nextEpisode: Episode?,
+    streams: List<StreamSource>,
+    activeStreamId: String,
+    failedStreamIds: Set<String>,
+    externalSubtitles: List<SubtitleTrackOption>,
+    episodes: List<Episode>,
+    currentSeason: Int,
+    currentEpisode: Int,
+    playerSettings: PlayerSettings,
+    onPhysicalPointerMove: (Int, Int) -> Unit,
+    onWakeControls: () -> Unit,
+    onVideoSingleClick: () -> Unit,
+    onVideoDoubleClick: () -> Unit,
+    onBack: () -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit,
+    onTogglePopover: (WinPlayerPopover) -> Unit,
+    onClosePopover: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onSelectAudio: (Int) -> Unit,
+    onSelectEmbeddedSub: (Int?) -> Unit,
+    onSelectExternalSub: (SubtitleTrackOption) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onUpdateSettings: (PlayerSettings) -> Unit,
+    onSwitchStream: (StreamSource) -> Unit,
+    onAutoTestServers: () -> Unit,
+    onPlayEpisode: (Episode) -> Unit,
+    onCancelAutoPlay: () -> Unit,
+) {
+    val strings = LocalAppStrings.current
+
+    // Pure GPU opacity animation (zero layout reflow, zero video resize)
+    val hudAlpha by animateFloatAsState(
+        targetValue = if (showHudTarget) 1f else 0f,
+        animationSpec = tween(durationMillis = if (showHudTarget) 140 else 190),
+        label = "winHudAlpha",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Transparent)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.type == PointerEventType.Move) {
+                            val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                            if (pt != null) {
+                                onPhysicalPointerMove(pt.x, pt.y)
+                            }
+                        }
+                    }
+                }
+            },
+    ) {
+        // 1. Open-Video Click / Double-Click Catcher (underneath floating HUD chrome)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(fatalErrorMessage) {
+                    if (fatalErrorMessage != null) return@pointerInput
+                    detectTapGestures(
+                        onTap = { onVideoSingleClick() },
+                        onDoubleTap = { onVideoDoubleClick() },
+                    )
+                },
+        )
+
+        // 2. Centered States: Server Search / Buffering Cube / Paused Big Play / Error Card / Action Toast
+        if (fatalErrorMessage != null && activePopover == WinPlayerPopover.NONE) {
+            WindowsFloatingErrorCard(
+                message = fatalErrorMessage,
+                hasMultipleServers = streams.size > 1,
+                hasServers = streams.isNotEmpty(),
+                onAutoTest = onAutoTestServers,
+                onOpenServers = { onTogglePopover(WinPlayerPopover.SERVERS) },
+                onBack = onBack,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        } else if (serverSearchStatus != null && activePopover == WinPlayerPopover.NONE) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(min = 320.dp, max = 440.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xEB0E1018))
+                    .background(HudGlassSheen)
+                    .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 26.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                WiseBatCubeLoader(size = 42.dp)
+                Text(
+                    text = serverSearchStatus.first,
+                    color = Color.White,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (serverSearchStatus.second.isNotBlank()) {
+                    Text(
+                        text = serverSearchStatus.second,
+                        color = Color(0xB8FFFFFF),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else if (playbackState.buffering && playbackState.firstFrameReady && fatalErrorMessage == null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(68.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xC810131C))
+                    .border(BorderStroke(0.75.dp, HudGlassRim), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                WiseBatCubeLoader(size = 38.dp)
+            }
+        } else if (!playbackState.playing &&
+            playbackState.firstFrameReady &&
+            fatalErrorMessage == null &&
+            activePopover == WinPlayerPopover.NONE &&
+            !autoPlayVisible
+        ) {
+            // Video.js / macOS / Android TV Iconic Centered Big Play Pill
+            var bigPlayHovered by remember { mutableStateOf(false) }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(if (bigPlayHovered) Color(0xE01C202E) else Color(0xC810131C))
+                    .background(HudGlassSheen)
+                    .border(
+                        BorderStroke(1.dp, if (bigPlayHovered) Color(0x66FFFFFF) else Color(0x38FFFFFF)),
+                        CircleShape,
+                    )
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                when (awaitPointerEvent().type) {
+                                    PointerEventType.Enter -> bigPlayHovered = true
+                                    PointerEventType.Exit -> bigPlayHovered = false
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                    .clickable {
+                        onWakeControls()
+                        engine.togglePlayPause()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = strings.playerPlay,
+                    tint = Color.White,
+                    modifier = Modifier.size(36.dp).offset(x = 2.dp),
+                )
+            }
+        }
+
+        // Brief Action Feedback Toast Pill (Seek / Volume / Mute / Speed)
+        if (toastFeedback != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 128.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xDC10131C))
+                    .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = toastFeedback.icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp),
+                )
+                Text(
+                    text = toastFeedback.label,
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        // 3. Minimal Floating Top Bar (Sleek top-edge fade + Back circle + Title / Episode label ONLY)
+        if (hudAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .graphicsLayer { alpha = hudAlpha }
+                    .background(HudTopEdgeFade)
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    WindowsFloatingBackButton(
+                        contentDescription = strings.backBtn,
+                        onClick = onBack,
+                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                        modifier = Modifier.weight(1f, fill = false),
+                    ) {
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (subtitleLabel.isNotBlank()) {
+                            Text(
+                                text = subtitleLabel,
+                                color = Color(0xB3FFFFFF),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Floating Auto-Play Next Episode Card (macOS parity — zero video squeeze)
+        if (autoPlayVisible && nextEpisode != null && activePopover == WinPlayerPopover.NONE) {
+            WindowsFloatingAutoPlayCard(
+                episode = nextEpisode,
+                secondsLeft = autoPlaySecondsLeft,
+                onPlayNow = { onPlayEpisode(nextEpisode) },
+                onCancel = onCancelAutoPlay,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 22.dp, bottom = if (hudAlpha > 0.05f) 114.dp else 24.dp),
+            )
+        }
+
+        // 5. Floating Popover Card (Subtitles & Style / Audio / Speed / Quality & Servers / Episodes)
+        if (activePopover != WinPlayerPopover.NONE) {
+            WindowsFloatingPopoverCard(
+                popover = activePopover,
+                isFrench = strings.isFrench,
+                playbackState = playbackState,
+                externalSubtitles = externalSubtitles,
+                streams = streams,
+                activeStreamId = activeStreamId,
+                failedStreamIds = failedStreamIds,
+                episodes = episodes,
+                currentSeason = currentSeason,
+                currentEpisode = currentEpisode,
+                playerSettings = playerSettings,
+                onClose = onClosePopover,
+                onSelectAudio = onSelectAudio,
+                onSelectEmbeddedSub = onSelectEmbeddedSub,
+                onSelectExternalSub = onSelectExternalSub,
+                onSelectSpeed = onSelectSpeed,
+                onUpdateSettings = onUpdateSettings,
+                onSwitchStream = onSwitchStream,
+                onAutoTestServers = onAutoTestServers,
+                onPlayEpisode = onPlayEpisode,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 22.dp, bottom = 108.dp),
+            )
+        }
+
+        // 6. Unified Floating Bottom Bar (Sleek bottom-edge fade + macOS Liquid Glass Control Capsule)
+        // Mounted & collecting `engine.timeline` ONLY while visible (`hudAlpha > 0.01f`) ->
+        // ZERO Compose recompositions during steady-state playback!
+        if (hudAlpha > 0.01f && fatalErrorMessage == null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = hudAlpha },
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                // Soft bottom-edge readability gradient
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(146.dp)
+                        .background(HudBottomEdgeFade),
+                )
+
+                WindowsFloatingBottomCapsule(
+                    engine = engine,
+                    playbackState = playbackState,
+                    isLiveStream = isLiveStream,
+                    isFullscreen = isFullscreen,
+                    activePopover = activePopover,
+                    hasServers = streams.isNotEmpty(),
+                    hasEpisodes = episodes.isNotEmpty() && !isLiveStream,
+                    onScrubbingChanged = onScrubbingChanged,
+                    onWakeControls = onWakeControls,
+                    onTogglePopover = onTogglePopover,
+                    onToggleFullscreen = onToggleFullscreen,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 18.dp),
+                )
+            }
+        }
+    }
+}
+
 /**
- * Isolated slim bottom bar (~64dp total height matching macOS proportions).
- * Collects [WindowsMpvEngine.timeline] ONLY while visible so hidden-HUD playback incurs
- * zero Compose recompositions and zero Skiko/DWM swapchain contention.
+ * Unified macOS / Video.js Floating Smoked-Glass Bottom Control Capsule.
+ * Collects [WindowsMpvEngine.timeline] ONLY while visible (`hudAlpha > 0.01f`).
  */
 @Composable
-private fun WindowsPlayerBottomBar(
+private fun WindowsFloatingBottomCapsule(
     engine: WindowsMpvEngine,
     playbackState: WindowsMpvPlaybackState,
     isLiveStream: Boolean,
     isFullscreen: Boolean,
-    activeDrawer: WinPlayerDrawer,
-    hasMultipleServers: Boolean,
+    activePopover: WinPlayerPopover,
+    hasServers: Boolean,
     hasEpisodes: Boolean,
-    onHoverChanged: (Boolean) -> Unit,
     onScrubbingChanged: (Boolean) -> Unit,
-    onPhysicalMove: (Int, Int) -> Unit,
     onWakeControls: () -> Unit,
-    onToggleDrawer: (WinPlayerDrawer) -> Unit,
+    onTogglePopover: (WinPlayerPopover) -> Unit,
     onToggleFullscreen: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
     val timeline by engine.timeline.collectAsState()
     var scrubbingLocal by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var hoverFraction by remember { mutableStateOf<Float?>(null) }
+    var hoverTrackX by remember { mutableFloatStateOf(0f) }
+    var showTotalInsteadOfRemaining by remember { mutableStateOf(false) }
 
     val isBehindLive = isLiveStream && timeline.behindLiveSec > 18L
     val hasSeekableLiveDvr = isLiveStream && playbackState.liveSeekable && timeline.liveEdgeMs > 15_000L
+    val showScrubTrack = !isLiveStream || hasSeekableLiveDvr
+    val hasActiveSub = playbackState.subtitleTracks.any { it.selected } ||
+        playbackState.activeExternalSubId != null
 
-    HorizontalDivider(color = Color(0x14FFFFFF))
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0.0f to Color(0xFF06070B),
-                    1.0f to Color(0xFF0A0C12),
-                ),
-            )
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        when (ev.type) {
-                            PointerEventType.Enter -> onHoverChanged(true)
-                            PointerEventType.Move -> {
-                                onHoverChanged(true)
-                                val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
-                                if (pt != null) onPhysicalMove(pt.x, pt.y)
-                            }
-                            PointerEventType.Exit -> onHoverChanged(false)
-                            else -> Unit
-                        }
-                    }
-                }
-            }
-            .padding(horizontal = 16.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        // Row 1: Compact 16dp Precision Scrub / DVR Rail (replaces bloated 48dp Material3 Slider)
-        if (!isLiveStream) {
-            val durMs = timeline.durationMs.coerceAtLeast(0L)
-            val displayPosMs = if (scrubbingLocal && durMs > 0L) {
-                (scrubFraction.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
-            } else {
-                timeline.positionMs.coerceAtLeast(0L)
-            }
-            val remainingMs = (durMs - displayPosMs).coerceAtLeast(0L)
-            val sliderVal = if (scrubbingLocal) {
-                scrubFraction
-            } else if (durMs > 0L) {
-                (timeline.positionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
+    val durMs = timeline.durationMs.coerceAtLeast(0L)
+    val displayPosMs = if (scrubbingLocal && !isLiveStream && durMs > 0L) {
+        (scrubFraction.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
+    } else {
+        timeline.positionMs.coerceAtLeast(0L)
+    }
+    val remainingMs = (durMs - displayPosMs).coerceAtLeast(0L)
 
-            Row(
-                modifier = Modifier.fillMaxWidth().height(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+    val safeLiveEdgeMs = (timeline.liveEdgeMs - 10_000L).coerceAtLeast(1L)
+    val currentScrubFraction = when {
+        scrubbingLocal -> scrubFraction
+        isLiveStream -> {
+            if (!isBehindLive) 1f else (timeline.positionMs.toFloat() / safeLiveEdgeMs.toFloat()).coerceIn(0f, 1f)
+        }
+        durMs > 0L -> (timeline.positionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
+
+    val tooltipText = hoverFraction?.let { hf ->
+        if (isLiveStream) {
+            if (hf >= 0.97f || safeLiveEdgeMs <= 5_000L) {
+                strings.playerLiveBadge
+            } else {
+                val lagMs = (timeline.liveEdgeMs - (hf * safeLiveEdgeMs).roundToLong()).coerceAtLeast(0L)
+                "-${formatWinPlayerTime(lagMs)}"
+            }
+        } else if (durMs > 0L) {
+            formatWinPlayerTime((hf.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong())
+        } else {
+            null
+        }
+    }
+
+    val density = LocalDensity.current
+
+    BoxWithConstraints(modifier = modifier) {
+        val capsuleWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        // Floating Video.js / macOS Hover Time Tooltip anchored above the scrub rail
+        if (showScrubTrack && tooltipText != null) {
+            val padStartPx = with(density) { 18.dp.toPx() }
+            val tooltipWidthPx = with(density) { 58.dp.toPx() }
+            val tooltipX = (padStartPx + hoverTrackX - tooltipWidthPx * 0.5f)
+                .coerceIn(8f, (capsuleWidthPx - tooltipWidthPx - 8f).coerceAtLeast(8f))
+                .roundToInt()
+            val tooltipLiftPx = with(density) { 30.dp.toPx().roundToInt() }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset { IntOffset(tooltipX, -tooltipLiftPx) }
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(HudPopoverSurface)
+                    .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = formatWinPlayerTime(displayPosMs),
+                    text = tooltipText,
                     color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
                 )
-                WindowsSlimProgressBar(
-                    fraction = sliderVal,
-                    enabled = durMs > 0L,
-                    activeColor = Color(0xFFE50914),
+            }
+        }
+
+        // Main Smoked Glass Capsule (consumes clicks on dead space so they never fall through to video)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(HudGlassSurface)
+                .background(HudGlassSheen)
+                .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(18.dp))
+                .pointerInput(Unit) { detectTapGestures { onWakeControls() } }
+                .padding(horizontal = 18.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Row 1: Full-width Precision Scrub Rail (directly above unified controls row)
+            if (showScrubTrack) {
+                WindowsPrecisionTrackRail(
+                    fraction = currentScrubFraction,
+                    enabled = isLiveStream || durMs > 0L,
+                    activeColor = if (isLiveStream) HudLiveCrimson else Color.White,
+                    restingHeightDp = 4f,
+                    hoverHeightDp = 6.5f,
+                    knobSizeDp = 13f,
+                    showHoverPreview = true,
+                    onHoverChanged = { frac, localX ->
+                        hoverFraction = frac
+                        hoverTrackX = localX
+                    },
                     onChange = { frac ->
                         onWakeControls()
                         scrubbingLocal = true
@@ -1253,296 +1646,377 @@ private fun WindowsPlayerBottomBar(
                         scrubFraction = frac
                     },
                     onCommit = { frac ->
-                        if (durMs > 0L) {
+                        if (isLiveStream) {
+                            engine.seekLiveToFraction(frac)
+                        } else if (durMs > 0L) {
                             val target = (frac.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
                             engine.seekTo(target)
                         }
                         scrubbingLocal = false
                         onScrubbingChanged(false)
                     },
-                    modifier = Modifier.weight(1f).height(16.dp),
+                    modifier = Modifier.fillMaxWidth().height(18.dp),
                 )
-                Text(
-                    text = if (durMs > 0L) "-${formatWinPlayerTime(remainingMs)}" else "00:00",
-                    color = CouchColors.TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        } else if (hasSeekableLiveDvr) {
-            val safeEdgeMs = (timeline.liveEdgeMs - 10_000L).coerceAtLeast(1L)
-            val liveSliderVal = if (scrubbingLocal) {
-                scrubFraction
-            } else if (!isBehindLive) {
-                1f
-            } else {
-                (timeline.positionMs.toFloat() / safeEdgeMs.toFloat()).coerceIn(0f, 1f)
-            }
-            val previewLagMs = if (scrubbingLocal) {
-                if (scrubFraction >= 0.97f) 0L
-                else (timeline.liveEdgeMs - (scrubFraction * safeEdgeMs).roundToLong()).coerceAtLeast(0L)
-            } else {
-                timeline.behindLiveSec * 1000L
             }
 
+            // Row 2: Single Clean Control Row (macOS CinemaRootView Parity)
             Row(
-                modifier = Modifier.fillMaxWidth().height(16.dp),
+                modifier = Modifier.fillMaxWidth().height(36.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = if (previewLagMs > 18_000L) "-${formatWinPlayerTime(previewLagMs)}" else strings.playerLiveBadge,
-                    color = if (previewLagMs > 18_000L) CouchColors.TextSecondary else Color(0xFFFF4D57),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                WindowsSlimProgressBar(
-                    fraction = liveSliderVal,
-                    enabled = true,
-                    activeColor = Color(0xFFE50914),
-                    onChange = { frac ->
-                        onWakeControls()
-                        scrubbingLocal = true
-                        onScrubbingChanged(true)
-                        scrubFraction = frac
-                    },
-                    onCommit = { frac ->
-                        engine.seekLiveToFraction(frac)
-                        scrubbingLocal = false
-                        onScrubbingChanged(false)
-                    },
-                    modifier = Modifier.weight(1f).height(16.dp),
-                )
-                Text(
-                    text = strings.playerLiveBadge,
-                    color = if (isBehindLive) CouchColors.TextSecondary else Color(0xFFFF4D57),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-
-        // Row 2: Single tight 30dp unified controls row
-        Row(
-            modifier = Modifier.fillMaxWidth().height(30.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            // Left cluster: Play/Pause, Seek ±10s, LIVE/DIRECT pill, Mute + Volume, Buffering
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Surface(
-                    onClick = {
-                        onWakeControls()
-                        engine.togglePlayPause()
-                    },
-                    shape = CircleShape,
-                    color = Color.White,
-                    modifier = Modifier.size(30.dp),
+                // Left cluster: Play/Pause, Skip ±10s, LIVE/DIRECT pill, Mute + Volume rail, Elapsed / Remaining
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (playbackState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (playbackState.playing) strings.playerPause else strings.playerPlay,
-                            tint = Color.Black,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-
-                if (!isLiveStream || hasSeekableLiveDvr) {
-                    PlayerIconPillButton(
-                        icon = Icons.Rounded.Replay10,
-                        label = null,
-                        active = false,
-                        onClick = {
-                            onWakeControls()
-                            if (isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
-                        },
-                    )
-                    PlayerIconPillButton(
-                        icon = Icons.Rounded.Forward10,
-                        label = null,
-                        active = false,
-                        onClick = {
-                            onWakeControls()
-                            if (isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
-                        },
-                    )
-                }
-
-                if (isLiveStream) {
-                    val livePillLabel = if (isBehindLive) {
-                        if (timeline.behindLiveSec > 0L) {
-                            "${strings.playerLiveBadge} • -${formatWinPlayerTime(timeline.behindLiveSec * 1000L)}"
-                        } else {
-                            strings.playerBackToLive
-                        }
-                    } else {
-                        strings.playerLiveBadge
-                    }
+                    // Primary circular white Play/Pause button (34dp)
                     Surface(
                         onClick = {
                             onWakeControls()
-                            engine.jumpToSafeLiveEdge()
+                            engine.togglePlayPause()
                         },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (isBehindLive) Color(0x22FFFFFF) else Color(0xFFE50914),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (isBehindLive) Color(0x66FFFFFF) else Color(0x66FF8A8E),
-                        ),
+                        shape = CircleShape,
+                        color = Color.White,
+                        modifier = Modifier.size(34.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (playbackState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (playbackState.playing) strings.playerPause else strings.playerPlay,
+                                tint = Color(0xFF090A0E),
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+
+                    if (!isLiveStream || hasSeekableLiveDvr) {
+                        WindowsHudIconButton(
+                            icon = Icons.Rounded.Replay10,
+                            contentDescription = strings.playerBack10s,
+                            iconSizeDp = 19,
+                            onClick = {
+                                onWakeControls()
+                                if (isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
+                            },
+                        )
+                        WindowsHudIconButton(
+                            icon = Icons.Rounded.Forward10,
+                            contentDescription = strings.playerForward10s,
+                            iconSizeDp = 19,
+                            onClick = {
+                                onWakeControls()
+                                if (isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
+                            },
+                        )
+                    }
+
+                    // Explicit LIVE / DIRECT pill (shown ONLY on explicit live streams)
+                    if (isLiveStream) {
+                        val livePillLabel = if (isBehindLive) {
+                            if (timeline.behindLiveSec > 0L) {
+                                "${strings.playerLiveBadge} • -${formatWinPlayerTime(timeline.behindLiveSec * 1000L)}"
+                            } else {
+                                strings.playerBackToLive
+                            }
+                        } else {
+                            strings.playerLiveBadge
+                        }
+                        Surface(
+                            onClick = {
+                                onWakeControls()
+                                engine.jumpToSafeLiveEdge()
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isBehindLive) Color(0x24FFFFFF) else HudLiveCrimson,
+                            border = if (isBehindLive) BorderStroke(1.dp, Color(0x61FFFFFF)) else null,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isBehindLive) Color(0xFFB4BAC8) else Color.White),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isBehindLive) Color(0xFFB4BAC8) else Color.White),
+                                )
+                                Text(
+                                    text = livePillLabel,
+                                    color = if (isBehindLive) Color(0xFFE0E4EE) else Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    // Mute + Sleek Inline Volume Rail
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val volIcon = when {
+                            playbackState.muted || playbackState.volume == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+                            playbackState.volume < 50 -> Icons.AutoMirrored.Rounded.VolumeDown
+                            else -> Icons.AutoMirrored.Rounded.VolumeUp
+                        }
+                        WindowsHudIconButton(
+                            icon = volIcon,
+                            contentDescription = "Mute",
+                            iconSizeDp = 18,
+                            onClick = {
+                                onWakeControls()
+                                engine.toggleMute()
+                            },
+                        )
+                        WindowsPrecisionTrackRail(
+                            fraction = if (playbackState.muted) 0f else (playbackState.volume.coerceIn(0, 100) / 100f),
+                            enabled = true,
+                            activeColor = Color.White,
+                            restingHeightDp = 4f,
+                            hoverHeightDp = 5.5f,
+                            knobSizeDp = 11f,
+                            showHoverPreview = false,
+                            onChange = { frac ->
+                                onWakeControls()
+                                onScrubbingChanged(true)
+                                engine.setVolume((frac * 100f).roundToInt())
+                            },
+                            onCommit = { frac ->
+                                engine.setVolume((frac * 100f).roundToInt())
+                                onScrubbingChanged(false)
+                            },
+                            modifier = Modifier.width(74.dp).height(16.dp),
+                        )
+                    }
+
+                    // Tabular Elapsed / Remaining timecode (VOD only — click toggles Remaining vs Total)
+                    if (!isLiveStream) {
+                        val elapsedText = formatWinPlayerTime(displayPosMs)
+                        val rightText = if (durMs > 0L) {
+                            if (showTotalInsteadOfRemaining) {
+                                formatWinPlayerTime(durMs)
+                            } else {
+                                "-${formatWinPlayerTime(remainingMs)}"
+                            }
+                        } else {
+                            "0:00"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    onWakeControls()
+                                    showTotalInsteadOfRemaining = !showTotalInsteadOfRemaining
+                                }
+                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = elapsedText,
+                                color = Color(0xEBFFFFFF),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 1,
                             )
                             Text(
-                                text = livePillLabel,
-                                color = if (isBehindLive) Color(0xFFE0E4EE) else Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                text = " / $rightText",
+                                color = Color(0x9EFFFFFF),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                                 maxLines = 1,
                             )
                         }
                     }
                 }
 
-                PlayerIconPillButton(
-                    icon = if (playbackState.muted || playbackState.volume == 0) {
-                        Icons.AutoMirrored.Rounded.VolumeOff
-                    } else {
-                        Icons.AutoMirrored.Rounded.VolumeUp
-                    },
-                    label = null,
-                    active = false,
-                    onClick = {
-                        onWakeControls()
-                        engine.toggleMute()
-                    },
-                )
+                // Right cluster: Subtitles, Audio, Speed (VOD), Servers, Episodes, Fullscreen
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    WindowsHudIconButton(
+                        icon = Icons.Rounded.Subtitles,
+                        contentDescription = strings.playerSubtitles,
+                        active = activePopover == WinPlayerPopover.SUBTITLES || hasActiveSub,
+                        onClick = { onTogglePopover(WinPlayerPopover.SUBTITLES) },
+                    )
 
-                WindowsSlimProgressBar(
-                    fraction = if (playbackState.muted) 0f else (playbackState.volume.coerceIn(0, 100) / 100f),
-                    enabled = true,
-                    activeColor = Color.White,
-                    onChange = { frac ->
-                        onWakeControls()
-                        engine.setVolume((frac * 100f).roundToInt())
-                    },
-                    onCommit = { frac ->
-                        engine.setVolume((frac * 100f).roundToInt())
-                    },
-                    modifier = Modifier.width(72.dp).height(14.dp),
-                )
+                    WindowsHudIconButton(
+                        icon = Icons.Rounded.GraphicEq,
+                        contentDescription = strings.playerAudio,
+                        active = activePopover == WinPlayerPopover.AUDIO,
+                        onClick = { onTogglePopover(WinPlayerPopover.AUDIO) },
+                    )
 
-                if (playbackState.buffering && playbackState.firstFrameReady) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(start = 4.dp),
-                    ) {
-                        WiseBatCubeLoader(size = 14.dp)
-                        Text(
-                            text = strings.playerBuffering,
-                            color = CouchColors.TextSecondary,
-                            fontSize = 11.sp,
+                    if (!isLiveStream) {
+                        val speedActive = activePopover == WinPlayerPopover.SPEED || abs(playbackState.speed - 1.0f) > 0.01f
+                        if (abs(playbackState.speed - 1.0f) > 0.01f) {
+                            var spdHover by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(if (spdHover) Color(0x28FFFFFF) else Color.Transparent)
+                                    .pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                when (awaitPointerEvent().type) {
+                                                    PointerEventType.Enter -> spdHover = true
+                                                    PointerEventType.Exit -> spdHover = false
+                                                    else -> Unit
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .clickable { onTogglePopover(WinPlayerPopover.SPEED) }
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = formatSpeedLabel(playbackState.speed),
+                                    color = HudActiveGold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                )
+                            }
+                        } else {
+                            WindowsHudIconButton(
+                                icon = Icons.Rounded.Speed,
+                                contentDescription = strings.playerSpeed,
+                                active = speedActive,
+                                onClick = { onTogglePopover(WinPlayerPopover.SPEED) },
+                            )
+                        }
+                    }
+
+                    if (hasServers) {
+                        WindowsHudIconButton(
+                            icon = Icons.Rounded.Dns,
+                            contentDescription = strings.playerServers,
+                            active = activePopover == WinPlayerPopover.SERVERS,
+                            onClick = { onTogglePopover(WinPlayerPopover.SERVERS) },
                         )
                     }
-                }
-            }
 
-            // Right cluster: Subtitles, Audio, Speed (VOD), Servers, Episodes, Fullscreen
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                PlayerIconPillButton(
-                    icon = Icons.Rounded.ClosedCaption,
-                    label = strings.playerSubtitles,
-                    active = activeDrawer == WinPlayerDrawer.SUBTITLES,
-                    onClick = { onToggleDrawer(WinPlayerDrawer.SUBTITLES) },
-                )
-
-                PlayerIconPillButton(
-                    icon = Icons.Rounded.GraphicEq,
-                    label = strings.playerAudio,
-                    active = activeDrawer == WinPlayerDrawer.AUDIO,
-                    onClick = { onToggleDrawer(WinPlayerDrawer.AUDIO) },
-                )
-
-                if (!isLiveStream) {
-                    val speedLabel = "${playbackState.speed}x".removeSuffix(".0x").let {
-                        if (it.endsWith("x")) it else "${it}x"
-                    }
-                    Surface(
-                        onClick = {
-                            onWakeControls()
-                            val idx = PLAYBACK_SPEEDS.indexOfFirst { abs(it - playbackState.speed) < 0.05f }
-                            val nextSpeed = PLAYBACK_SPEEDS[(idx + 1) % PLAYBACK_SPEEDS.size]
-                            engine.setSpeed(nextSpeed)
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0x16FFFFFF),
-                        border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-                    ) {
-                        Text(
-                            text = speedLabel,
-                            color = Color.White,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    if (hasEpisodes) {
+                        WindowsHudIconButton(
+                            icon = Icons.Rounded.VideoLibrary,
+                            contentDescription = strings.playerEpisodes,
+                            active = activePopover == WinPlayerPopover.EPISODES,
+                            onClick = { onTogglePopover(WinPlayerPopover.EPISODES) },
                         )
                     }
-                }
 
-                if (hasMultipleServers) {
-                    PlayerIconPillButton(
-                        icon = Icons.Rounded.Dns,
-                        label = strings.playerServers,
-                        active = activeDrawer == WinPlayerDrawer.SERVERS,
-                        onClick = { onToggleDrawer(WinPlayerDrawer.SERVERS) },
+                    WindowsHudIconButton(
+                        icon = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        contentDescription = if (strings.isFrench) "Plein écran" else "Fullscreen",
+                        active = false,
+                        iconSizeDp = 20,
+                        onClick = onToggleFullscreen,
                     )
                 }
-
-                if (hasEpisodes) {
-                    PlayerIconPillButton(
-                        icon = Icons.Rounded.VideoLibrary,
-                        label = strings.playerEpisodes,
-                        active = activeDrawer == WinPlayerDrawer.EPISODES,
-                        onClick = { onToggleDrawer(WinPlayerDrawer.EPISODES) },
-                    )
-                }
-
-                PlayerIconPillButton(
-                    icon = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                    label = null,
-                    active = isFullscreen,
-                    onClick = onToggleFullscreen,
-                )
             }
         }
     }
 }
 
+@Composable
+private fun WindowsFloatingBackButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    var hovered by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(if (hovered) Color(0x40FFFFFF) else Color(0xBF10131C))
+            .background(HudGlassSheen)
+            .border(BorderStroke(0.75.dp, if (hovered) Color(0x55FFFFFF) else HudGlassRim), CircleShape)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        when (awaitPointerEvent().type) {
+                            PointerEventType.Enter -> hovered = true
+                            PointerEventType.Exit -> hovered = false
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.ChevronLeft,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun WindowsHudIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean = false,
+    iconSizeDp: Int = 18,
+    onClick: () -> Unit,
+) {
+    var hovered by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(if (hovered) Color(0x28FFFFFF) else Color.Transparent)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        when (awaitPointerEvent().type) {
+                            PointerEventType.Enter -> hovered = true
+                            PointerEventType.Exit -> hovered = false
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (active) HudActiveGold else Color(0xE6FFFFFF),
+            modifier = Modifier.size(iconSizeDp.dp),
+        )
+    }
+}
+
 /**
- * Compact macOS-style precision scrub / volume rail (14-16dp tall, zero Material3 48dp touch-target bloat).
- * Expands track from 4dp -> 6dp with a crisp 11dp white knob on hover or drag.
+ * macOS `ScrubTrackView` parity precision scrub & volume rail:
+ * - Expands smoothly from `restingHeightDp` -> `hoverHeightDp` on hover/drag.
+ * - Optional ghost hover preview tracking cursor X + floating timestamp tooltip callback.
+ * - Crisp circular white knob on hover/drag.
  */
 @Composable
-private fun WindowsSlimProgressBar(
+private fun WindowsPrecisionTrackRail(
     fraction: Float,
     enabled: Boolean,
     activeColor: Color,
+    restingHeightDp: Float,
+    hoverHeightDp: Float,
+    knobSizeDp: Float,
+    showHoverPreview: Boolean,
+    onHoverChanged: ((Float?, Float) -> Unit)? = null,
     onChange: (Float) -> Unit,
     onCommit: (Float) -> Unit,
     modifier: Modifier = Modifier,
@@ -1551,6 +2025,7 @@ private fun WindowsSlimProgressBar(
     var hovered by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var dragFrac by remember { mutableFloatStateOf(clamped) }
+    var hoverFrac by remember { mutableStateOf<Float?>(null) }
     val density = LocalDensity.current
 
     BoxWithConstraints(
@@ -1560,9 +2035,28 @@ private fun WindowsSlimProgressBar(
                 awaitPointerEventScope {
                     while (true) {
                         val ev = awaitPointerEvent()
+                        val w = size.width.coerceAtLeast(1).toFloat()
                         when (ev.type) {
-                            PointerEventType.Enter -> hovered = true
-                            PointerEventType.Exit -> hovered = false
+                            PointerEventType.Enter -> {
+                                hovered = true
+                                val x = ev.changes.firstOrNull()?.position?.x ?: 0f
+                                val f = (x / w).coerceIn(0f, 1f)
+                                hoverFrac = f
+                                onHoverChanged?.invoke(f, x)
+                            }
+                            PointerEventType.Move -> {
+                                val x = ev.changes.firstOrNull()?.position?.x ?: 0f
+                                val f = (x / w).coerceIn(0f, 1f)
+                                hoverFrac = f
+                                onHoverChanged?.invoke(f, x)
+                            }
+                            PointerEventType.Exit -> {
+                                hovered = false
+                                if (!dragging) {
+                                    hoverFrac = null
+                                    onHoverChanged?.invoke(null, 0f)
+                                }
+                            }
                             else -> Unit
                         }
                     }
@@ -1571,8 +2065,8 @@ private fun WindowsSlimProgressBar(
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
-                    val w = size.width.coerceAtLeast(1)
-                    val f = (offset.x / w.toFloat()).coerceIn(0f, 1f)
+                    val w = size.width.coerceAtLeast(1).toFloat()
+                    val f = (offset.x / w).coerceIn(0f, 1f)
                     onChange(f)
                     onCommit(f)
                 }
@@ -1582,22 +2076,35 @@ private fun WindowsSlimProgressBar(
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         dragging = true
-                        val w = size.width.coerceAtLeast(1)
-                        dragFrac = (offset.x / w.toFloat()).coerceIn(0f, 1f)
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        dragFrac = (offset.x / w).coerceIn(0f, 1f)
+                        hoverFrac = dragFrac
+                        onHoverChanged?.invoke(dragFrac, offset.x.coerceIn(0f, w))
                         onChange(dragFrac)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val w = size.width.coerceAtLeast(1)
-                        dragFrac = (change.position.x / w.toFloat()).coerceIn(0f, 1f)
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        val x = change.position.x.coerceIn(0f, w)
+                        dragFrac = (x / w).coerceIn(0f, 1f)
+                        hoverFrac = dragFrac
+                        onHoverChanged?.invoke(dragFrac, x)
                         onChange(dragFrac)
                     },
                     onDragEnd = {
                         dragging = false
+                        if (!hovered) {
+                            hoverFrac = null
+                            onHoverChanged?.invoke(null, 0f)
+                        }
                         onCommit(dragFrac)
                     },
                     onDragCancel = {
                         dragging = false
+                        if (!hovered) {
+                            hoverFrac = null
+                            onHoverChanged?.invoke(null, 0f)
+                        }
                         onCommit(dragFrac)
                     },
                 )
@@ -1605,9 +2112,9 @@ private fun WindowsSlimProgressBar(
         contentAlignment = Alignment.CenterStart,
     ) {
         val activeFrac = if (dragging) dragFrac else clamped
-        val trackHeight = if (hovered || dragging) 6.dp else 4.dp
+        val trackHeight = if (hovered || dragging) hoverHeightDp.dp else restingHeightDp.dp
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val knobSize = 11.dp
+        val knobSize = knobSizeDp.dp
         val knobPx = with(density) { knobSize.toPx() }
 
         Box(
@@ -1615,8 +2122,20 @@ private fun WindowsSlimProgressBar(
                 .fillMaxWidth()
                 .height(trackHeight)
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color(0x36FFFFFF)),
+                .background(Color(0x38FFFFFF)),
         ) {
+            if (showHoverPreview && enabled) {
+                val hf = hoverFrac
+                if (hf != null && hf > activeFrac) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(hf)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x4DFFFFFF)),
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth(activeFrac)
@@ -1641,46 +2160,14 @@ private fun WindowsSlimProgressBar(
     }
 }
 
+/**
+ * Floating macOS-parity popover anchored cleanly above the right side of the bottom capsule
+ * (Subtitles & Style, Audio Tracks, Playback Speed, Quality & Servers, Episodes).
+ * Floats OVER the video — zero horizontal video squeezing!
+ */
 @Composable
-private fun PlayerIconPillButton(
-    icon: ImageVector,
-    label: String?,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = if (active) Color(0x388AB4F8) else Color(0x16FFFFFF),
-        border = BorderStroke(1.dp, if (active) Color(0x998AB4F8) else Color(0x22FFFFFF)),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = if (label != null) 8.dp else 7.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (active) Color(0xFFBFDBFE) else Color.White,
-                modifier = Modifier.size(15.dp),
-            )
-            if (label != null) {
-                Text(
-                    text = label,
-                    color = if (active) Color(0xFFBFDBFE) else Color.White,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WindowsPlayerSideDrawer(
-    drawer: WinPlayerDrawer,
+private fun WindowsFloatingPopoverCard(
+    popover: WinPlayerPopover,
     isFrench: Boolean,
     playbackState: WindowsMpvPlaybackState,
     externalSubtitles: List<SubtitleTrackOption>,
@@ -1695,70 +2182,220 @@ private fun WindowsPlayerSideDrawer(
     onSelectAudio: (Int) -> Unit,
     onSelectEmbeddedSub: (Int?) -> Unit,
     onSelectExternalSub: (SubtitleTrackOption) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSwitchStream: (StreamSource) -> Unit,
+    onAutoTestServers: () -> Unit,
     onPlayEpisode: (Episode) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
-    val title = when (drawer) {
-        WinPlayerDrawer.AUDIO -> strings.playerAudioTracksEnFr
-        WinPlayerDrawer.SUBTITLES -> strings.playerSubtitlesEnFr
-        WinPlayerDrawer.SERVERS -> strings.playerServersAndSources
-        WinPlayerDrawer.EPISODES -> strings.playerEpisodes
-        WinPlayerDrawer.NONE -> ""
+    val multiSeason = remember(episodes) { episodes.map { it.season }.distinct().size > 1 }
+    val headerTitle = when (popover) {
+        WinPlayerPopover.SUBTITLES -> strings.playerSubtitlesAndStyle
+        WinPlayerPopover.AUDIO -> strings.playerAudioTracks
+        WinPlayerPopover.SPEED -> strings.playerPlaybackSpeed
+        WinPlayerPopover.SERVERS -> if (isFrench) "Qualité et serveurs" else "Quality & Servers"
+        WinPlayerPopover.EPISODES -> if (!multiSeason && currentSeason > 0) {
+            "${strings.playerEpisodes} · ${strings.seasonLabel} $currentSeason"
+        } else {
+            strings.playerEpisodes
+        }
+        WinPlayerPopover.NONE -> ""
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .width(348.dp)
+            .heightIn(max = 360.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(HudPopoverSurface)
+            .background(HudGlassSheen)
+            .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(18.dp))
+            .pointerInput(Unit) { detectTapGestures { } },
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = title,
+                text = headerTitle,
                 color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Surface(
+            WindowsHudIconButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = strings.closeBtn,
+                iconSizeDp = 15,
                 onClick = onClose,
-                shape = CircleShape,
-                color = Color(0x18FFFFFF),
-                modifier = Modifier.size(30.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = strings.closeBtn,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+            )
         }
-        HorizontalDivider(color = Color(0x18FFFFFF))
+        HorizontalDivider(color = Color(0x1EFFFFFF), modifier = Modifier.padding(horizontal = 16.dp))
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            when (drawer) {
-                WinPlayerDrawer.AUDIO -> {
-                    if (playbackState.audioTracks.isEmpty()) {
+            when (popover) {
+                WinPlayerPopover.SUBTITLES -> {
+                    val anySubActive = playbackState.subtitleTracks.any { it.selected } ||
+                        playbackState.activeExternalSubId != null
+                    item {
+                        PopoverOptionRow(
+                            primary = strings.playerOff,
+                            secondary = null,
+                            selected = !anySubActive,
+                            onClick = { onSelectEmbeddedSub(null) },
+                        )
+                    }
+                    items(playbackState.subtitleTracks.filter { !it.external }, key = { "emb_${it.id}" }) { sub ->
+                        PopoverOptionRow(
+                            primary = sub.displayLabel,
+                            secondary = strings.playerEmbeddedTag,
+                            selected = sub.selected && playbackState.activeExternalSubId == null,
+                            onClick = { onSelectEmbeddedSub(sub.id) },
+                        )
+                    }
+                    if (externalSubtitles.isNotEmpty()) {
+                        item {
+                            PopoverSectionHeader(strings.playerOnlineSubtitlesHeading)
+                        }
+                        items(externalSubtitles, key = { "ext_${it.id}" }) { ext ->
+                            PopoverOptionRow(
+                                primary = ext.label.ifBlank { ext.language.uppercase() },
+                                secondary = ext.language.uppercase().takeIf { it.isNotBlank() },
+                                selected = playbackState.activeExternalSubId == ext.id,
+                                onClick = { onSelectExternalSub(ext) },
+                            )
+                        }
+                    }
+                    if (playbackState.subtitleTracks.none { !it.external } && externalSubtitles.isEmpty()) {
                         item {
                             Text(
-                                text = strings.playerNoAudioDetected,
-                                color = CouchColors.TextSecondary,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(8.dp),
+                                text = strings.playerNoSubtitlesAvailable,
+                                color = CouchColors.TextMuted,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    // Subtitle Size (S / M / L / XL — macOS parity)
+                    item {
+                        HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(vertical = 6.dp))
+                        PopoverSectionHeader(strings.playerSubtitleSizeHeading)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 4.dp),
+                        ) {
+                            listOf("S" to 18f, "M" to 24f, "L" to 30f, "XL" to 36f).forEach { (tag, sp) ->
+                                val isCur = abs(playerSettings.subtitleStyle.fontSizeSp - sp) <= 3f
+                                PopoverSegmentChip(
+                                    label = tag,
+                                    selected = isCur,
+                                    onClick = {
+                                        onUpdateSettings(
+                                            playerSettings.copy(
+                                                subtitleStyle = playerSettings.subtitleStyle.copy(fontSizeSp = sp),
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    // Subtitle Color Swatches (macOS & Android TV parity)
+                    item {
+                        Spacer(Modifier.height(4.dp))
+                        PopoverSectionHeader(strings.playerColorLabel.uppercase())
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                        ) {
+                            WIN_SUB_COLOR_SWATCHES.forEach { (argb, _) ->
+                                val isCur = (playerSettings.subtitleStyle.textColorArgb and 0xFFFFFFL) == (argb and 0xFFFFFFL)
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(
+                                            BorderStroke(if (isCur) 2.dp else 0.75.dp, if (isCur) HudActiveGold else Color(0x44FFFFFF)),
+                                            CircleShape,
+                                        )
+                                        .clickable {
+                                            onUpdateSettings(
+                                                playerSettings.copy(
+                                                    subtitleStyle = playerSettings.subtitleStyle.copy(textColorArgb = argb),
+                                                ),
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (isCur) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Subtitle Background Opacity (None / Soft / Dark — macOS parity)
+                    item {
+                        Spacer(Modifier.height(4.dp))
+                        PopoverSectionHeader(strings.playerBackgroundLabel.uppercase())
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 4.dp),
+                        ) {
+                            listOf(
+                                strings.playerBgNone to 0.0f,
+                                strings.playerBgSoft to 0.35f,
+                                strings.playerBgDark to 0.75f,
+                            ).forEach { (label, op) ->
+                                val isCur = abs(playerSettings.subtitleStyle.bgOpacity - op) < 0.14f
+                                PopoverSegmentChip(
+                                    label = label,
+                                    selected = isCur,
+                                    onClick = {
+                                        onUpdateSettings(
+                                            playerSettings.copy(
+                                                subtitleStyle = playerSettings.subtitleStyle.copy(bgOpacity = op),
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                WinPlayerPopover.AUDIO -> {
+                    if (playbackState.audioTracks.isEmpty()) {
+                        item {
+                            PopoverOptionRow(
+                                primary = if (isFrench) "Audio par défaut" else "Default Audio",
+                                secondary = null,
+                                selected = true,
+                                onClick = onClose,
                             )
                         }
                     } else {
                         items(playbackState.audioTracks, key = { it.id }) { track ->
-                            DrawerOptionRow(
+                            PopoverOptionRow(
                                 primary = track.displayLabel,
                                 secondary = track.lang.uppercase().takeIf { it.isNotBlank() },
                                 selected = track.selected,
@@ -1768,156 +2405,201 @@ private fun WindowsPlayerSideDrawer(
                     }
                 }
 
-                WinPlayerDrawer.SUBTITLES -> {
-                    val anySubActive = playbackState.subtitleTracks.any { it.selected } ||
-                        playbackState.activeExternalSubId != null
-                    item {
-                        DrawerOptionRow(
-                            primary = strings.playerOff,
+                WinPlayerPopover.SPEED -> {
+                    items(WIN_PLAYBACK_SPEEDS) { spd ->
+                        val label = if (spd == 1.0f) {
+                            strings.playerSpeedNormal
+                        } else {
+                            formatSpeedLabel(spd)
+                        }
+                        PopoverOptionRow(
+                            primary = label,
                             secondary = null,
-                            selected = !anySubActive,
-                            onClick = { onSelectEmbeddedSub(null) },
+                            selected = abs(playbackState.speed - spd) < 0.02f,
+                            onClick = { onSelectSpeed(spd) },
                         )
-                    }
-                    items(playbackState.subtitleTracks.filter { !it.external }, key = { "emb_${it.id}" }) { sub ->
-                        DrawerOptionRow(
-                            primary = sub.displayLabel,
-                            secondary = strings.playerEmbeddedTag,
-                            selected = sub.selected && playbackState.activeExternalSubId == null,
-                            onClick = { onSelectEmbeddedSub(sub.id) },
-                        )
-                    }
-                    if (externalSubtitles.isNotEmpty()) {
-                        item {
-                            Text(
-                                text = strings.playerOnlineSubtitlesHeading,
-                                color = CouchColors.TextMuted,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 4.dp),
-                            )
-                        }
-                        items(externalSubtitles, key = { "ext_${it.id}" }) { ext ->
-                            DrawerOptionRow(
-                                primary = ext.label.ifBlank { ext.language.uppercase() },
-                                secondary = ext.language.uppercase().takeIf { it.isNotBlank() },
-                                selected = playbackState.activeExternalSubId == ext.id,
-                                onClick = { onSelectExternalSub(ext) },
-                            )
-                        }
-                    }
-                    item {
-                        HorizontalDivider(color = Color(0x16FFFFFF), modifier = Modifier.padding(vertical = 6.dp))
-                        Text(
-                            text = strings.playerSubtitleSizeHeading,
-                            color = CouchColors.TextMuted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(bottom = 6.dp, start = 4.dp),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("S" to 18f, "M" to 24f, "L" to 30f, "XL" to 36f).forEach { (tag, sp) ->
-                                val isCur = abs(playerSettings.subtitleStyle.fontSizeSp - sp) < 2f
-                                Surface(
-                                    onClick = {
-                                        onUpdateSettings(
-                                            playerSettings.copy(
-                                                subtitleStyle = playerSettings.subtitleStyle.copy(fontSizeSp = sp),
-                                            ),
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isCur) Color(0x388AB4F8) else Color(0x14FFFFFF),
-                                    border = BorderStroke(1.dp, if (isCur) Color(0x998AB4F8) else Color(0x20FFFFFF)),
-                                ) {
-                                    Text(
-                                        text = tag,
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
 
-                WinPlayerDrawer.SERVERS -> {
-                    items(streams, key = { it.id }) { st ->
-                        val failedTag = if (st.id in failedStreamIds) {
-                            if (isFrench) "Échec" else "Failed"
+                WinPlayerPopover.SERVERS -> {
+                    val currentStream = streams.firstOrNull { it.id == activeStreamId }
+                    val tierOrder = listOf("4K", "1080p", "720p", "480p")
+                    val tierPicks = tierOrder.mapNotNull { tier ->
+                        if (currentStream != null && currentStream.qualityTag.equals(tier, ignoreCase = true)) {
+                            currentStream
                         } else {
-                            null
+                            streams.firstOrNull { it.qualityTag.equals(tier, ignoreCase = true) }
                         }
+                    }
+
+                    if (tierPicks.isNotEmpty()) {
+                        item {
+                            PopoverSectionHeader(if (isFrench) "QUALITÉ" else "QUALITY")
+                        }
+                        items(tierPicks, key = { "tier_${it.qualityTag}_${it.id}" }) { st ->
+                            val q = st.qualityTag.ifBlank { "Auto" }
+                            val label = if (st.sizeTag.isNotBlank()) "$q · ${st.sizeTag}" else q
+                            val selectedTier = st.id == activeStreamId ||
+                                (currentStream != null && currentStream.qualityTag.equals(q, ignoreCase = true))
+                            PopoverOptionRow(
+                                primary = label,
+                                secondary = null,
+                                selected = selectedTier,
+                                onClick = { onSwitchStream(st) },
+                            )
+                        }
+                        item {
+                            PopoverSectionHeader(if (isFrench) "TOUS LES SERVEURS" else "ALL SERVERS")
+                        }
+                    }
+
+                    if (streams.size > 1) {
+                        item {
+                            PopoverOptionRow(
+                                primary = strings.playerAutoTestNextServer,
+                                secondary = null,
+                                selected = false,
+                                leadingIcon = Icons.Rounded.Bolt,
+                                onClick = onAutoTestServers,
+                            )
+                        }
+                    }
+
+                    items(streams, key = { it.id }) { st ->
+                        val isFailed = st.id in failedStreamIds && st.id != activeStreamId
+                        val name = st.displayServerName.ifBlank { st.title }
+                            .replace("\r\n", " · ")
+                            .replace("\n", " · ")
+                            .trim()
                         val meta = listOfNotNull(
-                            failedTag,
+                            (if (isFrench) "Échec" else "Failed").takeIf { isFailed },
                             st.qualityTag.takeIf { it.isNotBlank() },
                             st.sizeTag.takeIf { it.isNotBlank() },
                             st.providerName.takeIf { it.isNotBlank() },
                         ).joinToString(" · ")
-                        DrawerOptionRow(
-                            primary = st.displayServerName.ifBlank { st.title },
-                            secondary = meta.ifBlank { st.description.take(64) },
+                        PopoverOptionRow(
+                            primary = if (isFailed) "✗ $name" else name,
+                            secondary = meta.ifBlank { st.description.take(60) },
                             selected = st.id == activeStreamId,
                             onClick = { onSwitchStream(st) },
                         )
                     }
                 }
 
-                WinPlayerDrawer.EPISODES -> {
+                WinPlayerPopover.EPISODES -> {
                     items(episodes, key = { "${it.season}_${it.episode}_${it.id}" }) { ep ->
-                        DrawerOptionRow(
-                            primary = "S${ep.season} · E${ep.episode} — ${ep.title}",
-                            secondary = ep.overview.take(68).takeIf { it.isNotBlank() },
+                        val code = if (multiSeason) {
+                            "S${ep.season} E${ep.episode.toString().padStart(2, '0')}"
+                        } else {
+                            "E${ep.episode.toString().padStart(2, '0')}"
+                        }
+                        PopoverOptionRow(
+                            primary = "$code · ${ep.title}",
+                            secondary = ep.overview.take(64).takeIf { it.isNotBlank() },
                             selected = ep.season == currentSeason && ep.episode == currentEpisode,
                             onClick = { onPlayEpisode(ep) },
                         )
                     }
                 }
 
-                WinPlayerDrawer.NONE -> Unit
+                WinPlayerPopover.NONE -> Unit
             }
         }
     }
 }
 
 @Composable
-private fun DrawerOptionRow(
-    primary: String,
-    secondary: String?,
+private fun PopoverSectionHeader(text: String) {
+    Text(
+        text = text.uppercase(),
+        color = Color(0x88FFFFFF),
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.6.sp,
+        modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun PopoverSegmentChip(
+    label: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) Color.White else Color(0x1AFFFFFF),
+        border = if (selected) null else BorderStroke(0.75.dp, Color(0x22FFFFFF)),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color(0xFF090A0E) else Color.White,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun PopoverOptionRow(
+    primary: String,
+    secondary: String?,
+    selected: Boolean,
+    leadingIcon: ImageVector? = null,
+    onClick: () -> Unit,
+) {
+    var hovered by remember { mutableStateOf(false) }
+    val bg = when {
+        hovered && selected -> Color(0x42FFFFFF)
+        hovered -> Color(0x22FFFFFF)
+        selected -> Color(0x2EFFFFFF)
+        else -> Color.Transparent
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Color(0x288AB4F8) else Color(0x0DFFFFFF))
-            .border(
-                1.dp,
-                if (selected) Color(0x778AB4F8) else Color(0x16FFFFFF),
-                RoundedCornerShape(10.dp),
-            )
+            .background(bg)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        when (awaitPointerEvent().type) {
+                            PointerEventType.Enter -> hovered = true
+                            PointerEventType.Exit -> hovered = false
+                            else -> Unit
+                        }
+                    }
+                }
+            }
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 11.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = HudActiveGold,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = primary,
                 color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 2,
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!secondary.isNullOrBlank()) {
                 Text(
                     text = secondary,
-                    color = CouchColors.TextSecondary,
-                    fontSize = 11.5.sp,
+                    color = Color(0x99FFFFFF),
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1927,11 +2609,170 @@ private fun DrawerOptionRow(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
-                tint = Color(0xFF93C5FD),
-                modifier = Modifier.size(18.dp),
+                tint = HudActiveGold,
+                modifier = Modifier.size(16.dp),
             )
         }
     }
+}
+
+@Composable
+private fun WindowsFloatingAutoPlayCard(
+    episode: Episode,
+    secondsLeft: Int,
+    onPlayNow: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalAppStrings.current
+    Column(
+        modifier = modifier
+            .width(282.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(HudPopoverSurface)
+            .background(HudGlassSheen)
+            .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(18.dp))
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = strings.playerNextEpisodeCountdownTemplate.replace("{s}", secondsLeft.toString()).uppercase(),
+            color = Color(0xA6FFFFFF),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.6.sp,
+        )
+        Text(
+            text = "S${episode.season} · E${episode.episode.toString().padStart(2, '0')} · ${episode.title}",
+            color = Color.White,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                onClick = onPlayNow,
+                shape = RoundedCornerShape(12.dp),
+                color = Color.White,
+            ) {
+                Text(
+                    text = strings.playerPlayNowBtn,
+                    color = Color(0xFF090A0E),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+            Surface(
+                onClick = onCancel,
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0x28FFFFFF),
+            ) {
+                Text(
+                    text = strings.cancelBtn,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WindowsFloatingErrorCard(
+    message: String,
+    hasMultipleServers: Boolean,
+    hasServers: Boolean,
+    onAutoTest: () -> Unit,
+    onOpenServers: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalAppStrings.current
+    Column(
+        modifier = modifier
+            .widthIn(min = 340.dp, max = 460.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xEE10131C))
+            .background(HudGlassSheen)
+            .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(20.dp))
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = strings.playerUnableToPlayServer,
+            color = Color.White,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = message,
+            color = Color(0xBFFFFFFF),
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (hasMultipleServers) {
+                Surface(
+                    onClick = onAutoTest,
+                    shape = RoundedCornerShape(14.dp),
+                    color = HudActiveGold,
+                ) {
+                    Text(
+                        text = if (strings.isFrench) "Tester les serveurs" else "Auto-Test Servers",
+                        color = Color(0xFF090A0E),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+            }
+            if (hasServers) {
+                Surface(
+                    onClick = onOpenServers,
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White,
+                ) {
+                    Text(
+                        text = strings.playerServers,
+                        color = Color(0xFF090A0E),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+            }
+            Surface(
+                onClick = onBack,
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0x2EFFFFFF),
+            ) {
+                Text(
+                    text = strings.backBtn,
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun formatSpeedLabel(speed: Float): String {
+    val clean = if (abs(speed - speed.roundToInt()) < 0.01f) {
+        "${speed.roundToInt()}"
+    } else {
+        "$speed".trimEnd('0').trimEnd('.')
+    }
+    return "${clean}×"
 }
 
 private fun formatWinPlayerTime(ms: Long): String {
@@ -1942,7 +2783,7 @@ private fun formatWinPlayerTime(ms: Long): String {
     return if (h > 0L) {
         "%d:%02d:%02d".format(h, m, s)
     } else {
-        "%02d:%02d".format(m, s)
+        "%d:%02d".format(m, s)
     }
 }
 

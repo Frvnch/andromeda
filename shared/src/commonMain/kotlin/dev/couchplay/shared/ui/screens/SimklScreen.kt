@@ -1056,7 +1056,7 @@ fun SimklScreen(
                 ) {
                     if (isDividedStatus && dividedSections.isNotEmpty()) {
                         dividedSections.forEachIndexed { secIdx, section ->
-                            item(key = "hdr_${section.key}", span = { GridItemSpan(maxLineSpan) }) {
+                            item(key = "hdr_${section.key}", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
                                 Text(
                                     text = section.title,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -1068,8 +1068,9 @@ fun SimklScreen(
                                 )
                             }
                             itemsIndexed(
-                                section.items,
+                                items = section.items,
                                 key = { _, it -> "${section.key}:${it.type}:${it.canonicalKey()}:${it.playlistRank ?: 0}" },
+                                contentType = { _, _ -> "poster_card" },
                             ) { itemIdx, media ->
                                 val cardKey = "lib_${section.key}_${media.type}:${media.canonicalKey()}"
                                 val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
@@ -1091,8 +1092,9 @@ fun SimklScreen(
                         }
                     } else {
                         itemsIndexed(
-                            displayedItems,
+                            items = displayedItems,
                             key = { _, it -> "${it.type}:${it.canonicalKey()}:${it.playlistRank ?: 0}" },
+                            contentType = { _, _ -> "poster_card" },
                         ) { itemIdx, media ->
                             val cardKey = "lib_${media.type}:${media.canonicalKey()}"
                             val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
@@ -1237,6 +1239,7 @@ private fun LibraryFilterPill(
         border = null,
         focusedBorder = BorderStroke(if (isTv) 3.dp else 1.5.dp, Color.White),
         scaleOnFocus = 1.03f,
+        recomposeContentOnFocus = false,
     ) {
         pillContent()
     }

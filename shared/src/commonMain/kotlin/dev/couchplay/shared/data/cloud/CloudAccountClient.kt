@@ -131,6 +131,8 @@ class CloudAccountClient(
                 notifications = notifConfig,
                 pendingRequests = pendingRequests,
                 users = users,
+                feedbackUnreadCount = obj["feedbackUnreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                feedbackOpenCount = obj["feedbackOpenCount"]?.jsonPrimitive?.intOrNull ?: 0,
             )
         } catch (t: Throwable) {
             AdminOverviewResult(false, error = "Could not reach Andromeda Cloud: ${t.message ?: "connection failed"}")
@@ -1041,6 +1043,248 @@ class CloudAccountClient(
             )
         } catch (_: Throwable) {
             AiSearchResult(fallback = true)
+        }
+    }
+
+    suspend fun submitFeedback(
+        rawBaseUrl: String,
+        sessionToken: String,
+        category: String,
+        subject: String,
+        message: String,
+        profileName: String,
+        platform: String,
+        appVersion: String,
+        appLanguage: String,
+    ): SubmitFeedbackResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl).ifBlank { DEFAULT_CLOUD_BASE_URL }
+        if (base.isBlank() || sessionToken.isBlank()) {
+            return@withContext SubmitFeedbackResult(
+                success = false,
+                error = "Sign in to Andromeda Cloud before sending feedback.",
+            )
+        }
+        try {
+            val payload = buildJsonObject {
+                put("category", category.trim().lowercase())
+                put("subject", subject.trim().take(140))
+                put("message", message.trim().take(2000))
+                put("profileName", profileName.trim().take(60))
+                put("platform", platform.trim().lowercase())
+                put("appVersion", appVersion.trim().take(40))
+                put("appLanguage", if (appLanguage.startsWith("fr", ignoreCase = true)) "fr" else "en")
+            }
+            val resp = http.post("$base/feedback") {
+                contentType(ContentType.Application.Json)
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $sessionToken")
+                setBody(json.encodeToString(payload))
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (resp.status.value == 429 || obj["code"]?.jsonPrimitive?.contentOrNull == "rate_limited") {
+                return@withContext SubmitFeedbackResult(
+                    success = false,
+                    rateLimited = true,
+                    error = extractError(obj, "Too many reports submitted recently. Please wait a few minutes."),
+                )
+            }
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext SubmitFeedbackResult(
+                    success = false,
+                    error = extractError(obj, "Could not send report (HTTP ${resp.status.value})"),
+                )
+            }
+            val report = obj["report"]?.let { el ->
+                runCatching { json.decodeFromJsonElement<FeedbackReportDto>(el) }.getOrNull()
+            }
+            SubmitFeedbackResult(success = true, report = report)
+        } catch (t: Throwable) {
+            SubmitFeedbackResult(
+                success = false,
+                error = "Could not connect to Andromeda Cloud: ${t.message ?: "offline"}",
+            )
+        }
+    }
+
+    suspend fun fetchAdminFeedbackUnreadCount(
+        rawBaseUrl: String,
+        adminToken: String,
+    ): AdminFeedbackUnreadResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext AdminFeedbackUnreadResult(false, unauthorized = true, error = "Admin sign-in required.")
+        }
+        try {
+            val resp = http.get("$base/admin/feedback/unread-count") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (resp.status.value == 401 || resp.status.value == 403) {
+                return@withContext AdminFeedbackUnreadResult(
+                    success = false,
+                    unauthorized = true,
+                    error = extractError(obj, "Admin access required."),
+                )
+            }
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext AdminFeedbackUnreadResult(
+                    success = false,
+                    error = extractError(obj, "Could not check unread reports (HTTP ${resp.status.value})"),
+                )
+            }
+            val latest = obj["latestReport"]?.takeIf { it is JsonObject }?.let { el ->
+                runCatching { json.decodeFromJsonElement<FeedbackLatestSummaryDto>(el) }.getOrNull()
+            }
+            AdminFeedbackUnreadResult(
+                success = true,
+                unreadCount = obj["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                openCount = obj["openCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                latestReport = latest,
+            )
+        } catch (t: Throwable) {
+            AdminFeedbackUnreadResult(false, error = t.message ?: "Connection failed")
+        }
+    }
+
+    suspend fun fetchAdminFeedback(
+        rawBaseUrl: String,
+        adminToken: String,
+        status: String = "all",
+        unreadOnly: Boolean = false,
+    ): AdminFeedbackListResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext AdminFeedbackListResult(false, unauthorized = true, error = "Admin sign-in required.")
+        }
+        try {
+            val queryParts = buildList {
+                if (status.isNotBlank() && !status.equals("all", ignoreCase = true)) {
+                    add("status=${urlEncode(status.trim().lowercase())}")
+                }
+                if (unreadOnly) add("unreadOnly=1")
+            }
+            val qs = if (queryParts.isEmpty()) "" else "?" + queryParts.joinToString("&")
+            val resp = http.get("$base/admin/feedback$qs") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (resp.status.value == 401 || resp.status.value == 403) {
+                return@withContext AdminFeedbackListResult(
+                    success = false,
+                    unauthorized = true,
+                    error = extractError(obj, "Admin access required."),
+                )
+            }
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext AdminFeedbackListResult(
+                    success = false,
+                    error = extractError(obj, "Could not load feedback reports (HTTP ${resp.status.value})"),
+                )
+            }
+            val reports = obj["reports"]?.jsonArray?.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement<FeedbackReportDto>(el) }.getOrNull()
+            }.orEmpty()
+            AdminFeedbackListResult(
+                success = true,
+                reports = reports,
+                unreadCount = obj["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                openCount = obj["openCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                totalCount = obj["totalCount"]?.jsonPrimitive?.intOrNull ?: reports.size,
+            )
+        } catch (t: Throwable) {
+            AdminFeedbackListResult(false, error = t.message ?: "Connection failed")
+        }
+    }
+
+    suspend fun updateAdminFeedback(
+        rawBaseUrl: String,
+        adminToken: String,
+        reportId: String,
+        isRead: Boolean? = null,
+        status: String? = null,
+        adminNote: String? = null,
+    ): AdminFeedbackMutateResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext AdminFeedbackMutateResult(false, unauthorized = true, error = "Admin sign-in required.")
+        }
+        try {
+            val payload = buildJsonObject {
+                if (isRead != null) put("isRead", isRead)
+                if (status != null) put("status", status.trim().lowercase())
+                if (adminNote != null) put("adminNote", adminNote.trim().take(1000))
+            }
+            val resp = http.patch("$base/admin/feedback/${urlEncode(reportId)}") {
+                contentType(ContentType.Application.Json)
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+                setBody(json.encodeToString(payload))
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (resp.status.value == 401 || resp.status.value == 403) {
+                return@withContext AdminFeedbackMutateResult(
+                    success = false,
+                    unauthorized = true,
+                    error = extractError(obj, "Admin access required."),
+                )
+            }
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext AdminFeedbackMutateResult(
+                    success = false,
+                    error = extractError(obj, "Could not update feedback report."),
+                )
+            }
+            val report = obj["report"]?.let { el ->
+                runCatching { json.decodeFromJsonElement<FeedbackReportDto>(el) }.getOrNull()
+            }
+            AdminFeedbackMutateResult(
+                success = true,
+                report = report,
+                unreadCount = obj["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                openCount = obj["openCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            )
+        } catch (t: Throwable) {
+            AdminFeedbackMutateResult(false, error = t.message ?: "Connection failed")
+        }
+    }
+
+    suspend fun deleteAdminFeedback(
+        rawBaseUrl: String,
+        adminToken: String,
+        reportId: String,
+    ): AdminFeedbackMutateResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext AdminFeedbackMutateResult(false, unauthorized = true, error = "Admin sign-in required.")
+        }
+        try {
+            val resp = http.delete("$base/admin/feedback/${urlEncode(reportId)}") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (resp.status.value == 401 || resp.status.value == 403) {
+                return@withContext AdminFeedbackMutateResult(
+                    success = false,
+                    unauthorized = true,
+                    error = extractError(obj, "Admin access required."),
+                )
+            }
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext AdminFeedbackMutateResult(
+                    success = false,
+                    error = extractError(obj, "Could not delete feedback report."),
+                )
+            }
+            AdminFeedbackMutateResult(
+                success = true,
+                unreadCount = obj["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                openCount = obj["openCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            )
+        } catch (t: Throwable) {
+            AdminFeedbackMutateResult(false, error = t.message ?: "Connection failed")
         }
     }
 

@@ -167,6 +167,56 @@ internal class WindowsFullscreenController(
         refreshWindowLayout()
     }
 
+    /**
+     * Marks an owned transparent overlay window as a Win32 tool window (`WS_EX_TOOLWINDOW`,
+     * without `WS_EX_APPWINDOW`) so it never creates a duplicate taskbar entry or Alt-Tab icon.
+     */
+    fun configureOverlayToolWindow(overlayWindow: Window) {
+        if (!isWindows) return
+        runCatching {
+            val hwnd = Native.getComponentPointer(overlayWindow) ?: return
+            val user32 = User32Fs.INSTANCE ?: return
+            val exStyle = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            val updated = (exStyle or WS_EX_TOOLWINDOW) and WS_EX_APPWINDOW.inv()
+            if (updated != exStyle) {
+                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, updated)
+                user32.SetWindowPos(
+                    hwnd,
+                    null,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOOWNERZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED,
+                )
+            }
+        }
+    }
+
+    /**
+     * Ensures the owned transparent HUD overlay sits cleanly above the host video window
+     * after fullscreen/window-style transitions without stealing activation or flashing.
+     */
+    fun ensureOverlayAboveHost(overlayWindow: Window) {
+        if (!isWindows) {
+            SwingUtilities.invokeLater { runCatching { overlayWindow.toFront() } }
+            return
+        }
+        runCatching {
+            val hwnd = Native.getComponentPointer(overlayWindow) ?: return
+            val user32 = User32Fs.INSTANCE ?: return
+            user32.SetWindowPos(
+                hwnd,
+                null, // HWND_TOP = (HWND)0
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE or SWP_NOSIZE or SWP_NOOWNERZORDER or SWP_NOACTIVATE,
+            )
+        }
+    }
+
     private fun refreshWindowLayout() {
         SwingUtilities.invokeLater {
             runCatching {
@@ -245,10 +295,13 @@ internal class WindowsFullscreenController(
         private const val WS_OVERLAPPEDWINDOW = 0x00CF0000
         private const val WS_POPUP = 0x80000000.toInt()
         private const val WS_EX_WINDOW_BORDERS = 0x00020301 // DLGMODALFRAME | WINDOWEDGE | CLIENTEDGE | STATICEDGE
+        private const val WS_EX_TOOLWINDOW = 0x00000080
+        private const val WS_EX_APPWINDOW = 0x00040000
         private const val MONITOR_DEFAULTTONEAREST = 2
         private const val SWP_NOSIZE = 0x0001
         private const val SWP_NOMOVE = 0x0002
         private const val SWP_NOZORDER = 0x0004
+        private const val SWP_NOACTIVATE = 0x0010
         private const val SWP_FRAMECHANGED = 0x0020
         private const val SWP_SHOWWINDOW = 0x0040
         private const val SWP_NOOWNERZORDER = 0x0200

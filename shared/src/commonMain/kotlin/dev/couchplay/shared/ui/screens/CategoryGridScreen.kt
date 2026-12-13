@@ -184,6 +184,7 @@ fun CategoryGridScreen(
                         itemsIndexed(
                             items = uiState.items,
                             key = { _, m -> "${m.type}:${m.canonicalKey()}" },
+                            contentType = { _, _ -> "poster_card" },
                         ) { index, media ->
                             if (spec.supportsPagination && uiState.hasMore && index >= uiState.items.size - 6 && !uiState.loading && !uiState.loadingMore) {
                                 LaunchedEffect(uiState.items.size, uiState.currentPage) {
@@ -208,7 +209,7 @@ fun CategoryGridScreen(
                         }
 
                         if (spec.supportsPagination && uiState.hasMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
+                            item(key = "category_load_more", span = { GridItemSpan(maxLineSpan) }, contentType = "load_more") {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()

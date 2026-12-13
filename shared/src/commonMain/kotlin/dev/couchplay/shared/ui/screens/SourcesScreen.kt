@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.data.storage.LocalProfileStore
@@ -450,14 +452,27 @@ fun TvTextField(
     modifier: Modifier = Modifier,
     isPassword: Boolean = false,
     hasSavedSecret: Boolean = false,
+    singleLine: Boolean = true,
+    minHeight: Dp = 44.dp,
+    maxLines: Int = if (singleLine) 1 else 6,
+    maxChars: Int? = null,
 ) {
     val isTv = LocalIsTvDevice.current
+    val effectiveOnChange: (String) -> Unit = { next ->
+        val trimmed = if (maxChars != null && next.length > maxChars) next.take(maxChars) else next
+        onValueChange(trimmed)
+    }
     if (!isTv) {
         var focused by remember { mutableStateOf(false) }
+        val desktopHeightMod = if (singleLine) {
+            Modifier.height(42.dp)
+        } else {
+            Modifier.heightIn(min = minHeight)
+        }
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(42.dp)
+                .then(desktopHeightMod)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color(0xFF0C0D12))
                 .border(
@@ -467,8 +482,8 @@ fun TvTextField(
                     ),
                     RoundedCornerShape(10.dp),
                 )
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.CenterStart,
+                .padding(horizontal = 14.dp, vertical = if (singleLine) 0.dp else 11.dp),
+            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
         ) {
             if (value.isEmpty()) {
                 if (hasSavedSecret && !focused) {
@@ -484,10 +499,11 @@ fun TvTextField(
             }
             BasicTextField(
                 value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
+                onValueChange = effectiveOnChange,
+                singleLine = singleLine,
+                maxLines = maxLines,
                 visualTransformation = if (isPassword) PasswordVisualTransformation('*') else VisualTransformation.None,
-                textStyle = TextStyle(color = CouchColors.TextPrimary, fontSize = 14.sp),
+                textStyle = TextStyle(color = CouchColors.TextPrimary, fontSize = 14.sp, lineHeight = 20.sp),
                 cursorBrush = SolidColor(Color.White),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -555,10 +571,11 @@ fun TvTextField(
     }
     val borderWidth = if (isEditing || containerFocused) 3.dp else 0.75.dp
 
+    val tvHeightMod = if (singleLine) Modifier.height(44.dp) else Modifier.heightIn(min = minHeight)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .then(tvHeightMod)
             .clip(RoundedCornerShape(10.dp))
             .background(if (isEditing) Color(0xFF141722) else Color(0xFF0C0D12))
             .border(BorderStroke(borderWidth, borderColor), RoundedCornerShape(10.dp))
@@ -593,13 +610,13 @@ fun TvTextField(
                     Modifier
                 },
             )
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.CenterStart,
+            .padding(horizontal = 14.dp, vertical = if (singleLine) 0.dp else 11.dp),
+        contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
     ) {
         if (!isEditing) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val displayText = when {
@@ -616,7 +633,8 @@ fun TvTextField(
                         else -> CouchColors.TextMuted
                     },
                     fontSize = 14.sp,
-                    maxLines = 1,
+                    lineHeight = 20.sp,
+                    maxLines = if (singleLine) 1 else maxLines,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -641,14 +659,25 @@ fun TvTextField(
             BasicTextField(
                 value = tvFieldValue,
                 onValueChange = { nextVal ->
-                    tvFieldValue = nextVal
-                    if (nextVal.text != value) {
-                        onValueChange(nextVal.text)
+                    val clampedText = if (maxChars != null && nextVal.text.length > maxChars) {
+                        nextVal.text.take(maxChars)
+                    } else {
+                        nextVal.text
+                    }
+                    val clampedVal = if (clampedText.length != nextVal.text.length) {
+                        TextFieldValue(clampedText, TextRange(clampedText.length))
+                    } else {
+                        nextVal
+                    }
+                    tvFieldValue = clampedVal
+                    if (clampedVal.text != value) {
+                        onValueChange(clampedVal.text)
                     }
                 },
-                singleLine = true,
+                singleLine = singleLine,
+                maxLines = maxLines,
                 visualTransformation = if (isPassword) PasswordVisualTransformation('*') else VisualTransformation.None,
-                textStyle = TextStyle(color = CouchColors.TextPrimary, fontSize = 14.sp),
+                textStyle = TextStyle(color = CouchColors.TextPrimary, fontSize = 14.sp, lineHeight = 20.sp),
                 cursorBrush = SolidColor(Color.White),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(

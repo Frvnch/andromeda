@@ -34,6 +34,7 @@ class MockD1Database {
   sportsAddons = new Map<string, Record<string, unknown>>();
   appSettings = new Map<string, { key: string; value: string; updated_at: number }>();
   imdbRatings = new Map<string, { tconst: string; rating: number; votes: number; updated_at: number }>();
+  feedbackReports = new Map<string, Record<string, unknown>>();
 
   async batch(stmts: Array<{ run(): Promise<unknown> }>) {
     const out = [];
@@ -181,6 +182,54 @@ class MockD1Database {
           const set = new Set(bound.map(String));
           const rows = [...db.imdbRatings.values()].filter((r) => set.has(r.tconst));
           return { results: rows as T[] };
+        }
+        if (norm.startsWith("SELECT id, username, status FROM users WHERE id = ?")) {
+          const u = db.users.get(String(bound[0]));
+          return {
+            results: u
+              ? ([{ id: u.id, username: u.username, status: u.status }] as T[])
+              : [],
+          };
+        }
+        if (norm.startsWith("SELECT COUNT(*) AS cnt FROM feedback_reports WHERE user_id = ? AND created_at > ?")) {
+          const cnt = [...db.feedbackReports.values()].filter(
+            (r) => r.user_id === bound[0] && Number(r.created_at) > Number(bound[1])
+          ).length;
+          return { results: [{ cnt }] as T[] };
+        }
+        if (norm.startsWith("SELECT SUM(CASE WHEN is_read = 0")) {
+          const all = [...db.feedbackReports.values()];
+          const unread_count = all.filter((r) => Number(r.is_read) === 0).length;
+          const open_count = all.filter((r) => r.status === "open").length;
+          return { results: [{ unread_count, open_count, total_count: all.length }] as T[] };
+        }
+        if (norm.startsWith("SELECT id, username, profile_name, category, subject, platform, app_version, created_at FROM feedback_reports WHERE is_read = 0")) {
+          const rows = [...db.feedbackReports.values()]
+            .filter((r) => Number(r.is_read) === 0)
+            .sort((a, b) => Number(b.created_at) - Number(a.created_at));
+          return { results: rows.slice(0, 1).map((r) => ({ ...r })) as T[] };
+        }
+        if (norm.startsWith("SELECT * FROM feedback_reports WHERE id = ?")) {
+          const hit = db.feedbackReports.get(String(bound[0]));
+          return { results: hit ? ([{ ...hit }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT id FROM feedback_reports WHERE id = ?")) {
+          const hit = db.feedbackReports.get(String(bound[0]));
+          return { results: hit ? ([{ id: hit.id }] as T[]) : [] };
+        }
+        if (norm.startsWith("SELECT * FROM feedback_reports")) {
+          let rows = [...db.feedbackReports.values()];
+          let bindIdx = 0;
+          if (norm.includes("status = ?")) {
+            const targetStatus = String(bound[bindIdx++]);
+            rows = rows.filter((r) => r.status === targetStatus);
+          }
+          if (norm.includes("is_read = 0")) {
+            rows = rows.filter((r) => Number(r.is_read) === 0);
+          }
+          const limit = Number(bound[bindIdx] ?? 100);
+          rows.sort((a, b) => Number(b.created_at) - Number(a.created_at));
+          return { results: rows.slice(0, limit).map((r) => ({ ...r })) as T[] };
         }
         throw new Error(`Unhandled SELECT in MockD1: ${norm}`);
       },
@@ -561,6 +610,44 @@ class MockD1Database {
             if (sub.id === bound[0]) db.pushSubscriptions.delete(ep);
           }
           return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("CREATE TABLE IF NOT EXISTS feedback_reports") || norm.startsWith("CREATE INDEX IF NOT EXISTS idx_feedback_reports")) {
+          return { meta: { changes: 0 } };
+        }
+        if (norm.startsWith("INSERT INTO feedback_reports")) {
+          const [id, user_id, username, profile_name, category, subject, message, platform, app_version, app_language, created_at, updated_at] = bound;
+          db.feedbackReports.set(String(id), {
+            id: String(id),
+            user_id: String(user_id),
+            username: String(username),
+            profile_name: String(profile_name),
+            category: String(category),
+            subject: String(subject),
+            message: String(message),
+            platform: String(platform),
+            app_version: String(app_version),
+            app_language: String(app_language),
+            status: "open",
+            is_read: 0,
+            admin_note: "",
+            created_at: Number(created_at),
+            updated_at: Number(updated_at),
+          });
+          return { meta: { changes: 1 } };
+        }
+        if (norm.startsWith("UPDATE feedback_reports SET is_read = ?, status = ?, admin_note = ?, updated_at = ? WHERE id = ?")) {
+          const r = db.feedbackReports.get(String(bound[4]));
+          if (r) {
+            r.is_read = Number(bound[0]);
+            r.status = String(bound[1]);
+            r.admin_note = String(bound[2]);
+            r.updated_at = Number(bound[3]);
+          }
+          return { meta: { changes: r ? 1 : 0 } };
+        }
+        if (norm.startsWith("DELETE FROM feedback_reports WHERE id = ?")) {
+          const deleted = db.feedbackReports.delete(String(bound[0])) ? 1 : 0;
+          return { meta: { changes: deleted } };
         }
         throw new Error(`Unhandled RUN in MockD1: ${norm}`);
       },
@@ -1578,5 +1665,163 @@ describe("Andromeda Cloud Worker", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("enforces Feedback & Problem Report submission, anti-spam rate limiting, and strict Admin RBAC", async () => {
+    const env = makeEnv();
+
+    // 1. Admin login & create a standard viewer account + redeem viewer session
+    const adminLogin = await req(env, "POST", "/v1/admin/login", {
+      passcode: env.ADMIN_PASSWORD,
+      deviceName: "Admin Mac",
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminToken = String(adminLogin.json.adminToken);
+
+    const createUser = await req(
+      env,
+      "POST",
+      "/v1/admin/users",
+      { username: "Alex", avatarColorHex: "#8AB4F8" },
+      adminToken
+    );
+    expect(createUser.status).toBe(201);
+    const inviteCode = String(createUser.json.code);
+    const createdUserId = String((createUser.json.user as Record<string, unknown>).id);
+
+    const redeem = await req(env, "POST", "/v1/auth/redeem", {
+      code: inviteCode,
+      deviceName: "Andromeda Google TV",
+    });
+    expect(redeem.status).toBe(200);
+    const viewerToken = String(redeem.json.sessionToken);
+
+    // 2. Unauthenticated POST /feedback is rejected with 401
+    const unauthSubmit = await req(env, "POST", "/feedback", {
+      category: "bug",
+      message: "Unauth test",
+    });
+    expect(unauthSubmit.status).toBe(401);
+
+    // 3. Invalid category / empty message rejected with 400
+    const badCat = await req(
+      env,
+      "POST",
+      "/feedback",
+      { category: "invalid_cat", message: "hello" },
+      viewerToken
+    );
+    expect(badCat.status).toBe(400);
+
+    const emptyMsg = await req(
+      env,
+      "POST",
+      "/feedback",
+      { category: "playback", message: "   " },
+      viewerToken
+    );
+    expect(emptyMsg.status).toBe(400);
+
+    // 4. Viewer submits report with spoofed user_id — server must bind verified session user_id
+    const submit1 = await req(
+      env,
+      "POST",
+      "/feedback",
+      {
+        user_id: "spoofed_admin_id",
+        category: "playback",
+        subject: "Stream stuck buffering",
+        message: "1080p stream freezes after 30s on Chromecast.",
+        profileName: "Alex Living Room",
+        platform: "android-tv",
+        appVersion: "1.2.2",
+        appLanguage: "en",
+      },
+      viewerToken
+    );
+    expect(submit1.status).toBe(201);
+    const report1 = submit1.json.report as Record<string, unknown>;
+    expect(report1.userId).toBe(createdUserId);
+    expect(report1.username).toBe("Alex");
+    expect(report1.profileName).toBe("Alex Living Room");
+    expect(report1.category).toBe("playback");
+    expect(report1.platform).toBe("android-tv");
+    expect(report1.status).toBe("open");
+    expect(report1.isRead).toBe(false);
+    const report1Id = String(report1.id);
+
+    // 5. Strict Admin RBAC: viewer token MUST receive 403 Forbidden on every /admin/feedback endpoint
+    expect((await req(env, "GET", "/admin/feedback", undefined, viewerToken)).status).toBe(403);
+    expect((await req(env, "GET", "/admin/feedback/unread-count", undefined, viewerToken)).status).toBe(403);
+    expect(
+      (await req(env, "PATCH", `/admin/feedback/${report1Id}`, { isRead: true }, viewerToken)).status
+    ).toBe(403);
+    expect((await req(env, "DELETE", `/admin/feedback/${report1Id}`, undefined, viewerToken)).status).toBe(403);
+
+    // 6. Rate limiting: 4 more reports succeed (total 5), 6th within 10 min returns 429
+    for (let i = 2; i <= 5; i++) {
+      const okRep = await req(
+        env,
+        "POST",
+        "/feedback",
+        {
+          category: "live_sports",
+          message: `Report #${i}`,
+          platform: "macos",
+          appVersion: "1.2.2",
+          appLanguage: "fr",
+        },
+        viewerToken
+      );
+      expect(okRep.status).toBe(201);
+    }
+    const rateLimitedRep = await req(
+      env,
+      "POST",
+      "/feedback",
+      { category: "bug", message: "Report #6 should be blocked" },
+      viewerToken
+    );
+    expect(rateLimitedRep.status).toBe(429);
+    expect(rateLimitedRep.json.code).toBe("rate_limited");
+
+    // 7. Admin unread-count & list endpoints work cleanly
+    const unreadRes = await req(env, "GET", "/admin/feedback/unread-count", undefined, adminToken);
+    expect(unreadRes.status).toBe(200);
+    expect(unreadRes.json.unreadCount).toBe(5);
+    expect(unreadRes.json.openCount).toBe(5);
+    expect((unreadRes.json.latestReport as Record<string, unknown>).username).toBe("Alex");
+
+    const listAll = await req(env, "GET", "/admin/feedback?unreadOnly=1", undefined, adminToken);
+    expect(listAll.status).toBe(200);
+    expect((listAll.json.reports as unknown[]).length).toBe(5);
+
+    // 8. Admin PATCH updates read status, workflow status, and internal note
+    const patchRes = await req(
+      env,
+      "PATCH",
+      `/admin/feedback/${report1Id}`,
+      { isRead: true, status: "in_progress", adminNote: "Checking TorBox CDN logs" },
+      adminToken
+    );
+    expect(patchRes.status).toBe(200);
+    const patched = patchRes.json.report as Record<string, unknown>;
+    expect(patched.isRead).toBe(true);
+    expect(patched.status).toBe("in_progress");
+    expect(patched.adminNote).toBe("Checking TorBox CDN logs");
+    expect(patchRes.json.unreadCount).toBe(4);
+    expect(patchRes.json.openCount).toBe(4);
+
+    // Filtered list by status=in_progress returns only the updated report
+    const inProgList = await req(env, "GET", "/admin/feedback?status=in_progress", undefined, adminToken);
+    expect(inProgList.status).toBe(200);
+    expect((inProgList.json.reports as Array<Record<string, unknown>>).map((r) => r.id)).toEqual([report1Id]);
+
+    // 9. Admin DELETE removes the report cleanly
+    const delRes = await req(env, "DELETE", `/admin/feedback/${report1Id}`, undefined, adminToken);
+    expect(delRes.status).toBe(200);
+    expect(delRes.json.deletedId).toBe(report1Id);
+    expect(delRes.json.unreadCount).toBe(4);
+    expect((await req(env, "DELETE", `/admin/feedback/${report1Id}`, undefined, adminToken)).status).toBe(404);
   });
 });

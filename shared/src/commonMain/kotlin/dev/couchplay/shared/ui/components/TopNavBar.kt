@@ -303,6 +303,7 @@ fun TopNavBar(
     activeProfile: UserProfile,
     preferences: UserPreferences = UserPreferences(),
     unreadNotificationCount: Int = 0,
+    settingsBadgeCount: Int = 0,
     notificationsOpen: Boolean = false,
     onSelectTab: (NavTab) -> Unit,
     onToggleNotifications: () -> Unit = {},
@@ -540,9 +541,8 @@ fun TopNavBar(
                     modifier = if (notificationsFocusRequester != null) Modifier.focusRequester(notificationsFocusRequester) else Modifier,
                 )
 
-                HeaderUtilityIcon(
-                    icon = Icons.Rounded.Settings,
-                    contentDescription = strings.navSettings,
+                HeaderSettingsButton(
+                    badgeCount = settingsBadgeCount,
                     active = selectedTab == NavTab.SETTINGS,
                     onClick = { onSelectTab(NavTab.SETTINGS) },
                     modifier = if (settingsFocusRequester != null) Modifier.focusRequester(settingsFocusRequester) else Modifier,
@@ -590,6 +590,45 @@ private fun HeaderUtilityIcon(
             tint = if (active || highlighted) CouchColors.BgVoid else Color(0xE8EEF1F8),
             modifier = Modifier.size(23.dp),
         )
+    }
+}
+
+@Composable
+private fun HeaderSettingsButton(
+    badgeCount: Int,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalAppStrings.current
+    Box(contentAlignment = Alignment.Center) {
+        HeaderUtilityIcon(
+            icon = Icons.Rounded.Settings,
+            contentDescription = strings.navSettings,
+            active = active,
+            onClick = onClick,
+            modifier = modifier,
+        )
+        if (badgeCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 1.dp, y = (-1).dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFFF3B5C))
+                    .border(1.dp, Color(0xFF0D0F16), CircleShape)
+                    .padding(horizontal = if (badgeCount >= 10) 4.dp else 5.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (badgeCount > 9) "9+" else badgeCount.toString(),
+                    color = Color.White,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 11.sp,
+                )
+            }
+        }
     }
 }
 
@@ -687,12 +726,12 @@ private fun ProfileAvatarButton(
         focusedBorder = BorderStroke(2.dp, CouchColors.FocusWhite),
         scaleOnFocus = 1.07f,
         showGlassSheen = false,
+        recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
-    ) { highlighted ->
+    ) {
         ProfileAvatarView(
             profile = profile,
             size = 33.dp,
-            invertedFallback = highlighted,
         )
     }
 }
@@ -866,7 +905,11 @@ fun ReleaseNotificationsOverlay(
                                 .heightIn(max = 380.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(notifications, key = { it.id }) { notif ->
+                            items(
+                                items = notifications,
+                                key = { it.id },
+                                contentType = { "release_notification" },
+                            ) { notif ->
                                 val isFirst = notif.id == notifications.firstOrNull()?.id
                                 val unread = notif.id !in readIds && notif.isReleased
                                 FocusableSurface(

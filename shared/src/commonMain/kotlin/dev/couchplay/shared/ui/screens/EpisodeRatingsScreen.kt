@@ -80,6 +80,7 @@ import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.TvIconCircleButton
+import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.i18n.AppStrings
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
@@ -1045,8 +1046,9 @@ private fun SeriesGraphAttributionBadge(
             fontWeight = FontWeight.Medium,
         )
         if (attribution.icon.isNotBlank()) {
+            val iconModel = rememberOptimizedImageModel(attribution.icon, tvWidthPx = 48, tvHeightPx = 48)
             AsyncImage(
-                model = attribution.icon,
+                model = iconModel,
                 contentDescription = attribution.text,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.size(18.dp),

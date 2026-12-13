@@ -15,8 +15,13 @@ import javax.crypto.spec.GCMParameterSpec
 
 actual val supportsLocalFilePicker: Boolean = false
 actual val platformDeviceLabel: String = "Andromeda Google TV"
+actual val platformFeedbackKey: String = "android-tv"
 
 actual suspend fun pickLocalProfileImage(profileId: String): String? = null
+
+actual fun showNativeDesktopNotification(title: String, body: String) {
+    // Android TV uses the non-blocking in-app floating notification banner instead of desktop OS alerts.
+}
 
 class AndroidFileStore(private val file: File) : TextFileStore {
     override fun readText(): String? = if (file.exists()) file.readText() else null

@@ -223,6 +223,7 @@ fun BrandCatalogScreen(
                         itemsIndexed(
                             items = uiState.items,
                             key = { _, m -> "${m.type}:${m.canonicalKey()}" },
+                            contentType = { _, _ -> "poster_card" },
                         ) { index, media ->
                             if (uiState.hasMore && index >= uiState.items.size - 6 && !uiState.loading && !uiState.loadingMore) {
                                 LaunchedEffect(uiState.items.size, uiState.currentPage) {
@@ -247,7 +248,7 @@ fun BrandCatalogScreen(
                         }
 
                         if (uiState.hasMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
+                            item(key = "brand_load_more", span = { GridItemSpan(maxLineSpan) }, contentType = "load_more") {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()

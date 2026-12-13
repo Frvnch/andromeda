@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
@@ -55,6 +56,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.cloud.AdminManagedUser
 import dev.couchplay.shared.data.cloud.AdminUiState
+import dev.couchplay.shared.data.cloud.SubmitFeedbackResult
 import dev.couchplay.shared.data.simkl.SimklAuthUiState
 import dev.couchplay.shared.data.sources.EspnTeam
 import dev.couchplay.shared.data.update.AppUpdateUiState
@@ -127,7 +130,13 @@ private enum class SettingsTab(val icon: ImageVector) {
     LIVE_SPORTS(Icons.Rounded.SportsHockey),
     CONNECTIONS(Icons.Rounded.Sync),
     PLAYER(Icons.Rounded.PlayCircleOutline),
+    FEEDBACK(Icons.Rounded.Feedback),
     ADMIN(Icons.Rounded.AdminPanelSettings),
+}
+
+private enum class AdminSubTab {
+    OVERVIEW,
+    FEEDBACK,
 }
 
 private data class HomeRowDescriptor(
@@ -218,6 +227,14 @@ fun SettingsScreen(
     onCancelSimklSignIn: () -> Unit,
     onDisconnectSimkl: () -> Unit,
     onSyncSimklNow: () -> Unit,
+    feedbackDiagnosticsLabel: String = "",
+    feedbackSubmitting: Boolean = false,
+    onSubmitFeedback: suspend (category: String, subject: String, message: String) -> SubmitFeedbackResult = { _, _, _ ->
+        SubmitFeedbackResult(false)
+    },
+    onAdminLoadFeedback: (status: String, unreadOnly: Boolean) -> Unit = { _, _ -> },
+    onAdminUpdateFeedback: (reportId: String, isRead: Boolean?, status: String?, adminNote: String?) -> Unit = { _, _, _, _ -> },
+    onAdminDeleteFeedback: (reportId: String) -> Unit = {},
     onNotifyStatus: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -236,10 +253,27 @@ fun SettingsScreen(
             "SIMKL", "CONNECTIONS", "TRACKERS" -> SettingsTab.CONNECTIONS
             "HOME", "HOME_PAGE", "HOMEPAGE" -> SettingsTab.HOME_PAGE
             "PLAYER", "PLAYBACK" -> SettingsTab.PLAYER
-            "ADMIN" -> if (canAccessAdmin) SettingsTab.ADMIN else SettingsTab.GENERAL
+            "FEEDBACK", "REPORT" -> SettingsTab.FEEDBACK
+            "ADMIN", "ADMIN_FEEDBACK" -> if (canAccessAdmin) SettingsTab.ADMIN else SettingsTab.GENERAL
             else -> SettingsTab.GENERAL
         }
         mutableStateOf(mapped)
+    }
+
+    var adminSubTab by remember(initialCategoryKey, canAccessAdmin) {
+        mutableStateOf(
+            if (canAccessAdmin && initialCategoryKey?.equals("ADMIN_FEEDBACK", ignoreCase = true) == true) {
+                AdminSubTab.FEEDBACK
+            } else {
+                AdminSubTab.OVERVIEW
+            },
+        )
+    }
+
+    LaunchedEffect(activeTab, adminSubTab, adminUi.signedIn, canAccessAdmin) {
+        if (canAccessAdmin && adminUi.signedIn && activeTab == SettingsTab.ADMIN && adminSubTab == AdminSubTab.FEEDBACK) {
+            onAdminLoadFeedback(adminUi.feedbackFilterStatus, adminUi.feedbackUnreadOnly)
+        }
     }
 
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -395,7 +429,13 @@ fun SettingsScreen(
                             SettingsTab.LIVE_SPORTS -> strings.settingsLiveSports
                             SettingsTab.CONNECTIONS -> strings.settingsConnections
                             SettingsTab.PLAYER -> strings.settingsPlayer
+                            SettingsTab.FEEDBACK -> strings.settingsFeedback
                             SettingsTab.ADMIN -> strings.settingsAdmin
+                        }
+                        val badgeCount = if (tab == SettingsTab.ADMIN && canAccessAdmin && adminUi.signedIn) {
+                            adminUi.feedbackUnreadCount
+                        } else {
+                            0
                         }
                         FocusableSurface(
                             onClick = { activeTab = tab },
@@ -428,7 +468,26 @@ fun SettingsScreen(
                                     color = if (selected || focused) Color.White else CouchColors.TextSecondary,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                if (badgeCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color(0xFFFF3B5C))
+                                            .padding(horizontal = 7.dp, vertical = 1.5.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                                            color = Color.White,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1293,6 +1352,16 @@ fun SettingsScreen(
                             }
                         }
 
+                        SettingsTab.FEEDBACK -> {
+                            userFeedbackSettingsItems(
+                                strings = strings,
+                                isTv = isTv,
+                                diagnosticsLabel = feedbackDiagnosticsLabel,
+                                submitting = feedbackSubmitting,
+                                onSubmitFeedback = onSubmitFeedback,
+                            )
+                        }
+
                         SettingsTab.ADMIN -> {
                             item {
                                 Row(
@@ -1375,6 +1444,51 @@ fun SettingsScreen(
                                 if (adminUi.statusMessage.isNotBlank()) {
                                     item { Text(adminUi.statusMessage, color = CouchColors.WatchedEmerald, fontSize = 13.sp) }
                                 }
+
+                                // Admin Sub-Navigation: Overview & Users | Feedback & Reports (with live unread badge)
+                                item(key = "admin_subtabs") {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TvActionButton(
+                                            label = strings.adminSubtabOverview,
+                                            primary = adminSubTab == AdminSubTab.OVERVIEW,
+                                            compact = true,
+                                            onClick = { adminSubTab = AdminSubTab.OVERVIEW },
+                                        )
+                                        val fbTabLabel = if (adminUi.feedbackUnreadCount > 0) {
+                                            "${strings.adminSubtabFeedback} (${adminUi.feedbackUnreadCount})"
+                                        } else {
+                                            strings.adminSubtabFeedback
+                                        }
+                                        TvActionButton(
+                                            label = fbTabLabel,
+                                            primary = adminSubTab == AdminSubTab.FEEDBACK,
+                                            compact = true,
+                                            onClick = {
+                                                adminSubTab = AdminSubTab.FEEDBACK
+                                                onAdminLoadFeedback(adminUi.feedbackFilterStatus, adminUi.feedbackUnreadOnly)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                if (adminSubTab == AdminSubTab.FEEDBACK) {
+                                    adminFeedbackInboxItems(
+                                        adminUi = adminUi,
+                                        strings = strings,
+                                        isTv = isTv,
+                                        onFilterChange = { status, unreadOnly ->
+                                            onAdminLoadFeedback(status, unreadOnly)
+                                        },
+                                        onRefresh = {
+                                            onAdminLoadFeedback(adminUi.feedbackFilterStatus, adminUi.feedbackUnreadOnly)
+                                        },
+                                        onUpdateReport = onAdminUpdateFeedback,
+                                        onDeleteReport = onAdminDeleteFeedback,
+                                    )
+                                } else {
 
                                 // ── 1. TorBox API Key ─────────────────────────────────────────────────
                                 item {
@@ -1843,6 +1957,7 @@ fun SettingsScreen(
                                             )
                                         }
                                     }
+                                }
                                 }
                             }
                         }

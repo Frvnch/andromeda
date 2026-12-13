@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,6 +89,7 @@ import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvDialogWrapper
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
+import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -172,7 +174,7 @@ fun LiveSportsScreen(
 
     val isTeamSport = selectedSportId != null && selectedSportId in UserPreferences.TEAM_LIVE_SPORTS
     var teamFilter by remember(selectedSportId) { mutableStateOf<LiveTeamFilter>(LiveTeamFilter.AllTeams) }
-    var focusedTeamCaption by remember(selectedSportId) { mutableStateOf<String?>(null) }
+    val focusedTeamCaptionState = remember(selectedSportId) { mutableStateOf<String?>(null) }
 
     val favoriteCountryCode = preferences.favoriteSportsCountry?.takeIf { it.isNotBlank() }
     val favoriteCountryLabel = remember(favoriteCountryCode, strings.isFrench) {
@@ -493,17 +495,15 @@ fun LiveSportsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val activeTeamCaption = focusedTeamCaption ?: (teamFilter as? LiveTeamFilter.SpecificTeam)?.let { sel ->
-                        sportTeams.firstOrNull { it.id == sel.teamId }?.displayName
+                    val selectedTeamName = remember(teamFilter, sportTeams) {
+                        (teamFilter as? LiveTeamFilter.SpecificTeam)?.let { sel ->
+                            sportTeams.firstOrNull { it.id == sel.teamId }?.displayName
+                        }
                     }
-                    Text(
-                        text = activeTeamCaption ?: strings.sportsAllTeams.uppercase(),
-                        color = if (activeTeamCaption != null) Color.White else CouchColors.TextMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.8.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    FocusedTeamCaptionText(
+                        focusedCaptionState = focusedTeamCaptionState,
+                        selectedTeamName = selectedTeamName,
+                        fallbackLabel = strings.sportsAllTeams.uppercase(),
                     )
                     if (!isTv && sportTeams.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -543,36 +543,40 @@ fun LiveSportsScreen(
                         .fluidHorizontalWheelScroll(teamListState, axisLock),
                 ) {
                     // 1. All Teams
-                    item(key = "team_filter_all") {
+                    item(key = "team_filter_all", contentType = "team_chip") {
                         TeamFilterTextChip(
                             label = strings.sportsAllTeams,
                             selected = teamFilter is LiveTeamFilter.AllTeams,
                             onClick = { teamFilter = LiveTeamFilter.AllTeams },
-                            onFocusChange = { if (it) focusedTeamCaption = null },
+                            onFocusChange = { if (it) focusedTeamCaptionState.value = null },
                         )
                     }
                     // 2. Favorites
-                    item(key = "team_filter_favorites") {
+                    item(key = "team_filter_favorites", contentType = "team_chip") {
                         TeamFilterTextChip(
                             label = strings.sportsFavorites,
                             selected = teamFilter is LiveTeamFilter.Favorites,
                             onClick = { teamFilter = LiveTeamFilter.Favorites },
-                            onFocusChange = { if (it) focusedTeamCaption = null },
+                            onFocusChange = { if (it) focusedTeamCaptionState.value = null },
                         )
                     }
                     // 3. [Country Name] (only if user selected a favorite country in Settings)
                     if (!favoriteCountryLabel.isNullOrBlank()) {
-                        item(key = "team_filter_country") {
+                        item(key = "team_filter_country", contentType = "team_chip") {
                             TeamFilterTextChip(
                                 label = favoriteCountryLabel,
                                 selected = teamFilter is LiveTeamFilter.Country,
                                 onClick = { teamFilter = LiveTeamFilter.Country },
-                                onFocusChange = { if (it) focusedTeamCaption = null },
+                                onFocusChange = { if (it) focusedTeamCaptionState.value = null },
                             )
                         }
                     }
                     // 4. Individual ESPN Team Logos (logo-only compact pills)
-                    items(sportTeams, key = { "team_logo_${it.id}" }) { team ->
+                    items(
+                        items = sportTeams,
+                        key = { "team_logo_${it.id}" },
+                        contentType = { "team_logo" },
+                    ) { team ->
                         val isSelected = (teamFilter as? LiveTeamFilter.SpecificTeam)?.teamId == team.id
                         TeamLogoFilterPill(
                             team = team,
@@ -585,7 +589,7 @@ fun LiveSportsScreen(
                                 }
                             },
                             onFocusedChange = { focused ->
-                                focusedTeamCaption = if (focused) "${team.displayName} · ${team.league}" else null
+                                focusedTeamCaptionState.value = if (focused) "${team.displayName} · ${team.league}" else null
                             },
                         )
                     }
@@ -689,7 +693,7 @@ fun LiveSportsScreen(
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
                         if (liveNowEvents.isNotEmpty()) {
-                            item(key = "hdr_live_now", span = { GridItemSpan(maxLineSpan) }) {
+                            item(key = "hdr_live_now", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
                                 Text(
                                     text = strings.sportsLiveNow,
                                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -697,7 +701,11 @@ fun LiveSportsScreen(
                                     modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
                                 )
                             }
-                            items(liveNowEvents, key = { "live_${it.id}" }) { ev ->
+                            items(
+                                items = liveNowEvents,
+                                key = { "live_${it.id}" },
+                                contentType = { "sport_event" },
+                            ) { ev ->
                                 val cardKey = "live_${ev.id}"
                                 val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
                                 val matchedTeams = remember(ev.id, sportTeams) {
@@ -722,7 +730,7 @@ fun LiveSportsScreen(
                         }
 
                         if (upcomingEvents.isNotEmpty()) {
-                            item(key = "hdr_upcoming", span = { GridItemSpan(maxLineSpan) }) {
+                            item(key = "hdr_upcoming", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
                                 Text(
                                     text = strings.sportsUpcomingToday,
                                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -733,7 +741,11 @@ fun LiveSportsScreen(
                                     ),
                                 )
                             }
-                            items(upcomingEvents, key = { "up_${it.id}" }) { ev ->
+                            items(
+                                items = upcomingEvents,
+                                key = { "up_${it.id}" },
+                                contentType = { "sport_event" },
+                            ) { ev ->
                                 val cardKey = "up_${ev.id}"
                                 val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
                                 val matchedTeams = remember(ev.id, sportTeams) {
@@ -909,11 +921,13 @@ private fun TeamLogoFilterPill(
         focusedBorder = BorderStroke(if (isTv) 2.5.dp else 2.dp, Color.White),
         scaleOnFocus = 1.08f,
         showGlassSheen = false,
+        recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
         onFocusedChange = onFocusedChange,
     ) {
+        val logoModel = rememberOptimizedImageModel(team.logoUrl, tvWidthPx = 76, tvHeightPx = 76)
         AsyncImage(
-            model = team.logoUrl,
+            model = logoModel,
             contentDescription = team.displayName,
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -977,7 +991,11 @@ fun LiveSportEventCard(
         !posterFailed && !event.posterUrl.isNullOrBlank() -> event.posterUrl
         else -> null
     }
-    var cardFocused by remember { mutableStateOf(false) }
+    val cardFocusedState = remember { mutableStateOf(false) }
+    val localizedStartTime = remember(event.startTimeEpochMs, event.startTimeLabel, strings.isFrench) {
+        event.startTimeEpochMs?.let { formatEpochDateTime(it, strings.isFrench) }
+            ?: event.startTimeLabel
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -1000,7 +1018,7 @@ fun LiveSportEventCard(
                 focusedBorder = BorderStroke(if (isTv) 3.dp else 2.5.dp, Color.White),
                 scaleOnFocus = 1.04f,
                 recomposeContentOnFocus = false,
-                onFocusedChange = { cardFocused = it },
+                onFocusedChange = { cardFocusedState.value = it },
             ) {
                 Box(
                     modifier = Modifier
@@ -1049,8 +1067,9 @@ fun LiveSportEventCard(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             matchedTeams.take(2).forEach { team ->
+                                val teamLogoModel = rememberOptimizedImageModel(team.logoUrl, tvWidthPx = 112, tvHeightPx = 112)
                                 AsyncImage(
-                                    model = team.logoUrl,
+                                    model = teamLogoModel,
                                     contentDescription = team.displayName,
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.size(52.dp),
@@ -1076,10 +1095,6 @@ fun LiveSportEventCard(
                     }
 
                     // Top-left subtle status tag (zero red dots)
-                    val localizedStartTime = remember(event.startTimeEpochMs, event.startTimeLabel, strings.isFrench) {
-                        event.startTimeEpochMs?.let { formatEpochDateTime(it, strings.isFrench) }
-                            ?: event.startTimeLabel
-                    }
                     val topTag = when {
                         event.isLiveNow -> strings.sportsLiveBadge
                         !localizedStartTime.isNullOrBlank() -> localizedStartTime
@@ -1116,21 +1131,12 @@ fun LiveSportEventCard(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = displayTitle,
-                color = if (cardFocused) CouchColors.FocusWhite else Color.White.copy(alpha = 0.90f),
-                fontSize = 13.5.sp,
-                fontWeight = if (cardFocused) FontWeight.Bold else FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 17.sp,
+            LiveSportEventTitleText(
+                title = displayTitle,
+                focusedState = cardFocusedState,
             )
             val sportLabel = event.sportCategory?.let { strings.sportLabel(it) }.orEmpty()
-            val localizedStart = remember(event.startTimeEpochMs, event.startTimeLabel, strings.isFrench) {
-                event.startTimeEpochMs?.let { formatEpochDateTime(it, strings.isFrench) }
-                    ?: event.startTimeLabel
-            }
-            val statusLabel = if (event.isLiveNow) strings.sportsLiveNow else (localizedStart ?: strings.sportsUpcomingBadge)
+            val statusLabel = if (event.isLiveNow) strings.sportsLiveNow else (localizedStartTime ?: strings.sportsUpcomingBadge)
             val metaLine = listOf(statusLabel, sportLabel).filter { it.isNotBlank() }.joinToString(" · ")
             if (metaLine.isNotBlank()) {
                 Text(
@@ -1143,4 +1149,39 @@ fun LiveSportEventCard(
             }
         }
     }
+}
+
+@Composable
+private fun FocusedTeamCaptionText(
+    focusedCaptionState: State<String?>,
+    selectedTeamName: String?,
+    fallbackLabel: String,
+) {
+    val activeTeamCaption = focusedCaptionState.value ?: selectedTeamName
+    Text(
+        text = activeTeamCaption ?: fallbackLabel,
+        color = if (activeTeamCaption != null) Color.White else CouchColors.TextMuted,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.8.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun LiveSportEventTitleText(
+    title: String,
+    focusedState: State<Boolean>,
+) {
+    val focused = focusedState.value
+    Text(
+        text = title,
+        color = if (focused) CouchColors.FocusWhite else Color.White.copy(alpha = 0.90f),
+        fontSize = 13.5.sp,
+        fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        lineHeight = 17.sp,
+    )
 }

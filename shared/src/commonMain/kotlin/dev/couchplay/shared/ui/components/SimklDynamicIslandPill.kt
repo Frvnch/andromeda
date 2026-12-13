@@ -228,8 +228,13 @@ fun AutoPlayNextOverlay(
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!nextEpisode.thumbnailUrl.isNullOrBlank()) {
+                    val thumbModel = rememberOptimizedImageModel(
+                        url = nextEpisode.thumbnailUrl,
+                        tvWidthPx = 208,
+                        tvHeightPx = 116,
+                    )
                     AsyncImage(
-                        model = nextEpisode.thumbnailUrl,
+                        model = thumbModel,
                         contentDescription = nextEpisode.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier

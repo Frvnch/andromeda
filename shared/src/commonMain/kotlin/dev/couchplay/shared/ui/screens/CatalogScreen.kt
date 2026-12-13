@@ -75,7 +75,7 @@ fun CatalogScreen(
     val viewStateStore = LocalBrowseViewStateStore.current
     val navCoordinator = LocalTvBrowseNavCoordinator.current
     val firstCardFocus = remember { FocusRequester() }
-    val nonEmptyRows = rows.filter { it.items.isNotEmpty() }
+    val nonEmptyRows = remember(rows) { rows.filter { it.items.isNotEmpty() } }
     val pendingFocusKey = rememberPendingFocusKeyFor(pageKey)
 
     DisposableEffect(navCoordinator, firstCardFocus) {
@@ -138,7 +138,7 @@ fun CatalogScreen(
                     contentPadding = PaddingValues(top = if (isTv) 72.dp else 82.dp, bottom = 52.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
-                    item(key = "cat_title_$title") {
+                    item(key = "cat_title_$title", contentType = "category_title") {
                         Text(
                             text = title,
                             style = MaterialTheme.typography.displaySmall.copy(fontSize = 28.sp),
@@ -146,7 +146,11 @@ fun CatalogScreen(
                             modifier = Modifier.padding(horizontal = 48.dp),
                         )
                     }
-                    itemsIndexed(nonEmptyRows, key = { _, it -> it.id }) { rowIndex, row ->
+                    itemsIndexed(
+                        items = nonEmptyRows,
+                        key = { _, it -> it.id },
+                        contentType = { _, _ -> "poster_shelf" },
+                    ) { rowIndex, row ->
                         val moreKey = "more_${row.id}"
                         val moreFocus = rememberCardRestoreFocusRequester(pageKey, moreKey, pendingFocusKey)
                         FluidShelfSection(
@@ -213,6 +217,7 @@ fun CatalogScreen(
                             itemsIndexed(
                                 items = row.items,
                                 key = { _, item -> "${row.id}_${item.type}_${item.canonicalKey()}" },
+                                contentType = { _, _ -> "poster_card" },
                             ) { index, media ->
                                 if (index >= row.items.size - 4 && row.items.size >= 8) {
                                     LaunchedEffect(row.id, row.items.size) {

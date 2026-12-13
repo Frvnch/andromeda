@@ -564,6 +564,54 @@ interface AppStrings {
     val playerNextEpisodeCountdownTemplate: String
     val playerPlayNowBtn: String
     val playerLoadingQualityTemplate: String
+    // Feedback & Problem Reports (User Form, Admin Notifications, Admin Inbox)
+    val settingsFeedback: String
+    val feedbackTitle: String
+    val feedbackSubtitle: String
+    val feedbackCategoryLabel: String
+    val feedbackCatBug: String
+    val feedbackCatPlayback: String
+    val feedbackCatLiveSports: String
+    val feedbackCatFeature: String
+    val feedbackCatOther: String
+    val feedbackQuickPickLabel: String
+    val feedbackQuickStreamWontLoad: String
+    val feedbackQuickAppLagging: String
+    val feedbackQuickAudioSubtitles: String
+    val feedbackQuickLiveSportsDown: String
+    val feedbackQuickRemoteIssue: String
+    val feedbackSubjectLabel: String
+    val feedbackSubjectPlaceholder: String
+    val feedbackMessageLabel: String
+    val feedbackMessagePlaceholder: String
+    val feedbackDiagnosticsNote: String
+    val feedbackSubmitBtn: String
+    val feedbackSubmittingBtn: String
+    val feedbackSuccessMsg: String
+    val feedbackErrorEmptyMsg: String
+    val feedbackRateLimitedMsg: String
+    val adminSubtabOverview: String
+    val adminSubtabFeedback: String
+    val adminFeedbackTitle: String
+    val adminFeedbackSubtitle: String
+    val adminFeedbackFilterAll: String
+    val adminFeedbackFilterUnread: String
+    val adminFeedbackFilterOpen: String
+    val adminFeedbackFilterInProgress: String
+    val adminFeedbackFilterResolved: String
+    val adminFeedbackEmpty: String
+    val adminFeedbackMarkRead: String
+    val adminFeedbackMarkUnread: String
+    val adminFeedbackStatusOpen: String
+    val adminFeedbackStatusInProgress: String
+    val adminFeedbackStatusResolved: String
+    val adminFeedbackNotePlaceholder: String
+    val adminFeedbackSaveNoteBtn: String
+    val adminFeedbackDeleteBtn: String
+    val adminFeedbackConfirmDeleteBtn: String
+    val adminFeedbackToastTitleTemplate: String
+    val adminFeedbackToastViewBtn: String
+    val adminFeedbackToastDismissBtn: String
 
     fun categoryLabel(category: ContentCategory): String = when (category) {
         ContentCategory.MOVIES -> catMovies
@@ -1120,6 +1168,53 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val playerNextEpisodeCountdownTemplate = "Next episode in {s}s"
     override val playerPlayNowBtn = "Play Now"
     override val playerLoadingQualityTemplate = "Loading {q} stream..."
+    override val settingsFeedback = "Feedback"
+    override val feedbackTitle = "Feedback & Report a Problem"
+    override val feedbackSubtitle = "Report playback bugs, Live Sports issues, or share feature ideas directly with the Andromeda team."
+    override val feedbackCategoryLabel = "Category"
+    override val feedbackCatBug = "Bug / Crash"
+    override val feedbackCatPlayback = "Playback / Stream"
+    override val feedbackCatLiveSports = "Live Sports"
+    override val feedbackCatFeature = "Feature Idea"
+    override val feedbackCatOther = "Other"
+    override val feedbackQuickPickLabel = "Quick-Pick Issue"
+    override val feedbackQuickStreamWontLoad = "Stream won't load"
+    override val feedbackQuickAppLagging = "App lagging"
+    override val feedbackQuickAudioSubtitles = "Audio / Subtitles issue"
+    override val feedbackQuickLiveSportsDown = "Live Sports channel down"
+    override val feedbackQuickRemoteIssue = "Remote / D-pad issue"
+    override val feedbackSubjectLabel = "Short Title (Optional)"
+    override val feedbackSubjectPlaceholder = "e.g. 4K stream freezes after 2 minutes"
+    override val feedbackMessageLabel = "Describe the problem or idea"
+    override val feedbackMessagePlaceholder = "Tell us what happened, which movie/show or channel, and any helpful details..."
+    override val feedbackDiagnosticsNote = "Includes app version & device type"
+    override val feedbackSubmitBtn = "Send Report"
+    override val feedbackSubmittingBtn = "Sending..."
+    override val feedbackSuccessMsg = "Thank you! Your report has been sent."
+    override val feedbackErrorEmptyMsg = "Please describe the problem or feedback."
+    override val feedbackRateLimitedMsg = "You've sent several reports recently. Please wait a few minutes before sending another."
+    override val adminSubtabOverview = "Overview & Users"
+    override val adminSubtabFeedback = "Feedback & Reports"
+    override val adminFeedbackTitle = "Feedback & Reports"
+    override val adminFeedbackSubtitle = "Review incoming bug reports and feature suggestions from Android TV, macOS, and Windows."
+    override val adminFeedbackFilterAll = "All"
+    override val adminFeedbackFilterUnread = "Unread"
+    override val adminFeedbackFilterOpen = "Open"
+    override val adminFeedbackFilterInProgress = "In Progress"
+    override val adminFeedbackFilterResolved = "Resolved"
+    override val adminFeedbackEmpty = "No reports match this filter."
+    override val adminFeedbackMarkRead = "Mark as Read"
+    override val adminFeedbackMarkUnread = "Mark Unread"
+    override val adminFeedbackStatusOpen = "Open"
+    override val adminFeedbackStatusInProgress = "In Progress"
+    override val adminFeedbackStatusResolved = "Resolved"
+    override val adminFeedbackNotePlaceholder = "Add optional internal admin note..."
+    override val adminFeedbackSaveNoteBtn = "Save Note"
+    override val adminFeedbackDeleteBtn = "Delete"
+    override val adminFeedbackConfirmDeleteBtn = "Confirm Delete"
+    override val adminFeedbackToastTitleTemplate = "New problem report from {user} • {platform}"
+    override val adminFeedbackToastViewBtn = "View"
+    override val adminFeedbackToastDismissBtn = "Dismiss"
 }
 
 val FrenchStrings: AppStrings = object : AppStrings {
@@ -1660,6 +1755,53 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val playerNextEpisodeCountdownTemplate = "Épisode suivant dans {s} s"
     override val playerPlayNowBtn = "Lire maintenant"
     override val playerLoadingQualityTemplate = "Chargement du flux {q}..."
+    override val settingsFeedback = "Signalement"
+    override val feedbackTitle = "Commentaires et signaler un problème"
+    override val feedbackSubtitle = "Signalez un bug de lecture, un problème de sports en direct ou partagez une suggestion avec l'équipe Andromeda."
+    override val feedbackCategoryLabel = "Catégorie"
+    override val feedbackCatBug = "Bug / Plantage"
+    override val feedbackCatPlayback = "Lecture / Flux"
+    override val feedbackCatLiveSports = "Sports en direct"
+    override val feedbackCatFeature = "Suggestion"
+    override val feedbackCatOther = "Autre"
+    override val feedbackQuickPickLabel = "Sélection rapide"
+    override val feedbackQuickStreamWontLoad = "Le flux ne charge pas"
+    override val feedbackQuickAppLagging = "L'application ralentit"
+    override val feedbackQuickAudioSubtitles = "Problème audio / sous-titres"
+    override val feedbackQuickLiveSportsDown = "Chaîne sportive hors ligne"
+    override val feedbackQuickRemoteIssue = "Problème télécommande"
+    override val feedbackSubjectLabel = "Titre court (optionnel)"
+    override val feedbackSubjectPlaceholder = "ex. Le flux 4K bloque après 2 minutes"
+    override val feedbackMessageLabel = "Décrivez le problème ou votre idée"
+    override val feedbackMessagePlaceholder = "Expliquez ce qui s'est passé, le film/la série ou la chaîne concernée..."
+    override val feedbackDiagnosticsNote = "Inclut la version de l'app et l'appareil"
+    override val feedbackSubmitBtn = "Envoyer le signalement"
+    override val feedbackSubmittingBtn = "Envoi en cours..."
+    override val feedbackSuccessMsg = "Merci ! Votre signalement a bien été envoyé."
+    override val feedbackErrorEmptyMsg = "Veuillez décrire le problème ou votre commentaire."
+    override val feedbackRateLimitedMsg = "Vous avez envoyé plusieurs signalements récemment. Veuillez patienter quelques minutes."
+    override val adminSubtabOverview = "Aperçu et utilisateurs"
+    override val adminSubtabFeedback = "Signalements et avis"
+    override val adminFeedbackTitle = "Signalements et avis"
+    override val adminFeedbackSubtitle = "Consultez les signalements et suggestions envoyés depuis Android TV, macOS et Windows."
+    override val adminFeedbackFilterAll = "Tous"
+    override val adminFeedbackFilterUnread = "Non lus"
+    override val adminFeedbackFilterOpen = "Ouverts"
+    override val adminFeedbackFilterInProgress = "En cours"
+    override val adminFeedbackFilterResolved = "Résolus"
+    override val adminFeedbackEmpty = "Aucun signalement pour ce filtre."
+    override val adminFeedbackMarkRead = "Marquer comme lu"
+    override val adminFeedbackMarkUnread = "Marquer non lu"
+    override val adminFeedbackStatusOpen = "Ouvert"
+    override val adminFeedbackStatusInProgress = "En cours"
+    override val adminFeedbackStatusResolved = "Résolu"
+    override val adminFeedbackNotePlaceholder = "Ajouter une note interne admin..."
+    override val adminFeedbackSaveNoteBtn = "Enregistrer la note"
+    override val adminFeedbackDeleteBtn = "Supprimer"
+    override val adminFeedbackConfirmDeleteBtn = "Confirmer"
+    override val adminFeedbackToastTitleTemplate = "Nouveau signalement de {user} • {platform}"
+    override val adminFeedbackToastViewBtn = "Voir"
+    override val adminFeedbackToastDismissBtn = "Fermer"
 }
 
 fun stringsForLanguage(code: String): AppStrings =

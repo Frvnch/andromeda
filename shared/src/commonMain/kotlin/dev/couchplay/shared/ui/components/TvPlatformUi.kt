@@ -7,13 +7,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -276,6 +272,7 @@ private val TmdbSizeRegex = Regex("""(https?://image\.tmdb\.org/t/p/)(original|w
 internal fun optimizeTmdbUrlForTv(url: String, tvWidthPx: Int): String {
     if (!url.contains("image.tmdb.org/t/p/")) return url
     val targetBucket = when {
+        tvWidthPx <= 200 -> "w185"
         tvWidthPx <= 360 -> "w342"
         tvWidthPx <= 540 -> "w500"
         tvWidthPx <= 1080 -> "w780"
@@ -378,33 +375,42 @@ fun ResilientCardImage(
     onFinalError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var retryCount by remember(url) { mutableIntStateOf(0) }
-    var reportedFinalError by remember(url) { mutableStateOf(false) }
     val currentOnFinalError by rememberUpdatedState(onFinalError)
     val model = rememberOptimizedImageModel(url, tvWidthPx = tvWidthPx, tvHeightPx = tvHeightPx)
     val painter = rememberAsyncImagePainter(model = model)
-    val state by painter.state.collectAsState()
 
+    // Observe painter state strictly inside a single coroutine without collectAsState() so
+    // Empty -> Loading -> Success transitions never trigger Compose recompositions on TV cards.
     LaunchedEffect(model, painter) {
         withFrameNanos { }
         if (painter.state.value is AsyncImagePainter.State.Empty) {
             painter.restart()
         }
-        delay(150L)
-        if (painter.state.value is AsyncImagePainter.State.Empty) {
-            painter.restart()
-        }
-    }
-
-    LaunchedEffect(state, url) {
-        if (state is AsyncImagePainter.State.Error) {
-            if (retryCount < 1) {
-                delay(350L)
-                retryCount++
-                painter.restart()
-            } else if (!reportedFinalError) {
-                reportedFinalError = true
-                currentOnFinalError()
+        var retryCount = 0
+        var reportedFinalError = false
+        var checkedDelayedEmpty = false
+        painter.state.collect { state ->
+            when (state) {
+                is AsyncImagePainter.State.Empty -> {
+                    if (!checkedDelayedEmpty) {
+                        checkedDelayedEmpty = true
+                        delay(150L)
+                        if (painter.state.value is AsyncImagePainter.State.Empty) {
+                            painter.restart()
+                        }
+                    }
+                }
+                is AsyncImagePainter.State.Error -> {
+                    if (retryCount < 1) {
+                        retryCount++
+                        delay(350L)
+                        painter.restart()
+                    } else if (!reportedFinalError) {
+                        reportedFinalError = true
+                        currentOnFinalError()
+                    }
+                }
+                else -> Unit
             }
         }
     }

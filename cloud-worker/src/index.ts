@@ -154,6 +154,36 @@ interface CodeRequestRow {
   resolved_at: number | null;
 }
 
+type FeedbackCategory = "bug" | "playback" | "live_sports" | "feature" | "other";
+type FeedbackPlatform = "android-tv" | "macos" | "windows";
+type FeedbackStatus = "open" | "in_progress" | "resolved";
+
+interface FeedbackReportRow {
+  id: string;
+  user_id: string;
+  username: string;
+  profile_name: string;
+  category: string;
+  subject: string;
+  message: string;
+  platform: string;
+  app_version: string;
+  app_language: string;
+  status: string;
+  is_read: number;
+  admin_note: string;
+  created_at: number;
+  updated_at: number;
+}
+
+const VALID_FEEDBACK_CATEGORIES = new Set<string>(["bug", "playback", "live_sports", "feature", "other"]);
+const VALID_FEEDBACK_STATUSES = new Set<string>(["open", "in_progress", "resolved"]);
+const FEEDBACK_RATE_LIMIT_MAX = 5;
+const FEEDBACK_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // max 5 reports per user per 10 minutes
+const FEEDBACK_MAX_MESSAGE_LEN = 2000;
+const FEEDBACK_MAX_SUBJECT_LEN = 140;
+const FEEDBACK_MAX_ADMIN_NOTE_LEN = 1000;
+
 const AVATAR_PALETTE = ["#8AB4F8", "#30D158", "#F5C518", "#FF6B6B", "#BF5AF2"];
 
 const VALID_AVATAR_IDS = new Set<string>([
@@ -210,6 +240,117 @@ async function ensureUsersAvatarColumn(env: Env): Promise<void> {
     // Column already exists or handled by schema.sql
   }
   usersAvatarColumnEnsured = true;
+}
+
+let feedbackTableEnsured = false;
+
+async function ensureFeedbackTable(env: Env): Promise<void> {
+  if (feedbackTableEnsured) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS feedback_reports (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        username TEXT NOT NULL DEFAULT '',
+        profile_name TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT 'other',
+        subject TEXT NOT NULL DEFAULT '',
+        message TEXT NOT NULL,
+        platform TEXT NOT NULL DEFAULT 'android-tv',
+        app_version TEXT NOT NULL DEFAULT '',
+        app_language TEXT NOT NULL DEFAULT 'en',
+        status TEXT NOT NULL DEFAULT 'open',
+        is_read INTEGER NOT NULL DEFAULT 0,
+        admin_note TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`
+    ).run();
+    await env.DB.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_feedback_reports_created ON feedback_reports(created_at DESC)"
+    ).run();
+    await env.DB.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_feedback_reports_status_read ON feedback_reports(status, is_read, created_at DESC)"
+    ).run();
+    await env.DB.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_feedback_reports_user_created ON feedback_reports(user_id, created_at DESC)"
+    ).run();
+  } catch {
+    // Table/indexes already exist via schema.sql migration
+  }
+  feedbackTableEnsured = true;
+}
+
+function normalizeFeedbackCategory(raw: unknown): FeedbackCategory | null {
+  if (raw === undefined || raw === null || raw === "") return "other";
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().toLowerCase();
+  return VALID_FEEDBACK_CATEGORIES.has(clean) ? (clean as FeedbackCategory) : null;
+}
+
+function normalizeFeedbackPlatform(raw: unknown, deviceNameFallback = ""): FeedbackPlatform {
+  const s = (typeof raw === "string" ? raw : "").trim().toLowerCase();
+  if (s === "android-tv" || s === "android_tv" || s === "androidtv" || s === "android" || s === "tv") {
+    return "android-tv";
+  }
+  if (s === "macos" || s === "mac" || s === "darwin") return "macos";
+  if (s === "windows" || s === "win" || s === "win32") return "windows";
+  const dev = deviceNameFallback.toLowerCase();
+  if (dev.includes("mac")) return "macos";
+  if (dev.includes("win")) return "windows";
+  return "android-tv";
+}
+
+function normalizeFeedbackStatus(raw: unknown): FeedbackStatus | null {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().toLowerCase();
+  return VALID_FEEDBACK_STATUSES.has(clean) ? (clean as FeedbackStatus) : null;
+}
+
+function feedbackPlatformDisplayName(platform: string): string {
+  switch (platform) {
+    case "android-tv":
+      return "Android TV";
+    case "macos":
+      return "macOS";
+    case "windows":
+      return "Windows";
+    default:
+      return platform || "Andromeda";
+  }
+}
+
+function buildFeedbackReportDto(row: FeedbackReportRow) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    username: row.username,
+    profileName: row.profile_name,
+    category: row.category,
+    subject: row.subject,
+    message: row.message,
+    platform: row.platform,
+    appVersion: row.app_version,
+    appLanguage: row.app_language,
+    status: row.status,
+    isRead: Number(row.is_read) === 1,
+    adminNote: row.admin_note || "",
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+async function getFeedbackCounts(
+  env: Env
+): Promise<{ unreadCount: number; openCount: number; totalCount: number }> {
+  const row = await env.DB.prepare(
+    "SELECT SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread_count, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_count, COUNT(*) AS total_count FROM feedback_reports"
+  ).first<{ unread_count: number | null; open_count: number | null; total_count: number | null }>();
+  return {
+    unreadCount: Number(row?.unread_count ?? 0),
+    openCount: Number(row?.open_count ?? 0),
+    totalCount: Number(row?.total_count ?? 0),
+  };
 }
 const IP_COOLDOWN_MS = 15 * 60 * 1000; // 1 request per 15 min per IP
 const IP_DAILY_LIMIT = 3; // max 3 requests per 24h per IP
@@ -2161,6 +2302,13 @@ export async function handleRequest(
       ).all<CodeRequestRow>();
       const pendingRequests = (reqRes.results ?? []).map(buildCodeRequestDto);
 
+      await ensureFeedbackTable(env);
+      const feedbackCounts = await getFeedbackCounts(env).catch(() => ({
+        unreadCount: 0,
+        openCount: 0,
+        totalCount: 0,
+      }));
+
       return jsonResponse({
         ok: true,
         adminPasscode: (env.ADMIN_PASSWORD ?? "").trim(),
@@ -2173,6 +2321,8 @@ export async function handleRequest(
         notifications: buildNotificationsDto(subs, env, url.origin),
         pendingRequests,
         users,
+        feedbackUnreadCount: feedbackCounts.unreadCount,
+        feedbackOpenCount: feedbackCounts.openCount,
       });
     }
 
@@ -3425,6 +3575,336 @@ export async function handleRequest(
       }
 
       return jsonResponse({ ok: true, lastSyncedAt: now });
+    }
+
+    // ── Feedback & Problem Reports (Authenticated Users + Strict Admin RBAC) ──
+    if (method === "POST" && (path === "/feedback" || path === "/v1/feedback")) {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      await ensureFeedbackTable(env);
+
+      const body = await readJsonBody<{
+        category?: unknown;
+        subject?: unknown;
+        message?: unknown;
+        profileName?: unknown;
+        profile_name?: unknown;
+        platform?: unknown;
+        appVersion?: unknown;
+        app_version?: unknown;
+        appLanguage?: unknown;
+        app_language?: unknown;
+      }>(request);
+      if (!body || typeof body !== "object") {
+        return errorResponse("Invalid JSON payload.", 400, "invalid_payload");
+      }
+
+      const category = normalizeFeedbackCategory(body.category);
+      if (!category) {
+        return errorResponse(
+          "Invalid category. Expected bug, playback, live_sports, feature, or other.",
+          400,
+          "invalid_category"
+        );
+      }
+
+      const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
+      if (!rawMessage) {
+        return errorResponse("Please describe the problem or feedback.", 400, "message_required");
+      }
+      if (rawMessage.length > FEEDBACK_MAX_MESSAGE_LEN) {
+        return errorResponse(
+          `Message must be at most ${FEEDBACK_MAX_MESSAGE_LEN} characters.`,
+          400,
+          "message_too_long"
+        );
+      }
+
+      const subject =
+        typeof body.subject === "string" ? body.subject.trim().slice(0, FEEDBACK_MAX_SUBJECT_LEN) : "";
+      const platform = normalizeFeedbackPlatform(body.platform, auth.session.device_name);
+      const rawAppVersion = body.appVersion ?? body.app_version;
+      const appVersion =
+        typeof rawAppVersion === "string" ? rawAppVersion.trim().slice(0, 40) : "";
+      const rawAppLanguage = body.appLanguage ?? body.app_language;
+      const appLanguage =
+        typeof rawAppLanguage === "string" && rawAppLanguage.trim().toLowerCase().startsWith("fr")
+          ? "fr"
+          : "en";
+
+      // Authoritative submitter identity strictly from verified session (never trust body user_id)
+      const verifiedUserId = auth.session.user_id;
+      const userRow = await env.DB.prepare("SELECT id, username, status FROM users WHERE id = ?")
+        .bind(verifiedUserId)
+        .first<{ id: string; username: string; status: string }>();
+      if (userRow && userRow.status === "revoked") {
+        return errorResponse("This account has been revoked.", 403, "account_revoked");
+      }
+      const verifiedUsername =
+        userRow?.username?.trim() || (auth.session.role === "admin" ? "Admin" : "Viewer");
+      const rawProfileName = body.profileName ?? body.profile_name;
+      const profileName =
+        typeof rawProfileName === "string" && rawProfileName.trim().length > 0
+          ? rawProfileName.trim().slice(0, 60)
+          : verifiedUsername;
+
+      const now = Date.now();
+      const recentCountRow = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM feedback_reports WHERE user_id = ? AND created_at > ?"
+      )
+        .bind(verifiedUserId, now - FEEDBACK_RATE_LIMIT_WINDOW_MS)
+        .first<{ cnt: number }>();
+      if (Number(recentCountRow?.cnt ?? 0) >= FEEDBACK_RATE_LIMIT_MAX) {
+        return errorResponse(
+          "Too many reports submitted recently. Please wait a few minutes before sending another.",
+          429,
+          "rate_limited"
+        );
+      }
+
+      const id =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : randomId("fb");
+
+      await env.DB.prepare(
+        `INSERT INTO feedback_reports (
+          id, user_id, username, profile_name, category, subject, message,
+          platform, app_version, app_language, status, is_read, admin_note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, '', ?, ?)`
+      )
+        .bind(
+          id,
+          verifiedUserId,
+          verifiedUsername,
+          profileName,
+          category,
+          subject,
+          rawMessage,
+          platform,
+          appVersion,
+          appLanguage,
+          now,
+          now
+        )
+        .run();
+
+      const createdRow: FeedbackReportRow = {
+        id,
+        user_id: verifiedUserId,
+        username: verifiedUsername,
+        profile_name: profileName,
+        category,
+        subject,
+        message: rawMessage,
+        platform,
+        app_version: appVersion,
+        app_language: appLanguage,
+        status: "open",
+        is_read: 0,
+        admin_note: "",
+        created_at: now,
+        updated_at: now,
+      };
+
+      // Best-effort phone Web Push alert for paired Admin phones (non-blocking)
+      if (ctx) {
+        const preview = (subject || rawMessage).slice(0, 90);
+        const pushTitle = `New report from ${verifiedUsername} · ${feedbackPlatformDisplayName(platform)}`;
+        ctx.waitUntil(
+          dispatchAdminPhoneAlert(env, pushTitle, preview, undefined, `andromeda-feedback-${id}`).catch(
+            () => {}
+          )
+        );
+      }
+
+      return jsonResponse({ ok: true, report: buildFeedbackReportDto(createdRow) }, 201);
+    }
+
+    if (
+      method === "GET" &&
+      (path === "/admin/feedback/unread-count" || path === "/v1/admin/feedback/unread-count")
+    ) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureFeedbackTable(env);
+      const counts = await getFeedbackCounts(env);
+      const latestRow = await env.DB.prepare(
+        "SELECT id, username, profile_name, category, subject, platform, app_version, created_at FROM feedback_reports WHERE is_read = 0 ORDER BY created_at DESC LIMIT 1"
+      ).first<{
+        id: string;
+        username: string;
+        profile_name: string;
+        category: string;
+        subject: string;
+        platform: string;
+        app_version: string;
+        created_at: number;
+      }>();
+
+      return jsonResponse({
+        ok: true,
+        unreadCount: counts.unreadCount,
+        openCount: counts.openCount,
+        latestReport: latestRow
+          ? {
+              id: latestRow.id,
+              username: latestRow.username,
+              profileName: latestRow.profile_name,
+              category: latestRow.category,
+              subject: latestRow.subject,
+              platform: latestRow.platform,
+              appVersion: latestRow.app_version,
+              createdAt: Number(latestRow.created_at),
+            }
+          : null,
+      });
+    }
+
+    if (method === "GET" && (path === "/admin/feedback" || path === "/v1/admin/feedback")) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureFeedbackTable(env);
+      const statusParam = (url.searchParams.get("status") ?? "").trim().toLowerCase();
+      const unreadOnlyParam = (url.searchParams.get("unreadOnly") ?? "").trim().toLowerCase();
+      const unreadOnly = unreadOnlyParam === "1" || unreadOnlyParam === "true";
+      const limitRaw = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
+      const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 200) : 100;
+
+      const whereClauses: string[] = [];
+      const binds: unknown[] = [];
+      if (statusParam && statusParam !== "all") {
+        const validStatus = normalizeFeedbackStatus(statusParam);
+        if (!validStatus) {
+          return errorResponse("Invalid status filter.", 400, "invalid_status");
+        }
+        whereClauses.push("status = ?");
+        binds.push(validStatus);
+      }
+      if (unreadOnly) {
+        whereClauses.push("is_read = 0");
+      }
+
+      const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
+      const listRes = await env.DB.prepare(
+        `SELECT * FROM feedback_reports ${whereSql} ORDER BY created_at DESC LIMIT ?`
+      )
+        .bind(...binds, limit)
+        .all<FeedbackReportRow>();
+      const counts = await getFeedbackCounts(env);
+
+      return jsonResponse({
+        ok: true,
+        reports: (listRes.results ?? []).map(buildFeedbackReportDto),
+        unreadCount: counts.unreadCount,
+        openCount: counts.openCount,
+        totalCount: counts.totalCount,
+      });
+    }
+
+    const adminFeedbackPatchMatch = path.match(/^\/(?:v1\/)?admin\/feedback\/([^/]+)$/);
+    if (method === "PATCH" && adminFeedbackPatchMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureFeedbackTable(env);
+      const reportId = decodeURIComponent(adminFeedbackPatchMatch[1]);
+      const existing = await env.DB.prepare("SELECT * FROM feedback_reports WHERE id = ?")
+        .bind(reportId)
+        .first<FeedbackReportRow>();
+      if (!existing) {
+        return errorResponse("Feedback report not found.", 404, "not_found");
+      }
+
+      const body = await readJsonBody<{
+        isRead?: unknown;
+        is_read?: unknown;
+        status?: unknown;
+        adminNote?: unknown;
+        admin_note?: unknown;
+      }>(request);
+      if (!body || typeof body !== "object") {
+        return errorResponse("Invalid JSON payload.", 400, "invalid_payload");
+      }
+
+      let nextIsRead = Number(existing.is_read) === 1 ? 1 : 0;
+      const rawIsRead = body.isRead !== undefined ? body.isRead : body.is_read;
+      if (rawIsRead !== undefined) {
+        if (typeof rawIsRead === "boolean") {
+          nextIsRead = rawIsRead ? 1 : 0;
+        } else if (rawIsRead === 0 || rawIsRead === 1) {
+          nextIsRead = rawIsRead;
+        } else {
+          return errorResponse("isRead must be a boolean.", 400, "invalid_is_read");
+        }
+      }
+
+      let nextStatus = existing.status;
+      if (body.status !== undefined) {
+        const parsedStatus = normalizeFeedbackStatus(body.status);
+        if (!parsedStatus) {
+          return errorResponse("Invalid status. Expected open, in_progress, or resolved.", 400, "invalid_status");
+        }
+        nextStatus = parsedStatus;
+      }
+
+      let nextAdminNote = existing.admin_note ?? "";
+      const rawAdminNote = body.adminNote !== undefined ? body.adminNote : body.admin_note;
+      if (rawAdminNote !== undefined) {
+        if (typeof rawAdminNote !== "string") {
+          return errorResponse("adminNote must be a string.", 400, "invalid_admin_note");
+        }
+        nextAdminNote = rawAdminNote.trim().slice(0, FEEDBACK_MAX_ADMIN_NOTE_LEN);
+      }
+
+      const now = Date.now();
+      await env.DB.prepare(
+        "UPDATE feedback_reports SET is_read = ?, status = ?, admin_note = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(nextIsRead, nextStatus, nextAdminNote, now, reportId)
+        .run();
+
+      const updated: FeedbackReportRow = {
+        ...existing,
+        is_read: nextIsRead,
+        status: nextStatus,
+        admin_note: nextAdminNote,
+        updated_at: now,
+      };
+      const counts = await getFeedbackCounts(env);
+      return jsonResponse({
+        ok: true,
+        report: buildFeedbackReportDto(updated),
+        unreadCount: counts.unreadCount,
+        openCount: counts.openCount,
+      });
+    }
+
+    const adminFeedbackDeleteMatch = path.match(/^\/(?:v1\/)?admin\/feedback\/([^/]+)$/);
+    if (method === "DELETE" && adminFeedbackDeleteMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureFeedbackTable(env);
+      const reportId = decodeURIComponent(adminFeedbackDeleteMatch[1]);
+      const existing = await env.DB.prepare("SELECT id FROM feedback_reports WHERE id = ?")
+        .bind(reportId)
+        .first<{ id: string }>();
+      if (!existing) {
+        return errorResponse("Feedback report not found.", 404, "not_found");
+      }
+
+      await env.DB.prepare("DELETE FROM feedback_reports WHERE id = ?").bind(reportId).run();
+      const counts = await getFeedbackCounts(env);
+      return jsonResponse({
+        ok: true,
+        deletedId: reportId,
+        unreadCount: counts.unreadCount,
+        openCount: counts.openCount,
+      });
     }
 
     return errorResponse("Endpoint not found.", 404, "not_found");

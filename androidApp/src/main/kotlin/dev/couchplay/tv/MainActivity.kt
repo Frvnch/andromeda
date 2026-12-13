@@ -1,6 +1,7 @@
 package dev.couchplay.tv
 
 import android.app.UiModeManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -25,6 +26,7 @@ import dev.couchplay.shared.data.update.UpdateInstallPhase
 import dev.couchplay.shared.platform.AndroidFileStore
 import dev.couchplay.shared.platform.AndroidSecureStore
 import dev.couchplay.shared.platform.configureAndroidTvImageLoader
+import dev.couchplay.shared.platform.trimAndroidTvImageMemory
 import dev.couchplay.shared.ui.CouchPlayApp
 import dev.couchplay.shared.ui.CouchPlayController
 import dev.couchplay.shared.ui.components.AppPlatform
@@ -264,6 +266,21 @@ class MainActivity : ComponentActivity() {
                 androidUpdater.canInstallPackagesDirectly()
             ) {
                 controller.resumeUpdateInstallAfterPermission()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                trimAndroidTvImageMemory(this, trimAll = true)
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                trimAndroidTvImageMemory(this, trimAll = false)
             }
         }
     }

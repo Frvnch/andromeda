@@ -112,3 +112,31 @@ CREATE TABLE IF NOT EXISTS imdb_ratings (
     votes INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+-- User Feedback & Problem Reports (submitted from Android TV, macOS, Windows; managed by Admins)
+CREATE TABLE IF NOT EXISTS feedback_reports (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    profile_name TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'other',       -- 'bug' | 'playback' | 'live_sports' | 'feature' | 'other'
+    subject TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'android-tv',  -- 'android-tv' | 'macos' | 'windows'
+    app_version TEXT NOT NULL DEFAULT '',
+    app_language TEXT NOT NULL DEFAULT 'en',
+    status TEXT NOT NULL DEFAULT 'open',          -- 'open' | 'in_progress' | 'resolved'
+    is_read INTEGER NOT NULL DEFAULT 0,           -- 0 | 1
+    admin_note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_reports_created
+    ON feedback_reports(created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_reports_status_read
+    ON feedback_reports(status, is_read, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_reports_user_created
+    ON feedback_reports(user_id, created_at DESC);

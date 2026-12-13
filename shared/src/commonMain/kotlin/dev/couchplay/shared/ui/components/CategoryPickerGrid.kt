@@ -100,6 +100,7 @@ private fun CategoryVisualCard(
         ),
         focusedBorder = BorderStroke(2.dp, CouchColors.AccentStarlight),
         scaleOnFocus = 1.03f,
+        recomposeContentOnFocus = false,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(

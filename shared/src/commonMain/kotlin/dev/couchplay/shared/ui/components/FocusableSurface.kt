@@ -56,6 +56,7 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -345,8 +346,9 @@ fun FocusableSurface(
 
     if (isTv) {
         // Android TV path when user explicitly turned "Reduce Animations" OFF in Settings > General:
-        // Keeps GPU-composited scale + crisp focus ring with structurally invariant modifier chain.
-        var isFocused by remember { mutableStateOf(false) }
+        // Keeps GPU-composited scale + crisp focus ring with zero recomposition on focus changes
+        // (reading focus state strictly in placement / graphicsLayer / draw phases).
+        val isFocusedState = remember { mutableStateOf(false) }
         val currentOnFocusedChange by rememberUpdatedState(onFocusedChange)
         val currentOnClick by rememberUpdatedState(onClick)
         val currentOnLongClick by rememberUpdatedState(onLongClick)
@@ -359,26 +361,36 @@ fun FocusableSurface(
                 onDispose { longPressState.cancel() }
             }
         }
-        val bg = if (isFocused) focusedContainerColor else containerColor
-        val s = if (isFocused) scaleOnFocus.coerceAtLeast(1.04f) else 1f
+        val effectiveFocusScale = scaleOnFocus.coerceAtLeast(1.04f)
         val focusRingDp = if (focusedBorder.width < 3.dp) 3.dp else focusedBorder.width
 
         Box(
             contentAlignment = contentAlignment,
             modifier = modifier
-                .zIndex(if (isFocused) 2f else 0f)
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        placeable.place(0, 0, zIndex = if (isFocusedState.value) 2f else 0f)
+                    }
+                }
                 .graphicsLayer {
+                    val s = if (isFocusedState.value) effectiveFocusScale else 1f
                     scaleX = s
                     scaleY = s
                     this.shape = shape
                     clip = true
                 }
-                .background(bg)
+                .drawBehind {
+                    val fill = if (isFocusedState.value) focusedContainerColor else containerColor
+                    if (fill.alpha > 0f) {
+                        drawRect(fill)
+                    }
+                }
                 .onFocusChanged { state ->
                     val next = state.isFocused
                     if (!next) longPressState?.cancel()
-                    if (isFocused != next) {
-                        isFocused = next
+                    if (isFocusedState.value != next) {
+                        isFocusedState.value = next
                         currentOnFocusedChange(next)
                     }
                 }
@@ -409,7 +421,7 @@ fun FocusableSurface(
                 .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
                 .drawWithContent {
                     drawContent()
-                    if (isFocused) {
+                    if (isFocusedState.value) {
                         val outline = shape.createOutline(size, layoutDirection, this)
                         val ringPx = focusRingDp.toPx()
                         drawOutline(
@@ -432,7 +444,7 @@ fun FocusableSurface(
                     }
                 },
         ) {
-            content(isFocused)
+            content(if (recomposeContentOnFocus) isFocusedState.value else false)
         }
         return
     }

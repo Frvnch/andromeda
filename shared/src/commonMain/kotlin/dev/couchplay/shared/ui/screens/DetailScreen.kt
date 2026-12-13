@@ -217,12 +217,21 @@ fun DetailScreen(
 
     // Progressive darkening strictly as the user scrolls down into Seasons / Episodes below the fold
     // (0f on initial load so the full 100vw x 100vh backdrop shines edge-to-edge with zero half-black split).
-    val scrollDarkenAlpha by remember {
+    val scrollDarkenAlphaState = remember {
         derivedStateOf {
             if (detailListState.firstVisibleItemIndex > 0) {
                 0.68f
             } else {
                 (detailListState.firstVisibleItemScrollOffset / 340f).coerceIn(0f, 1f) * 0.68f
+            }
+        }
+    }
+    val episodeProgressMap = remember(allProgress, item.canonicalKey(), item.imdbId, item.tmdbId) {
+        buildMap<EpisodeKey, WatchProgress> {
+            allProgress.forEach { wp ->
+                if (ShowProgressResolver.matchesProgress(wp, item)) {
+                    put(EpisodeKey(wp.season, wp.episode), wp)
+                }
             }
         }
     }
@@ -272,14 +281,15 @@ fun DetailScreen(
         }
 
         // Balanced cinematic scrim: light global tint + left readability gradient + soft edge vignette
+        // Drawn in a single drawBehind pass to minimize full-screen alpha overdraw on Android TV GPUs.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(CouchColors.BgVoid.copy(alpha = 0.16f))
-                .background(leftReadabilityScrim)
-                .background(edgeVignetteScrim)
                 .drawBehind {
-                    val darken = scrollDarkenAlpha
+                    drawRect(CouchColors.BgVoid.copy(alpha = 0.16f))
+                    drawRect(leftReadabilityScrim)
+                    drawRect(edgeVignetteScrim)
+                    val darken = scrollDarkenAlphaState.value
                     if (darken > 0.005f) {
                         drawRect(CouchColors.BgVoid.copy(alpha = darken))
                     }
@@ -292,7 +302,7 @@ fun DetailScreen(
             contentPadding = PaddingValues(bottom = if (hasBelowFoldContent) 56.dp else 0.dp),
         ) {
             // Full-Viewport Hero Content Overlay positioned cleanly over the full-screen backdrop
-            item(key = "detail_hero") {
+            item(key = "detail_hero", contentType = "detail_hero") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -560,7 +570,7 @@ fun DetailScreen(
             }
 
             if (detail.seasons.isNotEmpty()) {
-                item(key = "seasons_bar") {
+                item(key = "seasons_bar", contentType = "seasons_bar") {
                     Column(modifier = Modifier.padding(horizontal = 48.dp, vertical = 12.dp)) {
                         Text(strings.episodesTitle, style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
@@ -599,13 +609,14 @@ fun DetailScreen(
                 }
 
                 selectedSeason?.let { season ->
-                    items(season.episodes, key = { it.id }) { ep ->
+                    items(
+                        items = season.episodes,
+                        key = { it.id },
+                        contentType = { "episode" },
+                    ) { ep ->
                         val isFirstEp = ep.id == season.episodes.firstOrNull()?.id
-                        val epProg = allProgress.firstOrNull {
-                            ShowProgressResolver.matchesProgress(it, item) &&
-                                it.season == ep.season &&
-                                it.episode == ep.episode
-                        } ?: getProgress(item.canonicalKey(), ep.season, ep.episode)
+                        val epProg = episodeProgressMap[EpisodeKey(ep.season, ep.episode)]
+                            ?: getProgress(item.canonicalKey(), ep.season, ep.episode)
                         val epWatched = EpisodeKey(ep.season, ep.episode) in progressResolution.watchedEpisodeKeys ||
                             epProg?.completed == true
                         Box(modifier = Modifier.padding(horizontal = 48.dp, vertical = 5.dp)) {
@@ -777,6 +788,7 @@ private fun EpisodeRow(
             border = BorderStroke(0.75.dp, Color(0x1CFFFFFF)),
             focusedBorder = BorderStroke(2.dp, CouchColors.FocusWhite),
             scaleOnFocus = 1.015f,
+            recomposeContentOnFocus = false,
             contentAlignment = Alignment.CenterStart,
         ) {
             Row(
@@ -980,7 +992,11 @@ fun StreamPickerModal(
                         modifier = Modifier.heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(serverGroups, key = { it.groupKey }) { group ->
+                        items(
+                            items = serverGroups,
+                            key = { it.groupKey },
+                            contentType = { "stream_server" },
+                        ) { group ->
                             val isFirst = group.groupKey == serverGroups.firstOrNull()?.groupKey
                             val chosen = group.bestVariantFor(preferredQuality)
                             FocusableSurface(

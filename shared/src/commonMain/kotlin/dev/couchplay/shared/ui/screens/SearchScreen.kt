@@ -741,7 +741,11 @@ fun SearchScreen(
                                 contentPadding = PaddingValues(bottom = 48.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                itemsIndexed(displayedRows, key = { _, it -> it.id }) { rowIndex, row ->
+                                itemsIndexed(
+                                    items = displayedRows,
+                                    key = { _, it -> it.id },
+                                    contentType = { _, _ -> "poster_shelf" },
+                                ) { rowIndex, row ->
                                     FluidShelfSection(
                                         title = row.title,
                                         topPadding = if (rowIndex == 0) 4.dp else 26.dp,
@@ -757,6 +761,7 @@ fun SearchScreen(
                                         itemsIndexed(
                                             items = row.items,
                                             key = { _, item -> "${row.id}_${item.type}:${item.canonicalKey()}" },
+                                            contentType = { _, _ -> "poster_card" },
                                         ) { index, item ->
                                             if (index >= row.items.size - 4) {
                                                 LaunchedEffect(row.id, row.items.size) {
@@ -830,7 +835,11 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                         verticalArrangement = Arrangement.spacedBy(24.dp),
                     ) {
-                        itemsIndexed(results, key = { _, it -> "${it.type}:${it.id}" }) { index, item ->
+                        itemsIndexed(
+                            items = results,
+                            key = { _, it -> "${it.type}:${it.id}" },
+                            contentType = { _, _ -> "poster_card" },
+                        ) { index, item ->
                             val cardKey = "res_${item.type}:${item.canonicalKey()}"
                             val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
                             val effectiveFocus = restoreFocus ?: if (index == 0) firstResultOrRowFocus else null

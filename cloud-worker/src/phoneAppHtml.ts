@@ -192,6 +192,17 @@ export function renderAdminPhoneAppHtml(): string {
   .req-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
   .req-name { font-size: 16px; font-weight: 700; color: #fff; }
   .req-meta { font-size: 12.5px; color: #95a0b8; margin-bottom: 10px; }
+  .fb-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+  .fb-chip {
+    width: auto; padding: 6px 11px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    background: rgba(255,255,255,0.06); color: #c7d0e2; border: 1px solid rgba(255,255,255,0.12);
+  }
+  .fb-chip.active { background: #f5f7fc; color: #06070b; border-color: #f5f7fc; }
+  .fb-dot { width: 8px; height: 8px; border-radius: 999px; background: #ff5b6e; display: inline-block; flex: 0 0 8px; }
+  .fb-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+  .fb-badge { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgba(138,180,248,0.15); color: #9fc2ff; border: 1px solid rgba(138,180,248,0.28); }
+  .fb-msg { font-size: 13.5px; color: #eceff8; line-height: 1.45; white-space: pre-wrap; margin: 8px 0 10px; }
+  .fb-note-input { margin-bottom: 8px; padding: 9px 11px; font-size: 13px; border-radius: 10px; }
   .code-box {
     background: #080a10; border: 1px solid rgba(48,209,88,0.45);
     border-radius: 16px; padding: 16px; text-align: center; margin: 12px 0;
@@ -292,6 +303,26 @@ export function renderAdminPhoneAppHtml(): string {
       <p id="reqEmptyText" style="margin-bottom:4px;">No pending requests right now.</p>
       <div id="reqList"></div>
     </div>
+
+    <!-- Synced Feedback & Problem Reports Inbox -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:4px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <h2 id="fbTitle" style="margin:0;">Feedback &amp; Reports</h2>
+          <span id="fbUnreadPill" class="pill pill-warn hidden">0</span>
+        </div>
+        <button id="fbRefreshBtn" type="button" class="btn-ghost btn-sm">Refresh</button>
+      </div>
+      <div id="fbFilterBar" class="fb-chips">
+        <button type="button" class="fb-chip active" data-fb-filter="all">All</button>
+        <button type="button" class="fb-chip" data-fb-filter="unread">Unread</button>
+        <button type="button" class="fb-chip" data-fb-filter="open">Open</button>
+        <button type="button" class="fb-chip" data-fb-filter="in_progress">In Progress</button>
+        <button type="button" class="fb-chip" data-fb-filter="resolved">Resolved</button>
+      </div>
+      <p id="fbEmptyText" style="margin-bottom:4px;">No feedback reports yet.</p>
+      <div id="fbList"></div>
+    </div>
   </div>
 
   <div class="muted">Andromeda Cloud · Direct Apple/Google Push · 100% Free</div>
@@ -308,6 +339,8 @@ let adminToken = localStorage.getItem(TOKEN_KEY) || "";
 let swReg = null;
 let cachedAdminPasscode = "";
 let adminPassVisible = false;
+let activeFbFilter = "all";
+const isFr = (navigator.language || "").toLowerCase().startsWith("fr");
 
 function copyTextFast(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -538,6 +571,138 @@ function escapeHtml(s) {
   return String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 }
 
+function fbCategoryLabel(cat) {
+  const mapEn = { bug: "Bug / Crash", playback: "Playback / Stream", live_sports: "Live Sports", feature: "Feature Idea", other: "Other" };
+  const mapFr = { bug: "Bug / Plantage", playback: "Lecture / Flux", live_sports: "Sports en direct", feature: "Suggestion", other: "Autre" };
+  return (isFr ? mapFr : mapEn)[cat] || cat || "Other";
+}
+
+function fbPlatformLabel(p) {
+  if (p === "android-tv") return "Android TV";
+  if (p === "macos") return "macOS";
+  if (p === "windows") return "Windows";
+  return p || "Andromeda";
+}
+
+function fbStatusLabel(st) {
+  const mapEn = { open: "Open", in_progress: "In Progress", resolved: "Resolved" };
+  const mapFr = { open: "Ouvert", in_progress: "En cours", resolved: "Résolu" };
+  return (isFr ? mapFr : mapEn)[st] || st;
+}
+
+async function refreshFeedbackReports() {
+  const listEl = $("fbList");
+  const emptyEl = $("fbEmptyText");
+  const pillEl = $("fbUnreadPill");
+  try {
+    let qs = "";
+    if (activeFbFilter === "unread") qs = "?unreadOnly=1";
+    else if (activeFbFilter !== "all") qs = "?status=" + encodeURIComponent(activeFbFilter);
+    const data = await apiFetch("/admin/feedback" + qs);
+    const unreadCount = Number(data.unreadCount || 0);
+    const openCount = Number(data.openCount || 0);
+    if (unreadCount > 0) {
+      pillEl.textContent = unreadCount + (isFr ? " non lu(s)" : " unread");
+      pillEl.classList.remove("hidden");
+    } else {
+      pillEl.classList.add("hidden");
+    }
+    const filterButtons = $("fbFilterBar").querySelectorAll("[data-fb-filter]");
+    filterButtons.forEach((b) => {
+      const f = b.getAttribute("data-fb-filter");
+      b.classList.toggle("active", f === activeFbFilter);
+      if (f === "unread") b.textContent = (isFr ? "Non lus" : "Unread") + (unreadCount > 0 ? " (" + unreadCount + ")" : "");
+      if (f === "open") b.textContent = (isFr ? "Ouverts" : "Open") + (openCount > 0 ? " (" + openCount + ")" : "");
+      if (f === "all") b.textContent = isFr ? "Tous" : "All";
+      if (f === "in_progress") b.textContent = isFr ? "En cours" : "In Progress";
+      if (f === "resolved") b.textContent = isFr ? "Résolus" : "Resolved";
+    });
+    const reports = data.reports || [];
+    listEl.innerHTML = "";
+    if (!reports.length) {
+      emptyEl.textContent = isFr ? "Aucun signalement dans cette vue." : "No reports match this filter.";
+      emptyEl.classList.remove("hidden");
+      return;
+    }
+    emptyEl.classList.add("hidden");
+    for (const r of reports) {
+      const div = document.createElement("div");
+      div.className = "req-item";
+      const dt = r.createdAt ? new Date(r.createdAt).toLocaleString() : "";
+      const subj = r.subject ? '<div style="font-weight:700;color:#fff;margin-top:4px;">' + escapeHtml(r.subject) + "</div>" : "";
+      const dot = r.isRead ? "" : '<span class="fb-dot" title="Unread"></span>';
+      div.innerHTML =
+        '<div class="req-top">' +
+          '<div style="display:flex;align-items:center;gap:7px;">' + dot + '<span class="req-name">' + escapeHtml(r.username || r.profileName || "User") + "</span></div>" +
+          '<span class="pill ' + (r.status === "resolved" ? "pill-ok" : "pill-warn") + '">' + escapeHtml(fbStatusLabel(r.status)) + "</span>" +
+        "</div>" +
+        '<div class="fb-badges">' +
+          '<span class="fb-badge">' + escapeHtml(fbCategoryLabel(r.category)) + "</span>" +
+          '<span class="fb-badge">' + escapeHtml(fbPlatformLabel(r.platform)) + (r.appVersion ? " · v" + escapeHtml(r.appVersion) : "") + "</span>" +
+          (dt ? '<span class="fb-badge">' + escapeHtml(dt) + "</span>" : "") +
+        "</div>" +
+        subj +
+        '<div class="fb-msg">' + escapeHtml(r.message) + "</div>" +
+        '<input type="text" class="fb-note-input" data-note-input="' + escapeHtml(r.id) + '" value="' + escapeHtml(r.adminNote || "") + '" placeholder="' + (isFr ? "Note interne admin..." : "Internal admin note...") + '">' +
+        '<div class="fb-chips" style="margin:6px 0 0;">' +
+          '<button type="button" class="btn-ghost btn-sm" data-fb-read="' + escapeHtml(r.id) + '" data-next-read="' + (r.isRead ? "0" : "1") + '">' + (r.isRead ? (isFr ? "Marquer non lu" : "Mark Unread") : (isFr ? "Marquer lu" : "Mark Read")) + "</button>" +
+          '<button type="button" class="btn-ghost btn-sm" data-fb-status="' + escapeHtml(r.id) + '" data-next-status="open">' + (isFr ? "Ouvert" : "Open") + "</button>" +
+          '<button type="button" class="btn-ghost btn-sm" data-fb-status="' + escapeHtml(r.id) + '" data-next-status="in_progress">' + (isFr ? "En cours" : "In Progress") + "</button>" +
+          '<button type="button" class="btn-green btn-sm" data-fb-status="' + escapeHtml(r.id) + '" data-next-status="resolved">' + (isFr ? "Résolu" : "Resolved") + "</button>" +
+          '<button type="button" class="btn-blue btn-sm" data-fb-savenote="' + escapeHtml(r.id) + '">' + (isFr ? "Enregistrer note" : "Save Note") + "</button>" +
+          '<button type="button" class="btn-danger btn-sm" data-fb-del="' + escapeHtml(r.id) + '">' + (isFr ? "Supprimer" : "Delete") + "</button>" +
+        "</div>";
+      listEl.appendChild(div);
+    }
+    listEl.querySelectorAll("[data-fb-read]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-fb-read");
+        const nextRead = btn.getAttribute("data-next-read") === "1";
+        btn.disabled = true;
+        try {
+          await apiFetch("/admin/feedback/" + encodeURIComponent(id), { method: "PATCH", body: { isRead: nextRead } });
+          await refreshFeedbackReports();
+        } catch (e) { showFeedback(e.message, true); btn.disabled = false; }
+      });
+    });
+    listEl.querySelectorAll("[data-fb-status]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-fb-status");
+        const nextStatus = btn.getAttribute("data-next-status");
+        btn.disabled = true;
+        try {
+          await apiFetch("/admin/feedback/" + encodeURIComponent(id), { method: "PATCH", body: { status: nextStatus, isRead: true } });
+          await refreshFeedbackReports();
+        } catch (e) { showFeedback(e.message, true); btn.disabled = false; }
+      });
+    });
+    listEl.querySelectorAll("[data-fb-savenote]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-fb-savenote");
+        const inp = listEl.querySelector('[data-note-input="' + CSS.escape(id) + '"]');
+        btn.disabled = true;
+        try {
+          await apiFetch("/admin/feedback/" + encodeURIComponent(id), { method: "PATCH", body: { adminNote: inp ? inp.value.trim() : "", isRead: true } });
+          await refreshFeedbackReports();
+        } catch (e) { showFeedback(e.message, true); btn.disabled = false; }
+      });
+    });
+    listEl.querySelectorAll("[data-fb-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-fb-del");
+        if (!confirm(isFr ? "Supprimer ce signalement ?" : "Delete this report?")) return;
+        btn.disabled = true;
+        try {
+          await apiFetch("/admin/feedback/" + encodeURIComponent(id), { method: "DELETE" });
+          await refreshFeedbackReports();
+        } catch (e) { showFeedback(e.message, true); btn.disabled = false; }
+      });
+    });
+  } catch (e) {
+    showFeedback(e.message, true);
+  }
+}
+
 function renderAuthState() {
   if (isIOS && !isStandalone) {
     $("iosInstallCard").classList.remove("hidden");
@@ -558,6 +723,7 @@ function renderAuthState() {
     $("logoutBtn").classList.remove("hidden");
     refreshPushStatus();
     refreshRequests();
+    refreshFeedbackReports();
   }
 }
 
@@ -674,6 +840,17 @@ $("toggleAdminPassBtn").addEventListener("click", () => {
   renderAdminPasscodeCard();
 });
 $("refreshBtn").addEventListener("click", () => refreshRequests());
+$("fbRefreshBtn").addEventListener("click", () => refreshFeedbackReports());
+$("fbFilterBar").querySelectorAll("[data-fb-filter]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    activeFbFilter = btn.getAttribute("data-fb-filter") || "all";
+    refreshFeedbackReports();
+  });
+});
+if (isFr) {
+  $("fbTitle").textContent = "Signalements et avis";
+  $("fbRefreshBtn").textContent = "Actualiser";
+}
 $("logoutBtn").addEventListener("click", () => {
   adminToken = "";
   cachedAdminPasscode = "";

@@ -12,7 +12,9 @@ import kotlin.random.Random
 expect fun createPlatformHttpClient(): HttpClient
 expect val supportsLocalFilePicker: Boolean
 expect val platformDeviceLabel: String
+expect val platformFeedbackKey: String
 expect suspend fun pickLocalProfileImage(profileId: String): String?
+expect fun showNativeDesktopNotification(title: String, body: String)
 
 interface TextFileStore {
     fun readText(): String?

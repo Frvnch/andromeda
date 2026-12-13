@@ -44,6 +44,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,6 +59,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -223,7 +226,6 @@ fun HomeScreen(
 
     val isTv = LocalIsTvDevice.current
     val reduceAnimations = LocalReduceAnimations.current
-    val platformContext = LocalPlatformContext.current
     val strings = LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val viewStateStore = LocalBrowseViewStateStore.current
@@ -233,11 +235,14 @@ fun HomeScreen(
     val pageKey = "tab_${NavTab.HOME.name}"
     val pendingFocusKey = rememberPendingFocusKeyFor(pageKey)
     val listState = rememberPersistentLazyListState(key = pageKey, itemCount = rows.size + 1)
-    val isHeroVisible by remember {
+    val isHeroVisibleState = remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 260
         }
     }
+    // Held as a MutableState and read strictly inside HomeHeroShowcase so hero auto-advance,
+    // enrichment, and Desktop shelf-hover updates never recompose HomeScreen or any shelf rows.
+    val pendingFocusHeroState = remember { mutableStateOf<MediaItem?>(null) }
 
     fun snapHomeToTop() {
         if (!isTv) return
@@ -277,99 +282,26 @@ fun HomeScreen(
             }
         }
     }
-    val heroHorizontalScrim = remember {
-        Brush.horizontalGradient(
-            0.0f to CouchColors.BgVoid,
-            0.26f to CouchColors.BgVoid.copy(alpha = 0.86f),
-            0.52f to CouchColors.BgVoid.copy(alpha = 0.44f),
-            0.78f to Color.Transparent,
-            1.0f to Color.Transparent,
+
+    val partitionedRows = remember(rows, preferences.homeRowOrder) {
+        val orderedIds = (preferences.homeRowOrder + UserPreferences.DEFAULT_HOME_ROW_ORDER).distinct()
+        val comingSoonRow = rows.firstOrNull { it.id == "discovery_coming_soon" && it.items.isNotEmpty() }
+        val animeHomeRow = rows.firstOrNull { it.id == UserPreferences.ROW_ANIME && it.items.isNotEmpty() }
+        val otherCatalogRows = rows.filter {
+            it.items.isNotEmpty() &&
+                it.id != "discovery_coming_soon" &&
+                it.id != UserPreferences.ROW_ANIME
+        }
+        val movieCatalogRows = otherCatalogRows.filter { it.mediaType == MediaType.MOVIE }
+        val seriesCatalogRows = otherCatalogRows.filter { it.mediaType == MediaType.SERIES }
+        HomePartitionedRows(
+            orderedIds = orderedIds,
+            comingSoonRow = comingSoonRow,
+            animeHomeRow = animeHomeRow,
+            otherCatalogRows = otherCatalogRows,
+            movieCatalogRows = movieCatalogRows,
+            seriesCatalogRows = seriesCatalogRows,
         )
-    }
-    val heroBottomScrim = remember {
-        Brush.verticalGradient(
-            0.0f to Color.Transparent,
-            0.54f to Color.Transparent,
-            0.80f to CouchColors.BgVoid.copy(alpha = 0.72f),
-            1.0f to CouchColors.BgVoid,
-        )
-    }
-
-    var carouselIndex by remember(heroSlides.size) { mutableIntStateOf(0) }
-    val safeIndex = if (heroSlides.isNotEmpty()) carouselIndex.coerceIn(0, heroSlides.lastIndex) else 0
-    var pendingFocusHero by remember { mutableStateOf<MediaItem?>(null) }
-    var focusedShelfHero by remember { mutableStateOf<MediaItem?>(null) }
-    val enrichedHeroMap = remember { mutableStateMapOf<String, MediaItem>() }
-
-    val heroInteraction = remember { MutableInteractionSource() }
-    val heroHovered by heroInteraction.collectIsHoveredAsState()
-
-    val baseHero: MediaItem? = focusedShelfHero ?: heroSlides.getOrNull(safeIndex)
-    val targetHero: MediaItem? = baseHero?.let { enrichedHeroMap["${it.type}:${it.id}"] ?: it }
-    // Committed hero stays solidly displayed (backdrop + logo + metadata in lockstep) until the
-    // incoming slide's backdrop and title logo finish decoding off the main thread.
-    var committedHero by remember { mutableStateOf<MediaItem?>(null) }
-    val activeHero: MediaItem? = committedHero ?: targetHero
-
-    // Auto-advance the top Hero Carousel every 7.5 seconds unless hovering, browsing shelf focus,
-    // or scrolled past the hero section (pauses hidden rotation on Chromecast & Desktop).
-    LaunchedEffect(heroSlides.size, safeIndex, heroHovered, focusedShelfHero, isHeroVisible) {
-        if (heroSlides.size <= 1 || heroHovered || focusedShelfHero != null || !isHeroVisible) {
-            return@LaunchedEffect
-        }
-        delay(7_500L)
-        carouselIndex = (safeIndex + 1) % heroSlides.size
-    }
-
-    // Enrich current slide & pre-warm the next slide (metadata + decoded w780 backdrop + clearlogo)
-    // in the background so both auto-advance and manual Next/Prev transitions are zero-blink instant.
-    LaunchedEffect(baseHero?.id, safeIndex, heroSlides.size, isHeroVisible, isTv, platformContext) {
-        val cur = baseHero ?: return@LaunchedEffect
-        val curKey = "${cur.type}:${cur.id}"
-        val enrichedCur = if (curKey !in enrichedHeroMap) {
-            onEnrichItem(cur).also { enrichedHeroMap[curKey] = it }
-        } else {
-            enrichedHeroMap.getValue(curKey)
-        }
-        // Keep committedHero metadata enriched in-place when it matches the currently shown slide
-        if (committedHero != null &&
-            committedHero?.id == enrichedCur.id &&
-            committedHero?.type == enrichedCur.type &&
-            committedHero != enrichedCur
-        ) {
-            preloadOptimizedImage(platformContext, enrichedCur.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
-            committedHero = enrichedCur
-        }
-        if (heroSlides.size > 1 && focusedShelfHero == null && isHeroVisible) {
-            val next = heroSlides[(safeIndex + 1) % heroSlides.size]
-            val nextKey = "${next.type}:${next.id}"
-            val enrichedNext = if (nextKey !in enrichedHeroMap) {
-                onEnrichItem(next).also { enrichedHeroMap[nextKey] = it }
-            } else {
-                enrichedHeroMap.getValue(nextKey)
-            }
-            val nextArt = enrichedNext.backdropUrl ?: enrichedNext.posterUrl
-            coroutineScope {
-                val artJob = async {
-                    preloadOptimizedImage(platformContext, nextArt, tvWidthPx = 960, tvHeightPx = 540, isTv = isTv)
-                }
-                val logoJob = async {
-                    preloadOptimizedImage(platformContext, enrichedNext.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
-                }
-                artJob.await()
-                logoJob.await()
-            }
-        }
-    }
-
-    LaunchedEffect(pendingFocusHero?.id) {
-        val target = pendingFocusHero ?: return@LaunchedEffect
-        delay(220L)
-        focusedShelfHero = target
-        val key = "${target.type}:${target.id}"
-        if (key !in enrichedHeroMap) {
-            enrichedHeroMap[key] = onEnrichItem(target)
-        }
     }
 
     if (loading && rows.isEmpty()) {
@@ -387,6 +319,10 @@ fun HomeScreen(
         return
     }
 
+    val desktopShelfFocusCallback: (MediaItem) -> Unit = remember(isTv) {
+        if (isTv) NoOpHeroFocus else { focused -> pendingFocusHeroState.value = focused }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -397,208 +333,48 @@ fun HomeScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 56.dp),
         ) {
-            // Single seamless Apple TV+ / SweetFox Full-Bleed Hero Carousel
-            item(key = "hero_showcase") {
-                val targetArtUrl = targetHero?.backdropUrl ?: targetHero?.posterUrl
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (isTv) 444.dp else 512.dp)
-                        .then(
-                            if (isTv) {
-                                Modifier.onFocusChanged { state ->
-                                    if (state.hasFocus) snapHomeToTop()
-                                }
-                            } else {
-                                Modifier.hoverable(heroInteraction)
-                            },
-                        ),
-                ) {
-                    ZeroBlinkHeroBackdrop(
-                        targetHero = targetHero,
-                        targetArtUrl = targetArtUrl,
-                        isTv = isTv,
-                        reduceAnimations = reduceAnimations,
-                        onCommitHero = { readyHero -> committedHero = readyHero },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-
-                    // Top vignette fade is rendered seamlessly by the overlaid Full-Width Inline TopNavBar
-
-                    // Horizontal multi-stop gradient scrim
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(heroHorizontalScrim),
-                    )
-
-                    // Bottom seamless blend into obsidian canvas
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(heroBottomScrim),
-                    )
-
-                    val heroOverlayModifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 48.dp, end = 240.dp, bottom = 28.dp)
-                        .widthIn(max = 580.dp)
-                    if (isTv || reduceAnimations) {
-                        HeroShowcaseOverlay(
-                            item = activeHero,
-                            playFocusRequester = heroPrimaryFocus,
-                            onUpToTopNav = { navCoordinator.focusTopNav() },
-                            onPlay = {
-                                playbackReturnFocus.requester = heroPrimaryFocus
-                                activeHero?.let(onPlayNow)
-                            },
-                            onTrailer = {
-                                val yt = activeHero?.trailerYoutubeId
-                                if (activeHero != null && !yt.isNullOrBlank()) onPlayTrailer(activeHero, yt)
-                            },
-                            onMoreInfo = { activeHero?.let(onOpenDetail) },
-                            modifier = heroOverlayModifier,
-                        )
-                    } else {
-                        Crossfade(
-                            targetState = activeHero,
-                            animationSpec = tween(durationMillis = 280),
-                            label = "heroMeta",
-                            modifier = heroOverlayModifier,
-                        ) { shownHero ->
-                            HeroShowcaseOverlay(
-                                item = shownHero,
-                                playFocusRequester = heroPrimaryFocus,
-                                onUpToTopNav = { navCoordinator.focusTopNav() },
-                                onPlay = {
-                                    playbackReturnFocus.requester = heroPrimaryFocus
-                                    shownHero?.let(onPlayNow)
-                                },
-                                onTrailer = {
-                                    val yt = shownHero?.trailerYoutubeId
-                                    if (shownHero != null && !yt.isNullOrBlank()) onPlayTrailer(shownHero, yt)
-                                },
-                                onMoreInfo = { shownHero?.let(onOpenDetail) },
-                            )
-                        }
-                    }
-
-                    // Interactive Carousel Controls: Previous · Animated Pill Dots · Next
-                    if (heroSlides.size > 1) {
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 48.dp, bottom = 32.dp)
-                                .then(
-                                    if (isTv) {
-                                        Modifier.onPreviewKeyEvent { ev ->
-                                            if (ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
-                                                navCoordinator.focusTopNav()
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .liquidGlassSurface(
-                                    shape = RoundedCornerShape(22.dp),
-                                    tint = Color(0xA60D0F16),
-                                    elevation = 10.dp,
-                                )
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            TvIconCircleButton(
-                                icon = Icons.Rounded.ChevronLeft,
-                                contentDescription = strings.homePrevSlideDesc,
-                                sizeDp = 30,
-                                onClick = {
-                                    focusedShelfHero = null
-                                    pendingFocusHero = null
-                                    carouselIndex = (safeIndex - 1 + heroSlides.size) % heroSlides.size
-                                },
-                            )
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            ) {
-                                heroSlides.indices.forEach { idx ->
-                                    val selected = focusedShelfHero == null && idx == safeIndex
-                                    val pillWidth = if (reduceAnimations) {
-                                        if (selected) 22.dp else 7.dp
-                                    } else {
-                                        animateDpAsState(
-                                            targetValue = if (selected) 22.dp else 7.dp,
-                                            animationSpec = tween(durationMillis = 260),
-                                            label = "heroDotW",
-                                        ).value
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .width(pillWidth)
-                                            .height(7.dp)
-                                            .clip(CircleShape)
-                                            .background(if (selected) Color.White else Color(0x55FFFFFF))
-                                            .then(
-                                                if (isTv) {
-                                                    // Prevent 7 invisible 7dp focus stops on TV remote
-                                                    Modifier.focusProperties { canFocus = false }
-                                                } else {
-                                                    Modifier.clickable {
-                                                        focusedShelfHero = null
-                                                        pendingFocusHero = null
-                                                        carouselIndex = idx
-                                                    }
-                                                },
-                                            ),
-                                    )
-                                }
-                            }
-
-                            TvIconCircleButton(
-                                icon = Icons.Rounded.ChevronRight,
-                                contentDescription = strings.homeNextSlideDesc,
-                                sizeDp = 30,
-                                onClick = {
-                                    focusedShelfHero = null
-                                    pendingFocusHero = null
-                                    carouselIndex = (safeIndex + 1) % heroSlides.size
-                                },
-                            )
-                        }
-                    }
-                }
+            // Single seamless Apple TV+ / SweetFox Full-Bleed Hero Carousel (isolated recomposition boundary)
+            item(key = "hero_showcase", contentType = "hero_showcase") {
+                HomeHeroShowcase(
+                    heroSlides = heroSlides,
+                    isTv = isTv,
+                    reduceAnimations = reduceAnimations,
+                    isHeroVisibleState = isHeroVisibleState,
+                    pendingFocusHeroState = pendingFocusHeroState,
+                    heroPrimaryFocus = heroPrimaryFocus,
+                    onSnapHomeToTop = ::snapHomeToTop,
+                    onUpToTopNav = { navCoordinator.focusTopNav() },
+                    onEnrichItem = onEnrichItem,
+                    onOpenDetail = onOpenDetail,
+                    onPlayNow = onPlayNow,
+                    onPlayTrailer = onPlayTrailer,
+                )
             }
 
-            val orderedIds = (preferences.homeRowOrder + UserPreferences.DEFAULT_HOME_ROW_ORDER).distinct()
-            val comingSoonRow = rows.firstOrNull { it.id == "discovery_coming_soon" && it.items.isNotEmpty() }
-            val animeHomeRow = rows.firstOrNull { it.id == UserPreferences.ROW_ANIME && it.items.isNotEmpty() }
-            val otherCatalogRows = rows.filter {
-                it.items.isNotEmpty() &&
-                    it.id != "discovery_coming_soon" &&
-                    it.id != UserPreferences.ROW_ANIME
-            }
-            val movieCatalogRows = otherCatalogRows.filter { it.mediaType == MediaType.MOVIE }
-            val seriesCatalogRows = otherCatalogRows.filter { it.mediaType == MediaType.SERIES }
+            val orderedIds = partitionedRows.orderedIds
+            val comingSoonRow = partitionedRows.comingSoonRow
+            val animeHomeRow = partitionedRows.animeHomeRow
+            val otherCatalogRows = partitionedRows.otherCatalogRows
+            val movieCatalogRows = partitionedRows.movieCatalogRows
+            val seriesCatalogRows = partitionedRows.seriesCatalogRows
             val emittedRowIds = HashSet<String>()
 
             // Render Home rows in user-configured Settings > Home page order, strictly hiding any 0-item rows (SPEC §1 & §5)
             orderedIds.forEach { slotId ->
                 when (slotId) {
                     UserPreferences.ROW_CONTINUE_WATCHING -> if (unifiedWatching.isNotEmpty()) {
-                        item(key = "cw_shelf") {
+                        item(key = "cw_shelf", contentType = "cw_shelf") {
                             FluidShelfSection(
                                 title = strings.rowContinueWatching,
                                 axisLockDesktopScroll = isDesktop,
                                 topPadding = 6.dp,
                                 shelfStateKey = "${pageKey}::cw_shelf",
                             ) {
-                                items(unifiedWatching, key = { it.key }) { entry ->
+                                items(
+                                    items = unifiedWatching,
+                                    key = { it.key },
+                                    contentType = { if (it is HomeWatchingEntry.Local) "cw_local" else "cw_simkl" },
+                                ) { entry ->
                                     val cardKey = "cw_${entry.key}"
                                     val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
                                     val cardFocus = restoreFocus ?: remember(cardKey) { FocusRequester() }
@@ -651,7 +427,7 @@ fun HomeScreen(
                     }
 
                     UserPreferences.ROW_SIMKL_RECOMMENDATIONS -> if (simklConnected && simklRecommendations.isNotEmpty()) {
-                        item(key = "simkl_recs_shelf") {
+                        item(key = "simkl_recs_shelf", contentType = "poster_shelf") {
                             val moreKey = "more_simkl_recs"
                             val moreFocus = rememberCardRestoreFocusRequester(pageKey, moreKey, pendingFocusKey)
                             FluidShelfSection(
@@ -690,7 +466,11 @@ fun HomeScreen(
                                     }
                                 },
                             ) {
-                                items(simklRecommendations, key = { "rec_${it.type}_${it.canonicalKey()}" }) { media ->
+                                items(
+                                    items = simklRecommendations,
+                                    key = { "rec_${it.type}_${it.canonicalKey()}" },
+                                    contentType = { "poster_card" },
+                                ) { media ->
                                     val cardKey = "rec_${media.type}:${media.canonicalKey()}"
                                     val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
                                     PosterCard(
@@ -701,7 +481,7 @@ fun HomeScreen(
                                             viewStateStore.recordClickedCard(pageKey, cardKey)
                                             onOpenDetail(media)
                                         },
-                                        onFocused = if (isTv) NoOpHeroFocus else { focused -> pendingFocusHero = focused },
+                                        onFocused = desktopShelfFocusCallback,
                                     )
                                 }
                             }
@@ -713,7 +493,7 @@ fun HomeScreen(
 
                     UserPreferences.ROW_UPCOMING_AIRING -> if (comingSoonRow != null) {
                         emittedRowIds.add(comingSoonRow.id)
-                        item(key = comingSoonRow.id) {
+                        item(key = comingSoonRow.id, contentType = "poster_shelf") {
                             HomePosterShelf(
                                 row = comingSoonRow.copy(title = strings.rowUpcomingAiring),
                                 pageKey = pageKey,
@@ -722,14 +502,14 @@ fun HomeScreen(
                                 isDesktop = isDesktop,
                                 onOpenDetail = onOpenDetail,
                                 onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                onFocused = if (isTv) NoOpHeroFocus else { focused -> pendingFocusHero = focused },
+                                onFocused = desktopShelfFocusCallback,
                             )
                         }
                     }
 
                     UserPreferences.ROW_TRENDING_MOVIES -> movieCatalogRows.firstOrNull { it.id !in emittedRowIds }?.let { row ->
                         emittedRowIds.add(row.id)
-                        item(key = row.id) {
+                        item(key = row.id, contentType = "poster_shelf") {
                             HomePosterShelf(
                                 row = row,
                                 pageKey = pageKey,
@@ -738,14 +518,14 @@ fun HomeScreen(
                                 isDesktop = isDesktop,
                                 onOpenDetail = onOpenDetail,
                                 onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                onFocused = if (isTv) NoOpHeroFocus else { focused -> pendingFocusHero = focused },
+                                onFocused = desktopShelfFocusCallback,
                             )
                         }
                     }
 
                     UserPreferences.ROW_TRENDING_SERIES -> seriesCatalogRows.firstOrNull { it.id !in emittedRowIds }?.let { row ->
                         emittedRowIds.add(row.id)
-                        item(key = row.id) {
+                        item(key = row.id, contentType = "poster_shelf") {
                             HomePosterShelf(
                                 row = row,
                                 pageKey = pageKey,
@@ -754,7 +534,7 @@ fun HomeScreen(
                                 isDesktop = isDesktop,
                                 onOpenDetail = onOpenDetail,
                                 onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                onFocused = if (isTv) NoOpHeroFocus else { focused -> pendingFocusHero = focused },
+                                onFocused = desktopShelfFocusCallback,
                             )
                         }
                     }
@@ -763,7 +543,7 @@ fun HomeScreen(
                         preferences.isCategoryEnabled(ContentCategory.ANIME) && animeHomeRow != null
                     ) {
                         emittedRowIds.add(animeHomeRow.id)
-                        item(key = animeHomeRow.id) {
+                        item(key = animeHomeRow.id, contentType = "poster_shelf") {
                             HomePosterShelf(
                                 row = animeHomeRow,
                                 pageKey = pageKey,
@@ -772,7 +552,7 @@ fun HomeScreen(
                                 isDesktop = isDesktop,
                                 onOpenDetail = onOpenDetail,
                                 onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                onFocused = if (isTv) NoOpHeroFocus else { focused -> pendingFocusHero = focused },
+                                onFocused = desktopShelfFocusCallback,
                             )
                         }
                     }
@@ -781,7 +561,11 @@ fun HomeScreen(
 
             // Remaining non-empty catalog rows (never emit empty rows!)
             val remainingRows = otherCatalogRows.filter { it.id !in emittedRowIds && it.items.isNotEmpty() }
-            items(remainingRows, key = { it.id }) { row ->
+            items(
+                items = remainingRows,
+                key = { it.id },
+                contentType = { "poster_shelf" },
+            ) { row ->
                 HomePosterShelf(
                     row = row,
                     pageKey = pageKey,
@@ -790,14 +574,14 @@ fun HomeScreen(
                     isDesktop = isDesktop,
                     onOpenDetail = onOpenDetail,
                     onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                    onFocused = if (isTv) NoOpHeroFocus else { focused -> pendingFocusHero = focused },
+                    onFocused = desktopShelfFocusCallback,
                 )
             }
 
             // Personal Simkl Watchlist rows (only shown when connected AND non-empty — zero empty placeholders!)
             if (simklConnected) {
                 if (simklPlanToWatch.movies.isNotEmpty()) {
-                    item(key = "simkl_ptw_movies") {
+                    item(key = "simkl_ptw_movies", contentType = "poster_shelf") {
                         HomePosterShelf(
                             row = CatalogRow(
                                 id = "simkl_ptw_movies",
@@ -812,12 +596,12 @@ fun HomeScreen(
                             isDesktop = isDesktop,
                             onOpenDetail = onOpenDetail,
                             onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                            onFocused = if (isTv) NoOpHeroFocus else { focused -> pendingFocusHero = focused },
+                            onFocused = desktopShelfFocusCallback,
                         )
                     }
                 }
                 if (simklPlanToWatch.shows.isNotEmpty()) {
-                    item(key = "simkl_ptw_shows") {
+                    item(key = "simkl_ptw_shows", contentType = "poster_shelf") {
                         HomePosterShelf(
                             row = CatalogRow(
                                 id = "simkl_ptw_shows",
@@ -832,10 +616,303 @@ fun HomeScreen(
                             isDesktop = isDesktop,
                             onOpenDetail = onOpenDetail,
                             onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                            onFocused = if (isTv) NoOpHeroFocus else { focused -> pendingFocusHero = focused },
+                            onFocused = desktopShelfFocusCallback,
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+private data class HomePartitionedRows(
+    val orderedIds: List<String>,
+    val comingSoonRow: CatalogRow?,
+    val animeHomeRow: CatalogRow?,
+    val otherCatalogRows: List<CatalogRow>,
+    val movieCatalogRows: List<CatalogRow>,
+    val seriesCatalogRows: List<CatalogRow>,
+)
+
+/**
+ * Isolated hero showcase composable so 7.5s carousel rotation, metadata enrichment, and slide
+ * transitions recompose strictly this header slot instead of the entire HomeScreen + LazyColumn.
+ */
+@Composable
+private fun HomeHeroShowcase(
+    heroSlides: List<MediaItem>,
+    isTv: Boolean,
+    reduceAnimations: Boolean,
+    isHeroVisibleState: State<Boolean>,
+    pendingFocusHeroState: MutableState<MediaItem?>,
+    heroPrimaryFocus: FocusRequester,
+    onSnapHomeToTop: () -> Unit,
+    onUpToTopNav: () -> Boolean,
+    onEnrichItem: suspend (MediaItem) -> MediaItem,
+    onOpenDetail: (MediaItem) -> Unit,
+    onPlayNow: (MediaItem) -> Unit,
+    onPlayTrailer: (MediaItem, String) -> Unit,
+) {
+    val platformContext = LocalPlatformContext.current
+    val strings = LocalAppStrings.current
+    val playbackReturnFocus = LocalPlaybackReturnFocus.current
+    val isHeroVisible = isHeroVisibleState.value
+
+    val heroHorizontalScrim = remember {
+        Brush.horizontalGradient(
+            0.0f to CouchColors.BgVoid,
+            0.26f to CouchColors.BgVoid.copy(alpha = 0.86f),
+            0.52f to CouchColors.BgVoid.copy(alpha = 0.44f),
+            0.78f to Color.Transparent,
+            1.0f to Color.Transparent,
+        )
+    }
+    val heroBottomScrim = remember {
+        Brush.verticalGradient(
+            0.0f to Color.Transparent,
+            0.54f to Color.Transparent,
+            0.80f to CouchColors.BgVoid.copy(alpha = 0.72f),
+            1.0f to CouchColors.BgVoid,
+        )
+    }
+
+    var carouselIndex by remember(heroSlides.size) { mutableIntStateOf(0) }
+    val safeIndex = if (heroSlides.isNotEmpty()) carouselIndex.coerceIn(0, heroSlides.lastIndex) else 0
+    var focusedShelfHero by remember { mutableStateOf<MediaItem?>(null) }
+    val enrichedHeroMap = remember { mutableStateMapOf<String, MediaItem>() }
+
+    val heroInteraction = remember { MutableInteractionSource() }
+    val heroHovered by heroInteraction.collectIsHoveredAsState()
+
+    val baseHero: MediaItem? = focusedShelfHero ?: heroSlides.getOrNull(safeIndex)
+    val targetHero: MediaItem? = baseHero?.let { enrichedHeroMap["${it.type}:${it.id}"] ?: it }
+    var committedHero by remember { mutableStateOf<MediaItem?>(null) }
+    val activeHero: MediaItem? = committedHero ?: targetHero
+
+    LaunchedEffect(heroSlides.size, safeIndex, heroHovered, focusedShelfHero, isHeroVisible) {
+        if (heroSlides.size <= 1 || heroHovered || focusedShelfHero != null || !isHeroVisible) {
+            return@LaunchedEffect
+        }
+        delay(7_500L)
+        carouselIndex = (safeIndex + 1) % heroSlides.size
+    }
+
+    LaunchedEffect(baseHero?.id, safeIndex, heroSlides.size, isHeroVisible, isTv, platformContext) {
+        val cur = baseHero ?: return@LaunchedEffect
+        val curKey = "${cur.type}:${cur.id}"
+        val enrichedCur = if (curKey !in enrichedHeroMap) {
+            onEnrichItem(cur).also { enrichedHeroMap[curKey] = it }
+        } else {
+            enrichedHeroMap.getValue(curKey)
+        }
+        if (committedHero != null &&
+            committedHero?.id == enrichedCur.id &&
+            committedHero?.type == enrichedCur.type &&
+            committedHero != enrichedCur
+        ) {
+            preloadOptimizedImage(platformContext, enrichedCur.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
+            committedHero = enrichedCur
+        }
+        if (heroSlides.size > 1 && focusedShelfHero == null && isHeroVisible) {
+            // Defer off-screen next-slide prewarming slightly on TV so initial frame paint stays uncontested
+            if (isTv) delay(450L)
+            val next = heroSlides[(safeIndex + 1) % heroSlides.size]
+            val nextKey = "${next.type}:${next.id}"
+            val enrichedNext = if (nextKey !in enrichedHeroMap) {
+                onEnrichItem(next).also { enrichedHeroMap[nextKey] = it }
+            } else {
+                enrichedHeroMap.getValue(nextKey)
+            }
+            val nextArt = enrichedNext.backdropUrl ?: enrichedNext.posterUrl
+            coroutineScope {
+                val artJob = async {
+                    preloadOptimizedImage(platformContext, nextArt, tvWidthPx = 960, tvHeightPx = 540, isTv = isTv)
+                }
+                val logoJob = async {
+                    preloadOptimizedImage(platformContext, enrichedNext.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
+                }
+                artJob.await()
+                logoJob.await()
+            }
+        }
+    }
+
+    val pendingFocusHero = pendingFocusHeroState.value
+    LaunchedEffect(pendingFocusHero?.id) {
+        val target = pendingFocusHero ?: return@LaunchedEffect
+        delay(180L)
+        focusedShelfHero = target
+        val key = "${target.type}:${target.id}"
+        if (key !in enrichedHeroMap) {
+            enrichedHeroMap[key] = onEnrichItem(target)
+        }
+    }
+
+    val targetArtUrl = targetHero?.backdropUrl ?: targetHero?.posterUrl
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (isTv) 444.dp else 512.dp)
+            .then(
+                if (isTv) {
+                    Modifier.onFocusChanged { state ->
+                        if (state.hasFocus) onSnapHomeToTop()
+                    }
+                } else {
+                    Modifier.hoverable(heroInteraction)
+                },
+            ),
+    ) {
+        ZeroBlinkHeroBackdrop(
+            targetHero = targetHero,
+            targetArtUrl = targetArtUrl,
+            isTv = isTv,
+            reduceAnimations = reduceAnimations,
+            onCommitHero = { readyHero -> committedHero = readyHero },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Combined horizontal + bottom gradient scrims drawn in one pass to cut GPU overdraw on TV
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(heroHorizontalScrim)
+                    drawRect(heroBottomScrim)
+                },
+        )
+
+        val heroOverlayModifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(start = 48.dp, end = 240.dp, bottom = 28.dp)
+            .widthIn(max = 580.dp)
+        if (isTv || reduceAnimations) {
+            HeroShowcaseOverlay(
+                item = activeHero,
+                playFocusRequester = heroPrimaryFocus,
+                onUpToTopNav = onUpToTopNav,
+                onPlay = {
+                    playbackReturnFocus.requester = heroPrimaryFocus
+                    activeHero?.let(onPlayNow)
+                },
+                onTrailer = {
+                    val yt = activeHero?.trailerYoutubeId
+                    if (activeHero != null && !yt.isNullOrBlank()) onPlayTrailer(activeHero, yt)
+                },
+                onMoreInfo = { activeHero?.let(onOpenDetail) },
+                modifier = heroOverlayModifier,
+            )
+        } else {
+            Crossfade(
+                targetState = activeHero,
+                animationSpec = tween(durationMillis = 280),
+                label = "heroMeta",
+                modifier = heroOverlayModifier,
+            ) { shownHero ->
+                HeroShowcaseOverlay(
+                    item = shownHero,
+                    playFocusRequester = heroPrimaryFocus,
+                    onUpToTopNav = onUpToTopNav,
+                    onPlay = {
+                        playbackReturnFocus.requester = heroPrimaryFocus
+                        shownHero?.let(onPlayNow)
+                    },
+                    onTrailer = {
+                        val yt = shownHero?.trailerYoutubeId
+                        if (shownHero != null && !yt.isNullOrBlank()) onPlayTrailer(shownHero, yt)
+                    },
+                    onMoreInfo = { shownHero?.let(onOpenDetail) },
+                )
+            }
+        }
+
+        // Interactive Carousel Controls: Previous · Animated Pill Dots · Next
+        if (heroSlides.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 48.dp, bottom = 32.dp)
+                    .then(
+                        if (isTv) {
+                            Modifier.onPreviewKeyEvent { ev ->
+                                if (ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
+                                    onUpToTopNav()
+                                } else {
+                                    false
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        tint = Color(0xA60D0F16),
+                        elevation = 10.dp,
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TvIconCircleButton(
+                    icon = Icons.Rounded.ChevronLeft,
+                    contentDescription = strings.homePrevSlideDesc,
+                    sizeDp = 30,
+                    onClick = {
+                        focusedShelfHero = null
+                        pendingFocusHeroState.value = null
+                        carouselIndex = (safeIndex - 1 + heroSlides.size) % heroSlides.size
+                    },
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                ) {
+                    heroSlides.indices.forEach { idx ->
+                        val selected = focusedShelfHero == null && idx == safeIndex
+                        val pillWidth = if (reduceAnimations) {
+                            if (selected) 22.dp else 7.dp
+                        } else {
+                            animateDpAsState(
+                                targetValue = if (selected) 22.dp else 7.dp,
+                                animationSpec = tween(durationMillis = 260),
+                                label = "heroDotW",
+                            ).value
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(pillWidth)
+                                .height(7.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) Color.White else Color(0x55FFFFFF))
+                                .then(
+                                    if (isTv) {
+                                        // Prevent 7 invisible 7dp focus stops on TV remote
+                                        Modifier.focusProperties { canFocus = false }
+                                    } else {
+                                        Modifier.clickable {
+                                            focusedShelfHero = null
+                                            pendingFocusHeroState.value = null
+                                            carouselIndex = idx
+                                        }
+                                    },
+                                ),
+                        )
+                    }
+                }
+
+                TvIconCircleButton(
+                    icon = Icons.Rounded.ChevronRight,
+                    contentDescription = strings.homeNextSlideDesc,
+                    sizeDp = 30,
+                    onClick = {
+                        focusedShelfHero = null
+                        pendingFocusHeroState.value = null
+                        carouselIndex = (safeIndex + 1) % heroSlides.size
+                    },
+                )
             }
         }
     }
@@ -931,7 +1008,11 @@ private fun HomePosterShelf(
             )
         },
     ) {
-        items(row.items, key = { "${row.id}_${it.id}" }) { media ->
+        items(
+            items = row.items,
+            key = { "${row.id}_${it.id}" },
+            contentType = { "poster_card" },
+        ) { media ->
             val cardKey = "${row.id}::${media.type}:${media.canonicalKey()}"
             val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
             PosterCard(

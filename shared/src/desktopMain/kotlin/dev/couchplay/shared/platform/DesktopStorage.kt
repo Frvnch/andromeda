@@ -19,6 +19,78 @@ actual val platformDeviceLabel: String = run {
         else -> "Andromeda Desktop"
     }
 }
+actual val platformFeedbackKey: String = run {
+    val os = System.getProperty("os.name").orEmpty().lowercase()
+    when {
+        os.contains("mac") -> "macos"
+        os.contains("win") -> "windows"
+        else -> "macos"
+    }
+}
+
+actual fun showNativeDesktopNotification(title: String, body: String) {
+    val cleanTitle = title.trim().take(120)
+    val cleanBody = body.trim().take(240)
+    if (cleanTitle.isBlank() && cleanBody.isBlank()) return
+    val os = System.getProperty("os.name").orEmpty().lowercase()
+    Thread({
+        runCatching {
+            when {
+                os.contains("mac") -> {
+                    // Pass strings as argv parameters so arbitrary characters never break AppleScript syntax
+                    ProcessBuilder(
+                        "osascript",
+                        "-e",
+                        "on run argv",
+                        "-e",
+                        "display notification (item 2 of argv) with title (item 1 of argv)",
+                        "-e",
+                        "end run",
+                        cleanTitle,
+                        cleanBody,
+                    ).redirectErrorStream(true).start()
+                }
+                os.contains("win") -> {
+                    val psScript = """
+                        try {
+                          [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > ${'$'}null
+                          [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > ${'$'}null
+                          ${'$'}t = [System.Security.SecurityElement]::Escape(${'$'}env:ANDROMEDA_NOTIF_TITLE)
+                          ${'$'}b = [System.Security.SecurityElement]::Escape(${'$'}env:ANDROMEDA_NOTIF_BODY)
+                          ${'$'}xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+                          ${'$'}xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>${'$'}t</text><text>${'$'}b</text></binding></visual></toast>")
+                          ${'$'}toast = New-Object Windows.UI.Notifications.ToastNotification ${'$'}xml
+                          [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("Andromeda").Show(${'$'}toast)
+                        } catch {
+                          Add-Type -AssemblyName System.Windows.Forms
+                          ${'$'}ni = New-Object System.Windows.Forms.NotifyIcon
+                          ${'$'}ni.Icon = [System.Drawing.SystemIcons]::Information
+                          ${'$'}ni.Visible = ${'$'}true
+                          ${'$'}ni.ShowBalloonTip(6000, ${'$'}env:ANDROMEDA_NOTIF_TITLE, ${'$'}env:ANDROMEDA_NOTIF_BODY, [System.Windows.Forms.ToolTipIcon]::Info)
+                          Start-Sleep -Milliseconds 6500
+                          ${'$'}ni.Dispose()
+                        }
+                    """.trimIndent()
+                    val pb = ProcessBuilder(
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        psScript,
+                    ).redirectErrorStream(true)
+                    pb.environment()["ANDROMEDA_NOTIF_TITLE"] = cleanTitle
+                    pb.environment()["ANDROMEDA_NOTIF_BODY"] = cleanBody
+                    pb.start()
+                }
+            }
+        }
+    }, "andromeda-desktop-notif").apply {
+        isDaemon = true
+        start()
+    }
+}
 
 actual suspend fun pickLocalProfileImage(profileId: String): String? = withContext(Dispatchers.IO) {
     val isMac = System.getProperty("os.name").lowercase().contains("mac")

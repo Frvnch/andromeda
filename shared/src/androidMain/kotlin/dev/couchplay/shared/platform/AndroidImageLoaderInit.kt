@@ -17,13 +17,13 @@ import java.util.concurrent.TimeUnit
 
 private val androidTvImageOkHttpClient: OkHttpClient by lazy {
     val dispatcher = Dispatcher().apply {
-        maxRequests = 64
-        maxRequestsPerHost = 16
+        maxRequests = 32
+        maxRequestsPerHost = 8
     }
     OkHttpClient.Builder()
         .dns(ResilientDohDns)
         .dispatcher(dispatcher)
-        .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(10, 2, TimeUnit.MINUTES))
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(20, TimeUnit.SECONDS)
@@ -34,13 +34,14 @@ private val androidTvImageOkHttpClient: OkHttpClient by lazy {
 }
 
 /**
- * Configures Coil 3 once at Android TV startup for reliable, smooth 60 FPS browsing on Chromecast HD:
- * - Uses native OkHttp fetcher with tuned concurrency (`maxRequestsPerHost = 16`, 20s call timeout,
- *   connection pooling) instead of the bare default Ktor3/OkHttp client (`maxRequestsPerHost = 5`)
- *   so scrolling down rows or sideways across carousels never stalls or starves off-screen image loads.
+ * Configures Coil 3 once at Android TV startup for reliable, memory-safe 60 FPS browsing on Chromecast HD:
+ * - Uses native OkHttp fetcher with balanced concurrency (`maxRequests = 32`, `maxRequestsPerHost = 8`,
+ *   20s call timeout, connection pooling) so rapid D-pad scrolling never starves off-screen loads
+ *   or spikes quad-core Chromecast CPU with excessive concurrent JPEG decodes.
  * - Disables `HARDWARE` bitmaps (`allowHardware(false)`) while keeping `RGB_565` (`allowRgb565(true)`)
  *   to halve Mali-G31 decoded bitmap memory without exhausting Chromecast gralloc/hardware-bitmap slots.
- * - Caps memory cache to 20% of RAM and persists a 96 MB disk cache for instant tab & scroll revisits.
+ * - Caps memory cache to 15% of RAM (with weak references enabled for fast GC reclaim) and persists
+ *   a 96 MB disk cache for instant tab & scroll revisits without OOM reloads.
  */
 fun configureAndroidTvImageLoader(context: Context) {
     val appCtx = context.applicationContext
@@ -55,7 +56,8 @@ fun configureAndroidTvImageLoader(context: Context) {
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(appCtx, 0.20)
+                    .maxSizePercent(appCtx, 0.15)
+                    .weakReferencesEnabled(true)
                     .build()
             }
             .diskCache {
@@ -70,5 +72,18 @@ fun configureAndroidTvImageLoader(context: Context) {
             .allowRgb565(true)
             .allowHardware(false)
             .build()
+    }
+}
+
+/**
+ * Releases decoded bitmaps from Coil's in-memory cache when Android TV reports memory pressure
+ * (or when the activity moves to the background) so low-RAM Chromecast devices stay OOM-free.
+ */
+fun trimAndroidTvImageMemory(context: Context, trimAll: Boolean) {
+    val cache = SingletonImageLoader.get(context.applicationContext).memoryCache ?: return
+    if (trimAll) {
+        cache.clear()
+    } else {
+        cache.trimToSize(cache.maxSize / 2)
     }
 }

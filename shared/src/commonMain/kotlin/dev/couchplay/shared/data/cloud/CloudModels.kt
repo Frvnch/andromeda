@@ -164,8 +164,81 @@ data class AdminOverviewResult(
     val notifications: NotificationConfigDto = NotificationConfigDto(),
     val pendingRequests: List<CodeRequestItem> = emptyList(),
     val users: List<AdminManagedUser> = emptyList(),
+    val feedbackUnreadCount: Int = 0,
+    val feedbackOpenCount: Int = 0,
     val unauthorized: Boolean = false,
     val error: String = "",
+)
+
+@Serializable
+data class FeedbackReportDto(
+    val id: String,
+    val userId: String = "",
+    val username: String = "",
+    val profileName: String = "",
+    val category: String = "other",      // "bug" | "playback" | "live_sports" | "feature" | "other"
+    val subject: String = "",
+    val message: String = "",
+    val platform: String = "android-tv", // "android-tv" | "macos" | "windows"
+    val appVersion: String = "",
+    val appLanguage: String = "en",
+    val status: String = "open",         // "open" | "in_progress" | "resolved"
+    val isRead: Boolean = false,
+    val adminNote: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class FeedbackLatestSummaryDto(
+    val id: String,
+    val username: String = "",
+    val profileName: String = "",
+    val category: String = "other",
+    val subject: String = "",
+    val platform: String = "android-tv",
+    val appVersion: String = "",
+    val createdAt: Long = 0L,
+)
+
+data class SubmitFeedbackResult(
+    val success: Boolean,
+    val report: FeedbackReportDto? = null,
+    val rateLimited: Boolean = false,
+    val error: String = "",
+)
+
+data class AdminFeedbackListResult(
+    val success: Boolean,
+    val reports: List<FeedbackReportDto> = emptyList(),
+    val unreadCount: Int = 0,
+    val openCount: Int = 0,
+    val totalCount: Int = 0,
+    val unauthorized: Boolean = false,
+    val error: String = "",
+)
+
+data class AdminFeedbackUnreadResult(
+    val success: Boolean,
+    val unreadCount: Int = 0,
+    val openCount: Int = 0,
+    val latestReport: FeedbackLatestSummaryDto? = null,
+    val unauthorized: Boolean = false,
+    val error: String = "",
+)
+
+data class AdminFeedbackMutateResult(
+    val success: Boolean,
+    val report: FeedbackReportDto? = null,
+    val unreadCount: Int = 0,
+    val openCount: Int = 0,
+    val unauthorized: Boolean = false,
+    val error: String = "",
+)
+
+data class AdminFeedbackToastState(
+    val report: FeedbackLatestSummaryDto,
+    val unreadCount: Int,
 )
 
 data class SubmitCodeRequestResult(
@@ -248,6 +321,12 @@ data class AdminUiState(
     val notifications: NotificationConfigDto = NotificationConfigDto(),
     val pendingRequests: List<CodeRequestItem> = emptyList(),
     val users: List<AdminManagedUser> = emptyList(),
+    val feedbackReports: List<FeedbackReportDto> = emptyList(),
+    val feedbackLoading: Boolean = false,
+    val feedbackUnreadCount: Int = 0,
+    val feedbackOpenCount: Int = 0,
+    val feedbackFilterStatus: String = "all",
+    val feedbackUnreadOnly: Boolean = false,
     val latestGeneratedCode: String? = null,
     val latestGeneratedForUsername: String? = null,
     val errorMessage: String = "",
