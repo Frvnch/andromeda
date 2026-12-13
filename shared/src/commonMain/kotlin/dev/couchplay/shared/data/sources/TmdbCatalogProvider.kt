@@ -4,8 +4,10 @@ import dev.couchplay.shared.data.cloud.CloudAccountClient
 import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.Season
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.platform.createPlatformHttpClient
@@ -1900,6 +1902,224 @@ class TmdbCatalogProvider(
             }
         }
         return sortItemsLocally(raw, sortOption)
+    }
+
+    data class LocalizedSearchHit(
+        val item: MediaItem,
+        val originalTitle: String? = null,
+    )
+
+    data class LocalizedDetailOverlay(
+        val tmdbId: String,
+        val title: String? = null,
+        val overview: String? = null,
+    )
+
+    /**
+     * Searches TMDB v3 via Andromeda Cloud's `/v1/tmdb/search/...` proxy using the user's
+     * localized TMDB language tag (`fr-CA` in French mode, `en-US` in English mode).
+     * Enables searching by localized titles (e.g. "La Guerre des étoiles", "Les Évadés",
+     * "Interstellaire") and returns localized titles + synopses plus `originalTitle` for
+     * clean cross-provider deduplication.
+     */
+    suspend fun searchLocalized(
+        cloudBaseUrl: String,
+        query: String,
+        mediaType: MediaType?,
+        prefs: UserPreferences,
+    ): List<LocalizedSearchHit> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) return emptyList()
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl).ifBlank {
+            CloudAccountClient.DEFAULT_CLOUD_BASE_URL
+        }
+        if (base.isBlank()) return emptyList()
+        val path = when (mediaType) {
+            MediaType.MOVIE -> "/search/movie"
+            MediaType.SERIES -> "/search/tv"
+            null -> "/search/multi"
+        }
+        val params = mapOf(
+            "query" to cleanQuery,
+            "language" to prefs.tmdbLanguageTag(),
+            "include_adult" to "false",
+            "page" to "1",
+        )
+        return try {
+            val qs = params.entries.joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
+            val resp = http.get("$base/v1/tmdb$path?$qs") {
+                header("Accept", "application/json")
+            }
+            if (!resp.status.isSuccess()) return emptyList()
+            val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+            val arr = root["results"]?.jsonArray ?: return emptyList()
+            arr.mapNotNull { el ->
+                val obj = el.jsonObject
+                val item = parseTmdbV3Item(obj, mediaType) ?: return@mapNotNull null
+                if (mediaType != null && item.type != mediaType) return@mapNotNull null
+                val origTitle = (if (item.type == MediaType.SERIES) obj["original_name"] else obj["original_title"])
+                    ?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                LocalizedSearchHit(item = item, originalTitle = origTitle)
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Fetches localized French title & overview from TMDB v3 (`fr-CA`, falling back to `fr-FR`
+     * when `fr-CA` synopsis is empty) for Movie/TV Details pages. Returns null when French
+     * metadata is not requested or the item cannot be resolved on TMDB.
+     */
+    suspend fun fetchLocalizedDetailOverlay(
+        cloudBaseUrl: String,
+        item: MediaItem,
+        prefs: UserPreferences,
+    ): LocalizedDetailOverlay? {
+        val langTag = prefs.tmdbLanguageTag()
+        if (!langTag.startsWith("fr", ignoreCase = true)) return null
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl).ifBlank {
+            CloudAccountClient.DEFAULT_CLOUD_BASE_URL
+        }
+        if (base.isBlank()) return null
+
+        val resolvedTmdbId = resolveNumericTmdbId(base, item, langTag) ?: return null
+        val tmdbType = if (item.type == MediaType.SERIES) "tv" else "movie"
+
+        val primaryObj = fetchTmdbJsonObject("$base/v1/tmdb/$tmdbType/$resolvedTmdbId?language=${urlEncode(langTag)}")
+            ?: return null
+        var title = (if (item.type == MediaType.SERIES) primaryObj["name"] else primaryObj["title"])
+            ?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        var overview = primaryObj["overview"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+
+        // TMDB fr-CA occasionally has the Quebec title but an empty overview; fall back to fr-FR for synopsis.
+        if ((overview.isNullOrBlank() || title.isNullOrBlank()) && !langTag.equals("fr-FR", ignoreCase = true)) {
+            val frObj = fetchTmdbJsonObject("$base/v1/tmdb/$tmdbType/$resolvedTmdbId?language=fr-FR")
+            if (frObj != null) {
+                if (title.isNullOrBlank()) {
+                    title = (if (item.type == MediaType.SERIES) frObj["name"] else frObj["title"])
+                        ?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                }
+                if (overview.isNullOrBlank()) {
+                    overview = frObj["overview"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+
+        if (title.isNullOrBlank() && overview.isNullOrBlank()) return null
+        return LocalizedDetailOverlay(
+            tmdbId = resolvedTmdbId,
+            title = title,
+            overview = overview,
+        )
+    }
+
+    /**
+     * Localizes TV show season names, episode titles, and episode synopses from TMDB v3 (`fr-CA`).
+     * Preserves all episode IDs, thumbnails, release dates, and runtimes from the primary provider.
+     */
+    suspend fun localizeSeasons(
+        cloudBaseUrl: String,
+        tmdbId: String,
+        seasons: List<Season>,
+        prefs: UserPreferences,
+        preferredSeasonNumber: Int? = null,
+    ): List<Season> {
+        val langTag = prefs.tmdbLanguageTag()
+        if (!langTag.startsWith("fr", ignoreCase = true)) return seasons
+        val cleanId = tmdbId.removePrefix("tmdb:").trim()
+        if (cleanId.isEmpty() || !cleanId.all { it.isDigit() } || seasons.isEmpty()) return seasons
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl).ifBlank {
+            CloudAccountClient.DEFAULT_CLOUD_BASE_URL
+        }
+        if (base.isBlank()) return seasons
+
+        // Prioritize the active season and cap concurrent season fetches to keep long-running shows snappy.
+        val targetSeasonNums = buildList {
+            if (preferredSeasonNumber != null && seasons.any { it.number == preferredSeasonNumber }) {
+                add(preferredSeasonNumber)
+            }
+            for (s in seasons) {
+                if (s.number > 0 && s.number !in this) {
+                    add(s.number)
+                }
+                if (size >= 12) break
+            }
+        }.toSet()
+
+        val localizedBySeasonNum = coroutineScope {
+            seasons
+                .filter { it.number in targetSeasonNums }
+                .map { season ->
+                    async {
+                        val obj = fetchTmdbJsonObject(
+                            "$base/v1/tmdb/tv/$cleanId/season/${season.number}?language=${urlEncode(langTag)}",
+                        ) ?: return@async null
+                        val frSeasonName = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                        val epMap = HashMap<Int, Pair<String?, String?>>()
+                        obj["episodes"]?.jsonArray?.forEach { epEl ->
+                            val epObj = epEl.jsonObject
+                            val epNum = epObj["episode_number"]?.jsonPrimitive?.intOrNull ?: return@forEach
+                            val epName = epObj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                            val epOverview = epObj["overview"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                            epMap[epNum] = epName to epOverview
+                        }
+                        if (frSeasonName == null && epMap.isEmpty()) return@async null
+                        val updatedEpisodes = season.episodes.map { ep ->
+                            val tr = epMap[ep.episode] ?: return@map ep
+                            ep.copy(
+                                title = tr.first ?: ep.title,
+                                overview = tr.second ?: ep.overview,
+                            )
+                        }
+                        season.number to season.copy(
+                            name = frSeasonName ?: season.name,
+                            episodes = updatedEpisodes,
+                        )
+                    }
+                }
+                .awaitAll()
+                .filterNotNull()
+                .toMap()
+        }
+
+        if (localizedBySeasonNum.isEmpty()) return seasons
+        return seasons.map { s -> localizedBySeasonNum[s.number] ?: s }
+    }
+
+    private suspend fun resolveNumericTmdbId(
+        base: String,
+        item: MediaItem,
+        langTag: String,
+    ): String? {
+        item.tmdbId?.removePrefix("tmdb:")?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.let {
+            return it
+        }
+        item.id.removePrefix("tmdb:").trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.let {
+            return it
+        }
+        val imdb = item.imdbId?.trim()?.takeIf { it.startsWith("tt") }
+            ?: item.id.trim().takeIf { it.startsWith("tt") }
+            ?: return null
+        val findObj = fetchTmdbJsonObject(
+            "$base/v1/tmdb/find/${urlEncode(imdb)}?external_source=imdb_id&language=${urlEncode(langTag)}",
+        ) ?: return null
+        val bucketKey = if (item.type == MediaType.SERIES) "tv_results" else "movie_results"
+        val fallbackKey = if (item.type == MediaType.SERIES) "movie_results" else "tv_results"
+        val firstMatch = findObj[bucketKey]?.jsonArray?.firstOrNull()?.jsonObject
+            ?: findObj[fallbackKey]?.jsonArray?.firstOrNull()?.jsonObject
+            ?: return null
+        return firstMatch["id"]?.jsonPrimitive?.intOrNull?.toString()
+    }
+
+    private suspend fun fetchTmdbJsonObject(url: String): JsonObject? = try {
+        val resp = http.get(url) {
+            header("Accept", "application/json")
+        }
+        if (!resp.status.isSuccess()) null
+        else json.parseToJsonElement(resp.bodyAsText()).jsonObject
+    } catch (_: Throwable) {
+        null
     }
 
     private suspend fun fetchTmdbV3List(

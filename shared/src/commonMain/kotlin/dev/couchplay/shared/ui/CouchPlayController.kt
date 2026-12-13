@@ -1626,6 +1626,18 @@ class CouchPlayController(
         q: String,
         mediaType: MediaType?,
     ): List<MediaItem> = coroutineScope {
+        val prefs = activeProfileState.value.preferences
+        val preferLocalizedTmdbFirst = prefs.tmdbLanguageTag().startsWith("fr", ignoreCase = true)
+        val tmdbDef = async {
+            runCatching {
+                tmdbCatalog.searchLocalized(
+                    cloudBaseUrl = cloudBaseUrl.value,
+                    query = q,
+                    mediaType = mediaType,
+                    prefs = prefs,
+                )
+            }.getOrDefault(emptyList())
+        }
         val coreDef = async {
             runCatching {
                 sourceManager.searchAll(
@@ -1638,10 +1650,118 @@ class CouchPlayController(
         val animeDef = async {
             runCatching { aniListProvider.searchAnime(q, limit = 14) }.getOrDefault(emptyList())
         }
-        val core = coreDef.await()
-        val anime = animeDef.await().filter { mediaType == null || it.type == mediaType }
+        val tmdbHits = tmdbDef.await().filterNot { it.item.isLiveEvent }
+        val core = coreDef.await().filterNot { it.isLiveEvent }
+        val anime = animeDef.await().filter { !it.isLiveEvent && (mediaType == null || it.type == mediaType) }
         // Strict Live Sports isolation: Live Sports never appears in global Search
-        (core + anime).filterNot { it.isLiveEvent }.distinctBy { "${it.type}:${it.canonicalKey()}" }
+        mergeStandardSearchResults(
+            tmdbHits = tmdbHits,
+            core = core,
+            anime = anime,
+            preferLocalizedTmdbFirst = preferLocalizedTmdbFirst,
+        )
+    }
+
+    private fun mergeStandardSearchResults(
+        tmdbHits: List<TmdbCatalogProvider.LocalizedSearchHit>,
+        core: List<MediaItem>,
+        anime: List<MediaItem>,
+        preferLocalizedTmdbFirst: Boolean,
+    ): List<MediaItem> {
+        fun normKey(title: String): String =
+            HybridSearchHeuristics.foldAccentsLower(title).replace(Regex("[^a-z0-9]"), "")
+
+        fun findMatchingIndex(
+            list: List<MediaItem>,
+            origTitles: Map<Int, String?>,
+            candidate: MediaItem,
+            candidateOrigTitle: String? = null,
+        ): Int {
+            val candImdb = candidate.imdbId?.takeIf { it.isNotBlank() }
+            val candTmdb = candidate.tmdbId?.takeIf { it.isNotBlank() }
+            val candTitles = buildSet {
+                val n1 = normKey(candidate.title)
+                if (n1.isNotEmpty()) add(n1)
+                candidateOrigTitle?.let { ot ->
+                    val n2 = normKey(ot)
+                    if (n2.isNotEmpty()) add(n2)
+                }
+            }
+            for (i in list.indices) {
+                val existing = list[i]
+                if (existing.type != candidate.type) continue
+                if (candImdb != null && existing.imdbId == candImdb) return i
+                if (candTmdb != null && existing.tmdbId == candTmdb) return i
+                if (existing.canonicalKey() == candidate.canonicalKey()) return i
+                val yearClose = existing.year == null || candidate.year == null ||
+                    kotlin.math.abs(existing.year - candidate.year) <= 1
+                if (yearClose && candTitles.isNotEmpty()) {
+                    val existNorm = normKey(existing.title)
+                    if (existNorm in candTitles) return i
+                    val existOrigNorm = origTitles[i]?.let { normKey(it) }
+                    if (!existOrigNorm.isNullOrEmpty() && existOrigNorm in candTitles) return i
+                }
+            }
+            return -1
+        }
+
+        val merged = ArrayList<MediaItem>()
+        val origTitlesByIndex = HashMap<Int, String?>()
+
+        if (preferLocalizedTmdbFirst) {
+            // French mode: put localized TMDB hits first so French title searches surface French cards at #1,
+            // and merge IMDb/Stremio metadata (imdbId, rating, logo) onto matching cards without duplicating.
+            for (hit in tmdbHits) {
+                val idx = findMatchingIndex(merged, origTitlesByIndex, hit.item, hit.originalTitle)
+                if (idx < 0) {
+                    origTitlesByIndex[merged.size] = hit.originalTitle
+                    merged.add(hit.item)
+                }
+            }
+            for (item in core + anime) {
+                val idx = findMatchingIndex(merged, origTitlesByIndex, item)
+                if (idx >= 0) {
+                    val existing = merged[idx]
+                    merged[idx] = existing.copy(
+                        imdbId = existing.imdbId ?: item.imdbId,
+                        tmdbId = existing.tmdbId ?: item.tmdbId,
+                        rating = existing.rating?.takeIf { it > 0.0 } ?: item.rating,
+                        logoUrl = existing.logoUrl?.takeIf { it.isNotBlank() } ?: item.logoUrl,
+                        posterUrl = existing.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl,
+                        backdropUrl = existing.backdropUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl,
+                        overview = existing.overview.ifBlank { item.overview },
+                    )
+                } else {
+                    merged.add(item)
+                }
+            }
+        } else {
+            // English mode: preserve IMDb/Stremio popularity ranking first and blend unique TMDB/anime hits cleanly.
+            for (item in core) {
+                val idx = findMatchingIndex(merged, origTitlesByIndex, item)
+                if (idx < 0) merged.add(item)
+            }
+            for (hit in tmdbHits) {
+                val idx = findMatchingIndex(merged, origTitlesByIndex, hit.item, hit.originalTitle)
+                if (idx >= 0) {
+                    val existing = merged[idx]
+                    merged[idx] = existing.copy(
+                        tmdbId = existing.tmdbId ?: hit.item.tmdbId,
+                        posterUrl = existing.posterUrl?.takeIf { it.isNotBlank() } ?: hit.item.posterUrl,
+                        backdropUrl = existing.backdropUrl?.takeIf { it.isNotBlank() } ?: hit.item.backdropUrl,
+                        overview = existing.overview.ifBlank { hit.item.overview },
+                    )
+                } else {
+                    origTitlesByIndex[merged.size] = hit.originalTitle
+                    merged.add(hit.item)
+                }
+            }
+            for (item in anime) {
+                val idx = findMatchingIndex(merged, origTitlesByIndex, item)
+                if (idx < 0) merged.add(item)
+            }
+        }
+        return merged.distinctBy { "${it.type}:${it.canonicalKey()}" }
     }
 
     private suspend fun runAiSearch(
@@ -1652,7 +1772,7 @@ class CouchPlayController(
         val cleanQuery = query.trim().take(160)
         if (cleanQuery.length < 2) return
         val prefs = activeProfileState.value.preferences
-        val lang = if (prefs.uiLanguage.equals("fr", ignoreCase = true)) "fr" else "en"
+        val lang = if (prefs.tmdbLanguageTag().startsWith("fr", ignoreCase = true)) "fr" else "en"
         _aiSearchLoading.value = true
         try {
             val aiRes = cloudClient.searchAi(
@@ -1719,9 +1839,66 @@ class CouchPlayController(
         _destination.value = AppDestination.Detail(item)
         scope.launch {
             _detailLoading.value = true
-            val loaded = sourceManager.loadDetail(activeProfileState.value.sources, item)
+            val prefs = activeProfileState.value.preferences
+            val isFrenchMeta = prefs.tmdbLanguageTag().startsWith("fr", ignoreCase = true)
+            val preFrOverlayDef = if (
+                isFrenchMeta &&
+                (!item.tmdbId.isNullOrBlank() || item.id.startsWith("tmdb:") || !item.imdbId.isNullOrBlank())
+            ) {
+                async {
+                    runCatching {
+                        tmdbCatalog.fetchLocalizedDetailOverlay(cloudBaseUrl.value, item, prefs)
+                    }.getOrNull()
+                }
+            } else {
+                null
+            }
+            val rawLoaded = sourceManager.loadDetail(activeProfileState.value.sources, item)
+            val frOverlay = preFrOverlayDef?.await() ?: if (isFrenchMeta) {
+                runCatching {
+                    tmdbCatalog.fetchLocalizedDetailOverlay(cloudBaseUrl.value, rawLoaded.item, prefs)
+                }.getOrNull()
+            } else {
+                null
+            }
+            val loaded = if (frOverlay != null) {
+                rawLoaded.copy(
+                    item = rawLoaded.item.copy(
+                        title = frOverlay.title ?: rawLoaded.item.title,
+                        overview = frOverlay.overview ?: rawLoaded.item.overview,
+                        tmdbId = rawLoaded.item.tmdbId ?: frOverlay.tmdbId,
+                    ),
+                )
+            } else {
+                rawLoaded
+            }
             _detailState.value = loaded
             _detailLoading.value = false
+
+            // Background French localization for TV season names and episode titles/overviews
+            val resolvedTmdbId = loaded.item.tmdbId ?: frOverlay?.tmdbId
+            if (isFrenchMeta && loaded.item.type == MediaType.SERIES && loaded.seasons.isNotEmpty() && !resolvedTmdbId.isNullOrBlank()) {
+                val targetCanonicalKey = loaded.item.canonicalKey()
+                val preferredSeason = ShowProgressResolver.resolve(
+                    detail = loaded,
+                    allProgress = activeProfileState.value.progress,
+                    watchedIndex = combinedWatchedIndex(),
+                ).activeSeasonNumber
+                scope.launch {
+                    val localizedSeasons = runCatching {
+                        tmdbCatalog.localizeSeasons(
+                            cloudBaseUrl = cloudBaseUrl.value,
+                            tmdbId = resolvedTmdbId,
+                            seasons = loaded.seasons,
+                            prefs = prefs,
+                            preferredSeasonNumber = preferredSeason,
+                        )
+                    }.getOrNull()
+                    if (localizedSeasons != null && _detailState.value?.item?.canonicalKey() == targetCanonicalKey) {
+                        _detailState.value = _detailState.value?.copy(seasons = localizedSeasons)
+                    }
+                }
+            }
 
             val sources = activeProfileState.value.sources
             val hasStreamSources = hasActiveTorBox() || sources.any {

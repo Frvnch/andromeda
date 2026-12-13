@@ -130,6 +130,19 @@ class HybridSearchHeuristicsTest {
                 listOf(movie("Breaking Bad", "tmdb:1396")),
             ),
         )
+        // French localized titles (with or without accents) -> strong match, DO NOT trigger AI
+        assertFalse(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Interstellaire",
+                listOf(movie("Interstellaire", "tmdb:157336")),
+            ),
+        )
+        assertFalse(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Les Evades",
+                listOf(movie("Les Évadés", "tmdb:278")),
+            ),
+        )
     }
 
     @Test
