@@ -508,6 +508,7 @@ class CouchPlayController(
 
     private var searchJob: Job? = null
     private var aiSearchJob: Job? = null
+    private var inFlightAiKey: Pair<String, MediaType?>? = null
     private var searchSequence: Long = 0L
     private var aiDisplayedForSequence: Long = -1L
     private var lastTmdbSearchKey: Pair<String, MediaType?>? = null
@@ -1441,9 +1442,12 @@ class CouchPlayController(
             return
         }
 
-        // Live typing strictly uses fast TMDB/provider search (ZERO per-keystroke AI calls).
+        // Live typing uses fast standard search first (ZERO per-keystroke AI calls).
+        // Only if the user pauses typing and standard search returned 0/weak matches
+        // (e.g., missing letters / typos) or a natural-language query do we auto-fallback to AI.
         searchJob?.cancel()
         aiSearchJob?.cancel()
+        inFlightAiKey = null
         val seq = ++searchSequence
         _aiSearchLoading.value = false
         _aiSearchBanner.value = null
@@ -1459,23 +1463,55 @@ class CouchPlayController(
             }
             return
         }
+        val startedAtMs = currentTimeMillis()
         searchJob = scope.launch {
             _searchLoading.value = true
             val merged = fetchStandardSearchResults(trimmed, mediaType)
-            if (seq == searchSequence && aiDisplayedForSequence != seq) {
-                lastTmdbSearchKey = trimmed to mediaType
+            if (seq != searchSequence) return@launch
+            lastTmdbSearchKey = trimmed to mediaType
+
+            val shouldAutoAi = HybridSearchHeuristics.shouldAutoTriggerAiAfterTyping(trimmed, merged)
+            if (!shouldAutoAi) {
+                if (aiDisplayedForSequence != seq) {
+                    _searchResults.value = merged
+                    _searchLoading.value = false
+                }
+                return@launch
+            }
+
+            // Standard search had empty or unrelated results (or natural-language query).
+            // Wait only the remaining portion of the 750ms idle settle window so fast typing
+            // cancels before Gemini is ever called, then seamlessly trigger AI search.
+            val elapsedMs = (currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+            val remainingIdleMs = (750L - elapsedMs).coerceAtLeast(0L)
+            if (merged.isNotEmpty() && aiDisplayedForSequence != seq) {
                 _searchResults.value = merged
                 _searchLoading.value = false
+            }
+            if (remainingIdleMs > 0L) {
+                delay(remainingIdleMs)
+            }
+            if (seq != searchSequence) return@launch
+
+            if (merged.isEmpty() && aiDisplayedForSequence != seq) {
+                // Set AI loading synchronously before clearing standard loading to avoid "No matches" flicker.
+                _aiSearchLoading.value = true
+                _searchResults.value = emptyList()
+                _searchLoading.value = false
+            }
+            inFlightAiKey = trimmed to mediaType
+            aiSearchJob = scope.launch {
+                runAiSearch(trimmed, mediaType, seq)
             }
         }
     }
 
     /**
      * Explicit Search submit (Enter / Search / Done) or explicit AI Search pill click.
-     * Triggers /search/ai ONLY when:
+     * Triggers /search/ai immediately (no idle wait) when:
      *  - forceAi == true (user tapped the AI Search pill), OR
      *  - the submitted query is natural-language / similarity (4+ words or EN/FR discovery terms), OR
-     *  - standard TMDB search returned 0 or very weak matches (typo recovery).
+     *  - standard search returned 0 or weak/unrelated matches (typo / missing-letter recovery).
      */
     fun submitSearch(
         query: String,
@@ -1491,13 +1527,31 @@ class CouchPlayController(
             return
         }
 
+        // If auto-AI is already running or already displayed for this exact query, don't cancel/re-call Gemini.
+        if (!forceAi) {
+            if (aiSearchJob?.isActive == true && inFlightAiKey == (trimmed to mediaType)) {
+                return
+            }
+            if (trimmed == lastAiQuery && _aiSearchBanner.value != null && lastAiRawResults.isNotEmpty()) {
+                _searchLoading.value = false
+                _searchResults.value = if (mediaType == null) {
+                    lastAiRawResults
+                } else {
+                    lastAiRawResults.filter { it.type == mediaType }
+                }
+                return
+            }
+        }
+
         aiSearchJob?.cancel()
+        inFlightAiKey = null
         val seq = ++searchSequence
 
         if (forceAi) {
             searchJob?.cancel()
             _searchLoading.value = false
             _aiSearchBanner.value = null
+            inFlightAiKey = trimmed to mediaType
             aiSearchJob = scope.launch {
                 runAiSearch(trimmed, mediaType, seq)
             }
@@ -1519,17 +1573,20 @@ class CouchPlayController(
                     }
                 }
             }
+            inFlightAiKey = trimmed to mediaType
             aiSearchJob = scope.launch {
                 runAiSearch(trimmed, mediaType, seq)
             }
             return
         }
 
-        // Standard title query on explicit submit: check TMDB results first and only call AI on empty/weak matches
+        // Standard title query on explicit submit: check standard results first and call AI immediately if empty/weak
         val alreadySettled = lastTmdbSearchKey == (trimmed to mediaType) && !_searchLoading.value
         if (alreadySettled) {
+            searchJob?.cancel()
             val currentResults = _searchResults.value
             if (HybridSearchHeuristics.areTmdbResultsWeakForQuery(trimmed, currentResults)) {
+                inFlightAiKey = trimmed to mediaType
                 aiSearchJob = scope.launch {
                     runAiSearch(trimmed, mediaType, seq)
                 }
@@ -1543,14 +1600,24 @@ class CouchPlayController(
             val merged = fetchStandardSearchResults(trimmed, mediaType)
             if (seq != searchSequence) return@launch
             lastTmdbSearchKey = trimmed to mediaType
-            if (aiDisplayedForSequence != seq) {
-                _searchResults.value = merged
-            }
-            _searchLoading.value = false
-            if (HybridSearchHeuristics.areTmdbResultsWeakForQuery(trimmed, merged)) {
+            val weak = HybridSearchHeuristics.areTmdbResultsWeakForQuery(trimmed, merged)
+            if (weak) {
+                if (merged.isEmpty() && aiDisplayedForSequence != seq) {
+                    _aiSearchLoading.value = true
+                }
+                if (aiDisplayedForSequence != seq) {
+                    _searchResults.value = merged
+                }
+                _searchLoading.value = false
+                inFlightAiKey = trimmed to mediaType
                 aiSearchJob = scope.launch {
                     runAiSearch(trimmed, mediaType, seq)
                 }
+            } else {
+                if (aiDisplayedForSequence != seq) {
+                    _searchResults.value = merged
+                }
+                _searchLoading.value = false
             }
         }
     }
@@ -1618,6 +1685,7 @@ class CouchPlayController(
         } finally {
             if (seq == searchSequence) {
                 _aiSearchLoading.value = false
+                inFlightAiKey = null
             }
         }
     }
@@ -2742,6 +2810,7 @@ class CouchPlayController(
         cloudSyncJob?.cancel()
         searchJob?.cancel()
         aiSearchJob?.cancel()
+        inFlightAiKey = null
         preSearchJob?.cancel()
         categoryLoadJob?.cancel()
         discoverJob?.cancel()

@@ -1012,6 +1012,7 @@ fun OnboardingScreen(
                 },
             ) {
                 TvModalFocusEffect(doneFocus)
+                val strings = LocalAppStrings.current
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

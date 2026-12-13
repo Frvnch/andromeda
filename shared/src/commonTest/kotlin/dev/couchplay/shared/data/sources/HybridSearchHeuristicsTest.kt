@@ -45,7 +45,73 @@ class HybridSearchHeuristicsTest {
             ),
         )
 
-        // Exact / prefix / contains hits -> strong match, DO NOT trigger AI
+        // Missing letters in "Interstellar" returning unrelated lookalike movies -> MUST trigger AI
+        assertTrue(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Interstlar",
+                listOf(
+                    movie("Interstate", "tmdb:101"),
+                    movie("Interstate 60", "tmdb:102"),
+                    movie("Interstella 5555", "tmdb:103"),
+                ),
+            ),
+        )
+        assertTrue(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Interselar",
+                listOf(
+                    movie("Internal Affairs", "tmdb:104"),
+                    movie("Interstate", "tmdb:101"),
+                ),
+            ),
+        )
+        assertTrue(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Incption",
+                listOf(movie("Inaction", "tmdb:105")),
+            ),
+        )
+
+        // Missing letters when the intended movie IS already in the top 3 -> DO NOT waste an AI call
+        assertFalse(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Interstlar",
+                listOf(movie("Interstellar", "tmdb:157336")),
+            ),
+        )
+        assertFalse(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Interstelar",
+                listOf(movie("Interstellar", "tmdb:157336")),
+            ),
+        )
+
+        // Two-word typo where only 1 word matches an unrelated movie -> MUST trigger AI
+        assertTrue(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Dark Knigt",
+                listOf(
+                    movie("Dark Shadows", "tmdb:201"),
+                    movie("Dark Matter", "tmdb:202"),
+                ),
+            ),
+        )
+        assertTrue(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Breaking Bda",
+                listOf(movie("Breaking In", "tmdb:203")),
+            ),
+        )
+
+        // Two-word typo when the intended movie IS already in the top 3 -> DO NOT trigger AI
+        assertFalse(
+            HybridSearchHeuristics.areTmdbResultsWeakForQuery(
+                "Dark Knigt",
+                listOf(movie("The Dark Knight", "tmdb:155")),
+            ),
+        )
+
+        // Exact / prefix / word-boundary hits -> strong match, DO NOT trigger AI
         assertFalse(
             HybridSearchHeuristics.areTmdbResultsWeakForQuery(
                 "Interstellar",
@@ -84,6 +150,23 @@ class HybridSearchHeuristicsTest {
             HybridSearchHeuristics.shouldTriggerAutoAiOnSubmit(
                 "Interstellar",
                 listOf(movie("Interstellar")),
+            ),
+        )
+
+        // Idle post-typing auto-AI never fires on 2-char prefixes, but fires on >= 3 char typos
+        assertFalse(
+            HybridSearchHeuristics.shouldAutoTriggerAiAfterTyping("In", emptyList()),
+        )
+        assertTrue(
+            HybridSearchHeuristics.shouldAutoTriggerAiAfterTyping(
+                "Interstlar",
+                listOf(movie("Interstate 60", "tmdb:102")),
+            ),
+        )
+        assertFalse(
+            HybridSearchHeuristics.shouldAutoTriggerAiAfterTyping(
+                "Interstellar",
+                listOf(movie("Interstellar", "tmdb:157336")),
             ),
         )
     }

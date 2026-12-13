@@ -77,6 +77,7 @@ import dev.couchplay.shared.ui.components.RegisterTvTextEditBackHandler
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.isTvSelectKey
 import dev.couchplay.shared.ui.i18n.AppStrings
+import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.delay
 
@@ -498,6 +499,7 @@ private fun LiveSportsTeamSearchBar(
     resultsFocusRequester: FocusRequester,
     onQueryChange: (String) -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     val isTv = LocalIsTvDevice.current
     val imeController = rememberPlatformImeController()
     var inputFocused by remember { mutableStateOf(false) }

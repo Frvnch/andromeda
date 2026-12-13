@@ -90,32 +90,54 @@ object HybridSearchHeuristics {
     }
 
     /**
-     * True when TMDB/provider search returned 0 results or only weak matches that do not
-     * closely resemble the submitted query (typical of misspellings like "Intrestelar").
+     * True when TMDB/provider search returned 0 results or only weak/unrelated matches that do not
+     * closely resemble the submitted query (e.g., missing letters like "Interstlar", "Intrestelar",
+     * or multi-word typos like "Dark Knigt" returning "Dark Shadows").
      */
     fun areTmdbResultsWeakForQuery(query: String, results: List<MediaItem>): Boolean {
         val normQuery = compactAlphaNum(query)
         if (normQuery.length < 2) return false
         if (results.isEmpty()) return true
 
-        val queryWords = tokenizeWords(foldAccentsLower(query)).filter { it.length >= 3 }
+        val queryWords = tokenizeWords(foldAccentsLower(query))
+        val sigQueryWords = queryWords.filter { it.length >= 2 }.ifEmpty { queryWords }
+        val similarityThreshold = if (normQuery.length >= 6) 0.80 else 0.75
         var bestSimilarity = 0.0
 
         for (item in results.take(3)) {
-            val normTitle = compactAlphaNum(item.title)
+            val foldedTitle = foldAccentsLower(item.title)
+            val normTitle = compactAlphaNum(foldedTitle)
             if (normTitle.isEmpty()) continue
 
-            // Strong direct match (exact, prefix, or substring) -> TMDB already nailed it
-            if (normTitle == normQuery || normTitle.startsWith(normQuery) || normTitle.contains(normQuery)) {
+            // Strong direct match (exact or clean prefix) -> standard search already nailed it
+            if (normTitle == normQuery || normTitle.startsWith(normQuery)) {
                 return false
             }
 
-            // Strong word overlap on multi-word queries
-            if (queryWords.isNotEmpty()) {
-                val titleWords = tokenizeWords(foldAccentsLower(item.title)).toSet()
-                val matchedWords = queryWords.count { qw -> titleWords.any { tw -> tw == qw || tw.startsWith(qw) } }
-                if (matchedWords * 2 >= queryWords.size && matchedWords >= 1 && queryWords.size >= 2) {
+            val titleWords = tokenizeWords(foldedTitle)
+
+            if (sigQueryWords.size == 1) {
+                val qw = sigQueryWords.first()
+                // Word-boundary exact or prefix match (e.g. "knight" in "The Dark Knight", "inter" in "Interstellar")
+                if (titleWords.any { tw -> tw == qw || tw.startsWith(qw) }) {
                     return false
+                }
+            } else if (sigQueryWords.size >= 2) {
+                // Multi-word query: require every significant word to match (exact, prefix, or close fuzzy)
+                // so a 2-word typo like "Dark Knigt" does NOT get suppressed by "Dark Shadows".
+                val matchedWords = sigQueryWords.count { qw ->
+                    titleWords.any { tw ->
+                        tw == qw ||
+                            tw.startsWith(qw) ||
+                            (qw.length >= 5 && tw.length >= 5 && normalizedLevenshteinSimilarity(qw, tw) >= 0.80)
+                    }
+                }
+                if (matchedWords == sigQueryWords.size) {
+                    return false
+                }
+                if (sigQueryWords.size >= 3 && matchedWords >= sigQueryWords.size - 1) {
+                    val wholeSim = normalizedLevenshteinSimilarity(normQuery, normTitle)
+                    if (wholeSim >= 0.78) return false
                 }
             }
 
@@ -123,14 +145,25 @@ object HybridSearchHeuristics {
             if (sim > bestSimilarity) bestSimilarity = sim
         }
 
-        // Only treat as weak if none of the top results closely match the query
-        return bestSimilarity < 0.72
+        // Treat as weak if none of the top 3 results closely match the query
+        return bestSimilarity < similarityThreshold
     }
 
     fun shouldTriggerAutoAiOnSubmit(query: String, tmdbResults: List<MediaItem>): Boolean {
         val trimmed = query.trim()
         if (trimmed.length !in 2..160) return false
         return isNaturalLanguageOrDiscoveryQuery(trimmed) || areTmdbResultsWeakForQuery(trimmed, tmdbResults)
+    }
+
+    /**
+     * Used after live typing settles (post-debounce idle pause). Requires at least 3 characters so
+     * brief 2-letter prefixes never trigger AI, while automatically rescuing typos, missing letters,
+     * empty results, and natural-language queries without forcing the user to click "AI Search".
+     */
+    fun shouldAutoTriggerAiAfterTyping(query: String, tmdbResults: List<MediaItem>): Boolean {
+        val trimmed = query.trim()
+        if (trimmed.length !in 3..160) return false
+        return shouldTriggerAutoAiOnSubmit(trimmed, tmdbResults)
     }
 
     internal fun foldAccentsLower(raw: String): String {

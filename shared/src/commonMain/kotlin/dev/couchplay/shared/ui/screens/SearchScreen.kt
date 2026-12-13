@@ -599,9 +599,9 @@ fun SearchScreen(
 
                 SegmentedPillRow(
                     options = listOf(
-                        null to "All",
-                        MediaType.MOVIE to "Movies",
-                        MediaType.SERIES to "Shows",
+                        null to strings.discoverAll,
+                        MediaType.MOVIE to strings.navMovies,
+                        MediaType.SERIES to strings.discoverTvShows,
                     ),
                     selected = filterType,
                     onSelect = { next ->

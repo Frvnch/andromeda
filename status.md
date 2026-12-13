@@ -6,21 +6,22 @@
 ## Current State
 Previous Android TV + global features and **Prompts 1–9** are implemented and committed locally on `main` (unpushed). Remote Cloudflare Worker secrets (`SERIESGRAPH_API_KEY`, `GEMINI_API_KEY`), remote D1 `users.avatar_id` migration, and a live test Worker deploy are in place; a Mac test build was installed after Prompt 7 (`AppStrings` converted to `@Immutable interface`). Per the stacked-prompts workflow, full combined builds, APK packaging, final `wrangler deploy`, and Android TV ADB installs are deferred until **Prompt 10**.
 
-## Just Achieved (Prompt 9 — Complete French UI Localization Audit & Cleanup)
-1. **Strict 1:1 EN/FR Localization Layer (`AppStrings.kt`):**
-   - Expanded `@Immutable interface AppStrings` to **536 keys** with verified **1:1 EN/FR key parity** across `EnglishStrings` and `FrenchStrings` (0 missing/extra/duplicate keys; 0 invalid references).
-   - Updated Series Graph tier `ratingTierGreat` in French from `"Excellent"` → `"Très bon"` to match `Awesome → Exceptionnel`, `Great → Très bon`, `Good → Bon`, `Average → Moyen`, `Bad → Mauvais`, `Garbage → Nul`, `AVG. → MOY.`.
-2. **Migrated Hardcoded English UI Strings Across 32 Files:**
-   - **Navigation, Home, Browse & Library:** `TopNavBar.kt` (utility labels + Simkl Release Alerts modal + reactive French air dates), `HomeScreen.kt` (hero buttons, Simkl rows/empty card, genre localization, runtime format), `DiscoverScreen.kt`, `BrandCatalogScreen.kt`, `CatalogScreen.kt`, `CategoryGridScreen.kt`, `SimklScreen.kt`, `LiveSportsScreen.kt` (localized start times + empty/modal strings), `TvCards.kt`, `FluidShelfRow.kt`.
-   - **Details, Ratings & Overlays:** `DetailScreen.kt` (credits, buttons, server picker modal, `localizedSeasonLabel`/`localizedEpisodeTitle`), `EpisodeRatingsScreen.kt` (localized air dates + labels), `SimklDynamicIslandPill.kt`, `UpdatePromptModal.kt`, `PlaybackLoadingOverlay.kt`, `SimklSetupGuide.kt`, `CouchPlayApp.kt`.
-   - **Settings, Onboarding, Search, Sources & Toasts:** `SettingsScreen.kt` (General, Home page `"Paysage 16:9"`, Connections/Simkl, Player, Admin dates), `LiveSportsSettingsSection.kt`, `SearchScreen.kt`, `OnboardingScreen.kt`, `SourcesScreen.kt`, `CouchPlayController.kt` (all user-facing toast notifications).
-   - **Video Player UI Overlays Only (Zero Engine Changes):** `AndroidMedia3Player.kt`, `AndroidTrailerPlayer.kt`, `DesktopPlayerScreen.kt`, `WindowsEmbeddedPlayerScreen.kt`, `CinemaPlayerView.swift`, `PlayerViewModel.swift` (tooltips, popovers, audio/subtitle pickers, error cards, auto-play next, and playback toasts).
-3. **Live Language Switching & French Metadata/Dates:**
-   - Updated `UserPreferences.tmdbLanguageTag()` (`ProfileModels.kt`) so selecting French UI (`uiLanguage = "fr"`) requests French TMDB metadata (`fr-CA`) consistently.
-   - Added French locale formatting (`isFrench: Boolean = false`) to `formatEpochDateTime` (`PlatformAdapters.kt`) and `DiscoveryFeedProvider.formatShortDate` / `formatCompactMonthDay` (`DiscoveryFeedProvider.kt`), plus French discovery row titles and fallbacks.
-   - Verified `CompositionLocalProvider(LocalAppStrings provides appStrings)` + `CouchPlayController.updateUserPreferences` immediately updates visible UI labels and refreshes catalogs without app restart.
+## Just Achieved (Smart Auto-AI Search Upgrade + Prompt 9 Compile Fix)
+1. **Automatic Post-Typing AI Search Fallback (`CouchPlayController.kt`):**
+   - Standard fast search still runs first with zero per-keystroke AI calls; exact/strong matches (e.g., `"Interstellar"`, `"Dune"`, `"Breaking Bad"`) never hit AI.
+   - If the user pauses typing (750ms idle settle window from last keystroke, >= 3 chars) and standard search returns 0 results, unrelated lookalikes, or the query is natural-language, Andromeda now **automatically triggers AI Search** without requiring the user to press Enter or click the `AI Search` pill.
+   - Pressing `Enter` / `Search` triggers immediately (0ms wait) and deduplicates against any in-flight idle AI search (`inFlightAiKey`) so Gemini is never called twice; clicking `AI Search` remains available as a manual override anytime.
+   - Avoids "No matches" flicker when transitioning from empty standard search into AI loading.
+2. **Tighter Typo & Missing-Letter Heuristics (`HybridSearchHeuristics.kt` + `HybridSearchHeuristicsTest.kt`):**
+   - Raised single/compact similarity threshold (`0.80` for >= 6 chars, `0.75` for 3–5 chars) and replaced raw substring checks with word-boundary checks so missing-letter typos like `"Interstlar"`, `"Interselar"`, or `"Incption"` returning unrelated lookalikes (`"Interstate"`, `"Interstella 5555"`, `"Inaction"`) reliably trigger AI, while true top-3 hits (`"Interstellar"`) skip AI.
+   - Fixed 2-word typo suppression: multi-word queries now require every significant word to match (exact, prefix, or close fuzzy), so `"Dark Knigt"` returning `"Dark Shadows"` or `"Breaking Bda"` returning `"Breaking In"` triggers AI instead of being suppressed by a 1-word overlap.
+   - Verified `:shared:compileKotlinDesktop` and `HybridSearchHeuristicsTest` pass cleanly.
+3. **Minor Localization Fixes (`SearchScreen.kt`, `LiveSportsSettingsSection.kt`, `OnboardingScreen.kt`):**
+   - Localized `SearchScreen`'s `All / Movies / Shows` filter pills (`strings.discoverAll`, `strings.navMovies`, `strings.discoverTvShows`).
+   - Added missing `val strings = LocalAppStrings.current` scopes in `LiveSportsSettingsSection.kt` and `OnboardingScreen.kt` caught by `:shared:compileKotlinDesktop`.
 
 ## Previously Completed (Committed Locally)
+- **Prompt 9:** Complete French UI localization audit & cleanup (536 keys with 1:1 EN/FR parity across 34 files, player UI overlays, French `fr-CA` TMDB metadata & dates).
 - **Prompt 8:** Android TV strict Movie/TV TMDB genre filter isolation + `categoryLoadSeq`; Android TV carousel scroll reset to index `0`; `Films Québécois` query/sticky fix + off-by-default Settings toggle; removed VOD `LIVE` false-positive heuristics across all 3 platforms; `16:9` landscape Live Sports cards with `🔴` stripped.
 - **Prompt 7:** Gemini 3.5 Flash-Lite Hybrid AI Search Worker route (`GET /search/ai`, 24h edge cache, `x-goog-api-key` only, `GEMINI_API_KEY` uploaded) + smart explicit-submit Hybrid Search UI + `AppStrings` `@Immutable interface` refactor.
 - **Prompt 6:** 30 pre-generated character-only avatars (including Dune/Arrakis), first-login Account Setup avatar step, reusable Settings & Profile Switcher picker, local + remote D1 `avatar_id` sync.
