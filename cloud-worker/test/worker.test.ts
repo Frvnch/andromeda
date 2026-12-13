@@ -1421,4 +1421,162 @@ describe("Andromeda Cloud Worker", () => {
     expect(disconnected.ok).toBe(true);
     expect(disconnected.connected).toBe(false);
   });
+
+  it("handles /search/ai with Gemini 3.5 Flash-Lite, x-goog-api-key header, parallel TMDB resolution, and graceful fallback", async () => {
+    const env = makeEnv();
+
+    // 1. Rejects empty and >160-character queries with 400
+    const emptyRes = await req(env, "GET", "/search/ai?q=%20%20&lang=en");
+    expect(emptyRes.status).toBe(400);
+    expect(emptyRes.json.ok).toBe(false);
+
+    const tooLong = "a".repeat(161);
+    const longRes = await req(env, "GET", `/search/ai?q=${tooLong}&lang=en`);
+    expect(longRes.status).toBe(400);
+    expect(longRes.json.ok).toBe(false);
+
+    // 2. Missing GEMINI_API_KEY gracefully degrades with HTTP 200 + fallback: true
+    const missingKeyRes = await req(env, "GET", "/search/ai?q=Intrestelar&lang=en");
+    expect(missingKeyRes.status).toBe(200);
+    expect(missingKeyRes.json.results).toEqual([]);
+    expect(missingKeyRes.json.fallback).toBe(true);
+
+    // 3. Configured opaque AQ. key calls native Gemini endpoint with x-goog-api-key ONLY (never Authorization: Bearer)
+    const envWithKeys = {
+      ...env,
+      GEMINI_API_KEY: "AQ.fake_test_opaque_key_123",
+      TMDB_API_KEY: "tmdb_test_v3_key",
+    };
+
+    const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input);
+      const rawHeaders = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({ url: u, headers: rawHeaders });
+
+      if (u.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        mode: "typo_fix",
+                        correctedQuery: "Interstellar",
+                        candidates: [
+                          { title: "Interstellar", year: 2014, mediaType: "movie" },
+                          { title: "Interstellar", year: 2014, mediaType: "movie" },
+                          { title: "The Martian", year: 2015, mediaType: "movie" },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (u.includes("api.themoviedb.org/3/search/movie") && u.includes("Interstellar")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 157336,
+                title: "Interstellar",
+                overview: "A team of explorers travel through a wormhole in space.",
+                release_date: "2014-11-05",
+                vote_average: 8.44,
+                vote_count: 35000,
+                popularity: 180,
+                poster_path: "/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg",
+                backdrop_path: "/rAiYTfKGqDCRIIqo664sY9XZIvQ.jpg",
+                genre_ids: [12, 18, 878],
+                original_language: "en",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (u.includes("api.themoviedb.org/3/search/movie") && u.includes("The+Martian")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 286217,
+                title: "The Martian",
+                overview: "An astronaut becomes stranded on Mars.",
+                release_date: "2015-09-30",
+                vote_average: 7.7,
+                vote_count: 19000,
+                popularity: 110,
+                poster_path: "/5BHuvQ6p9kfc091Z8RiFNhCwL4b.jpg",
+                backdrop_path: "/sy3e2e4JwdAtd2oZGA2uUilZe8j.jpg",
+                genre_ids: [18, 12, 878],
+                original_language: "en",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+    try {
+      const resp = await handleRequest(
+        new Request("https://andromeda.test/search/ai?q=Intrestelar&lang=en", { method: "GET" }),
+        envWithKeys
+      );
+      expect(resp.status).toBe(200);
+      expect(resp.headers.get("Cache-Control")).toBe("public, max-age=86400");
+      const json = (await resp.json()) as {
+        ok: boolean;
+        mode: string;
+        correctedQuery: string | null;
+        results: Array<{ id: string; tmdbId: number; title: string; type: string; genres: string[] }>;
+        fallback: boolean;
+      };
+      expect(json.ok).toBe(true);
+      expect(json.mode).toBe("typo_fix");
+      expect(json.correctedQuery).toBe("Interstellar");
+      expect(json.fallback).toBe(false);
+      expect(json.results).toHaveLength(2);
+      expect(json.results[0].id).toBe("tmdb:157336");
+      expect(json.results[0].title).toBe("Interstellar");
+      expect(json.results[0].type).toBe("movie");
+      expect(json.results[0].genres).toContain("Science Fiction");
+      expect(json.results[1].id).toBe("tmdb:286217");
+
+      const geminiCall = calls.find((c) => c.url.includes("generativelanguage.googleapis.com"));
+      expect(geminiCall).toBeDefined();
+      expect(geminiCall!.url).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+      );
+      expect(geminiCall!.headers["x-goog-api-key"]).toBe("AQ.fake_test_opaque_key_123");
+      expect(geminiCall!.headers["Authorization"]).toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // 4. Upstream 429/401 gracefully returns HTTP 200 + { results: [], fallback: true }
+    globalThis.fetch = vi.fn(async () => new Response("Rate limited", { status: 429 })) as unknown as typeof fetch;
+    try {
+      const rateLimited = await req(envWithKeys, "GET", "/search/ai?q=movies+like+dune&lang=fr");
+      expect(rateLimited.status).toBe(200);
+      expect(rateLimited.json.results).toEqual([]);
+      expect(rateLimited.json.fallback).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

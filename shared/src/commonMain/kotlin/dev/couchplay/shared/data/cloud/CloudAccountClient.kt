@@ -1,5 +1,7 @@
 package dev.couchplay.shared.data.cloud
 
+import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.platform.createPlatformHttpClient
 import dev.couchplay.shared.platform.urlEncode
@@ -942,6 +944,103 @@ class CloudAccountClient(
             )
         } catch (_: Throwable) {
             SeriesGraphShowRatings(notFound = true)
+        }
+    }
+
+    suspend fun searchAi(
+        rawBaseUrl: String,
+        query: String,
+        lang: String = "en",
+    ): AiSearchResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl).ifBlank { DEFAULT_CLOUD_BASE_URL }
+        val cleanQuery = query.trim().take(160)
+        if (base.isBlank() || cleanQuery.length < 2) {
+            return@withContext AiSearchResult(fallback = true)
+        }
+        val cleanLang = if (lang.trim().startsWith("fr", ignoreCase = true)) "fr" else "en"
+        try {
+            val resp = http.get("$base/search/ai?q=${urlEncode(cleanQuery)}&lang=$cleanLang") {
+                header("Accept", "application/json")
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext AiSearchResult(fallback = true)
+            }
+            val fallback = obj["fallback"]?.jsonPrimitive?.booleanOrNull ?: false
+            val modeRaw = obj["mode"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val mode = if (modeRaw.equals("typo_fix", ignoreCase = true)) {
+                AiSearchMode.TYPO_FIX
+            } else {
+                AiSearchMode.RECOMMENDATIONS
+            }
+            val correctedQuery = obj["correctedQuery"]?.jsonPrimitive?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+            val items = obj["results"]?.jsonArray?.mapNotNull { el ->
+                val card = el as? JsonObject ?: return@mapNotNull null
+                val title = card["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                val rawType = card["type"]?.jsonPrimitive?.contentOrNull
+                    ?: card["mediaType"]?.jsonPrimitive?.contentOrNull
+                    ?: "movie"
+                val mediaType = if (
+                    rawType.equals("series", ignoreCase = true) ||
+                    rawType.equals("tv", ignoreCase = true)
+                ) {
+                    MediaType.SERIES
+                } else {
+                    MediaType.MOVIE
+                }
+                val tmdbId = card["tmdbId"]?.jsonPrimitive?.contentOrNull
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && it != "null" }
+                val imdbId = card["imdbId"]?.jsonPrimitive?.contentOrNull
+                    ?.trim()
+                    ?.takeIf { it.startsWith("tt", ignoreCase = true) }
+                val id = card["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: tmdbId?.let { "tmdb:$it" }
+                    ?: imdbId
+                    ?: return@mapNotNull null
+                val year = card["year"]?.jsonPrimitive?.intOrNull
+                    ?: card["year"]?.jsonPrimitive?.contentOrNull?.take(4)?.toIntOrNull()
+                val rating = card["rating"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                val posterUrl = card["posterUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val backdropUrl = card["backdropUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val overview = card["overview"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val releaseDate = card["releaseDate"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val genres = card["genres"]?.jsonArray
+                    ?.mapNotNull { g -> g.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } }
+                    .orEmpty()
+                val origLang = card["originalLanguage"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+
+                MediaItem(
+                    id = id,
+                    sourceId = "src_tmdb",
+                    type = mediaType,
+                    title = title,
+                    year = year,
+                    rating = rating,
+                    posterUrl = posterUrl,
+                    backdropUrl = backdropUrl,
+                    overview = overview,
+                    genres = genres,
+                    imdbId = imdbId,
+                    tmdbId = tmdbId,
+                    releaseDate = releaseDate,
+                    isLiveEvent = false,
+                    originalLanguage = origLang,
+                )
+            }.orEmpty()
+
+            AiSearchResult(
+                mode = mode,
+                correctedQuery = correctedQuery,
+                results = items,
+                fallback = fallback,
+            )
+        } catch (_: Throwable) {
+            AiSearchResult(fallback = true)
         }
     }
 

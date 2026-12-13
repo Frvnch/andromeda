@@ -60,6 +60,7 @@ export interface Env {
   VAULT_ENCRYPTION_KEY: string;
   TMDB_API_KEY?: string;
   SERIESGRAPH_API_KEY?: string;
+  GEMINI_API_KEY?: string;
   // Optional Twilio SMS secrets (if Admin prefers paid carrier SMS instead of free ntfy)
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
@@ -793,6 +794,513 @@ async function handleSeriesGraphTvRatings(
     return response;
   } catch {
     return seriesGraphJsonResponse(emptySeriesGraphPayload(numericTmdbId), 0);
+  }
+}
+
+// ── Hybrid AI Search (Gemini 3.5 Flash-Lite + Parallel TMDB Resolution, 24h Edge Cache) ──
+const AI_SEARCH_CACHE_TTL_SEC = 86400; // 24 hours
+const AI_SEARCH_MAX_QUERY_LEN = 160;
+const AI_SEARCH_MAX_CANDIDATES = 10;
+const GEMINI_SEARCH_MODEL_URL =
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
+
+type AiSearchMode = "typo_fix" | "recommendations";
+
+interface AiSearchCandidate {
+  title: string;
+  year: number | null;
+  mediaType: "movie" | "tv";
+}
+
+interface AiSearchMediaCard {
+  id: string;
+  tmdbId: number | null;
+  imdbId?: string;
+  type: "movie" | "series";
+  mediaType: "movie" | "tv";
+  title: string;
+  overview: string;
+  year: number | null;
+  releaseDate: string;
+  rating: number | null;
+  posterUrl: string;
+  backdropUrl: string;
+  genres: string[];
+  originalLanguage: string | null;
+}
+
+interface AiSearchResponsePayload {
+  ok: boolean;
+  mode?: AiSearchMode;
+  correctedQuery?: string | null;
+  results: AiSearchMediaCard[];
+  fallback?: boolean;
+  error?: string;
+}
+
+const TMDB_GENRE_ID_NAMES: Record<number, string> = {
+  28: "Action",
+  12: "Adventure",
+  16: "Animation",
+  35: "Comedy",
+  80: "Crime",
+  99: "Documentary",
+  18: "Drama",
+  10751: "Family",
+  14: "Fantasy",
+  36: "History",
+  27: "Horror",
+  10402: "Music",
+  9648: "Mystery",
+  10749: "Romance",
+  878: "Science Fiction",
+  10770: "TV Movie",
+  53: "Thriller",
+  10752: "War",
+  37: "Western",
+  10759: "Action & Adventure",
+  10762: "Kids",
+  10763: "News",
+  10764: "Reality",
+  10765: "Sci-Fi & Fantasy",
+  10766: "Soap",
+  10767: "Talk",
+  10768: "War & Politics",
+};
+
+function mapTmdbGenreIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const id of raw) {
+    const num = typeof id === "number" ? id : Number(id);
+    const label = TMDB_GENRE_ID_NAMES[num];
+    if (label && !out.includes(label)) out.push(label);
+  }
+  return out;
+}
+
+function normalizeTitleForCompare(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function aiSearchJsonResponse(
+  payload: AiSearchResponsePayload,
+  status: number,
+  cacheMaxAgeSec: number
+): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Access-Control-Allow-Origin": "*",
+    "Cache-Control": cacheMaxAgeSec > 0 ? `public, max-age=${cacheMaxAgeSec}` : "no-store",
+  };
+  return new Response(JSON.stringify(payload), { status, headers });
+}
+
+function aiSearchFallbackResponse(): Response {
+  return aiSearchJsonResponse(
+    {
+      ok: true,
+      mode: "recommendations",
+      correctedQuery: null,
+      results: [],
+      fallback: true,
+    },
+    200,
+    0
+  );
+}
+
+const AI_SEARCH_SYSTEM_INSTRUCTION = [
+  "You are Andromeda's media search interpreter strictly for movies and TV shows.",
+  "Interpret the user's query (English or French) into real, existing movie or TV show titles.",
+  "Two modes:",
+  '1) "typo_fix": when the query is a misspelled, phonetic, or slightly garbled title (e.g. "Intrestelar" -> "Interstellar"). Set "correctedQuery" to the exact intended title and list that exact title FIRST in "candidates", followed by close matching titles.',
+  '2) "recommendations": when the query is natural language, plot description, vibe, genre, or similarity request (e.g. "sci-fi movies like Interstellar", "film d\'espace comme Dune", "movie where guy is stuck on Mars"). Set "correctedQuery" to null and return up to 10 highly relevant movies or TV shows.',
+  "STRICT RULES:",
+  '- Return ONLY a valid JSON object matching: { "mode": "typo_fix" | "recommendations", "correctedQuery": string | null, "candidates": [ { "title": "Exact Movie or Show Title", "year": 2014, "mediaType": "movie" | "tv" } ] }',
+  "- Return at most 10 candidates.",
+  "- NEVER invent TMDB IDs, IMDb IDs, or poster URLs.",
+  "- NEVER return live sports games, matches, broadcasts, channels, or non-media answers.",
+  "- Use the official release title (English or well-known localized title) and accurate 4-digit release year when known.",
+].join("\n");
+
+function parseGeminiAiSearchJson(rawText: string): {
+  mode: AiSearchMode;
+  correctedQuery: string | null;
+  candidates: AiSearchCandidate[];
+} | null {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  if (!cleaned) return null;
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(cleaned) as Record<string, unknown>;
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try {
+      parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+
+  const mode: AiSearchMode = parsed.mode === "typo_fix" ? "typo_fix" : "recommendations";
+  const correctedRaw = typeof parsed.correctedQuery === "string" ? parsed.correctedQuery.trim() : "";
+  const correctedQuery = mode === "typo_fix" && correctedRaw.length > 0 ? correctedRaw.slice(0, 140) : null;
+
+  const rawCandidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
+  const candidates: AiSearchCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (const entry of rawCandidates) {
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    const title = typeof obj.title === "string" ? obj.title.trim() : "";
+    if (!title) continue;
+
+    const rawType = typeof obj.mediaType === "string" ? obj.mediaType.trim().toLowerCase() : "movie";
+    const mediaType: "movie" | "tv" =
+      rawType === "tv" || rawType === "series" || rawType === "show" ? "tv" : "movie";
+
+    const yearNum = typeof obj.year === "number" ? obj.year : Number(obj.year);
+    const year =
+      Number.isInteger(yearNum) && yearNum >= 1888 && yearNum <= 2100 ? yearNum : null;
+
+    const dedupKey = `${mediaType}:${normalizeTitleForCompare(title)}:${year ?? ""}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
+    candidates.push({ title: title.slice(0, 140), year, mediaType });
+    if (candidates.length >= AI_SEARCH_MAX_CANDIDATES) break;
+  }
+
+  return { mode, correctedQuery, candidates };
+}
+
+function pickBestTmdbMatch(
+  candidate: AiSearchCandidate,
+  rows: Array<Record<string, unknown>>,
+  isTv: boolean
+): Record<string, unknown> | null {
+  if (!rows.length) return null;
+  const targetNorm = normalizeTitleForCompare(candidate.title);
+  let bestRow: Record<string, unknown> | null = null;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < Math.min(rows.length, 8); i++) {
+    const r = rows[i];
+    const idNum = Number(r.id);
+    if (!Number.isInteger(idNum) || idNum <= 0) continue;
+
+    const title = String(r.title ?? r.name ?? "").trim();
+    const origTitle = String(r.original_title ?? r.original_name ?? "").trim();
+    const normTitle = normalizeTitleForCompare(title);
+    const normOrig = normalizeTitleForCompare(origTitle);
+    const rel = String(r.release_date ?? r.first_air_date ?? "");
+    const relYear = /^\d{4}/.test(rel) ? Number.parseInt(rel.slice(0, 4), 10) : null;
+    const popularity = typeof r.popularity === "number" ? r.popularity : 0;
+    const voteCount = typeof r.vote_count === "number" ? r.vote_count : 0;
+
+    let score = Math.max(0, 40 - i * 5);
+    if (normTitle === targetNorm || normOrig === targetNorm) {
+      score += 120;
+    } else if (
+      (normTitle && targetNorm && (normTitle.startsWith(targetNorm) || targetNorm.startsWith(normTitle))) ||
+      (normOrig && targetNorm && (normOrig.startsWith(targetNorm) || targetNorm.startsWith(normOrig)))
+    ) {
+      score += 65;
+    } else if (
+      (normTitle && targetNorm && (normTitle.includes(targetNorm) || targetNorm.includes(normTitle))) ||
+      (normOrig && targetNorm && (normOrig.includes(targetNorm) || targetNorm.includes(normOrig)))
+    ) {
+      score += 35;
+    }
+
+    if (candidate.year !== null && relYear !== null) {
+      const diff = Math.abs(candidate.year - relYear);
+      if (diff === 0) score += 75;
+      else if (diff === 1) score += 35;
+      else if (diff <= 3) score += 10;
+      else score -= 30;
+    }
+
+    if (r.poster_path) score += 20;
+    if (voteCount >= 100) score += 25;
+    else if (voteCount >= 15) score += 10;
+    score += Math.min(30, Math.log10(Math.max(1, popularity + 1)) * 12);
+
+    // Slight preference for matching media type (already queried by endpoint, kept for clarity)
+    if (isTv && r.name) score += 2;
+    if (!isTv && r.title) score += 2;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestRow = r;
+    }
+  }
+
+  return bestRow;
+}
+
+async function fetchTmdbSearchRows(
+  tmdbApiKey: string,
+  endpoint: "/search/movie" | "/search/tv",
+  query: string,
+  tmdbLang: string,
+  year: number | null
+): Promise<Array<Record<string, unknown>>> {
+  const target = new URL(`https://api.themoviedb.org/3${endpoint}`);
+  target.searchParams.set("query", query);
+  target.searchParams.set("language", tmdbLang);
+  target.searchParams.set("include_adult", "false");
+  target.searchParams.set("page", "1");
+  if (year !== null) {
+    target.searchParams.set(endpoint === "/search/tv" ? "first_air_date_year" : "year", String(year));
+  }
+
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (tmdbApiKey.length > 40 && tmdbApiKey.includes(".")) {
+    headers["Authorization"] = `Bearer ${tmdbApiKey}`;
+  } else {
+    target.searchParams.set("api_key", tmdbApiKey);
+  }
+
+  const resp = await fetchWithTimeout(target.toString(), { method: "GET", headers }, 6000);
+  if (!resp.ok) return [];
+  const data = (await resp.json()) as { results?: Array<Record<string, unknown>> };
+  return Array.isArray(data.results) ? data.results : [];
+}
+
+async function resolveAiCandidateToTmdbCard(
+  candidate: AiSearchCandidate,
+  tmdbApiKey: string,
+  tmdbLang: string
+): Promise<AiSearchMediaCard | null> {
+  const isTv = candidate.mediaType === "tv";
+  const endpoint: "/search/movie" | "/search/tv" = isTv ? "/search/tv" : "/search/movie";
+
+  try {
+    if (tmdbApiKey) {
+      let rows = await fetchTmdbSearchRows(tmdbApiKey, endpoint, candidate.title, tmdbLang, candidate.year);
+      if (rows.length === 0 && candidate.year !== null) {
+        rows = await fetchTmdbSearchRows(tmdbApiKey, endpoint, candidate.title, tmdbLang, null);
+      }
+      const best = pickBestTmdbMatch(candidate, rows, isTv);
+      if (!best) return null;
+
+      const tmdbId = Number(best.id);
+      if (!Number.isInteger(tmdbId) || tmdbId <= 0) return null;
+      const rel = String(best.release_date ?? best.first_air_date ?? "");
+      const parsedYear = /^\d{4}/.test(rel) ? Number.parseInt(rel.slice(0, 4), 10) : candidate.year;
+      const voteAvg = typeof best.vote_average === "number" && best.vote_average > 0
+        ? Number(best.vote_average.toFixed(1))
+        : null;
+
+      return {
+        id: `tmdb:${tmdbId}`,
+        tmdbId,
+        type: isTv ? "series" : "movie",
+        mediaType: isTv ? "tv" : "movie",
+        title: String(best.title ?? best.name ?? candidate.title),
+        overview: String(best.overview ?? ""),
+        year: parsedYear,
+        releaseDate: rel,
+        rating: voteAvg,
+        posterUrl: best.poster_path ? `https://image.tmdb.org/t/p/w500${best.poster_path}` : "",
+        backdropUrl: best.backdrop_path ? `https://image.tmdb.org/t/p/w1280${best.backdrop_path}` : "",
+        genres: mapTmdbGenreIds(best.genre_ids),
+        originalLanguage: typeof best.original_language === "string" ? best.original_language : null,
+      };
+    }
+
+    // Fallback when Worker has no TMDB API key configured: resolve via public ElfHosted TMDB catalog
+    const stremioType = isTv ? "series" : "movie";
+    const stremioUrl = `https://tmdb.elfhosted.com/catalog/${stremioType}/tmdb.search/search=${encodeURIComponent(candidate.title)}.json`;
+    const r = await fetchWithTimeout(stremioUrl, { method: "GET", headers: { Accept: "application/json" } }, 6000);
+    if (!r.ok) return null;
+    const data = (await r.json()) as { metas?: Array<Record<string, unknown>> };
+    const first = Array.isArray(data.metas) ? data.metas[0] : null;
+    if (!first) return null;
+
+    const rawId = String(first.id ?? "");
+    const imdbId =
+      typeof first.imdb_id === "string" && first.imdb_id.startsWith("tt")
+        ? first.imdb_id
+        : rawId.startsWith("tt")
+          ? rawId
+          : undefined;
+    const tmdbMatch = /^tmdb:(\d+)$/i.exec(rawId);
+    const tmdbId = tmdbMatch ? Number.parseInt(tmdbMatch[1], 10) : null;
+    const yearStr = String(first.releaseInfo ?? first.year ?? "").slice(0, 4);
+    const parsedYear = /^\d{4}$/.test(yearStr) ? Number.parseInt(yearStr, 10) : candidate.year;
+    const parsedRating = first.imdbRating ? Number(first.imdbRating) : NaN;
+
+    return {
+      id: imdbId ?? rawId,
+      tmdbId,
+      imdbId,
+      type: stremioType,
+      mediaType: isTv ? "tv" : "movie",
+      title: String(first.name ?? candidate.title),
+      overview: String(first.description ?? ""),
+      year: parsedYear,
+      releaseDate: String(first.released ?? "").slice(0, 10),
+      rating: Number.isFinite(parsedRating) && parsedRating > 0 ? Number(parsedRating.toFixed(1)) : null,
+      posterUrl: typeof first.poster === "string" && !first.poster.endsWith("null") ? first.poster : "",
+      backdropUrl: typeof first.background === "string" && !first.background.endsWith("null") ? first.background : "",
+      genres: Array.isArray(first.genres)
+        ? first.genres.filter((g): g is string => typeof g === "string")
+        : [],
+      originalLanguage: null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function handleAiSearch(
+  rawQuery: string,
+  rawLang: string,
+  origin: string,
+  env: Env,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  const trimmedRaw = rawQuery.trim();
+  const normalizedQuery = trimmedRaw.toLowerCase().replace(/\s+/g, " ");
+  if (!normalizedQuery || normalizedQuery.length > AI_SEARCH_MAX_QUERY_LEN) {
+    return aiSearchJsonResponse(
+      {
+        ok: false,
+        error:
+          !normalizedQuery
+            ? "Query parameter 'q' is required."
+            : `Query must be ${AI_SEARCH_MAX_QUERY_LEN} characters or fewer.`,
+        results: [],
+      },
+      400,
+      0
+    );
+  }
+
+  const lang: "en" | "fr" = rawLang.trim().toLowerCase().startsWith("fr") ? "fr" : "en";
+  const edgeCache =
+    typeof caches !== "undefined" ? (caches as unknown as { default?: Cache }).default : undefined;
+  const cacheKey = new Request(
+    `${origin}/search/ai?q=${encodeURIComponent(normalizedQuery)}&lang=${lang}`,
+    { method: "GET" }
+  );
+
+  if (edgeCache) {
+    const cached = await edgeCache.match(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  // Treat GEMINI_API_KEY as an opaque string (modern Google AI Studio Auth keys use the AQ. prefix)
+  const geminiApiKey = (env.GEMINI_API_KEY ?? "").trim();
+  if (!geminiApiKey) {
+    return aiSearchFallbackResponse();
+  }
+
+  try {
+    const geminiResp = await fetchWithTimeout(
+      GEMINI_SEARCH_MODEL_URL,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": geminiApiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: AI_SEARCH_SYSTEM_INSTRUCTION }],
+          },
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: `User language: ${lang}\nSearch query: ${trimmedRaw}` }],
+            },
+          ],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.2,
+          },
+        }),
+      },
+      9000
+    );
+
+    if (!geminiResp.ok) {
+      return aiSearchFallbackResponse();
+    }
+
+    const geminiJson = (await geminiResp.json()) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ text?: string }>;
+        };
+      }>;
+    };
+
+    const rawText = (geminiJson.candidates?.[0]?.content?.parts ?? [])
+      .map((p) => (typeof p.text === "string" ? p.text : ""))
+      .join("")
+      .trim();
+
+    const interpreted = parseGeminiAiSearchJson(rawText);
+    if (!interpreted || interpreted.candidates.length === 0) {
+      return aiSearchFallbackResponse();
+    }
+
+    const tmdbVault = await getVaultTmdbKey(env);
+    const tmdbLang = lang === "fr" ? "fr-CA" : "en-US";
+    const resolvedList = await Promise.all(
+      interpreted.candidates.map((candidate) =>
+        resolveAiCandidateToTmdbCard(candidate, tmdbVault.apiKey, tmdbLang)
+      )
+    );
+
+    const deduped: AiSearchMediaCard[] = [];
+    const seenIds = new Set<string>();
+    for (const card of resolvedList) {
+      if (!card) continue;
+      const dedupKey = `${card.mediaType}:${card.tmdbId ?? card.id}`;
+      if (seenIds.has(dedupKey)) continue;
+      seenIds.add(dedupKey);
+      deduped.push(card);
+    }
+
+    const payload: AiSearchResponsePayload = {
+      ok: true,
+      mode: interpreted.mode,
+      correctedQuery: interpreted.correctedQuery,
+      results: deduped,
+      fallback: false,
+    };
+
+    const response = aiSearchJsonResponse(
+      payload,
+      200,
+      deduped.length > 0 ? AI_SEARCH_CACHE_TTL_SEC : 0
+    );
+    if (edgeCache && deduped.length > 0) {
+      ctx?.waitUntil(edgeCache.put(cacheKey, response.clone()));
+    }
+    return response;
+  } catch {
+    return aiSearchFallbackResponse();
   }
 }
 
@@ -1878,6 +2386,17 @@ export async function handleRequest(
     const seriesGraphMatch = /^\/(?:v1\/)?ratings\/tv\/([^/]+)$/.exec(path);
     if (method === "GET" && seriesGraphMatch) {
       return handleSeriesGraphTvRatings(decodeURIComponent(seriesGraphMatch[1]), url.origin, env, ctx);
+    }
+
+    // ── Hybrid AI Search (Gemini 3.5 Flash-Lite + Parallel TMDB Resolution, 24h Edge Cache) ──
+    if (method === "GET" && (path === "/search/ai" || path === "/v1/search/ai")) {
+      return handleAiSearch(
+        url.searchParams.get("q") ?? "",
+        url.searchParams.get("lang") ?? "en",
+        url.origin,
+        env,
+        ctx
+      );
     }
 
     // ── Batch IMDb Ratings Lookup (Daily Dataset Join on tt... IDs) ──────────

@@ -1,6 +1,7 @@
 package dev.couchplay.shared.ui
 
 import dev.couchplay.shared.data.cloud.AdminUiState
+import dev.couchplay.shared.data.cloud.AiSearchBannerState
 import dev.couchplay.shared.data.cloud.CloudAccountClient
 import dev.couchplay.shared.data.cloud.CloudProfileSnapshot
 import dev.couchplay.shared.data.cloud.CloudSimklSecrets
@@ -27,6 +28,7 @@ import dev.couchplay.shared.data.sources.DiscoverMediaFilter
 import dev.couchplay.shared.data.sources.DiscoverSortOption
 import dev.couchplay.shared.data.sources.EspnSportsDirectory
 import dev.couchplay.shared.data.sources.EspnTeam
+import dev.couchplay.shared.data.sources.HybridSearchHeuristics
 import dev.couchplay.shared.data.sources.JellyfinProvider
 import dev.couchplay.shared.data.sources.LiveSportsProvider
 import dev.couchplay.shared.data.sources.SourceManager
@@ -437,6 +439,12 @@ class CouchPlayController(
     private val _searchLoading = MutableStateFlow(false)
     val searchLoading: StateFlow<Boolean> = _searchLoading.asStateFlow()
 
+    private val _aiSearchLoading = MutableStateFlow(false)
+    val aiSearchLoading: StateFlow<Boolean> = _aiSearchLoading.asStateFlow()
+
+    private val _aiSearchBanner = MutableStateFlow<AiSearchBannerState?>(null)
+    val aiSearchBanner: StateFlow<AiSearchBannerState?> = _aiSearchBanner.asStateFlow()
+
     private val _detailState = MutableStateFlow<MediaDetail?>(null)
     val detailState: StateFlow<MediaDetail?> = _detailState.asStateFlow()
 
@@ -499,6 +507,12 @@ class CouchPlayController(
     val updateUi: StateFlow<AppUpdateUiState> = _updateUi.asStateFlow()
 
     private var searchJob: Job? = null
+    private var aiSearchJob: Job? = null
+    private var searchSequence: Long = 0L
+    private var aiDisplayedForSequence: Long = -1L
+    private var lastTmdbSearchKey: Pair<String, MediaType?>? = null
+    private var lastAiQuery: String = ""
+    private var lastAiRawResults: List<MediaItem> = emptyList()
     private var cloudSyncJob: Job? = null
     private var categoryLoadJob: Job? = null
     private var discoverJob: Job? = null
@@ -1383,10 +1397,34 @@ class CouchPlayController(
 
     fun updateSearchQuery(query: String, mediaType: MediaType? = null) {
         val prevFilter = _searchFilterType.value
+        val trimmed = query.trim()
         _searchQuery.value = query
         _searchFilterType.value = mediaType
+
+        // If user only toggled All/Movies/Shows while viewing active AI results for this same query,
+        // filter those AI results locally without re-calling Gemini.
+        if (trimmed.isNotEmpty() && trimmed == lastAiQuery && _aiSearchBanner.value != null && lastAiRawResults.isNotEmpty()) {
+            searchJob?.cancel()
+            _searchLoading.value = false
+            _searchResults.value = if (mediaType == null) {
+                lastAiRawResults
+            } else {
+                lastAiRawResults.filter { it.type == mediaType }
+            }
+            return
+        }
+
+        // Live typing strictly uses fast TMDB/provider search (ZERO per-keystroke AI calls).
         searchJob?.cancel()
-        if (query.trim().length < 2) {
+        aiSearchJob?.cancel()
+        val seq = ++searchSequence
+        _aiSearchLoading.value = false
+        _aiSearchBanner.value = null
+        lastAiQuery = ""
+        lastAiRawResults = emptyList()
+
+        if (trimmed.length < 2) {
+            lastTmdbSearchKey = null
             _searchResults.value = emptyList()
             _searchLoading.value = false
             if (prevFilter != mediaType || _preSearchRows.value.isEmpty()) {
@@ -1396,27 +1434,164 @@ class CouchPlayController(
         }
         searchJob = scope.launch {
             _searchLoading.value = true
-            val q = query.trim()
-            val merged = coroutineScope {
-                val coreDef = async {
-                    runCatching {
-                        sourceManager.searchAll(
-                            configs = activeProfileState.value.sources,
-                            query = q,
-                            mediaType = mediaType,
-                        )
-                    }.getOrDefault(emptyList())
-                }
-                val animeDef = async {
-                    runCatching { aniListProvider.searchAnime(q, limit = 14) }.getOrDefault(emptyList())
-                }
-                val core = coreDef.await()
-                val anime = animeDef.await().filter { mediaType == null || it.type == mediaType }
-                // Strict Live Sports isolation: Live Sports never appears in global Search
-                (core + anime).filterNot { it.isLiveEvent }.distinctBy { "${it.type}:${it.canonicalKey()}" }
+            val merged = fetchStandardSearchResults(trimmed, mediaType)
+            if (seq == searchSequence && aiDisplayedForSequence != seq) {
+                lastTmdbSearchKey = trimmed to mediaType
+                _searchResults.value = merged
+                _searchLoading.value = false
             }
-            _searchResults.value = merged
+        }
+    }
+
+    /**
+     * Explicit Search submit (Enter / Search / Done) or explicit AI Search pill click.
+     * Triggers /search/ai ONLY when:
+     *  - forceAi == true (user tapped the AI Search pill), OR
+     *  - the submitted query is natural-language / similarity (4+ words or EN/FR discovery terms), OR
+     *  - standard TMDB search returned 0 or very weak matches (typo recovery).
+     */
+    fun submitSearch(
+        query: String,
+        mediaType: MediaType? = _searchFilterType.value,
+        forceAi: Boolean = false,
+    ) {
+        val trimmed = query.trim()
+        _searchQuery.value = query
+        _searchFilterType.value = mediaType
+
+        if (trimmed.length < 2) {
+            updateSearchQuery(query, mediaType)
+            return
+        }
+
+        aiSearchJob?.cancel()
+        val seq = ++searchSequence
+
+        if (forceAi) {
+            searchJob?.cancel()
             _searchLoading.value = false
+            _aiSearchBanner.value = null
+            aiSearchJob = scope.launch {
+                runAiSearch(trimmed, mediaType, seq)
+            }
+            return
+        }
+
+        val isNaturalLanguage = HybridSearchHeuristics.isNaturalLanguageOrDiscoveryQuery(trimmed)
+        if (isNaturalLanguage) {
+            // Keep fast standard search running as non-blocking fallback while AI search executes
+            val alreadySettled = lastTmdbSearchKey == (trimmed to mediaType) && !_searchLoading.value
+            if (!alreadySettled) {
+                searchJob?.cancel()
+                searchJob = scope.launch {
+                    val merged = fetchStandardSearchResults(trimmed, mediaType)
+                    if (seq == searchSequence && aiDisplayedForSequence != seq) {
+                        lastTmdbSearchKey = trimmed to mediaType
+                        _searchResults.value = merged
+                        _searchLoading.value = false
+                    }
+                }
+            }
+            aiSearchJob = scope.launch {
+                runAiSearch(trimmed, mediaType, seq)
+            }
+            return
+        }
+
+        // Standard title query on explicit submit: check TMDB results first and only call AI on empty/weak matches
+        val alreadySettled = lastTmdbSearchKey == (trimmed to mediaType) && !_searchLoading.value
+        if (alreadySettled) {
+            val currentResults = _searchResults.value
+            if (HybridSearchHeuristics.areTmdbResultsWeakForQuery(trimmed, currentResults)) {
+                aiSearchJob = scope.launch {
+                    runAiSearch(trimmed, mediaType, seq)
+                }
+            }
+            return
+        }
+
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            _searchLoading.value = true
+            val merged = fetchStandardSearchResults(trimmed, mediaType)
+            if (seq != searchSequence) return@launch
+            lastTmdbSearchKey = trimmed to mediaType
+            if (aiDisplayedForSequence != seq) {
+                _searchResults.value = merged
+            }
+            _searchLoading.value = false
+            if (HybridSearchHeuristics.areTmdbResultsWeakForQuery(trimmed, merged)) {
+                aiSearchJob = scope.launch {
+                    runAiSearch(trimmed, mediaType, seq)
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchStandardSearchResults(
+        q: String,
+        mediaType: MediaType?,
+    ): List<MediaItem> = coroutineScope {
+        val coreDef = async {
+            runCatching {
+                sourceManager.searchAll(
+                    configs = activeProfileState.value.sources,
+                    query = q,
+                    mediaType = mediaType,
+                )
+            }.getOrDefault(emptyList())
+        }
+        val animeDef = async {
+            runCatching { aniListProvider.searchAnime(q, limit = 14) }.getOrDefault(emptyList())
+        }
+        val core = coreDef.await()
+        val anime = animeDef.await().filter { mediaType == null || it.type == mediaType }
+        // Strict Live Sports isolation: Live Sports never appears in global Search
+        (core + anime).filterNot { it.isLiveEvent }.distinctBy { "${it.type}:${it.canonicalKey()}" }
+    }
+
+    private suspend fun runAiSearch(
+        query: String,
+        mediaType: MediaType?,
+        seq: Long,
+    ) {
+        val cleanQuery = query.trim().take(160)
+        if (cleanQuery.length < 2) return
+        val prefs = activeProfileState.value.preferences
+        val lang = if (prefs.uiLanguage.equals("fr", ignoreCase = true)) "fr" else "en"
+        _aiSearchLoading.value = true
+        try {
+            val aiRes = cloudClient.searchAi(
+                rawBaseUrl = cloudBaseUrl.value,
+                query = cleanQuery,
+                lang = lang,
+            )
+            if (seq != searchSequence) return
+            // Strict Live Sports isolation: never inject Live Sports into AI Search results
+            val cleanAll = aiRes.results
+                .filterNot { it.isLiveEvent }
+                .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            if (!aiRes.fallback && cleanAll.isNotEmpty()) {
+                lastAiQuery = cleanQuery
+                lastAiRawResults = cleanAll
+                val filtered = if (mediaType == null) {
+                    cleanAll
+                } else {
+                    cleanAll.filter { it.type == mediaType }
+                }
+                aiDisplayedForSequence = seq
+                _searchLoading.value = false
+                _searchResults.value = filtered
+                _aiSearchBanner.value = AiSearchBannerState(
+                    mode = aiRes.mode,
+                    query = cleanQuery,
+                    correctedQuery = aiRes.correctedQuery,
+                )
+            }
+        } finally {
+            if (seq == searchSequence) {
+                _aiSearchLoading.value = false
+            }
         }
     }
 
@@ -2526,6 +2701,7 @@ class CouchPlayController(
     fun logOut() {
         cloudSyncJob?.cancel()
         searchJob?.cancel()
+        aiSearchJob?.cancel()
         preSearchJob?.cancel()
         categoryLoadJob?.cancel()
         discoverJob?.cancel()
@@ -2567,6 +2743,11 @@ class CouchPlayController(
         _loadedStreams.value = emptyList()
         _searchQuery.value = ""
         _searchResults.value = emptyList()
+        _aiSearchLoading.value = false
+        _aiSearchBanner.value = null
+        lastTmdbSearchKey = null
+        lastAiQuery = ""
+        lastAiRawResults = emptyList()
         _preSearchItems.value = emptyList()
         _preSearchRows.value = emptyList()
         _homeRows.value = emptyList()

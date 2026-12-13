@@ -1131,6 +1131,8 @@ private fun BrowseTabHost(
             val searchQuery by controller.searchQuery.collectAsState()
             val searchResults by controller.searchResults.collectAsState()
             val searchLoading by controller.searchLoading.collectAsState()
+            val aiSearchLoading by controller.aiSearchLoading.collectAsState()
+            val aiSearchBanner by controller.aiSearchBanner.collectAsState()
             SearchScreen(
                 query = searchQuery,
                 filterType = searchFilterType,
@@ -1140,7 +1142,11 @@ private fun BrowseTabHost(
                 preSearchLoading = preSearchLoading,
                 simklConnected = profileState.simkl.connected,
                 loading = searchLoading,
+                aiSearchLoading = aiSearchLoading,
+                aiSearchBanner = aiSearchBanner,
                 onQueryChange = { q, t -> controller.updateSearchQuery(q, t) },
+                onSubmitSearch = { q, t -> controller.submitSearch(q, t, forceAi = false) },
+                onAiSearch = { q, t -> controller.submitSearch(q, t, forceAi = true) },
                 onLoadMorePreSearchRow = { rowId -> controller.loadMorePreSearchRow(rowId) },
                 onOpenDetail = { controller.openDetail(it) },
             )

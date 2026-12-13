@@ -1,5 +1,6 @@
 package dev.couchplay.shared.data.cloud
 
+import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaSourceConfig
 import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.SimklProfileConfig
@@ -282,3 +283,21 @@ data class SeriesGraphShowRatings(
     fun ratingFor(season: Int, episode: Int): SeriesGraphEpisodeRating? =
         lookupMap[(season.toLong() shl 32) or (episode.toLong() and 0xFFFFFFFFL)]
 }
+
+enum class AiSearchMode {
+    TYPO_FIX,
+    RECOMMENDATIONS,
+}
+
+data class AiSearchResult(
+    val mode: AiSearchMode = AiSearchMode.RECOMMENDATIONS,
+    val correctedQuery: String? = null,
+    val results: List<MediaItem> = emptyList(),
+    val fallback: Boolean = false,
+)
+
+data class AiSearchBannerState(
+    val mode: AiSearchMode,
+    val query: String,
+    val correctedQuery: String? = null,
+)

@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +69,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.couchplay.shared.data.cloud.AiSearchBannerState
+import dev.couchplay.shared.data.cloud.AiSearchMode
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
@@ -103,7 +106,11 @@ fun SearchScreen(
     preSearchLoading: Boolean = false,
     simklConnected: Boolean = false,
     loading: Boolean,
+    aiSearchLoading: Boolean = false,
+    aiSearchBanner: AiSearchBannerState? = null,
     onQueryChange: (String, MediaType?) -> Unit,
+    onSubmitSearch: (String, MediaType?) -> Unit = { q, t -> onQueryChange(q, t) },
+    onAiSearch: (String, MediaType?) -> Unit = { q, t -> onSubmitSearch(q, t) },
     onLoadMorePreSearchRow: (String) -> Unit = {},
     onOpenDetail: (MediaItem) -> Unit,
     modifier: Modifier = Modifier,
@@ -192,8 +199,8 @@ fun SearchScreen(
                 }
             }
         }
-        LaunchedEffect(tvFocusResultsWhenReady, loading, results.size, tvEditing) {
-            if (tvFocusResultsWhenReady && !tvEditing && !loading) {
+        LaunchedEffect(tvFocusResultsWhenReady, loading, aiSearchLoading, results.size, tvEditing) {
+            if (tvFocusResultsWhenReady && !tvEditing && !loading && !aiSearchLoading) {
                 tvFocusResultsWhenReady = false
                 if (results.isNotEmpty()) {
                     withFrameNanos { }
@@ -284,10 +291,24 @@ fun SearchScreen(
                                 textStyle = TextStyle(color = CouchColors.TextPrimary, fontSize = 14.5.sp),
                                 cursorBrush = SolidColor(Color.White),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { onQueryChange(query, filterType) }),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = { onSubmitSearch(query, filterType) },
+                                    onDone = { onSubmitSearch(query, filterType) },
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onFocusChanged { inputFocused = it.isFocused },
+                                    .onFocusChanged { inputFocused = it.isFocused }
+                                    .onPreviewKeyEvent { ev ->
+                                        if (
+                                            ev.type == KeyEventType.KeyDown &&
+                                            (ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                                        ) {
+                                            onSubmitSearch(query, filterType)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
                             )
                         }
                         if (query.isNotEmpty()) {
@@ -431,7 +452,7 @@ fun SearchScreen(
                                         keyboardActions = KeyboardActions(
                                             onSearch = {
                                                 val submitted = tvFieldValue.text
-                                                onQueryChange(submitted, filterType)
+                                                onSubmitSearch(submitted, filterType)
                                                 imeController.hideSoftKeyboard()
                                                 if (submitted.trim().length >= 2) {
                                                     tvMoveToResultsAfterEdit = true
@@ -442,7 +463,7 @@ fun SearchScreen(
                                             },
                                             onDone = {
                                                 val submitted = tvFieldValue.text
-                                                onQueryChange(submitted, filterType)
+                                                onSubmitSearch(submitted, filterType)
                                                 imeController.hideSoftKeyboard()
                                                 if (submitted.trim().length >= 2) {
                                                     tvMoveToResultsAfterEdit = true
@@ -510,6 +531,72 @@ fun SearchScreen(
                     }
                 }
 
+                val aiPillActive = aiSearchLoading || aiSearchBanner != null
+                val canRunAiSearch = query.trim().length >= 2
+                FocusableSurface(
+                    onClick = {
+                        if (canRunAiSearch) {
+                            viewStateStore.resetScrollPositionsWithPrefix(pageKey)
+                            if (isTv) tvFocusResultsWhenReady = true
+                            onAiSearch(query, filterType)
+                        } else if (isTv) {
+                            tvEditing = true
+                        }
+                    },
+                    modifier = Modifier.height(if (isTv) 44.dp else 40.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    containerColor = when {
+                        aiPillActive -> Color(0xFF1F2744)
+                        canRunAiSearch -> Color(0xCC161B29)
+                        else -> Color(0x9912141C)
+                    },
+                    focusedContainerColor = Color.White,
+                    border = BorderStroke(
+                        width = if (aiPillActive) 1.25.dp else 0.75.dp,
+                        color = if (aiPillActive) CouchColors.AccentStarlight.copy(alpha = 0.85f) else Color(0x30FFFFFF),
+                    ),
+                    focusedBorder = BorderStroke(2.dp, Color.White),
+                    scaleOnFocus = if (isTv) 1.04f else 1.02f,
+                    contentAlignment = Alignment.Center,
+                ) { highlighted ->
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        if (aiSearchLoading) {
+                            CircularProgressIndicator(
+                                color = if (highlighted) CouchColors.BgVoid else CouchColors.AccentStarlight,
+                                strokeWidth = 1.8.dp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = when {
+                                    highlighted -> CouchColors.BgVoid
+                                    aiPillActive -> CouchColors.AccentStarlight
+                                    canRunAiSearch -> CouchColors.AccentStarlight.copy(alpha = 0.9f)
+                                    else -> CouchColors.TextMuted
+                                },
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Text(
+                            text = strings.searchAiPill,
+                            color = when {
+                                highlighted -> CouchColors.BgVoid
+                                canRunAiSearch || aiPillActive -> CouchColors.TextPrimary
+                                else -> CouchColors.TextMuted
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
                 SegmentedPillRow(
                     options = listOf(
                         null to "All",
@@ -524,16 +611,75 @@ fun SearchScreen(
                 )
             }
 
-            Spacer(Modifier.height(22.dp))
+            if (query.trim().length >= 2 && (aiSearchLoading || aiSearchBanner != null)) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (aiSearchLoading) {
+                        CircularProgressIndicator(
+                            color = CouchColors.AccentStarlight,
+                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = strings.searchAiLoading,
+                            color = CouchColors.TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else if (aiSearchBanner != null) {
+                        val bannerText = when {
+                            aiSearchBanner.mode == AiSearchMode.TYPO_FIX &&
+                                !aiSearchBanner.correctedQuery.isNullOrBlank() ->
+                                strings.searchAiTypoBannerTemplate.replace("{q}", aiSearchBanner.correctedQuery)
+                            else ->
+                                strings.searchAiMatchesBannerTemplate.replace("{q}", aiSearchBanner.query)
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = CouchColors.AccentStarlight,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = bannerText,
+                            color = CouchColors.TextSecondary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            } else {
+                Spacer(Modifier.height(22.dp))
+            }
             }
 
             when {
-                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        color = Color.White.copy(alpha = 0.72f),
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(28.dp),
-                    )
+                loading || (results.isEmpty() && aiSearchLoading) -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = if (aiSearchLoading) CouchColors.AccentStarlight else Color.White.copy(alpha = 0.72f),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        if (aiSearchLoading) {
+                            Text(
+                                text = strings.searchAiLoading,
+                                color = CouchColors.TextSecondary,
+                                fontSize = 13.5.sp,
+                            )
+                        }
+                    }
                 }
                 query.trim().length < 2 -> {
                     val displayedRows = remember(preSearchRows, preSearchItems, filterType, simklConnected) {
