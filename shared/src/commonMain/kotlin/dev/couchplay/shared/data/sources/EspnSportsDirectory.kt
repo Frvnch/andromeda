@@ -42,7 +42,7 @@ data class EspnTeam(
 
 @Serializable
 private data class EspnTeamsCachePayload(
-    val version: Int = CACHE_SCHEMA_VERSION,
+    val version: Int = EspnSportsDirectory.CACHE_SCHEMA_VERSION,
     val fetchedAtMs: Long = 0L,
     val teams: List<EspnTeam> = emptyList(),
 )
@@ -246,7 +246,7 @@ class EspnSportsDirectory(
     }
 
     companion object {
-        private const val CACHE_SCHEMA_VERSION = 1
+        internal const val CACHE_SCHEMA_VERSION = 1
         private const val CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
 
         private val NORTH_AMERICAN_MIXED_LEAGUES = setOf("nhl", "nba", "wnba", "mlb", "usa.1")

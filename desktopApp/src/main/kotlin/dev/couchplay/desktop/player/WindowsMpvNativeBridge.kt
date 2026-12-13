@@ -88,7 +88,7 @@ object WindowsMpvLibraryLoader {
     fun lastLoadError(): String? = lastError
 
     @Synchronized
-    fun ensureLoaded(): LibMpv? {
+    internal fun ensureLoaded(): LibMpv? {
         cachedLib?.let { return it }
         if (loadAttempted) return null
         loadAttempted = true
