@@ -141,9 +141,8 @@ fun DiscoverScreen(
         (mediaFilter == DiscoverMediaFilter.MOVIES || mediaFilter == DiscoverMediaFilter.ALL)
     val showQuebecTvFilter = showQuebecFilmsSetting &&
         mediaFilter == DiscoverMediaFilter.TV_SHOWS
-    val displayedGenres = remember(isTv, mediaFilter) {
-        if (isTv) TmdbCatalogProvider.genresForMediaFilter(mediaFilter)
-        else TmdbCatalogProvider.DISCOVER_GENRES
+    val displayedGenres = remember(mediaFilter) {
+        TmdbCatalogProvider.genresForMediaFilter(mediaFilter)
     }
 
     // Guarantee Discover automatically triggers an initial load if mounted with empty items
@@ -163,6 +162,24 @@ fun DiscoverScreen(
     val pendingFocusKey = rememberPendingFocusKeyFor(pageKey)
     val genreListState = rememberLazyListState()
     val axisLock = LocalDesktopScrollAxisLock.current
+
+    // Keep the preserved active filter pill scrolled into view when switching Movies <-> TV Shows
+    LaunchedEffect(mediaFilter, selectedGenreId, quebecOnly, showQuebecFilmsFilter, showQuebecTvFilter) {
+        if (isBrandsMode) return@LaunchedEffect
+        val hasQuebecPill = showQuebecFilmsFilter || showQuebecTvFilter
+        val targetIndex = when {
+            quebecOnly && hasQuebecPill -> 1
+            selectedGenreId != null -> {
+                val gIdx = displayedGenres.indexOfFirst { it.id == selectedGenreId }
+                if (gIdx >= 0) (if (hasQuebecPill) 2 else 1) + gIdx else 0
+            }
+            else -> 0
+        }
+        val visibleIndices = genreListState.layoutInfo.visibleItemsInfo.map { it.index }
+        if (visibleIndices.isNotEmpty() && targetIndex !in visibleIndices) {
+            runCatching { genreListState.animateScrollToItem((targetIndex - 1).coerceAtLeast(0)) }
+        }
+    }
 
     if (isTv) {
         DisposableEffect(navCoordinator, genreListState) {
@@ -262,12 +279,18 @@ fun DiscoverScreen(
                         ),
                         selected = mediaFilter,
                         onSelect = { next ->
-                            val nextGenre = if (isTv) {
-                                TmdbCatalogProvider.normalizeGenreIdForMediaFilter(selectedGenreId, next)
+                            val preserveQuebec = quebecOnly && showQuebecFilmsSetting &&
+                                (next == DiscoverMediaFilter.MOVIES || next == DiscoverMediaFilter.TV_SHOWS)
+                            val nextGenre = if (preserveQuebec) {
+                                null
                             } else {
-                                selectedGenreId
+                                TmdbCatalogProvider.normalizeGenreIdForMediaFilter(selectedGenreId, next)
                             }
-                            triggerReload(nextFilter = next, nextGenre = nextGenre, nextQuebec = false)
+                            triggerReload(
+                                nextFilter = next,
+                                nextGenre = nextGenre,
+                                nextQuebec = preserveQuebec,
+                            )
                         },
                         activeItemFocusRequester = topFilterFocus,
                     )
@@ -571,8 +594,8 @@ fun DiscoverScreen(
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
                         itemsIndexed(items, key = { _, m -> "${m.type}:${m.canonicalKey()}" }) { index, media ->
-                            if (index >= items.size - 6 && !loading) {
-                                LaunchedEffect(items.size) { onLoadNextPage() }
+                            if (uiState.hasMore && index >= items.size - 6 && !loading && !uiState.loadingMore) {
+                                LaunchedEffect(items.size, filterLoadKey) { onLoadNextPage() }
                             }
                             val cardKey = "card_${media.type}:${media.canonicalKey()}"
                             val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
@@ -590,18 +613,28 @@ fun DiscoverScreen(
                                 },
                             )
                         }
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                TvActionButton(
-                                    label = strings.loadMoreBtn,
-                                    compact = true,
-                                    onClick = onLoadNextPage,
-                                )
+                        if (uiState.hasMore) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (uiState.loadingMore) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    } else {
+                                        TvActionButton(
+                                            label = strings.loadMoreBtn,
+                                            compact = true,
+                                            onClick = onLoadNextPage,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

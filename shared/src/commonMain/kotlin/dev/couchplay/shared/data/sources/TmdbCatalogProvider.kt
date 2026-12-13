@@ -202,12 +202,24 @@ class TmdbCatalogProvider(
     private val resolvedKeywordIdCache = HashMap<String, Int?>()
     private val docPoolCacheMutex = Mutex()
     private var cachedCinemetaDocPool: Pair<Long, List<MediaItem>>? = null
+    private data class CursorPagedPool(
+        val savedAtMs: Long,
+        val items: List<MediaItem>,
+        val endCursor: String?,
+        val hasNextPage: Boolean,
+    )
+
+    data class PagedMediaResult(
+        val items: List<MediaItem>,
+        val hasMore: Boolean,
+    )
+
     private val brandLogoCacheMutex = Mutex()
     private val brandLogoUrlCache = HashMap<String, String>()
     private val brandFallbackCacheMutex = Mutex()
     private val brandFallbackCatalogCache = HashMap<String, Pair<Long, List<MediaItem>>>()
     private val quebecFallbackCacheMutex = Mutex()
-    private val quebecFallbackCache = HashMap<String, Pair<Long, List<MediaItem>>>()
+    private val quebecFallbackCache = HashMap<String, CursorPagedPool>()
 
     suspend fun clearLanguageCaches() {
         brandFallbackCacheMutex.withLock { brandFallbackCatalogCache.clear() }
@@ -1013,7 +1025,16 @@ class TmdbCatalogProvider(
         page: Int,
         cloudBaseUrl: String,
         prefs: UserPreferences,
-    ): List<MediaItem> = withContext(Dispatchers.Default) {
+    ): List<MediaItem> = loadBrandCatalogPaged(brand, mediaFilter, sortOption, page, cloudBaseUrl, prefs).items
+
+    suspend fun loadBrandCatalogPaged(
+        brand: BrandEntity,
+        mediaFilter: BrandMediaFilter,
+        sortOption: DiscoverSortOption,
+        page: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+    ): PagedMediaResult = withContext(Dispatchers.Default) {
         val lang = prefs.tmdbLanguageTag()
         val safePage = page.coerceAtLeast(1)
         val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION)
@@ -1029,33 +1050,33 @@ class TmdbCatalogProvider(
             }
         }
 
-        suspend fun fetchBrandTmdbSingle(type: MediaType): List<MediaItem> {
+        suspend fun fetchBrandTmdbSingle(type: MediaType): PagedMediaResult {
             val params = buildBrandDiscoverParams(brand, type, sortOption, safePage, lang, excludeAnim)
-                ?: return emptyList()
+                ?: return PagedMediaResult(emptyList(), hasMore = false)
             val path = if (type == MediaType.SERIES) "/discover/tv" else "/discover/movie"
-            var res = fetchTmdbV3List(cloudBaseUrl, path, params, type)
+            var res = fetchTmdbV3Page(cloudBaseUrl, path, params, type)
 
             // Retry 1: relax date/monetization constraints if a strict filter returned 0 results
-            if (res.isEmpty() && (params.containsKey("air_date.gte") || params.containsKey("primary_release_date.gte") || params.containsKey("with_watch_monetization_types"))) {
+            if (res.items.isEmpty() && (params.containsKey("air_date.gte") || params.containsKey("primary_release_date.gte") || params.containsKey("with_watch_monetization_types"))) {
                 val relaxed = LinkedHashMap(params).apply {
                     remove("air_date.gte")
                     remove("primary_release_date.gte")
                     remove("with_watch_monetization_types")
                 }
-                res = fetchTmdbV3List(cloudBaseUrl, path, relaxed, type)
+                res = fetchTmdbV3Page(cloudBaseUrl, path, relaxed, type)
             }
             // Retry 2: relax vote_count floor for smaller networks/studios in Top Rated / A-Z / Newest
-            if (res.isEmpty() && params.containsKey("vote_count.gte")) {
+            if (res.items.isEmpty() && params.containsKey("vote_count.gte")) {
                 val relaxed = LinkedHashMap(params).apply {
                     remove("air_date.gte")
                     remove("primary_release_date.gte")
                     remove("with_watch_monetization_types")
                     remove("vote_count.gte")
                 }
-                res = fetchTmdbV3List(cloudBaseUrl, path, relaxed, type)
+                res = fetchTmdbV3Page(cloudBaseUrl, path, relaxed, type)
             }
             // Retry 3: if a streaming network's TV query used with_networks and returned 0, try its watch_provider query
-            if (res.isEmpty() && type == MediaType.SERIES && brand.tmdbWatchProviderId != null && params.containsKey("with_networks")) {
+            if (res.items.isEmpty() && type == MediaType.SERIES && brand.tmdbWatchProviderId != null && params.containsKey("with_networks")) {
                 val provIds = (listOf(brand.tmdbWatchProviderId) + brand.extraTmdbWatchProviderIds).distinct().joinToString("|")
                 val provParams = LinkedHashMap<String, String>().apply {
                     put("language", lang)
@@ -1067,18 +1088,18 @@ class TmdbCatalogProvider(
                     remove("air_date.gte")
                     remove("vote_count.gte")
                 }
-                res = fetchTmdbV3List(cloudBaseUrl, "/discover/tv", provParams, MediaType.SERIES)
+                res = fetchTmdbV3Page(cloudBaseUrl, "/discover/tv", provParams, MediaType.SERIES)
             }
             return res
         }
 
-        suspend fun fetchBrandSingleWithFallback(type: MediaType): List<MediaItem> {
-            val tmdbItems = fetchBrandTmdbSingle(type)
-            if (tmdbItems.isNotEmpty()) return tmdbItems
-            return fetchBrandFallbackCatalog(brand, type, sortOption, safePage, lang)
+        suspend fun fetchBrandSingleWithFallback(type: MediaType): PagedMediaResult {
+            val tmdbRes = fetchBrandTmdbSingle(type)
+            if (tmdbRes.items.isNotEmpty()) return tmdbRes
+            return fetchBrandFallbackCatalogPaged(brand, type, sortOption, safePage, lang)
         }
 
-        val raw = when (effectiveFilter) {
+        val paged = when (effectiveFilter) {
             BrandMediaFilter.MOVIES -> fetchBrandSingleWithFallback(MediaType.MOVIE)
             BrandMediaFilter.TV_SHOWS -> fetchBrandSingleWithFallback(MediaType.SERIES)
             BrandMediaFilter.ALL -> coroutineScope {
@@ -1086,8 +1107,8 @@ class TmdbCatalogProvider(
                 val movDef = async { fetchBrandSingleWithFallback(MediaType.MOVIE) }
                 val tv = tvDef.await()
                 val mov = movDef.await()
-                val merged = if (brand.kind == BrandKind.NETWORK) interleaveLists(tv, mov) else interleaveLists(mov, tv)
-                if (sortOption == DiscoverSortOption.TOP_RATED ||
+                val merged = if (brand.kind == BrandKind.NETWORK) interleaveLists(tv.items, mov.items) else interleaveLists(mov.items, tv.items)
+                val finalItems = if (sortOption == DiscoverSortOption.TOP_RATED ||
                     sortOption == DiscoverSortOption.NEWEST ||
                     sortOption == DiscoverSortOption.TITLE_AZ
                 ) {
@@ -1095,17 +1116,19 @@ class TmdbCatalogProvider(
                 } else {
                     merged
                 }
+                PagedMediaResult(items = finalItems, hasMore = tv.hasMore || mov.hasMore)
             }
         }
 
-        val cleaned = (if (excludeAnim) raw.filterNot { it.isAnimationGenre() } else raw)
+        val cleaned = (if (excludeAnim) paged.items.filterNot { it.isAnimationGenre() } else paged.items)
             .distinctBy { "${it.type}:${it.canonicalKey()}" }
         val rated = overlayImdbRatings(cloudBaseUrl, cleaned)
-        if (sortOption == DiscoverSortOption.TOP_RATED) {
+        val sorted = if (sortOption == DiscoverSortOption.TOP_RATED) {
             sortItemsLocally(rated, sortOption)
         } else {
             rated
         }
+        PagedMediaResult(items = sorted, hasMore = paged.hasMore && sorted.isNotEmpty())
     }
 
     /**
@@ -1114,13 +1137,13 @@ class TmdbCatalogProvider(
      *    + JustWatch public US GraphQL (`fxn`, `acp`, `amc`, `mxx`, etc.)
      * 2) Film Studios -> Wikidata SPARQL (`P272` production company / `P750` distributor) with IMDb IDs & Metahub artwork
      */
-    private suspend fun fetchBrandFallbackCatalog(
+    private suspend fun fetchBrandFallbackCatalogPaged(
         brand: BrandEntity,
         type: MediaType,
         sortOption: DiscoverSortOption,
         page: Int,
         lang: String = "en-US",
-    ): List<MediaItem> {
+    ): PagedMediaResult {
         val cacheKey = "$lang::${brand.id}::${type.name}"
         val now = currentTimeMillis()
         val cachedPool = brandFallbackCacheMutex.withLock {
@@ -1166,12 +1189,16 @@ class TmdbCatalogProvider(
             loaded
         }
 
-        if (fullPool.isEmpty()) return emptyList()
+        if (fullPool.isEmpty()) return PagedMediaResult(emptyList(), hasMore = false)
         val sorted = sortItemsLocally(fullPool, sortOption)
         val pageSize = 20
         val startIdx = (page - 1).coerceAtLeast(0) * pageSize
-        if (startIdx >= sorted.size) return emptyList()
-        return sorted.subList(startIdx, minOf(startIdx + pageSize, sorted.size))
+        if (startIdx >= sorted.size) return PagedMediaResult(emptyList(), hasMore = false)
+        val endIdx = minOf(startIdx + pageSize, sorted.size)
+        return PagedMediaResult(
+            items = sorted.subList(startIdx, endIdx),
+            hasMore = endIdx < sorted.size,
+        )
     }
 
     private suspend fun fetchStreamingCatalogAddon(slug: String, type: MediaType): List<MediaItem> = runCatching {
@@ -1400,7 +1427,25 @@ class TmdbCatalogProvider(
         cloudBaseUrl: String,
         prefs: UserPreferences,
         quebecOnly: Boolean = false,
-    ): List<MediaItem> = withContext(Dispatchers.Default) {
+    ): List<MediaItem> = loadDiscoverCatalogPaged(
+        mediaFilter = mediaFilter,
+        sortOption = sortOption,
+        genreId = genreId,
+        page = page,
+        cloudBaseUrl = cloudBaseUrl,
+        prefs = prefs,
+        quebecOnly = quebecOnly,
+    ).items
+
+    suspend fun loadDiscoverCatalogPaged(
+        mediaFilter: DiscoverMediaFilter,
+        sortOption: DiscoverSortOption,
+        genreId: Int?,
+        page: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+        quebecOnly: Boolean = false,
+    ): PagedMediaResult = withContext(Dispatchers.Default) {
         val lang = prefs.tmdbLanguageTag()
         val p = page.coerceAtLeast(1).toString()
         val effectiveQuebec = quebecOnly &&
@@ -1409,8 +1454,8 @@ class TmdbCatalogProvider(
         val genreChip = normalizedGenreId?.let { id -> DISCOVER_GENRES.firstOrNull { it.id == id } }
         val excludeAnim = !prefs.isCategoryEnabled(ContentCategory.ANIMATION) && normalizedGenreId != 16
 
-        val items = when (mediaFilter) {
-            DiscoverMediaFilter.MOVIES -> fetchDiscoverSingleType(
+        val paged = when (mediaFilter) {
+            DiscoverMediaFilter.MOVIES -> fetchDiscoverSingleTypePaged(
                 cloudBaseUrl = cloudBaseUrl,
                 type = MediaType.MOVIE,
                 sortOption = sortOption,
@@ -1420,7 +1465,7 @@ class TmdbCatalogProvider(
                 excludeAnim = excludeAnim,
                 quebecOnly = effectiveQuebec,
             )
-            DiscoverMediaFilter.TV_SHOWS -> fetchDiscoverSingleType(
+            DiscoverMediaFilter.TV_SHOWS -> fetchDiscoverSingleTypePaged(
                 cloudBaseUrl = cloudBaseUrl,
                 type = MediaType.SERIES,
                 sortOption = sortOption,
@@ -1430,16 +1475,18 @@ class TmdbCatalogProvider(
                 excludeAnim = excludeAnim,
                 quebecOnly = effectiveQuebec,
             )
-            DiscoverMediaFilter.NETWORKS_STUDIOS -> emptyList()
+            DiscoverMediaFilter.NETWORKS_STUDIOS -> PagedMediaResult(emptyList(), hasMore = false)
             DiscoverMediaFilter.ALL -> coroutineScope {
                 val mDef = async {
-                    fetchDiscoverSingleType(cloudBaseUrl, MediaType.MOVIE, sortOption, genreChip, p, lang, excludeAnim)
+                    fetchDiscoverSingleTypePaged(cloudBaseUrl, MediaType.MOVIE, sortOption, genreChip, p, lang, excludeAnim)
                 }
                 val tDef = async {
-                    fetchDiscoverSingleType(cloudBaseUrl, MediaType.SERIES, sortOption, genreChip, p, lang, excludeAnim)
+                    fetchDiscoverSingleTypePaged(cloudBaseUrl, MediaType.SERIES, sortOption, genreChip, p, lang, excludeAnim)
                 }
-                val merged = interleaveLists(tDef.await(), mDef.await())
-                if (sortOption == DiscoverSortOption.TOP_RATED ||
+                val mRes = mDef.await()
+                val tRes = tDef.await()
+                val merged = interleaveLists(tRes.items, mRes.items)
+                val finalItems = if (sortOption == DiscoverSortOption.TOP_RATED ||
                     sortOption == DiscoverSortOption.NEWEST ||
                     sortOption == DiscoverSortOption.TITLE_AZ
                 ) {
@@ -1447,17 +1494,19 @@ class TmdbCatalogProvider(
                 } else {
                     merged
                 }
+                PagedMediaResult(items = finalItems, hasMore = mRes.hasMore || tRes.hasMore)
             }
         }
 
-        val cleaned = (if (excludeAnim) items.filterNot { it.isAnimationGenre() } else items)
+        val cleaned = (if (excludeAnim) paged.items.filterNot { it.isAnimationGenre() } else paged.items)
             .distinctBy { "${it.type}:${it.canonicalKey()}" }
         val rated = overlayImdbRatings(cloudBaseUrl, cleaned)
-        if (sortOption == DiscoverSortOption.TOP_RATED && mediaFilter == DiscoverMediaFilter.ALL) {
+        val finalList = if (sortOption == DiscoverSortOption.TOP_RATED && mediaFilter == DiscoverMediaFilter.ALL) {
             sortItemsLocally(rated, sortOption)
         } else {
             rated
         }
+        PagedMediaResult(items = finalList, hasMore = paged.hasMore && finalList.isNotEmpty())
     }
 
     /**
@@ -1778,13 +1827,35 @@ class TmdbCatalogProvider(
         excludeAnim: Boolean,
         fallbackCatalogId: String = "tmdb.top",
         quebecOnly: Boolean = false,
-    ): List<MediaItem> {
+    ): List<MediaItem> = fetchDiscoverSingleTypePaged(
+        cloudBaseUrl = cloudBaseUrl,
+        type = type,
+        sortOption = sortOption,
+        genreChip = genreChip,
+        page = page,
+        lang = lang,
+        excludeAnim = excludeAnim,
+        fallbackCatalogId = fallbackCatalogId,
+        quebecOnly = quebecOnly,
+    ).items
+
+    private suspend fun fetchDiscoverSingleTypePaged(
+        cloudBaseUrl: String,
+        type: MediaType,
+        sortOption: DiscoverSortOption,
+        genreChip: TmdbGenreChip?,
+        page: String,
+        lang: String,
+        excludeAnim: Boolean,
+        fallbackCatalogId: String = "tmdb.top",
+        quebecOnly: Boolean = false,
+    ): PagedMediaResult {
         val isQuebec = quebecOnly && (type == MediaType.MOVIE || type == MediaType.SERIES)
         val effectiveGenreChip = if (isQuebec) null else genreChip
         // Never send Movie-only genre IDs to /discover/tv or TV-only genre IDs to /discover/movie
         val resolvedGenreParam = effectiveGenreChip?.let { resolveDiscoverGenreParam(it.id, type) }
         if (effectiveGenreChip != null && resolvedGenreParam == null) {
-            return emptyList()
+            return PagedMediaResult(emptyList(), hasMore = false)
         }
         val path = when {
             isQuebec -> if (type == MediaType.SERIES) "/discover/tv" else "/discover/movie"
@@ -1829,179 +1900,208 @@ class TmdbCatalogProvider(
                 if (excludeAnim) put("without_genres", "16")
             }
         }
-        var v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
-        if (v3.isEmpty() && sortOption == DiscoverSortOption.TRENDING && path.startsWith("/discover/")) {
+        var v3 = fetchTmdbV3Page(cloudBaseUrl, path, params, type)
+        if (v3.items.isEmpty() && sortOption == DiscoverSortOption.TRENDING && path.startsWith("/discover/")) {
             params.remove("primary_release_date.gte")
             params.remove("air_date.gte")
-            v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
+            v3 = fetchTmdbV3Page(cloudBaseUrl, path, params, type)
         }
-        if (v3.isEmpty() && isQuebec && (params.containsKey("vote_count.gte") || params.containsKey("without_genres"))) {
+        if (v3.items.isEmpty() && isQuebec && (params.containsKey("vote_count.gte") || params.containsKey("without_genres"))) {
             params.remove("vote_count.gte")
             params.remove("primary_release_date.gte")
             params.remove("primary_release_date.lte")
             params.remove("first_air_date.lte")
             params.remove("without_genres")
-            v3 = fetchTmdbV3List(cloudBaseUrl, path, params, type)
+            v3 = fetchTmdbV3Page(cloudBaseUrl, path, params, type)
         }
         return when {
-            v3.isNotEmpty() -> v3
-            isQuebec -> fetchQuebecFallback(type, page.toIntOrNull() ?: 1, sortOption, lang)
-            else -> fetchFallbackDiscover(type, effectiveGenreChip, page.toIntOrNull() ?: 1, sortOption, fallbackCatalogId, lang)
+            v3.items.isNotEmpty() -> v3
+            isQuebec -> fetchQuebecFallbackPaged(type, page.toIntOrNull() ?: 1, sortOption, lang)
+            else -> {
+                val fb = fetchFallbackDiscover(type, effectiveGenreChip, page.toIntOrNull() ?: 1, sortOption, fallbackCatalogId, lang)
+                PagedMediaResult(items = fb, hasMore = fb.size >= 12)
+            }
         }
     }
 
     /**
-     * Zero-key fallback for Films Québécois & Télé Québécoise when the Worker TMDB v3 proxy
-     * is not configured (503). Queries JustWatch CA (`productionCountries: ["CA"]`) across
-     * Quebec French broadcasters (TVA+, TV5 Unis, Télé-Québec), preferring French-original
-     * Canadian titles and paginating cleanly.
+     * Zero-key cursor-paginated fallback for Québécois (Movies) & Télé Québécoise (TV Shows)
+     * when the Worker TMDB v3 proxy is not configured (503). Uses JustWatch GraphQL `after`
+     * cursor pagination across Quebec French broadcasters (TVA+, TV5 Unis, Télé-Québec),
+     * loading additional pages on demand whenever `Load More` / `Charger plus` is clicked.
      */
-    private suspend fun fetchQuebecFallback(
+    private suspend fun fetchQuebecFallbackPaged(
         type: MediaType,
         page: Int,
         sortOption: DiscoverSortOption,
         lang: String,
-    ): List<MediaItem> {
+    ): PagedMediaResult {
+        val pageSize = 20
+        val neededCount = page.coerceAtLeast(1) * pageSize
         val cacheKey = "quebec:$lang:${type.name}"
         val now = currentTimeMillis()
-        val cachedPool = quebecFallbackCacheMutex.withLock {
-            quebecFallbackCache[cacheKey]?.takeIf { now - it.first < DOC_POOL_CACHE_TTL_MS && it.second.isNotEmpty() }?.second
-        }
-        val fullPool = cachedPool ?: runCatching {
-            val objType = if (type == MediaType.SERIES) "SHOW" else "MOVIE"
-            val jwLang = if (lang.startsWith("fr", ignoreCase = true)) "fr" else "en"
-            val queryStr = """query GetQuebec(${'$'}filter: TitleFilter) {
-                popularTitles(country: CA, first: 60, filter: ${'$'}filter) {
-                    edges {
-                        node {
-                            id
-                            objectType
-                            content(country: CA, language: "$jwLang") {
-                                title
-                                originalTitle
-                                shortDescription
-                                originalReleaseYear
-                                posterUrl
-                                externalIds { imdbId tmdbId }
-                                scoring { imdbScore tmdbScore }
-                                genres { shortName }
-                            }
-                            frContent: content(country: CA, language: "fr") {
-                                title
+
+        var pool = quebecFallbackCacheMutex.withLock {
+            quebecFallbackCache[cacheKey]?.takeIf { now - it.savedAtMs < DOC_POOL_CACHE_TTL_MS }
+        } ?: CursorPagedPool(savedAtMs = now, items = emptyList(), endCursor = null, hasNextPage = true)
+
+        val objType = if (type == MediaType.SERIES) "SHOW" else "MOVIE"
+        val jwLang = if (lang.startsWith("fr", ignoreCase = true)) "fr" else "en"
+        val englishLeadWords = setOf("the", "into", "beau", "blood", "war", "you're", "in", "a", "my", "our", "last", "dark")
+        val frenchHintRegex = Regex("[àâçéèêëîïôùûüœ]|\\b(le|la|les|l'|un|une|des|du|de|d'|au|aux|québec|montréal|cœur|galère|gars|secours|galaxie|souche|affaire|déclin|démantèlement|entends|c'est|chez|sans|pour|dans|sur|jeune|nuit|petite|fille|démons|mars|bons|ours|marécages)\\b", RegexOption.IGNORE_CASE)
+
+        var fetchesThisCall = 0
+        while (pool.items.size < neededCount && pool.hasNextPage && fetchesThisCall < 3) {
+            fetchesThisCall++
+            val batch = runCatching {
+                val queryStr = """query GetQuebec(${'$'}after: String, ${'$'}filter: TitleFilter) {
+                    popularTitles(country: CA, first: 60, after: ${'$'}after, filter: ${'$'}filter) {
+                        pageInfo { endCursor hasNextPage }
+                        edges {
+                            node {
+                                id
+                                objectType
+                                content(country: CA, language: "$jwLang") {
+                                    title
+                                    originalTitle
+                                    shortDescription
+                                    originalReleaseYear
+                                    posterUrl
+                                    externalIds { imdbId tmdbId }
+                                    scoring { imdbScore tmdbScore }
+                                    genres { shortName }
+                                }
+                                frContent: content(country: CA, language: "fr") {
+                                    title
+                                }
                             }
                         }
                     }
+                }"""
+                val body = buildJsonObject {
+                    put("query", queryStr)
+                    put(
+                        "variables",
+                        buildJsonObject {
+                            if (pool.endCursor != null) {
+                                put("after", pool.endCursor)
+                            }
+                            put(
+                                "filter",
+                                buildJsonObject {
+                                    put("objectTypes", buildJsonArray { add(JsonPrimitive(objType)) })
+                                    put("productionCountries", buildJsonArray { add(JsonPrimitive("CA")) })
+                                    put(
+                                        "packages",
+                                        buildJsonArray {
+                                            listOf("tva", "tvu", "teq").forEach { add(JsonPrimitive(it)) }
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                }.toString()
+                val resp = http.post("https://apis.justwatch.com/graphql") {
+                    contentType(ContentType.Application.Json)
+                    header("Accept", "application/json")
+                    setBody(body)
                 }
-            }"""
-            val body = buildJsonObject {
-                put("query", queryStr)
-                put(
-                    "variables",
-                    buildJsonObject {
-                        put(
-                            "filter",
-                            buildJsonObject {
-                                put("objectTypes", buildJsonArray { add(JsonPrimitive(objType)) })
-                                put("productionCountries", buildJsonArray { add(JsonPrimitive("CA")) })
-                                put(
-                                    "packages",
-                                    buildJsonArray {
-                                        listOf("tva", "tvu", "teq").forEach { add(JsonPrimitive(it)) }
-                                    },
-                                )
-                            },
-                        )
-                    },
-                )
-            }.toString()
-            val resp = http.post("https://apis.justwatch.com/graphql") {
-                contentType(ContentType.Application.Json)
-                header("Accept", "application/json")
-                setBody(body)
-            }
-            if (!resp.status.isSuccess()) return@runCatching emptyList()
-            val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
-            val edges = root["data"]?.jsonObject?.get("popularTitles")?.jsonObject?.get("edges")?.jsonArray
-                ?: return@runCatching emptyList()
+                if (!resp.status.isSuccess()) return@runCatching null
+                val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+                val pop = root["data"]?.jsonObject?.get("popularTitles")?.jsonObject ?: return@runCatching null
+                val pageInfo = pop["pageInfo"]?.jsonObject
+                val nextCursor = pageInfo?.get("endCursor")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val hasNext = pageInfo?.get("hasNextPage")?.jsonPrimitive?.contentOrNull == "true" &&
+                    nextCursor != null && nextCursor != pool.endCursor
+                val edges = pop["edges"]?.jsonArray ?: return@runCatching Triple(emptyList<MediaItem>(), nextCursor, false)
 
-            val englishLeadWords = setOf("the", "into", "beau", "blood", "war", "you're", "in", "a", "my", "our", "last", "dark")
-            val frenchHintRegex = Regex("[àâçéèêëîïôùûüœ]|\\b(le|la|les|l'|un|une|des|du|de|d'|au|aux|québec|montréal|cœur|galère|gars|secours|galaxie|souche|affaire|déclin|démantèlement|entends|c'est|chez|sans|pour|dans|sur)\\b", RegexOption.IGNORE_CASE)
+                val parsed = edges.mapNotNull { el ->
+                    val node = (el as? JsonObject)?.get("node") as? JsonObject ?: return@mapNotNull null
+                    val content = node["content"] as? JsonObject ?: return@mapNotNull null
+                    val frTitle = (node["frContent"] as? JsonObject)?.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val title = content["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val origTitle = content["originalTitle"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val extIds = content["externalIds"] as? JsonObject
+                    val imdbId = extIds?.get("imdbId")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+                    val tmdbId = extIds?.get("tmdbId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    if (imdbId == null && tmdbId == null) return@mapNotNull null
 
-            val parsed = edges.mapNotNull { el ->
-                val node = (el as? JsonObject)?.get("node") as? JsonObject ?: return@mapNotNull null
-                val content = node["content"] as? JsonObject ?: return@mapNotNull null
-                val frTitle = (node["frContent"] as? JsonObject)?.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val title = content["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val origTitle = content["originalTitle"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val extIds = content["externalIds"] as? JsonObject
-                val imdbId = extIds?.get("imdbId")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
-                val tmdbId = extIds?.get("tmdbId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                if (imdbId == null && tmdbId == null) return@mapNotNull null
+                    val jwPoster = content["posterUrl"]?.jsonPrimitive?.contentOrNull?.let { path ->
+                        "https://images.justwatch.com" + path.replace("{profile}", "s592").replace("{format}", "jpg")
+                    }
+                    val poster = jwPoster ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" } ?: return@mapNotNull null
+                    val backdrop = imdbId?.let { "https://images.metahub.space/background/medium/$it/img" } ?: poster
+                    val logo = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" }
+                    val year = content["originalReleaseYear"]?.jsonPrimitive?.intOrNull
+                    val scoring = content["scoring"] as? JsonObject
+                    val rating = scoring?.get("imdbScore")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                        ?: scoring?.get("tmdbScore")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                    val rawGenres = (content["genres"] as? JsonArray)
+                        ?.mapNotNull { (it as? JsonObject)?.get("shortName")?.jsonPrimitive?.contentOrNull }
+                        .orEmpty()
+                    val mappedGenres = rawGenres.mapNotNull { JUSTWATCH_GENRE_MAP[it.lowercase()] }
 
-                val jwPoster = content["posterUrl"]?.jsonPrimitive?.contentOrNull?.let { path ->
-                    "https://images.justwatch.com" + path.replace("{profile}", "s592").replace("{format}", "jpg")
+                    val origLower = origTitle.lowercase()
+                    val frLower = frTitle.lowercase()
+                    val firstOrigWord = origLower.substringBefore(' ').trim()
+                    val looksFrenchOriginal = origTitle.isBlank() ||
+                        frenchHintRegex.containsMatchIn(origTitle) ||
+                        (frLower.isNotBlank() && origLower == frLower && firstOrigWord !in englishLeadWords)
+
+                    Pair(
+                        looksFrenchOriginal,
+                        MediaItem(
+                            id = tmdbId?.let { "tmdb:$it" } ?: imdbId ?: return@mapNotNull null,
+                            sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                            type = type,
+                            title = title,
+                            year = year,
+                            rating = rating,
+                            posterUrl = poster,
+                            backdropUrl = backdrop,
+                            logoUrl = logo,
+                            overview = content["shortDescription"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            genres = mappedGenres,
+                            imdbId = imdbId,
+                            tmdbId = tmdbId,
+                            isDocumentary = mappedGenres.any { it.equals("Documentary", ignoreCase = true) },
+                            originalLanguage = if (looksFrenchOriginal) "fr" else null,
+                        ),
+                    )
                 }
-                val poster = jwPoster ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" } ?: return@mapNotNull null
-                val backdrop = imdbId?.let { "https://images.metahub.space/background/medium/$it/img" } ?: poster
-                val logo = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" }
-                val year = content["originalReleaseYear"]?.jsonPrimitive?.intOrNull
-                val scoring = content["scoring"] as? JsonObject
-                val rating = scoring?.get("imdbScore")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
-                    ?: scoring?.get("tmdbScore")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
-                val rawGenres = (content["genres"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonObject)?.get("shortName")?.jsonPrimitive?.contentOrNull }
-                    .orEmpty()
-                val mappedGenres = rawGenres.mapNotNull { JUSTWATCH_GENRE_MAP[it.lowercase()] }
+                val frenchOnly = parsed.filter { it.first }.map { it.second }
+                val batchItems = if (frenchOnly.size >= 4) frenchOnly else parsed.map { it.second }
+                Triple(batchItems, nextCursor, hasNext)
+            }.getOrNull() ?: break
 
-                val origLower = origTitle.lowercase()
-                val frLower = frTitle.lowercase()
-                val firstOrigWord = origLower.substringBefore(' ').trim()
-                val looksFrenchOriginal = origTitle.isBlank() ||
-                    frenchHintRegex.containsMatchIn(origTitle) ||
-                    (frLower.isNotBlank() && origLower == frLower && firstOrigWord !in englishLeadWords)
-
-                Pair(
-                    looksFrenchOriginal,
-                    MediaItem(
-                        id = tmdbId?.let { "tmdb:$it" } ?: imdbId ?: return@mapNotNull null,
-                        sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
-                        type = type,
-                        title = title,
-                        year = year,
-                        rating = rating,
-                        posterUrl = poster,
-                        backdropUrl = backdrop,
-                        logoUrl = logo,
-                        overview = content["shortDescription"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        genres = mappedGenres,
-                        imdbId = imdbId,
-                        tmdbId = tmdbId,
-                        isDocumentary = mappedGenres.any { it.equals("Documentary", ignoreCase = true) },
-                        originalLanguage = if (looksFrenchOriginal) "fr" else null,
-                    ),
-                )
+            val (batchItems, nextCursor, hasNext) = batch
+            val combined = (pool.items + batchItems).distinctBy { "${it.type}:${it.canonicalKey()}" }
+            pool = CursorPagedPool(
+                savedAtMs = currentTimeMillis(),
+                items = combined,
+                endCursor = nextCursor,
+                hasNextPage = hasNext,
+            )
+            quebecFallbackCacheMutex.withLock {
+                quebecFallbackCache[cacheKey] = pool
             }
-            val frenchOnly = parsed.filter { it.first }.map { it.second }
-            val result = (if (frenchOnly.size >= 6) frenchOnly else parsed.map { it.second })
-                .distinctBy { "${it.type}:${it.canonicalKey()}" }
-            if (result.isNotEmpty()) {
-                quebecFallbackCacheMutex.withLock {
-                    quebecFallbackCache[cacheKey] = currentTimeMillis() to result
-                }
-            }
-            result
-        }.getOrDefault(emptyList())
-
-        if (fullPool.isEmpty()) return emptyList()
-        val sorted = if (sortOption == DiscoverSortOption.MOST_POPULAR || sortOption == DiscoverSortOption.TRENDING) {
-            fullPool
-        } else {
-            sortItemsLocally(fullPool, sortOption)
+            if (batchItems.isEmpty() && !hasNext) break
         }
-        val pageSize = 20
-        val startIdx = (page - 1).coerceAtLeast(0) * pageSize
-        if (startIdx >= sorted.size) return emptyList()
-        return sorted.subList(startIdx, minOf(startIdx + pageSize, sorted.size))
+
+        if (pool.items.isEmpty()) return PagedMediaResult(emptyList(), hasMore = false)
+        val sorted = if (sortOption == DiscoverSortOption.MOST_POPULAR || sortOption == DiscoverSortOption.TRENDING) {
+            pool.items
+        } else {
+            sortItemsLocally(pool.items, sortOption)
+        }
+        val startIdx = (page.coerceAtLeast(1) - 1) * pageSize
+        if (startIdx >= sorted.size) return PagedMediaResult(emptyList(), hasMore = false)
+        val endIdx = minOf(startIdx + pageSize, sorted.size)
+        return PagedMediaResult(
+            items = sorted.subList(startIdx, endIdx),
+            hasMore = endIdx < sorted.size || pool.hasNextPage,
+        )
     }
 
     internal fun applyDiscoverSortParams(
@@ -2356,21 +2456,36 @@ class TmdbCatalogProvider(
         path: String,
         params: Map<String, String>,
         defaultType: MediaType?,
-    ): List<MediaItem> {
+    ): List<MediaItem> = fetchTmdbV3Page(cloudBaseUrl, path, params, defaultType).items
+
+    private suspend fun fetchTmdbV3Page(
+        cloudBaseUrl: String,
+        path: String,
+        params: Map<String, String>,
+        defaultType: MediaType?,
+    ): PagedMediaResult {
         val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl).ifBlank {
             CloudAccountClient.DEFAULT_CLOUD_BASE_URL
         }
-        if (base.isBlank()) return emptyList()
+        if (base.isBlank()) return PagedMediaResult(emptyList(), hasMore = false)
         return try {
             val qs = params.entries.joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
             val url = "$base/v1/tmdb$path" + if (qs.isNotBlank()) "?$qs" else ""
             val resp = http.get(url) {
                 header("Accept", "application/json")
             }
-            if (!resp.status.isSuccess()) return emptyList()
-            parseTmdbV3Results(resp.bodyAsText(), defaultType)
+            if (!resp.status.isSuccess()) return PagedMediaResult(emptyList(), hasMore = false)
+            val body = resp.bodyAsText()
+            val root = json.parseToJsonElement(body).jsonObject
+            val items = parseTmdbV3Results(body, defaultType)
+            val currentPage = root["page"]?.jsonPrimitive?.intOrNull ?: (params["page"]?.toIntOrNull() ?: 1)
+            val totalPages = root["total_pages"]?.jsonPrimitive?.intOrNull ?: currentPage
+            PagedMediaResult(
+                items = items,
+                hasMore = items.isNotEmpty() && currentPage < totalPages,
+            )
         } catch (_: Throwable) {
-            emptyList()
+            PagedMediaResult(emptyList(), hasMore = false)
         }
     }
 
@@ -2873,16 +2988,15 @@ class TmdbCatalogProvider(
                     in VALID_TMDB_MOVIE_GENRE_IDS -> genreId
                     10759 -> 28 // Action & Adventure -> Action
                     10765 -> 878 // Sci-Fi & Fantasy -> Science Fiction
-                    10762 -> 10751 // Kids -> Family
                     10768 -> 10752 // War & Politics -> War
-                    else -> null
+                    else -> null // Kids, Reality, Talk, News, Soap -> fall back to All
                 }
                 DiscoverMediaFilter.TV_SHOWS -> when (genreId) {
                     in VALID_TMDB_TV_GENRE_IDS -> genreId
                     28, 12 -> 10759 // Action / Adventure -> Action & Adventure
                     878, 14 -> 10765 // Science Fiction / Fantasy -> Sci-Fi & Fantasy
                     10752 -> 10768 // War -> War & Politics
-                    else -> null
+                    else -> null // Horror, Romance, Thriller, History, Music -> fall back to All
                 }
                 DiscoverMediaFilter.ALL -> genreId
                 DiscoverMediaFilter.NETWORKS_STUDIOS -> null
@@ -2899,7 +3013,6 @@ class TmdbCatalogProvider(
                 in VALID_TMDB_MOVIE_GENRE_IDS -> genreId.toString()
                 10759 -> "28|12"
                 10765 -> "878|14"
-                10762 -> "10751"
                 10768 -> "10752"
                 else -> null
             }

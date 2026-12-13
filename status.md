@@ -6,23 +6,25 @@
 ## Current State
 All Android TV + global features, **Prompts 1–10**, Smart Auto-AI Search, and the latest **3-part fix pass** (Quebec Movies & TV filters, French `fr-FR` TMDB + zero-key ElfHosted metadata localization, and 10s-locked Live Sports edge/anti-stall tuning) are implemented, verified with scoped builds/tests across all targets, and committed locally on `main` (unpushed). Remote Cloudflare Worker (`andromeda-cloud`, version `8ace3099-bb65-4d70-9b4b-e84a7473b7fe`) needs a `wrangler deploy` only when the user is ready to deploy the updated `fr-FR` + transient-retry `streamProxy.ts` Worker changes.
 
-## Just Achieved (Quebec Discover Filters, French fr-FR Metadata & 10s Live Edge Tuning)
-1. **Fixed `Films Québécois` 0 Results & Added `Télé Québécoise` (`TmdbCatalogProvider.kt`, `DiscoverScreen.kt`, `CouchPlayController.kt`, `AppStrings.kt`):**
-   - Root cause: Worker `/v1/tmdb/...` returns `503 tmdb_not_configured` (no TMDB v3 key in Vault), and `fetchDiscoverSingleType` fell through to `isQuebecMovies -> emptyList()` with no fallback.
-   - Primary TMDB v3 `/discover/movie` & `/discover/tv` queries send `with_origin_country=CA&with_original_language=fr&sort_by=popularity.desc` (no conflicting genre ID or high `vote_count.gte`), and zero-key fallback (`fetchQuebecFallback`) queries JustWatch CA across Quebec broadcasters (`tva`, `tvu`, `teq`) filtering French-original Quebec movies & shows.
-   - Added `Télé Québécoise` pill to Discover TV Shows, cleared `quebecOnly` on tab/genre switches, and unified both under the default-off `Settings > General` toggle (`Show Quebec Content Filters` / `Afficher les filtres Québec (Films & Télé)`).
-2. **Fixed French Metadata Across Titles, Synopses & Episodes (`ProfileModels.kt`, `LocalProfileStore.kt`, `ImdbEnricher.kt`, `SourceManager.kt`, `TmdbCatalogProvider.kt`, `CouchPlayController.kt`, `cloud-worker/src/index.ts`, `cloud-worker/src/webCatalog.ts`):**
-   - Switched TMDB metadata language from `fr-CA` to `fr-FR` (keeping `VFQ`/`fr-CA` audio preference untouched) with per-field `en-US` fallback for missing overviews.
-   - Routed zero-key `tmdb.elfhosted.com` calls through `/%7B%22language%22%3A%22fr-FR%22%7D` in French mode across `LocalProfileStore`, `SourceManager`, `ImdbEnricher`, `TmdbCatalogProvider`, and Worker fallbacks (delivering French titles, synopses, genres, and episode titles/descriptions even without a Worker TMDB key).
-   - Scoped `SourceManager.detailCache`, `ImdbEnricher.detailCache`, `TmdbCatalogProvider.brandFallbackCatalogCache`, and `quebecFallbackCache` by language tag, and cleared + reloaded Home, Discover, and active Details live on language toggle.
-3. **Locked Live Sports Edge to 10s & Eliminated ~15s Post-`LIVE` Stall (`AndroidMedia3Player.kt`, `MpvEngine.swift`, `PlayerViewModel.swift`, `WindowsMpvNativeBridge.kt`, `WindowsEmbeddedPlayerScreen.kt`, `cloud-worker/src/streamProxy.ts`):**
-   - Android Media3: `targetOffsetMs=10_000L`, `minOffsetMs=8_000L`, `maxOffsetMs=18_000L`, speed capped to `0.98f..1.01f` (removed `1.05f`), live `DefaultLoadControl` set to `minBufferMs=10_000`, `maxBufferMs=30_000`, `bufferForPlaybackMs=3_500`, `bufferForPlaybackAfterRebufferMs=5_000`.
-   - macOS & Windows `libmpv`: `cache=yes`, `cache-secs=20`, `demuxer-readahead-secs=10`, `demuxer-max-bytes=64MiB`, `cache-pause=yes`, `cache-pause-wait=4`, `speed=1.00`, `jumpToSafeLiveEdge` seeks explicitly to `liveEdge - 10s`.
-   - Active `LIVE`/`DIRECT` threshold raised to `18s` across all 3 platforms so normal jitter around the 10s buffered point stays lit as `LIVE`.
-   - Added 1-retry 250ms transient upstream recovery (`502`/`503`/`504`/network error) to `streamProxy.ts` while preserving `Cache-Control: no-store` on manifests and chunked segment streaming.
-4. **Scoped Verification:** `:shared:desktopTest`, `:desktopApp:compileKotlin`, `:androidApp:compileDebugKotlin`, `./scripts/build-mac-native.sh`, and `cloud-worker` (`tsc --noEmit` + 10/10 Vitest) all passed cleanly.
+## Just Achieved (Discover Cross-Tab Filter Persistence, Quebec Labels & Load More Pagination)
+1. **Cross-Tab Filter Preservation (Movies ↔ TV Shows) (`DiscoverScreen.kt`, `TmdbCatalogProvider.kt`, `CouchPlayController.kt`):**
+   - Switching between **Movies** and **TV Shows** now preserves and maps the active filter across Android TV, macOS, and Windows instead of resetting to All:
+     - Shared 1:1 IDs: `16` Animation, `35` Comedy, `80` Crime, `99` Documentary, `18` Drama, `10751` Family, `9648` Mystery, `37` Western.
+     - Cross-type mapped IDs: Movie `878` (Sci-Fi) / `14` (Fantasy) ↔ TV `10765` (Sci-Fi & Fantasy); Movie `28` (Action) / `12` (Adventure) ↔ TV `10759` (Action & Adventure); Movie `10752` (War) ↔ TV `10768` (War & Politics).
+     - Quebec filter: Movies `Québécois` ↔ TV Shows `Télé Québécoise` seamlessly re-queries `/discover/movie` or `/discover/tv`.
+     - Unsupported counterparts (e.g., Horror/Romance/Thriller on TV, Kids/Reality/Talk/News/Soap on Movies) cleanly fall back to `All`.
+   - Tab switches reset `page = 1`, clear previous tab items, cancel stale in-flight requests, scroll the preserved pill into view in the genre strip, and keep caches scoped by `(mediaType, lang)`.
+2. **Quebec Pill Labels (`AppStrings.kt`, `DiscoverScreen.kt`):**
+   - Updated Movies pill label from `Films Québécois` → **`Québécois`** while keeping TV Shows pill as **`Télé Québécoise`**, controlled by the existing default-off `Settings > General` toggle; clicking any other genre pill immediately clears `quebecOnly`.
+3. **Fixed `Load More` / `Charger plus` Pagination (`TmdbCatalogProvider.kt`, `CouchPlayController.kt`, `DiscoverScreen.kt`):**
+   - Added `PagedMediaResult(items, hasMore)` + `fetchTmdbV3Page` reading TMDB `page < total_pages`.
+   - Upgraded `fetchQuebecFallbackPaged` to real JustWatch GraphQL `after`-cursor pagination (`CursorPagedPool`, `pageInfo { endCursor hasNextPage }`) so page `2+` loads smoothly on `Québécois` and `Télé Québécoise` instead of returning empty after batch 1.
+   - Added `loadingMore` and `hasMore` to `DiscoverUiState`, prevented duplicate/cancelling page loads, incremented `activeDiscoverPage` only on newly added items, and hid `Load More` / `Charger plus` once the final page is reached without resetting scroll/D-pad focus.
+   - Wired `loadBrandCatalogPaged` into `CouchPlayController.fetchBrandCatalogPage` for accurate `hasMore` across all `Networks & Studios` brands.
+4. **Scoped Verification:** `:shared:desktopTest`, `:desktopApp:compileKotlin`, and `:androidApp:compileDebugKotlin` all passed (`BUILD SUCCESSFUL`).
 
 ## Previously Completed (Committed Locally)
+- **Quebec Discover Filters, French `fr-FR` Metadata & 10s Live Edge Tuning:** Added `Télé Québécoise`, switched TMDB + zero-key `tmdb.elfhosted.com` to `fr-FR`, scoped all metadata caches by language, and locked Live Sports cushion to 10s across Android TV, macOS, Windows, and `streamProxy.ts`.
 - **French TMDB v3 Search/Details & Prompt 10 Verification:** Verified full builds across Android TV APK, macOS, Windows CI, and Cloudflare Worker; installed `/Applications/Andromeda.app` locally.
 - **Smart Auto-AI Search:** Automatic 750ms post-typing AI rescue for typos/missing letters/empty/weak/natural-language queries, tighter similarity & 2-word typo heuristics, in-flight deduplication, localized `SearchScreen` pills, and Prompt 9 `LocalAppStrings` fixes.
 - **Prompt 9:** Complete French UI localization audit & cleanup (536 keys with 1:1 EN/FR parity across 34 files, player UI overlays, French `fr-CA` TMDB metadata & dates).

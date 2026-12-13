@@ -206,6 +206,8 @@ data class DiscoverUiState(
     val sortOption: DiscoverSortOption = DiscoverSortOption.MOST_POPULAR,
     val selectedGenreId: Int? = null,
     val quebecOnly: Boolean = false,
+    val loadingMore: Boolean = false,
+    val hasMore: Boolean = true,
 )
 
 enum class CategoryGridSource {
@@ -722,8 +724,8 @@ class CouchPlayController(
             )
             val prefs = activeProfileState.value.preferences
             val baseUrl = store.cloudBaseUrl.value
-            val fetched = runCatching {
-                tmdbCatalog.loadBrandCatalog(
+            val paged = runCatching {
+                tmdbCatalog.loadBrandCatalogPaged(
                     brand = brand,
                     mediaFilter = mediaFilter,
                     sortOption = sortOption,
@@ -731,16 +733,16 @@ class CouchPlayController(
                     cloudBaseUrl = baseUrl,
                     prefs = prefs,
                 )
-            }.getOrDefault(emptyList())
+            }.getOrDefault(TmdbCatalogProvider.PagedMediaResult(emptyList(), hasMore = false))
             val prev = if (append) _brandCatalogUi.value.items else emptyList()
-            val merged = (prev + fetched).distinctBy { "${it.type}:${it.canonicalKey()}" }
+            val merged = (prev + paged.items).distinctBy { "${it.type}:${it.canonicalKey()}" }
             val addedCount = merged.size - prev.size
             _brandCatalogUi.value = _brandCatalogUi.value.copy(
                 items = merged,
                 loading = false,
                 loadingMore = false,
-                currentPage = page,
-                hasMore = fetched.isNotEmpty() && (!append || addedCount > 0),
+                currentPage = if (append && addedCount == 0) _brandCatalogUi.value.currentPage else page,
+                hasMore = paged.hasMore && (!append || addedCount > 0),
             )
         }
     }
@@ -1118,20 +1120,21 @@ class CouchPlayController(
             sortOption = sortOption,
             selectedGenreId = effectiveGenreId,
             quebecOnly = effectiveQuebec,
+            loadingMore = append,
+            hasMore = if (append) prevUi.hasMore else true,
         )
         if (!append) {
             activeDiscoverPage = 1
             if (filterChanged) {
                 browseViewState.resetScrollPosition("tab_${NavTab.DISCOVER.name}")
             }
-        } else {
-            activeDiscoverPage = page
         }
 
         if (mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
             discoverRequestSeq++
             discoverJob?.cancel()
             _discoverLoading.value = false
+            _discoverUiState.value = _discoverUiState.value.copy(loadingMore = false, hasMore = false)
             ensureBrandLogosLoaded()
             return
         }
@@ -1147,8 +1150,8 @@ class CouchPlayController(
             try {
                 val prefs = activeProfileState.value.preferences
                 val baseUrl = store.cloudBaseUrl.value
-                val fetched = runCatching {
-                    tmdbCatalog.loadDiscoverCatalog(
+                val paged = runCatching {
+                    tmdbCatalog.loadDiscoverCatalogPaged(
                         mediaFilter = mediaFilter,
                         sortOption = sortOption,
                         genreId = effectiveGenreId,
@@ -1157,17 +1160,26 @@ class CouchPlayController(
                         prefs = prefs,
                         quebecOnly = effectiveQuebec,
                     )
-                }.getOrDefault(emptyList())
+                }.getOrDefault(TmdbCatalogProvider.PagedMediaResult(emptyList(), hasMore = false))
                 if (discoverRequestSeq == reqSeq) {
-                    _discoverItems.value = if (append) {
-                        (_discoverItems.value + fetched).distinctBy { "${it.type}:${it.canonicalKey()}" }
-                    } else {
-                        fetched
+                    val prev = if (append) _discoverItems.value else emptyList()
+                    val merged = (prev + paged.items).distinctBy { "${it.type}:${it.canonicalKey()}" }
+                    val addedCount = merged.size - prev.size
+                    _discoverItems.value = merged
+                    if (!append) {
+                        activeDiscoverPage = 1
+                    } else if (addedCount > 0) {
+                        activeDiscoverPage = page
                     }
+                    _discoverUiState.value = _discoverUiState.value.copy(
+                        loadingMore = false,
+                        hasMore = paged.hasMore && (!append || addedCount > 0),
+                    )
                 }
             } finally {
                 if (discoverRequestSeq == reqSeq) {
                     _discoverLoading.value = false
+                    _discoverUiState.value = _discoverUiState.value.copy(loadingMore = false)
                 }
             }
         }
@@ -1175,7 +1187,11 @@ class CouchPlayController(
 
     fun loadNextDiscoverPage() {
         val ui = _discoverUiState.value
-        if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS || _discoverLoading.value) return
+        if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS ||
+            _discoverLoading.value ||
+            ui.loadingMore ||
+            !ui.hasMore
+        ) return
         loadDiscover(
             mediaFilter = ui.mediaFilter,
             sortOption = ui.sortOption,
