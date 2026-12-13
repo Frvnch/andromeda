@@ -4,7 +4,7 @@
 **Repo:** `CouchPlay/` (Kotlin Multiplatform: Android TV, macOS, Windows)
 
 ## Current State
-All Android TV + global features, **Prompts 1–10**, Smart Auto-AI Search, and the latest **3-part fix pass** (Quebec Movies & TV filters, French `fr-FR` TMDB + zero-key ElfHosted metadata localization, and 10s-locked Live Sports edge/anti-stall tuning) are implemented, verified with scoped builds/tests across all targets, and committed locally on `main` (unpushed). Remote Cloudflare Worker (`andromeda-cloud`, version `8ace3099-bb65-4d70-9b4b-e84a7473b7fe`) needs a `wrangler deploy` only when the user is ready to deploy the updated `fr-FR` + transient-retry `streamProxy.ts` Worker changes.
+**Prompt 10 Final Build & Verification Pass is COMPLETE (`BUILD SUCCESSFUL` across all targets, 0 errors).** All Android TV + global features, Prompts 1–10, Smart Auto-AI Search, French `fr-FR` TMDB + zero-key ElfHosted localization, 10s Live Sports cushion, Discover cross-tab filter persistence, `Québécois`/`Télé Québécoise` pills, and cursor-paginated `Load More` are committed locally on `main` (unpushed, clean working tree) and installed locally at `/Applications/Andromeda.app`.
 
 ## Just Achieved (Discover Cross-Tab Filter Persistence, Quebec Labels & Load More Pagination)
 1. **Cross-Tab Filter Preservation (Movies ↔ TV Shows) (`DiscoverScreen.kt`, `TmdbCatalogProvider.kt`, `CouchPlayController.kt`):**
@@ -39,5 +39,5 @@ All Android TV + global features, **Prompts 1–10**, Smart Auto-AI Search, and 
 - **Pre-Prompt Baseline:** Android TV Search IME, 90% auto-watched + removed manual TV pill, long-press → See Details focus trap fix, Currently Watching → Show Details, `ShowProgressResolver`, Simkl episode-level sync + season checkmarks + strict 100% show Watched badge, Library smart default tab, EN/FR audio filter, Details language badges, VFQ-first stream ranking.
 
 ## Next Steps
-1. When ready to test locally: rebuild/install `/Applications/Andromeda.app` (`./scripts/build-macos-app.sh`) and/or install `androidApp-debug.apk` on the connected Android TV via ADB.
-2. When ready to ship publicly: run `./scripts/release.sh` (or push commits/tag to GitHub). Note: Cloudflare Worker production is already up to date at `8ace3099-bb65-4d70-9b4b-e84a7473b7fe` (no Worker code changed after Prompt 7).
+1. **Deploy Cloudflare Worker** (`cd CouchPlay/cloud-worker && npx wrangler deploy`) when ready to push the `fr-FR` metadata & `streamProxy.ts` transient-retry updates to production.
+2. **Test on Android TV** (optional local ADB install of `androidApp/build/outputs/apk/debug/androidApp-debug.apk`) or **ship public release across macOS, Windows, and Android TV** via `/release-andromeda` (`./scripts/release.sh`) when explicitly requested.
