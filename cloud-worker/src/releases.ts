@@ -84,55 +84,74 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.1.3",
-  "versionCode": 10,
-  "pub_date": "2026-12-07T01:35:32Z",
-  "notes": "[feature] Added scannable QR codes for simkl.com/pin (auto-fills your PIN on your phone) and simkl.com/settings/developer across Android TV, macOS, and Windows.\n[feature] Hold OK on any poster on Android TV to open a quick-actions menu for Watched, Watchlist, Favorites, and Continue Watching.\n[feature] Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.\n[ui] Rewrote the Simkl setup guide with clearer step-by-step instructions to create a \"TV, devices & command line\" app and copy your Client ID, plus one-click Get PIN and visible Client ID input.\n[ui] Simplified the Library toolbar into one clean Sync button across Android TV, macOS, and Windows.\n[fix] Fixed the Android TV long-press menu accidentally selecting the top option when releasing OK, and locked D-pad Up/Down navigation cleanly inside the menu.\n[fix] Fixed Simkl PIN code generation cutting off the last character during onboarding, sanitized pasted Client IDs, and added automatic fallback for older Simkl V1 apps.\n[fix] Added automatic encrypted DNS fallback (1.1.1.1 / 8.8.8.8) so signing in, requesting codes, and syncing work even when a router or ISP blocks workers.dev DNS.\n[fix] Fixed Discover showing no titles with default filters and fixed offscreen thumbnails staying blank when scrolling on Android TV.",
+  "version": "1.2.0",
+  "versionCode": 11,
+  "pub_date": "2026-12-13T04:48:20Z",
+  "notes": "[feature] Smart AI Search with automatic typo recovery and natural-language movie & show discovery\n[feature] Episode Ratings heatmap on TV show details pages\n[feature] 30 character profile avatars with onboarding selection and cloud sync\n[feature] Built-in native video player on Windows with instant in-window playback\n[feature] Complete French localization across menus, player controls, titles, synopses, and episode descriptions\n[feature] Rewatch mode for re-watching shows and movies without overwriting your Simkl history\n[option] Quebec content filters in Discover (Québécois for Movies and Télé Québécoise for TV Shows) with a Settings toggle\n[option] Live Sports settings to choose your favorite sports, country, and teams\n[option] VFQ-first French stream and audio selection, plus available language badges on Details pages\n[performance] Smoother Live Sports playback locked to a stable 10-second live buffer with one-click Jump to Live\n[ui] Redesigned Live Sports view with 16:9 event cards and dedicated sports-only navigation\n[ui] Right-click card actions on Mac & Windows, plus clickable headphone play/pause and skip controls\n[ui] Dynamic Play / Resume episode buttons, active season auto-selection, and watched checkmarks on seasons and episodes\n[fix] Android TV on-screen Search keyboard, long-press Details focus navigation, and carousel scroll resets\n[fix] Simkl episode-level watched sync, accurate 90% auto-watched tracking, and smart non-empty Library default tab\n[fix] Preserved Discover filters when switching between Movies and TV Shows, plus Load More pagination fixes",
   "changes": [
     {
       "category": "feature",
-      "en": "Added scannable QR codes for simkl.com/pin (auto-fills your PIN on your phone) and simkl.com/settings/developer across Android TV, macOS, and Windows.",
-      "fr": "Ajout de codes QR à scanner pour simkl.com/pin (pré-remplit le code PIN sur votre téléphone) et simkl.com/settings/developer sur Android TV, macOS et Windows."
+      "en": "Smart AI Search with automatic typo recovery and natural-language movie & show discovery"
     },
     {
       "category": "feature",
-      "en": "Hold OK on any poster on Android TV to open a quick-actions menu for Watched, Watchlist, Favorites, and Continue Watching.",
-      "fr": "Maintenez OK sur une affiche sur Android TV pour ouvrir le menu rapide : Vu, Liste à voir, Favoris et En cours."
+      "en": "Episode Ratings heatmap on TV show details pages"
     },
     {
       "category": "feature",
-      "en": "Added the native Andromeda Windows Desktop App with dark mode styling and automatic in-app updates.",
-      "fr": "Ajout de l'application native Andromeda pour Windows avec thème sombre et mises à jour automatiques intégrées."
+      "en": "30 character profile avatars with onboarding selection and cloud sync"
+    },
+    {
+      "category": "feature",
+      "en": "Built-in native video player on Windows with instant in-window playback"
+    },
+    {
+      "category": "feature",
+      "en": "Complete French localization across menus, player controls, titles, synopses, and episode descriptions"
+    },
+    {
+      "category": "feature",
+      "en": "Rewatch mode for re-watching shows and movies without overwriting your Simkl history"
+    },
+    {
+      "category": "option",
+      "en": "Quebec content filters in Discover (Québécois for Movies and Télé Québécoise for TV Shows) with a Settings toggle"
+    },
+    {
+      "category": "option",
+      "en": "Live Sports settings to choose your favorite sports, country, and teams"
+    },
+    {
+      "category": "option",
+      "en": "VFQ-first French stream and audio selection, plus available language badges on Details pages"
+    },
+    {
+      "category": "performance",
+      "en": "Smoother Live Sports playback locked to a stable 10-second live buffer with one-click Jump to Live"
     },
     {
       "category": "ui",
-      "en": "Rewrote the Simkl setup guide with clearer step-by-step instructions to create a \"TV, devices & command line\" app and copy your Client ID, plus one-click Get PIN and visible Client ID input.",
-      "fr": "Guide Simkl réécrit avec des étapes claires pour créer une app « TV, devices & command line » et copier le Client ID, plus un bouton Générer un PIN direct et un champ Client ID lisible."
+      "en": "Redesigned Live Sports view with 16:9 event cards and dedicated sports-only navigation"
     },
     {
       "category": "ui",
-      "en": "Simplified the Library toolbar into one clean Sync button across Android TV, macOS, and Windows.",
-      "fr": "Simplification de la barre Bibliothèque avec un seul bouton Synchroniser sur Android TV, macOS et Windows."
+      "en": "Right-click card actions on Mac & Windows, plus clickable headphone play/pause and skip controls"
+    },
+    {
+      "category": "ui",
+      "en": "Dynamic Play / Resume episode buttons, active season auto-selection, and watched checkmarks on seasons and episodes"
     },
     {
       "category": "fix",
-      "en": "Fixed the Android TV long-press menu accidentally selecting the top option when releasing OK, and locked D-pad Up/Down navigation cleanly inside the menu.",
-      "fr": "Correction du menu d'appui long sur Android TV qui sélectionnait la première option au relâchement de OK, avec navigation Haut/Bas fluide dans le menu."
+      "en": "Android TV on-screen Search keyboard, long-press Details focus navigation, and carousel scroll resets"
     },
     {
       "category": "fix",
-      "en": "Fixed Simkl PIN code generation cutting off the last character during onboarding, sanitized pasted Client IDs, and added automatic fallback for older Simkl V1 apps.",
-      "fr": "Correction de la génération du code PIN Simkl qui coupait le dernier caractère à la configuration, nettoyage des espaces collés dans le Client ID et compatibilité automatique avec les anciennes apps Simkl V1."
+      "en": "Simkl episode-level watched sync, accurate 90% auto-watched tracking, and smart non-empty Library default tab"
     },
     {
       "category": "fix",
-      "en": "Added automatic encrypted DNS fallback (1.1.1.1 / 8.8.8.8) so signing in, requesting codes, and syncing work even when a router or ISP blocks workers.dev DNS.",
-      "fr": "Ajout d'un DNS chiffré de secours automatique (1.1.1.1 / 8.8.8.8) pour que la connexion, les demandes de code et la synchronisation fonctionnent même si le routeur ou le FAI bloque workers.dev."
-    },
-    {
-      "category": "fix",
-      "en": "Fixed Discover showing no titles with default filters and fixed offscreen thumbnails staying blank when scrolling on Android TV.",
-      "fr": "Correction de la page Découvrir vide par défaut et des vignettes hors écran restant vides lors du défilement sur Android TV."
+      "en": "Preserved Discover filters when switching between Movies and TV Shows, plus Load More pagination fixes"
     }
   ],
   "platforms": {
