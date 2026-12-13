@@ -4,7 +4,11 @@
 **Repo:** `CouchPlay/` (Kotlin Multiplatform: Android TV, macOS, Windows)
 
 ## Current State
-**Andromeda `v1.2.1` (build `12`) is SHIPPING via `scripts/release.sh`!**
+**Andromeda `v1.2.2` (build `13`) is SHIPPED via `scripts/release.sh`!**
+- **v1.2.2 Windows Player Polish:**
+  - Slimmed top bar (`~62dp → 44dp`) and bottom bar (`~112dp → 65dp` using custom `16dp` scrub & `14dp` volume rails instead of Material3 `Slider`).
+  - Tightened HUD + cursor auto-hide to `2.2s` with physical screen-coordinate (`>= 3px`) phantom `WM_MOUSEMOVE` filtering and AWT/Compose hover-exit cleanup.
+  - Eliminated Windows whole-screen DWM stuttering by adding `hwdec=d3d11va,auto-safe`, `video-sync=audio`, `d3d11-exclusive-fs=no`, `swapchain-depth=3`, lightweight bilinear scaling, dirty-flagged `track-list` reads, `canvas.ignoreRepaint = true` post-first-frame, and splitting `engine.timeline` from structural `engine.state` (0 root recompositions/sec while watching with HUD hidden).
 - **Cloudflare Worker (`andromeda-cloud`):** Deployed live at `https://andromeda-cloud.andromeda-cinema.workers.dev` (Version ID `071d6e17-e67d-46fc-949b-01aba0b12d6a`) with `TMDB_API_KEY`, `SERIESGRAPH_API_KEY`, and `GEMINI_API_KEY` active.
 - **GitHub Release Pipeline:** Tag `v1.2.1` triggering parallel CI builds for macOS, Windows, Android TV (`Andromeda-TV.apk`), and the GitHub Pages Download Website.
 - **Previous Stable Backup:** Saved to `Backups/v_1.1.3_2026-12-12/`.

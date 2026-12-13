@@ -4,8 +4,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,8 +43,6 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -70,8 +73,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.data.simkl.SimklCandidate
@@ -98,6 +103,7 @@ import java.awt.Canvas
 import java.awt.Color as AwtColor
 import java.awt.Cursor
 import java.awt.Graphics
+import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Toolkit
 import java.awt.Window
@@ -111,6 +117,8 @@ import java.awt.event.MouseMotionAdapter
 import java.awt.image.BufferedImage
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 private enum class WinPlayerDrawer {
@@ -125,18 +133,19 @@ private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
 private const val LIVE_SERVER_WATCHDOG_MS = 10_000L
 private const val VOD_SERVER_WATCHDOG_MS = 14_000L
-private const val HUD_AUTO_HIDE_MS = 3_000L
+private const val HUD_AUTO_HIDE_MS = 2_200L
+private const val MOUSE_MOVE_THRESHOLD_PX = 3
 
 /**
- * Native In-Window Windows Cinema Player powered by bundled `libmpv-2.dll` (D3D11VA hardware decode).
+ * Native In-Window Windows Cinema Player powered by bundled `libmpv-2.dll` (zero-copy D3D11VA).
  *
- * - Unified macOS / Chromecast-parity HUD: minimal auto-hiding top bar (Back + Title only)
- *   and single unified bottom control bar (scrub rail, play/pause, seek, LIVE/DIRECT pill,
- *   volume, subtitles, audio, speed, servers, episodes, fullscreen toggle).
- * - True edge-to-edge borderless fullscreen via [WindowsFullscreenController] (Win32 `user32.dll`),
- *   hiding titlebar and taskbar without destroying the embedded `libmpv` HWND.
- * - Non-blocking off-UI-thread `libmpv` init/commands/teardown + async Live Sports server
- *   probing/failover with `"Looking for a working server…"` feedback and guaranteed instant Back/Esc.
+ * - Slim macOS-parity bars: `44.dp` single-row top bar (Back + Title) and `~64.dp` unified bottom
+ *   bar using custom `16.dp` scrub & `14.dp` volume rails (eliminating Material3 `48.dp` Slider bloat).
+ * - Snappy `2.2s` HUD + cursor auto-hide with global screen-coordinate `>= 3px` delta filtering
+ *   to ignore Windows synthetic `WM_MOUSEMOVE` events and AWT/Compose hover-exit gaps.
+ * - Zero-stutter DWM frame pacing: root collects only structural `engine.state` (0 recompositions/sec
+ *   while watching with HUD hidden); high-frequency timecode `engine.timeline` is collected solely
+ *   inside the bottom bar while visible, and `canvas.ignoreRepaint` enables after first frame.
  */
 @Composable
 internal fun WindowsEmbeddedPlayerScreen(
@@ -173,7 +182,6 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     // Immediately clear CouchPlayApp's lightweight PlaybackLoadingOverlay so the heavyweight
     // Win32 SwingPanel HWND can NEVER punch a white rectangle over a stuck Compose loading dialog.
-    // WindowsEmbeddedPlayerScreen renders its own dark connecting / server-probing status strip.
     LaunchedEffect(stream.id, season, episode) {
         onFirstFrameRendered()
     }
@@ -183,10 +191,15 @@ internal fun WindowsEmbeddedPlayerScreen(
     var activeDrawer by remember(item.canonicalKey(), season, episode) { mutableStateOf(WinPlayerDrawer.NONE) }
     var controlsVisible by remember { mutableStateOf(true) }
     var hoveringControls by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf(false) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    var scrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    // Track last physical screen pointer coordinates to ignore Windows synthetic WM_MOUSEMOVE
+    // events (fired on frame composition or HUD hide/show layout shifts with zero hand movement).
+    val lastMouseScreenCoords = remember {
+        val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+        intArrayOf(pt?.x ?: Int.MIN_VALUE, pt?.y ?: Int.MIN_VALUE)
+    }
 
     var autoWatched90Triggered by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
     var simklTriggered by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
@@ -199,7 +212,6 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     val balancedStreams = remember(allStreams, stream.id, effectivePrefLang, initialIsLive) {
         val base = if (initialIsLive) {
-            // Live Sports: keep all direct-playable servers in order with the clicked server pinned first
             val direct = allStreams.filter { it.url.isNotBlank() && it.isDirectPlayable }
             val merged = if (direct.any { it.id == stream.id }) direct else listOf(stream) + direct
             merged.distinctBy { it.id }
@@ -270,45 +282,45 @@ internal fun WindowsEmbeddedPlayerScreen(
             },
             onTick1s = { posMs, durMs, playing ->
                 if (initialIsLive) return@WindowsMpvEngine
-                scope.launch(Dispatchers.Main) {
-                    val urlForSave = latestActiveStream.url
-                    if (playing) {
-                        accumulatedPlayMs += 1_000L
-                        tickSaveCounter++
-                        if (tickSaveCounter % 10 == 0 && durMs > 0L) {
-                            onSaveProgress(posMs, durMs, urlForSave)
-                        }
-                    } else if (wasPlaying && durMs > 0L) {
+                val urlForSave = latestActiveStream.url
+                if (playing) {
+                    accumulatedPlayMs += 1_000L
+                    tickSaveCounter++
+                    if (tickSaveCounter % 10 == 0 && durMs > 0L) {
                         onSaveProgress(posMs, durMs, urlForSave)
                     }
-                    wasPlaying = playing
+                } else if (wasPlaying && durMs > 0L) {
+                    onSaveProgress(posMs, durMs, urlForSave)
+                }
+                wasPlaying = playing
 
-                    // Auto-mark watched (local + cloud + Simkl) once playback reaches 90% of total duration
-                    if (!autoWatched90Triggered &&
-                        durMs >= 30_000L && (posMs.toFloat() / durMs.toFloat()) >= 0.90f
-                    ) {
-                        autoWatched90Triggered = true
-                        simklTriggered = true
-                        onSaveProgress(posMs, durMs, urlForSave)
-                    }
+                // Auto-mark watched (local + cloud + Simkl) once playback reaches 90% of total duration
+                if (!autoWatched90Triggered &&
+                    durMs >= 30_000L && (posMs.toFloat() / durMs.toFloat()) >= 0.90f
+                ) {
+                    autoWatched90Triggered = true
+                    simklTriggered = true
+                    onSaveProgress(posMs, durMs, urlForSave)
+                }
 
-                    // Secondary Simkl completion check if threshold < 90%
-                    if (simklConfig.enabled && simklConfig.connected && !simklTriggered && !autoWatched90Triggered &&
-                        durMs >= 180_000L && !autoPlayVisible &&
-                        SimklClient.shouldTriggerCompletionPrompt(posMs, durMs, accumulatedPlayMs, simklConfig.thresholdPct)
-                    ) {
-                        simklTriggered = true
-                        scope.launch {
-                            val cand = onResolveSimklCandidate(item, season, episode, episodeTitle)
-                            if (cand != null && simklConfig.autoMark) {
-                                onConfirmSimklMark(cand)
-                            }
+                // Secondary Simkl completion check if threshold < 90%
+                if (simklConfig.enabled && simklConfig.connected && !simklTriggered && !autoWatched90Triggered &&
+                    durMs >= 180_000L && !autoPlayVisible &&
+                    SimklClient.shouldTriggerCompletionPrompt(posMs, durMs, accumulatedPlayMs, simklConfig.thresholdPct)
+                ) {
+                    simklTriggered = true
+                    scope.launch {
+                        val cand = onResolveSimklCandidate(item, season, episode, episodeTitle)
+                        if (cand != null && simklConfig.autoMark) {
+                            onConfirmSimklMark(cand)
                         }
                     }
+                }
 
-                    if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed &&
-                        !autoPlayVisible && durMs > 120_000L && (durMs - posMs) in 1L..15_000L
-                    ) {
+                if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed &&
+                    !autoPlayVisible && durMs > 120_000L && (durMs - posMs) in 1L..15_000L
+                ) {
+                    scope.launch(Dispatchers.Main) {
                         autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
                         autoPlayVisible = true
                     }
@@ -316,9 +328,12 @@ internal fun WindowsEmbeddedPlayerScreen(
             },
             onEnded = { dur ->
                 if (initialIsLive) return@WindowsMpvEngine
-                scope.launch(Dispatchers.Main) {
-                    if (dur > 0L) onSaveProgress(dur, dur, latestActiveStream.url)
-                    if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
+                if (dur > 0L) {
+                    autoWatched90Triggered = true
+                    onSaveProgress(dur, dur, latestActiveStream.url)
+                }
+                if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
+                    scope.launch(Dispatchers.Main) {
                         autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
                         autoPlayVisible = true
                     }
@@ -327,10 +342,9 @@ internal fun WindowsEmbeddedPlayerScreen(
         )
     }
 
+    // Structural state ONLY (never changes on per-second playback ticks -> 0 root recompositions while watching!)
     val playbackState by engine.state.collectAsState()
     val isLiveStream = initialIsLive
-    val isBehindLive = isLiveStream && playbackState.behindLiveSec > 18L
-    val hasSeekableLiveDvr = isLiveStream && playbackState.liveSeekable && playbackState.liveEdgeMs > 15_000L
     val fatalErrorMessage = playbackState.errorMessage ?: allServersFailedError
 
     val canvasRef = remember(engine) { arrayOfNulls<Canvas>(1) }
@@ -341,31 +355,56 @@ internal fun WindowsEmbeddedPlayerScreen(
         }.getOrNull()
     }
 
-    // Keep AWT Canvas cursor synced with HUD visibility (auto-hide cursor when HUD hides)
-    LaunchedEffect(controlsVisible, playbackState.firstFrameReady, fatalErrorMessage) {
+    // Sync HUD visibility into libmpv poll loop so hidden HUD throttles polling & skips timeline emissions
+    LaunchedEffect(controlsVisible, engine) {
+        engine.setHudVisible(controlsVisible)
+    }
+
+    // Once first video frame renders, enable ignoreRepaint on the AWT Canvas so Windows AWT
+    // WM_PAINT never collides with libmpv's D3D11 flip-model swapchain.
+    LaunchedEffect(playbackState.firstFrameReady, canvasRef[0]) {
         val c = canvasRef[0] ?: return@LaunchedEffect
-        val shouldHide = !controlsVisible && playbackState.firstFrameReady && fatalErrorMessage == null
+        val ready = playbackState.firstFrameReady
         SwingUtilities.invokeLater {
-            runCatching {
-                c.cursor = if (shouldHide && hiddenCursor != null) hiddenCursor else Cursor.getDefaultCursor()
-            }
+            runCatching { c.ignoreRepaint = ready }
         }
     }
 
-    // Ensure EOF saves exact durationMs (VOD only)
-    LaunchedEffect(playbackState.durationMs, playbackState.positionMs, isLiveStream) {
-        if (!isLiveStream && playbackState.durationMs > 0L &&
-            playbackState.positionMs >= playbackState.durationMs - 500L &&
-            !autoWatched90Triggered && playbackState.durationMs >= 30_000L
-        ) {
-            autoWatched90Triggered = true
-            onSaveProgress(playbackState.durationMs, playbackState.durationMs, activeStream.url)
+    // Keep cursor hidden on BOTH the video Canvas and hostWindow when HUD is auto-hidden
+    LaunchedEffect(controlsVisible, playbackState.firstFrameReady, fatalErrorMessage) {
+        val shouldHide = !controlsVisible && playbackState.firstFrameReady && fatalErrorMessage == null
+        val targetCursor = if (shouldHide && hiddenCursor != null) hiddenCursor else Cursor.getDefaultCursor()
+        SwingUtilities.invokeLater {
+            runCatching {
+                canvasRef[0]?.cursor = targetCursor
+                hostWindow.cursor = targetCursor
+            }
         }
     }
 
     fun wakeControls() {
         lastInteractionMs = System.currentTimeMillis()
         if (!controlsVisible) controlsVisible = true
+    }
+
+    /**
+     * Ignores Windows synthetic WM_MOUSEMOVE events where physical cursor coordinates
+     * did not move by at least [MOUSE_MOVE_THRESHOLD_PX] pixels.
+     */
+    fun handlePhysicalPointerMove(screenX: Int, screenY: Int, overVideoCanvas: Boolean) {
+        if (overVideoCanvas && hoveringControls) {
+            hoveringControls = false
+        }
+        val prevX = lastMouseScreenCoords[0]
+        val prevY = lastMouseScreenCoords[1]
+        if (prevX == Int.MIN_VALUE ||
+            abs(screenX - prevX) >= MOUSE_MOVE_THRESHOLD_PX ||
+            abs(screenY - prevY) >= MOUSE_MOVE_THRESHOLD_PX
+        ) {
+            lastMouseScreenCoords[0] = screenX
+            lastMouseScreenCoords[1] = screenY
+            wakeControls()
+        }
     }
 
     fun toggleFullscreen() {
@@ -375,8 +414,13 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     fun saveAndExit() {
         val st = engine.state.value
-        if (!initialIsLive && !st.isLiveStream && st.durationMs > 0L) {
-            onSaveProgress(st.positionMs, st.durationMs, activeStream.url)
+        val posMs = engine.currentPositionMs()
+        val durMs = engine.currentDurationMs()
+        if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
+            onSaveProgress(posMs, durMs, activeStream.url)
+        }
+        SwingUtilities.invokeLater {
+            runCatching { hostWindow.cursor = Cursor.getDefaultCursor() }
         }
         fullscreenController.restoreIfNeeded()
         isFullscreen = false
@@ -401,11 +445,11 @@ internal fun WindowsEmbeddedPlayerScreen(
         if (manual) {
             autoFailoverEnabled = true
         }
-        val st = engine.state.value
+        val curPos = engine.currentPositionMs()
         val resumeMs = if (isLiveStream) {
             0L
-        } else if (st.positionMs > 1_000L) {
-            st.positionMs
+        } else if (curPos > 1_000L) {
+            curPos
         } else {
             startPositionMs
         }
@@ -448,8 +492,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             ?: return
         autoFailoverEnabled = true
         if (playbackState.errorMessage != null) {
-            // Engine itself failed to initialize; hand off to controller to rebuild cleanly
-            onSwitchStream(next, if (isLiveStream) 0L else playbackState.positionMs)
+            onSwitchStream(next, if (isLiveStream) 0L else engine.currentPositionMs())
         } else {
             switchServerInPlace(next, manual = true)
         }
@@ -466,8 +509,7 @@ internal fun WindowsEmbeddedPlayerScreen(
         }
     }
 
-    // Async per-server timeout watchdog (matches macOS PlayerViewModel.swift):
-    // If a live or VOD server doesn't produce a video frame within the timeout, auto-advance!
+    // Async per-server timeout watchdog
     LaunchedEffect(serverAttemptGen, activeStream.id, playbackState.firstFrameReady, fatalErrorMessage) {
         if (playbackState.firstFrameReady || fatalErrorMessage != null) return@LaunchedEffect
         val timeoutMs = if (isLiveStream) LIVE_SERVER_WATCHDOG_MS else VOD_SERVER_WATCHDOG_MS
@@ -489,7 +531,8 @@ internal fun WindowsEmbeddedPlayerScreen(
         engine.applySubtitleStyle(playerSettings.subtitleStyle)
     }
 
-    // Auto-hide HUD & cursor after inactivity in BOTH windowed and fullscreen modes
+    // Snappy 2.2s HUD & cursor auto-hide decoupled strictly from playback position/timecode ticks
+    val hasFatalError = fatalErrorMessage != null
     LaunchedEffect(
         playbackState.playing,
         playbackState.firstFrameReady,
@@ -497,7 +540,7 @@ internal fun WindowsEmbeddedPlayerScreen(
         autoPlayVisible,
         scrubbing,
         hoveringControls,
-        fatalErrorMessage,
+        hasFatalError,
         lastInteractionMs,
     ) {
         if (!playbackState.playing ||
@@ -506,7 +549,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             autoPlayVisible ||
             scrubbing ||
             hoveringControls ||
-            fatalErrorMessage != null
+            hasFatalError
         ) {
             controlsVisible = true
             return@LaunchedEffect
@@ -518,7 +561,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             !autoPlayVisible &&
             !scrubbing &&
             !hoveringControls &&
-            fatalErrorMessage == null
+            !hasFatalError
         ) {
             controlsVisible = false
         }
@@ -533,8 +576,8 @@ internal fun WindowsEmbeddedPlayerScreen(
         }
         if (autoPlayVisible) {
             autoPlayVisible = false
-            val st = engine.state.value
-            if (st.durationMs > 0L) onSaveProgress(st.positionMs, st.durationMs, activeStream.url)
+            val durMs = engine.currentDurationMs()
+            if (durMs > 0L) onSaveProgress(engine.currentPositionMs(), durMs, activeStream.url)
             fullscreenController.restoreIfNeeded()
             onPlayEpisode(nextEpisode)
         }
@@ -547,16 +590,18 @@ internal fun WindowsEmbeddedPlayerScreen(
                 val st = engine.state.value
                 val willPause = st.playing
                 engine.togglePlayPause()
-                if (!initialIsLive && !st.isLiveStream && willPause && st.durationMs > 0L) {
-                    onSaveProgress(st.positionMs, st.durationMs, activeStream.url)
+                val durMs = engine.currentDurationMs()
+                if (!initialIsLive && !st.isLiveStream && willPause && durMs > 0L) {
+                    onSaveProgress(engine.currentPositionMs(), durMs, activeStream.url)
                 }
                 wakeControls()
             },
             onStop = {
                 engine.setPaused(true)
                 val st = engine.state.value
-                if (!initialIsLive && !st.isLiveStream && st.durationMs > 0L) {
-                    onSaveProgress(st.positionMs, st.durationMs, activeStream.url)
+                val durMs = engine.currentDurationMs()
+                if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
+                    onSaveProgress(engine.currentPositionMs(), durMs, activeStream.url)
                 }
                 wakeControls()
             },
@@ -588,10 +633,14 @@ internal fun WindowsEmbeddedPlayerScreen(
         }
         onDispose {
             focusTrapRegistry.activePlayerBackHandler = null
+            SwingUtilities.invokeLater {
+                runCatching { hostWindow.cursor = Cursor.getDefaultCursor() }
+            }
             fullscreenController.restoreIfNeeded()
             val st = engine.state.value
-            if (!initialIsLive && !st.isLiveStream && st.durationMs > 0L) {
-                onSaveProgress(st.positionMs, st.durationMs, activeStream.url)
+            val durMs = engine.currentDurationMs()
+            if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
+                onSaveProgress(engine.currentPositionMs(), durMs, activeStream.url)
             }
             engine.dispose()
         }
@@ -637,8 +686,13 @@ internal fun WindowsEmbeddedPlayerScreen(
                 awaitPointerEventScope {
                     while (true) {
                         val ev = awaitPointerEvent()
-                        if (ev.type == PointerEventType.Move || ev.type == PointerEventType.Press) {
+                        if (ev.type == PointerEventType.Press) {
                             wakeControls()
+                        } else if (ev.type == PointerEventType.Move) {
+                            val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                            if (pt != null) {
+                                handlePhysicalPointerMove(pt.x, pt.y, overVideoCanvas = false)
+                            }
                         }
                     }
                 }
@@ -679,20 +733,30 @@ internal fun WindowsEmbeddedPlayerScreen(
                 }
             },
     ) {
-        // ── Minimal Auto-Hiding Top Bar (Back + Title Only — macOS / Chromecast Parity) ──
+        // ── Slim Auto-Hiding Top Bar (44dp single row: Back + Title only — macOS Parity) ──
         if (controlsVisible || fatalErrorMessage != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0A0C12))
+                    .height(44.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0xFF0A0C12),
+                            1.0f to Color(0xFF06070B),
+                        ),
+                    )
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
                                 val ev = awaitPointerEvent()
                                 when (ev.type) {
-                                    PointerEventType.Enter, PointerEventType.Move -> {
+                                    PointerEventType.Enter -> hoveringControls = true
+                                    PointerEventType.Move -> {
                                         hoveringControls = true
-                                        wakeControls()
+                                        val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                                        if (pt != null) {
+                                            handlePhysicalPointerMove(pt.x, pt.y, overVideoCanvas = false)
+                                        }
                                     }
                                     PointerEventType.Exit -> hoveringControls = false
                                     else -> Unit
@@ -700,9 +764,9 @@ internal fun WindowsEmbeddedPlayerScreen(
                             }
                         }
                     }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 PlayerIconPillButton(
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -711,53 +775,55 @@ internal fun WindowsEmbeddedPlayerScreen(
                     onClick = { saveAndExit() },
                 )
 
-                Column(
+                Row(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = item.title,
                         color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (subtitleLabel.isNotBlank()) {
                         Text(
-                            text = subtitleLabel,
+                            text = "· $subtitleLabel",
                             color = CouchColors.TextSecondary,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
-            HorizontalDivider(color = Color(0x18FFFFFF))
+            HorizontalDivider(color = Color(0x14FFFFFF))
         }
 
-        // ── Connecting / Live Server Search Status Strip (Disjoint from Heavyweight HWND) ──
+        // ── Connecting / Live Server Search Status Strip (Compact 34dp) ──────
         if (serverSearchStatusText != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0E111A))
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                    .height(34.dp)
+                    .background(Color(0xFF0D1018))
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                WiseBatCubeLoader(size = 18.dp)
+                WiseBatCubeLoader(size = 16.dp)
                 Text(
                     text = serverSearchStatusText,
                     color = Color(0xFFDBEAFE),
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            HorizontalDivider(color = Color(0x18FFFFFF))
+            HorizontalDivider(color = Color(0x14FFFFFF))
         }
 
         // ── Main Native Video Surface + Optional Side Drawer ────────────────
@@ -814,135 +880,146 @@ internal fun WindowsEmbeddedPlayerScreen(
                 } else {
                     key(item.canonicalKey(), season, episode, stream.id) {
                         SwingPanel(
-                        background = Color.Black,
-                        modifier = Modifier.fillMaxSize(),
-                        factory = {
-                            val container = JPanel(BorderLayout()).apply {
-                                background = AwtColor.BLACK
-                                isOpaque = true
-                            }
-                            val canvas = object : Canvas() {
-                                override fun paint(g: Graphics) {
-                                    // Always paint solid black before libmpv renders so Windows
-                                    // never flashes a default white AWT rectangle!
-                                    if (!engine.state.value.firstFrameReady) {
-                                        g.color = AwtColor.BLACK
-                                        g.fillRect(0, 0, width, height)
+                            background = Color.Black,
+                            modifier = Modifier.fillMaxSize(),
+                            factory = {
+                                val container = JPanel(BorderLayout()).apply {
+                                    background = AwtColor.BLACK
+                                    isOpaque = true
+                                }
+                                val canvas = object : Canvas() {
+                                    override fun paint(g: Graphics) {
+                                        // Paint solid black ONLY before first frame so Windows never
+                                        // flashes white; ignoreRepaint takes over once video renders.
+                                        if (!engine.state.value.firstFrameReady) {
+                                            g.color = AwtColor.BLACK
+                                            g.fillRect(0, 0, width, height)
+                                        }
+                                    }
+
+                                    override fun update(g: Graphics) {
+                                        paint(g)
+                                    }
+
+                                    override fun addNotify() {
+                                        super.addNotify()
+                                        if (!attachedCanvasFlag[0]) {
+                                            attachedCanvasFlag[0] = true
+                                            SwingUtilities.invokeLater {
+                                                if (isDisplayable) {
+                                                    val initialStream = latestActiveStream
+                                                    engine.attachAndPlay(
+                                                        canvas = this,
+                                                        url = initialStream.url,
+                                                        headers = initialStream.headers,
+                                                        startPositionMs = if (initialIsLive) 0L else startPositionMs,
+                                                        defaultSpeed = if (initialIsLive) 1.0f else playerSettings.defaultSpeed,
+                                                        subtitleStyle = playerSettings.subtitleStyle,
+                                                        isLive = initialIsLive,
+                                                    )
+                                                    activeLoadGen = engine.state.value.loadGeneration
+                                                }
+                                            }
+                                        }
                                     }
                                 }
+                                canvas.background = AwtColor.BLACK
+                                canvas.isFocusable = true
+                                canvasRef[0] = canvas
 
-                                override fun update(g: Graphics) {
-                                    paint(g)
-                                }
+                                canvas.addComponentListener(object : ComponentAdapter() {
+                                    override fun componentShown(e: ComponentEvent?) {
+                                        if (!attachedCanvasFlag[0] && canvas.isDisplayable) {
+                                            attachedCanvasFlag[0] = true
+                                            val initialStream = latestActiveStream
+                                            engine.attachAndPlay(
+                                                canvas = canvas,
+                                                url = initialStream.url,
+                                                headers = initialStream.headers,
+                                                startPositionMs = if (initialIsLive) 0L else startPositionMs,
+                                                defaultSpeed = if (initialIsLive) 1.0f else playerSettings.defaultSpeed,
+                                                subtitleStyle = playerSettings.subtitleStyle,
+                                                isLive = initialIsLive,
+                                            )
+                                            activeLoadGen = engine.state.value.loadGeneration
+                                        }
+                                    }
+                                })
 
-                                override fun addNotify() {
-                                    super.addNotify()
-                                    if (!attachedCanvasFlag[0]) {
-                                        attachedCanvasFlag[0] = true
+                                canvas.addMouseListener(object : MouseAdapter() {
+                                    override fun mouseEntered(e: MouseEvent) {
+                                        // Clear any sticky Compose bar hover when pointer returns to video surface
+                                        SwingUtilities.invokeLater { hoveringControls = false }
+                                    }
+
+                                    override fun mouseClicked(e: MouseEvent) {
+                                        canvas.requestFocusInWindow()
                                         SwingUtilities.invokeLater {
-                                            if (isDisplayable) {
-                                                val initialStream = latestActiveStream
-                                                engine.attachAndPlay(
-                                                    canvas = this,
-                                                    url = initialStream.url,
-                                                    headers = initialStream.headers,
-                                                    startPositionMs = if (initialIsLive) 0L else startPositionMs,
-                                                    defaultSpeed = if (initialIsLive) 1.0f else playerSettings.defaultSpeed,
-                                                    subtitleStyle = playerSettings.subtitleStyle,
-                                                    isLive = initialIsLive,
-                                                )
-                                                activeLoadGen = engine.state.value.loadGeneration
+                                            hoveringControls = false
+                                            wakeControls()
+                                            if (e.clickCount >= 2) {
+                                                toggleFullscreen()
+                                            } else {
+                                                engine.togglePlayPause()
                                             }
                                         }
                                     }
-                                }
-                            }
-                            canvas.background = AwtColor.BLACK
-                            canvas.isFocusable = true
-                            canvasRef[0] = canvas
+                                })
 
-                            canvas.addComponentListener(object : ComponentAdapter() {
-                                override fun componentShown(e: ComponentEvent?) {
-                                    if (!attachedCanvasFlag[0] && canvas.isDisplayable) {
-                                        attachedCanvasFlag[0] = true
-                                        val initialStream = latestActiveStream
-                                        engine.attachAndPlay(
-                                            canvas = canvas,
-                                            url = initialStream.url,
-                                            headers = initialStream.headers,
-                                            startPositionMs = if (initialIsLive) 0L else startPositionMs,
-                                            defaultSpeed = if (initialIsLive) 1.0f else playerSettings.defaultSpeed,
-                                            subtitleStyle = playerSettings.subtitleStyle,
-                                            isLive = initialIsLive,
-                                        )
-                                        activeLoadGen = engine.state.value.loadGeneration
-                                    }
-                                }
-                            })
-
-                            canvas.addMouseListener(object : MouseAdapter() {
-                                override fun mouseClicked(e: MouseEvent) {
-                                    canvas.requestFocusInWindow()
-                                    SwingUtilities.invokeLater {
-                                        wakeControls()
-                                        if (e.clickCount >= 2) {
-                                            toggleFullscreen()
-                                        } else {
-                                            engine.togglePlayPause()
+                                canvas.addMouseMotionListener(object : MouseMotionAdapter() {
+                                    override fun mouseMoved(e: MouseEvent) {
+                                        val sx = e.xOnScreen
+                                        val sy = e.yOnScreen
+                                        SwingUtilities.invokeLater {
+                                            handlePhysicalPointerMove(sx, sy, overVideoCanvas = true)
                                         }
                                     }
-                                }
-                            })
+                                })
 
-                            canvas.addMouseMotionListener(object : MouseMotionAdapter() {
-                                override fun mouseMoved(e: MouseEvent) {
-                                    SwingUtilities.invokeLater { wakeControls() }
-                                }
-                            })
-
-                            canvas.addKeyListener(object : KeyAdapter() {
-                                override fun keyPressed(e: KeyEvent) {
-                                    SwingUtilities.invokeLater {
-                                        wakeControls()
-                                        when (e.keyCode) {
-                                            KeyEvent.VK_SPACE,
-                                            KeyEvent.VK_K,
-                                            WindowsMediaKeyBridge.VK_MEDIA_PLAY_PAUSE,
-                                            -> engine.togglePlayPause()
-                                            WindowsMediaKeyBridge.VK_MEDIA_STOP -> {
-                                                engine.setPaused(true)
-                                                val st = engine.state.value
-                                                if (!initialIsLive && !st.isLiveStream && st.durationMs > 0L) {
-                                                    onSaveProgress(st.positionMs, st.durationMs, latestActiveStream.url)
+                                canvas.addKeyListener(object : KeyAdapter() {
+                                    override fun keyPressed(e: KeyEvent) {
+                                        SwingUtilities.invokeLater {
+                                            wakeControls()
+                                            when (e.keyCode) {
+                                                KeyEvent.VK_SPACE,
+                                                KeyEvent.VK_K,
+                                                WindowsMediaKeyBridge.VK_MEDIA_PLAY_PAUSE,
+                                                -> engine.togglePlayPause()
+                                                WindowsMediaKeyBridge.VK_MEDIA_STOP -> {
+                                                    engine.setPaused(true)
+                                                    val st = engine.state.value
+                                                    val durMs = engine.currentDurationMs()
+                                                    if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
+                                                        onSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
+                                                    }
                                                 }
-                                            }
-                                            KeyEvent.VK_LEFT -> {
-                                                val st = engine.state.value
-                                                if (initialIsLive || st.isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
-                                            }
-                                            KeyEvent.VK_RIGHT -> {
-                                                val st = engine.state.value
-                                                if (initialIsLive || st.isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
-                                            }
-                                            KeyEvent.VK_UP -> engine.setVolume(engine.state.value.volume + 5)
-                                            KeyEvent.VK_DOWN -> engine.setVolume(engine.state.value.volume - 5)
-                                            KeyEvent.VK_M -> engine.toggleMute()
-                                            KeyEvent.VK_F -> toggleFullscreen()
-                                            KeyEvent.VK_ESCAPE -> {
-                                                when {
-                                                    activeDrawer != WinPlayerDrawer.NONE -> activeDrawer = WinPlayerDrawer.NONE
-                                                    fullscreenController.isFullscreen -> toggleFullscreen()
-                                                    else -> saveAndExit()
+                                                KeyEvent.VK_LEFT -> {
+                                                    val st = engine.state.value
+                                                    if (initialIsLive || st.isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
+                                                }
+                                                KeyEvent.VK_RIGHT -> {
+                                                    val st = engine.state.value
+                                                    if (initialIsLive || st.isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
+                                                }
+                                                KeyEvent.VK_UP -> engine.setVolume(engine.state.value.volume + 5)
+                                                KeyEvent.VK_DOWN -> engine.setVolume(engine.state.value.volume - 5)
+                                                KeyEvent.VK_M -> engine.toggleMute()
+                                                KeyEvent.VK_F -> toggleFullscreen()
+                                                KeyEvent.VK_ESCAPE -> {
+                                                    when {
+                                                        activeDrawer != WinPlayerDrawer.NONE -> activeDrawer = WinPlayerDrawer.NONE
+                                                        fullscreenController.isFullscreen -> toggleFullscreen()
+                                                        else -> saveAndExit()
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                            })
+                                })
 
-                            container.add(canvas, BorderLayout.CENTER)
-                            container
-                        },
+                                container.add(canvas, BorderLayout.CENTER)
+                                container
+                            },
                         )
                     }
                 }
@@ -952,7 +1029,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             if (activeDrawer != WinPlayerDrawer.NONE) {
                 Box(
                     modifier = Modifier
-                        .width(340.dp)
+                        .width(320.dp)
                         .fillMaxHeight()
                         .background(Color(0xFF0E1018))
                         .border(BorderStroke(1.dp, Color(0x1EFFFFFF))),
@@ -977,19 +1054,21 @@ internal fun WindowsEmbeddedPlayerScreen(
                         onSwitchStream = { chosen ->
                             val st = engine.state.value
                             val liveNow = initialIsLive || st.isLiveStream
-                            if (!liveNow && st.durationMs > 0L) {
-                                onSaveProgress(st.positionMs, st.durationMs, activeStream.url)
+                            val curPos = engine.currentPositionMs()
+                            val curDur = engine.currentDurationMs()
+                            if (!liveNow && curDur > 0L) {
+                                onSaveProgress(curPos, curDur, activeStream.url)
                             }
                             activeDrawer = WinPlayerDrawer.NONE
                             if (playbackState.errorMessage != null) {
-                                onSwitchStream(chosen, if (liveNow) 0L else st.positionMs)
+                                onSwitchStream(chosen, if (liveNow) 0L else curPos)
                             } else {
                                 switchServerInPlace(chosen, manual = true)
                             }
                         },
                         onPlayEpisode = { ep ->
-                            val st = engine.state.value
-                            if (st.durationMs > 0L) onSaveProgress(st.positionMs, st.durationMs, activeStream.url)
+                            val curDur = engine.currentDurationMs()
+                            if (curDur > 0L) onSaveProgress(engine.currentPositionMs(), curDur, activeStream.url)
                             activeDrawer = WinPlayerDrawer.NONE
                             fullscreenController.restoreIfNeeded()
                             onPlayEpisode(ep)
@@ -1006,7 +1085,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                     .fillMaxWidth()
                     .background(Color(0xFF141826))
                     .border(BorderStroke(1.dp, Color(0x338AB4F8)))
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1014,13 +1093,13 @@ internal fun WindowsEmbeddedPlayerScreen(
                     Text(
                         text = strings.playerNextEpisodeCountdownTemplate.replace("{s}", autoPlaySecondsLeft.toString()),
                         color = Color(0xFF93C5FD),
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = "S${nextEpisode.season} · E${nextEpisode.episode} — ${nextEpisode.title}",
                         color = Color.White,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1042,8 +1121,8 @@ internal fun WindowsEmbeddedPlayerScreen(
                         compact = true,
                         onClick = {
                             autoPlayVisible = false
-                            val st = engine.state.value
-                            if (st.durationMs > 0L) onSaveProgress(st.positionMs, st.durationMs, activeStream.url)
+                            val curDur = engine.currentDurationMs()
+                            if (curDur > 0L) onSaveProgress(engine.currentPositionMs(), curDur, activeStream.url)
                             fullscreenController.restoreIfNeeded()
                             onPlayEpisode(nextEpisode)
                         },
@@ -1052,364 +1131,512 @@ internal fun WindowsEmbeddedPlayerScreen(
             }
         }
 
-        // ── Unified Bottom Cinema Control Bar (macOS / Chromecast Parity) ────
+        // ── Slim Unified Bottom Control Bar (~64dp total — Isolated Timeline Collection) ──
         if (controlsVisible && fatalErrorMessage == null) {
-            HorizontalDivider(color = Color(0x18FFFFFF))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0A0C12))
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                when (ev.type) {
-                                    PointerEventType.Enter, PointerEventType.Move -> {
-                                        hoveringControls = true
-                                        wakeControls()
-                                    }
-                                    PointerEventType.Exit -> hoveringControls = false
-                                    else -> Unit
-                                }
+            WindowsPlayerBottomBar(
+                engine = engine,
+                playbackState = playbackState,
+                isLiveStream = isLiveStream,
+                isFullscreen = isFullscreen,
+                activeDrawer = activeDrawer,
+                hasMultipleServers = balancedStreams.size > 1,
+                hasEpisodes = seasonEpisodes.isNotEmpty(),
+                onHoverChanged = { hovered -> hoveringControls = hovered },
+                onScrubbingChanged = { active -> scrubbing = active },
+                onPhysicalMove = { sx, sy -> handlePhysicalPointerMove(sx, sy, overVideoCanvas = false) },
+                onWakeControls = { wakeControls() },
+                onToggleDrawer = { target ->
+                    wakeControls()
+                    activeDrawer = if (activeDrawer == target) WinPlayerDrawer.NONE else target
+                },
+                onToggleFullscreen = { toggleFullscreen() },
+            )
+        }
+    }
+}
+
+/**
+ * Isolated slim bottom bar (~64dp total height matching macOS proportions).
+ * Collects [WindowsMpvEngine.timeline] ONLY while visible so hidden-HUD playback incurs
+ * zero Compose recompositions and zero Skiko/DWM swapchain contention.
+ */
+@Composable
+private fun WindowsPlayerBottomBar(
+    engine: WindowsMpvEngine,
+    playbackState: WindowsMpvPlaybackState,
+    isLiveStream: Boolean,
+    isFullscreen: Boolean,
+    activeDrawer: WinPlayerDrawer,
+    hasMultipleServers: Boolean,
+    hasEpisodes: Boolean,
+    onHoverChanged: (Boolean) -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit,
+    onPhysicalMove: (Int, Int) -> Unit,
+    onWakeControls: () -> Unit,
+    onToggleDrawer: (WinPlayerDrawer) -> Unit,
+    onToggleFullscreen: () -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val timeline by engine.timeline.collectAsState()
+    var scrubbingLocal by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    val isBehindLive = isLiveStream && timeline.behindLiveSec > 18L
+    val hasSeekableLiveDvr = isLiveStream && playbackState.liveSeekable && timeline.liveEdgeMs > 15_000L
+
+    HorizontalDivider(color = Color(0x14FFFFFF))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color(0xFF06070B),
+                    1.0f to Color(0xFF0A0C12),
+                ),
+            )
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        when (ev.type) {
+                            PointerEventType.Enter -> onHoverChanged(true)
+                            PointerEventType.Move -> {
+                                onHoverChanged(true)
+                                val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                                if (pt != null) onPhysicalMove(pt.x, pt.y)
                             }
+                            PointerEventType.Exit -> onHoverChanged(false)
+                            else -> Unit
                         }
                     }
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                }
+            }
+            .padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        // Row 1: Compact 16dp Precision Scrub / DVR Rail (replaces bloated 48dp Material3 Slider)
+        if (!isLiveStream) {
+            val durMs = timeline.durationMs.coerceAtLeast(0L)
+            val displayPosMs = if (scrubbingLocal && durMs > 0L) {
+                (scrubFraction.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
+            } else {
+                timeline.positionMs.coerceAtLeast(0L)
+            }
+            val remainingMs = (durMs - displayPosMs).coerceAtLeast(0L)
+            val sliderVal = if (scrubbingLocal) {
+                scrubFraction
+            } else if (durMs > 0L) {
+                (timeline.positionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().height(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Row 1: Scrub / Progress Rail
-                if (!isLiveStream) {
-                    val durMs = playbackState.durationMs.coerceAtLeast(0L)
-                    val displayPosMs = if (scrubbing && durMs > 0L) {
-                        (scrubFraction.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
-                    } else {
-                        playbackState.positionMs.coerceAtLeast(0L)
-                    }
-                    val remainingMs = (durMs - displayPosMs).coerceAtLeast(0L)
-                    val sliderVal = if (scrubbing) {
-                        scrubFraction
-                    } else if (durMs > 0L) {
-                        (playbackState.positionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
+                Text(
+                    text = formatWinPlayerTime(displayPosMs),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                WindowsSlimProgressBar(
+                    fraction = sliderVal,
+                    enabled = durMs > 0L,
+                    activeColor = Color(0xFFE50914),
+                    onChange = { frac ->
+                        onWakeControls()
+                        scrubbingLocal = true
+                        onScrubbingChanged(true)
+                        scrubFraction = frac
+                    },
+                    onCommit = { frac ->
+                        if (durMs > 0L) {
+                            val target = (frac.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
+                            engine.seekTo(target)
+                        }
+                        scrubbingLocal = false
+                        onScrubbingChanged(false)
+                    },
+                    modifier = Modifier.weight(1f).height(16.dp),
+                )
+                Text(
+                    text = if (durMs > 0L) "-${formatWinPlayerTime(remainingMs)}" else "00:00",
+                    color = CouchColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        } else if (hasSeekableLiveDvr) {
+            val safeEdgeMs = (timeline.liveEdgeMs - 10_000L).coerceAtLeast(1L)
+            val liveSliderVal = if (scrubbingLocal) {
+                scrubFraction
+            } else if (!isBehindLive) {
+                1f
+            } else {
+                (timeline.positionMs.toFloat() / safeEdgeMs.toFloat()).coerceIn(0f, 1f)
+            }
+            val previewLagMs = if (scrubbingLocal) {
+                if (scrubFraction >= 0.97f) 0L
+                else (timeline.liveEdgeMs - (scrubFraction * safeEdgeMs).roundToLong()).coerceAtLeast(0L)
+            } else {
+                timeline.behindLiveSec * 1000L
+            }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = formatWinPlayerTime(displayPosMs),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Slider(
-                            value = sliderVal,
-                            onValueChange = { frac ->
-                                wakeControls()
-                                scrubbing = true
-                                scrubFraction = frac
-                            },
-                            onValueChangeFinished = {
-                                if (durMs > 0L) {
-                                    val target = (scrubFraction.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
-                                    engine.seekTo(target)
-                                }
-                                scrubbing = false
-                            },
-                            enabled = durMs > 0L,
-                            modifier = Modifier.weight(1f).height(24.dp),
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = Color(0xFFE50914),
-                                inactiveTrackColor = Color(0x33FFFFFF),
-                            ),
-                        )
-                        Text(
-                            text = if (durMs > 0L) "-${formatWinPlayerTime(remainingMs)}" else "00:00",
-                            color = CouchColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                } else if (hasSeekableLiveDvr) {
-                    val safeEdgeMs = (playbackState.liveEdgeMs - 10_000L).coerceAtLeast(1L)
-                    val liveSliderVal = if (scrubbing) {
-                        scrubFraction
-                    } else if (!isBehindLive) {
-                        1f
-                    } else {
-                        (playbackState.positionMs.toFloat() / safeEdgeMs.toFloat()).coerceIn(0f, 1f)
-                    }
-                    val previewLagMs = if (scrubbing) {
-                        if (scrubFraction >= 0.97f) 0L
-                        else (playbackState.liveEdgeMs - (scrubFraction * safeEdgeMs).roundToLong()).coerceAtLeast(0L)
-                    } else {
-                        playbackState.behindLiveSec * 1000L
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth().height(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = if (previewLagMs > 18_000L) "-${formatWinPlayerTime(previewLagMs)}" else strings.playerLiveBadge,
+                    color = if (previewLagMs > 18_000L) CouchColors.TextSecondary else Color(0xFFFF4D57),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                WindowsSlimProgressBar(
+                    fraction = liveSliderVal,
+                    enabled = true,
+                    activeColor = Color(0xFFE50914),
+                    onChange = { frac ->
+                        onWakeControls()
+                        scrubbingLocal = true
+                        onScrubbingChanged(true)
+                        scrubFraction = frac
+                    },
+                    onCommit = { frac ->
+                        engine.seekLiveToFraction(frac)
+                        scrubbingLocal = false
+                        onScrubbingChanged(false)
+                    },
+                    modifier = Modifier.weight(1f).height(16.dp),
+                )
+                Text(
+                    text = strings.playerLiveBadge,
+                    color = if (isBehindLive) CouchColors.TextSecondary else Color(0xFFFF4D57),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = if (previewLagMs > 18_000L) "-${formatWinPlayerTime(previewLagMs)}" else strings.playerLiveBadge,
-                            color = if (previewLagMs > 18_000L) CouchColors.TextSecondary else Color(0xFFFF4D57),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Slider(
-                            value = liveSliderVal,
-                            onValueChange = { frac ->
-                                wakeControls()
-                                scrubbing = true
-                                scrubFraction = frac
-                            },
-                            onValueChangeFinished = {
-                                engine.seekLiveToFraction(scrubFraction)
-                                scrubbing = false
-                            },
-                            modifier = Modifier.weight(1f).height(24.dp),
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = Color(0xFFE50914),
-                                inactiveTrackColor = Color(0x33FFFFFF),
-                            ),
-                        )
-                        Text(
-                            text = strings.playerLiveBadge,
-                            color = if (isBehindLive) CouchColors.TextSecondary else Color(0xFFFF4D57),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+        // Row 2: Single tight 30dp unified controls row
+        Row(
+            modifier = Modifier.fillMaxWidth().height(30.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Left cluster: Play/Pause, Seek ±10s, LIVE/DIRECT pill, Mute + Volume, Buffering
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Surface(
+                    onClick = {
+                        onWakeControls()
+                        engine.togglePlayPause()
+                    },
+                    shape = CircleShape,
+                    color = Color.White,
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (playbackState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playbackState.playing) strings.playerPause else strings.playerPlay,
+                            tint = Color.Black,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
 
-                // Row 2: Unified Left (Transport + Live + Volume) & Right (CC + Audio + Speed + Servers + Episodes + Fullscreen)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    // Left cluster: Play/Pause, Seek ±10s, LIVE/DIRECT pill, Mute + Volume, Buffering
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                if (!isLiveStream || hasSeekableLiveDvr) {
+                    PlayerIconPillButton(
+                        icon = Icons.Rounded.Replay10,
+                        label = null,
+                        active = false,
+                        onClick = {
+                            onWakeControls()
+                            if (isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
+                        },
+                    )
+                    PlayerIconPillButton(
+                        icon = Icons.Rounded.Forward10,
+                        label = null,
+                        active = false,
+                        onClick = {
+                            onWakeControls()
+                            if (isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
+                        },
+                    )
+                }
+
+                if (isLiveStream) {
+                    val livePillLabel = if (isBehindLive) {
+                        if (timeline.behindLiveSec > 0L) {
+                            "${strings.playerLiveBadge} • -${formatWinPlayerTime(timeline.behindLiveSec * 1000L)}"
+                        } else {
+                            strings.playerBackToLive
+                        }
+                    } else {
+                        strings.playerLiveBadge
+                    }
+                    Surface(
+                        onClick = {
+                            onWakeControls()
+                            engine.jumpToSafeLiveEdge()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isBehindLive) Color(0x22FFFFFF) else Color(0xFFE50914),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isBehindLive) Color(0x66FFFFFF) else Color(0x66FF8A8E),
+                        ),
                     ) {
-                        Surface(
-                            onClick = {
-                                wakeControls()
-                                engine.togglePlayPause()
-                            },
-                            shape = CircleShape,
-                            color = Color.White,
-                            modifier = Modifier.size(36.dp),
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (playbackState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (playbackState.playing) strings.playerPause else strings.playerPlay,
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(21.dp),
-                                )
-                            }
-                        }
-
-                        if (!isLiveStream || hasSeekableLiveDvr) {
-                            PlayerIconPillButton(
-                                icon = Icons.Rounded.Replay10,
-                                label = null,
-                                active = false,
-                                onClick = {
-                                    wakeControls()
-                                    if (isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
-                                },
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isBehindLive) Color(0xFFB4BAC8) else Color.White),
                             )
-                            PlayerIconPillButton(
-                                icon = Icons.Rounded.Forward10,
-                                label = null,
-                                active = false,
-                                onClick = {
-                                    wakeControls()
-                                    if (isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
-                                },
+                            Text(
+                                text = livePillLabel,
+                                color = if (isBehindLive) Color(0xFFE0E4EE) else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
                             )
-                        }
-
-                        if (isLiveStream) {
-                            val livePillLabel = if (isBehindLive) {
-                                if (playbackState.behindLiveSec > 0L) {
-                                    "${strings.playerLiveBadge} • -${formatWinPlayerTime(playbackState.behindLiveSec * 1000L)}"
-                                } else {
-                                    strings.playerBackToLive
-                                }
-                            } else {
-                                strings.playerLiveBadge
-                            }
-                            Surface(
-                                onClick = {
-                                    wakeControls()
-                                    engine.jumpToSafeLiveEdge()
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (isBehindLive) Color(0x22FFFFFF) else Color(0xFFE50914),
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (isBehindLive) Color(0x66FFFFFF) else Color(0x66FF8A8E),
-                                ),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isBehindLive) Color(0xFFB4BAC8) else Color.White),
-                                    )
-                                    Text(
-                                        text = livePillLabel,
-                                        color = if (isBehindLive) Color(0xFFE0E4EE) else Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-
-                        PlayerIconPillButton(
-                            icon = if (playbackState.muted || playbackState.volume == 0) {
-                                Icons.AutoMirrored.Rounded.VolumeOff
-                            } else {
-                                Icons.AutoMirrored.Rounded.VolumeUp
-                            },
-                            label = null,
-                            active = false,
-                            onClick = {
-                                wakeControls()
-                                engine.toggleMute()
-                            },
-                        )
-
-                        Slider(
-                            value = if (playbackState.muted) 0f else (playbackState.volume.coerceIn(0, 100) / 100f),
-                            onValueChange = { frac ->
-                                wakeControls()
-                                engine.setVolume((frac * 100f).toInt())
-                            },
-                            modifier = Modifier.width(92.dp).height(24.dp),
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = Color.White,
-                                inactiveTrackColor = Color(0x33FFFFFF),
-                            ),
-                        )
-
-                        if (playbackState.buffering && playbackState.firstFrameReady) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                modifier = Modifier.padding(start = 4.dp),
-                            ) {
-                                WiseBatCubeLoader(size = 16.dp)
-                                Text(
-                                    text = strings.playerBuffering,
-                                    color = CouchColors.TextSecondary,
-                                    fontSize = 11.5.sp,
-                                )
-                            }
                         }
                     }
+                }
 
-                    // Right cluster: Subtitles, Audio, Speed (VOD), Servers, Episodes, Fullscreen
+                PlayerIconPillButton(
+                    icon = if (playbackState.muted || playbackState.volume == 0) {
+                        Icons.AutoMirrored.Rounded.VolumeOff
+                    } else {
+                        Icons.AutoMirrored.Rounded.VolumeUp
+                    },
+                    label = null,
+                    active = false,
+                    onClick = {
+                        onWakeControls()
+                        engine.toggleMute()
+                    },
+                )
+
+                WindowsSlimProgressBar(
+                    fraction = if (playbackState.muted) 0f else (playbackState.volume.coerceIn(0, 100) / 100f),
+                    enabled = true,
+                    activeColor = Color.White,
+                    onChange = { frac ->
+                        onWakeControls()
+                        engine.setVolume((frac * 100f).roundToInt())
+                    },
+                    onCommit = { frac ->
+                        engine.setVolume((frac * 100f).roundToInt())
+                    },
+                    modifier = Modifier.width(72.dp).height(14.dp),
+                )
+
+                if (playbackState.buffering && playbackState.firstFrameReady) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(start = 4.dp),
                     ) {
-                        PlayerIconPillButton(
-                            icon = Icons.Rounded.ClosedCaption,
-                            label = strings.playerSubtitles,
-                            active = activeDrawer == WinPlayerDrawer.SUBTITLES,
-                            onClick = {
-                                wakeControls()
-                                activeDrawer = if (activeDrawer == WinPlayerDrawer.SUBTITLES) WinPlayerDrawer.NONE else WinPlayerDrawer.SUBTITLES
-                            },
-                        )
-
-                        PlayerIconPillButton(
-                            icon = Icons.Rounded.GraphicEq,
-                            label = strings.playerAudio,
-                            active = activeDrawer == WinPlayerDrawer.AUDIO,
-                            onClick = {
-                                wakeControls()
-                                activeDrawer = if (activeDrawer == WinPlayerDrawer.AUDIO) WinPlayerDrawer.NONE else WinPlayerDrawer.AUDIO
-                            },
-                        )
-
-                        if (!isLiveStream) {
-                            val speedLabel = "${playbackState.speed}x".removeSuffix(".0x").let {
-                                if (it.endsWith("x")) it else "${it}x"
-                            }
-                            Surface(
-                                onClick = {
-                                    wakeControls()
-                                    val idx = PLAYBACK_SPEEDS.indexOfFirst { kotlin.math.abs(it - playbackState.speed) < 0.05f }
-                                    val nextSpeed = PLAYBACK_SPEEDS[(idx + 1) % PLAYBACK_SPEEDS.size]
-                                    engine.setSpeed(nextSpeed)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0x16FFFFFF),
-                                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
-                            ) {
-                                Text(
-                                    text = speedLabel,
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                )
-                            }
-                        }
-
-                        if (balancedStreams.size > 1) {
-                            PlayerIconPillButton(
-                                icon = Icons.Rounded.Dns,
-                                label = strings.playerServers,
-                                active = activeDrawer == WinPlayerDrawer.SERVERS,
-                                onClick = {
-                                    wakeControls()
-                                    activeDrawer = if (activeDrawer == WinPlayerDrawer.SERVERS) WinPlayerDrawer.NONE else WinPlayerDrawer.SERVERS
-                                },
-                            )
-                        }
-
-                        if (seasonEpisodes.isNotEmpty()) {
-                            PlayerIconPillButton(
-                                icon = Icons.Rounded.VideoLibrary,
-                                label = strings.playerEpisodes,
-                                active = activeDrawer == WinPlayerDrawer.EPISODES,
-                                onClick = {
-                                    wakeControls()
-                                    activeDrawer = if (activeDrawer == WinPlayerDrawer.EPISODES) WinPlayerDrawer.NONE else WinPlayerDrawer.EPISODES
-                                },
-                            )
-                        }
-
-                        PlayerIconPillButton(
-                            icon = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                            label = null,
-                            active = isFullscreen,
-                            onClick = { toggleFullscreen() },
+                        WiseBatCubeLoader(size = 14.dp)
+                        Text(
+                            text = strings.playerBuffering,
+                            color = CouchColors.TextSecondary,
+                            fontSize = 11.sp,
                         )
                     }
                 }
             }
+
+            // Right cluster: Subtitles, Audio, Speed (VOD), Servers, Episodes, Fullscreen
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PlayerIconPillButton(
+                    icon = Icons.Rounded.ClosedCaption,
+                    label = strings.playerSubtitles,
+                    active = activeDrawer == WinPlayerDrawer.SUBTITLES,
+                    onClick = { onToggleDrawer(WinPlayerDrawer.SUBTITLES) },
+                )
+
+                PlayerIconPillButton(
+                    icon = Icons.Rounded.GraphicEq,
+                    label = strings.playerAudio,
+                    active = activeDrawer == WinPlayerDrawer.AUDIO,
+                    onClick = { onToggleDrawer(WinPlayerDrawer.AUDIO) },
+                )
+
+                if (!isLiveStream) {
+                    val speedLabel = "${playbackState.speed}x".removeSuffix(".0x").let {
+                        if (it.endsWith("x")) it else "${it}x"
+                    }
+                    Surface(
+                        onClick = {
+                            onWakeControls()
+                            val idx = PLAYBACK_SPEEDS.indexOfFirst { abs(it - playbackState.speed) < 0.05f }
+                            val nextSpeed = PLAYBACK_SPEEDS[(idx + 1) % PLAYBACK_SPEEDS.size]
+                            engine.setSpeed(nextSpeed)
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0x16FFFFFF),
+                        border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                    ) {
+                        Text(
+                            text = speedLabel,
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+
+                if (hasMultipleServers) {
+                    PlayerIconPillButton(
+                        icon = Icons.Rounded.Dns,
+                        label = strings.playerServers,
+                        active = activeDrawer == WinPlayerDrawer.SERVERS,
+                        onClick = { onToggleDrawer(WinPlayerDrawer.SERVERS) },
+                    )
+                }
+
+                if (hasEpisodes) {
+                    PlayerIconPillButton(
+                        icon = Icons.Rounded.VideoLibrary,
+                        label = strings.playerEpisodes,
+                        active = activeDrawer == WinPlayerDrawer.EPISODES,
+                        onClick = { onToggleDrawer(WinPlayerDrawer.EPISODES) },
+                    )
+                }
+
+                PlayerIconPillButton(
+                    icon = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    label = null,
+                    active = isFullscreen,
+                    onClick = onToggleFullscreen,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact macOS-style precision scrub / volume rail (14-16dp tall, zero Material3 48dp touch-target bloat).
+ * Expands track from 4dp -> 6dp with a crisp 11dp white knob on hover or drag.
+ */
+@Composable
+private fun WindowsSlimProgressBar(
+    fraction: Float,
+    enabled: Boolean,
+    activeColor: Color,
+    onChange: (Float) -> Unit,
+    onCommit: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    var hovered by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragFrac by remember { mutableFloatStateOf(clamped) }
+    val density = LocalDensity.current
+
+    BoxWithConstraints(
+        modifier = modifier
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        when (ev.type) {
+                            PointerEventType.Enter -> hovered = true
+                            PointerEventType.Exit -> hovered = false
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    val w = size.width.coerceAtLeast(1)
+                    val f = (offset.x / w.toFloat()).coerceIn(0f, 1f)
+                    onChange(f)
+                    onCommit(f)
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        val w = size.width.coerceAtLeast(1)
+                        dragFrac = (offset.x / w.toFloat()).coerceIn(0f, 1f)
+                        onChange(dragFrac)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val w = size.width.coerceAtLeast(1)
+                        dragFrac = (change.position.x / w.toFloat()).coerceIn(0f, 1f)
+                        onChange(dragFrac)
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        onCommit(dragFrac)
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        onCommit(dragFrac)
+                    },
+                )
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val activeFrac = if (dragging) dragFrac else clamped
+        val trackHeight = if (hovered || dragging) 6.dp else 4.dp
+        val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val knobSize = 11.dp
+        val knobPx = with(density) { knobSize.toPx() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(trackHeight)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0x36FFFFFF)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(activeFrac)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (enabled) activeColor else Color(0x55FFFFFF)),
+            )
+        }
+
+        if (enabled && (hovered || dragging)) {
+            val knobOffsetX = ((activeFrac * widthPx) - knobPx * 0.5f)
+                .coerceIn(0f, (widthPx - knobPx).coerceAtLeast(0f))
+                .roundToInt()
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(knobOffsetX, 0) }
+                    .size(knobSize)
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
         }
     }
 }
@@ -1423,26 +1650,26 @@ private fun PlayerIconPillButton(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         color = if (active) Color(0x388AB4F8) else Color(0x16FFFFFF),
         border = BorderStroke(1.dp, if (active) Color(0x998AB4F8) else Color(0x22FFFFFF)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (label != null) 10.dp else 9.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = if (label != null) 8.dp else 7.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (active) Color(0xFFBFDBFE) else Color.White,
-                modifier = Modifier.size(17.dp),
+                modifier = Modifier.size(15.dp),
             )
             if (label != null) {
                 Text(
                     text = label,
                     color = if (active) Color(0xFFBFDBFE) else Color.White,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
@@ -1590,7 +1817,7 @@ private fun WindowsPlayerSideDrawer(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("S" to 18f, "M" to 24f, "L" to 30f, "XL" to 36f).forEach { (tag, sp) ->
-                                val isCur = kotlin.math.abs(playerSettings.subtitleStyle.fontSizeSp - sp) < 2f
+                                val isCur = abs(playerSettings.subtitleStyle.fontSizeSp - sp) < 2f
                                 Surface(
                                     onClick = {
                                         onUpdateSettings(
