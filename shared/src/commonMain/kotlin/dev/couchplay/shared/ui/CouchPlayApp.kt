@@ -112,10 +112,12 @@ import dev.couchplay.shared.ui.screens.DiscoverScreen
 import dev.couchplay.shared.ui.screens.HomeScreen
 import dev.couchplay.shared.ui.screens.LiveSportsScreen
 import dev.couchplay.shared.ui.screens.OnboardingScreen
+import dev.couchplay.shared.ui.screens.PersonScreen
 import dev.couchplay.shared.ui.screens.SearchScreen
 import dev.couchplay.shared.ui.screens.SettingsScreen
 import dev.couchplay.shared.ui.screens.SimklScreen
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.components.WatchPartyPlayerHudPill
 import dev.couchplay.shared.ui.theme.CouchPlayTheme
 import kotlinx.coroutines.delay
 
@@ -135,13 +137,14 @@ fun CouchPlayApp(
     playerContent: @Composable (AppDestination.Player) -> Unit,
 ) {
     val topStartInset = if (isMacDesktop) 76.dp else 0.dp
+    val profileState by controller.activeProfileState.collectAsState()
 
-    CouchPlayTheme {
-        val profileState by controller.activeProfileState.collectAsState()
+    CouchPlayTheme(accentHex = profileState.preferences.accentColorHex) {
         val allProfiles by controller.allProfiles.collectAsState()
         val selectedTab by controller.selectedTab.collectAsState()
         val destination by controller.destination.collectAsState()
         val simklReleaseNotifications by controller.simklReleaseNotifications.collectAsState()
+        val appNotifications by controller.appNotifications.collectAsState()
         val readNotificationIds by controller.readNotificationIds.collectAsState()
         val simklCompletedIndex by controller.simklCompletedIndex.collectAsState()
         val statusBanner by controller.statusBanner.collectAsState()
@@ -151,6 +154,7 @@ fun CouchPlayApp(
         val cloudBaseUrl by controller.cloudBaseUrl.collectAsState()
         val playbackLaunch by controller.playbackLaunch.collectAsState()
         val updateUi by controller.updateUi.collectAsState()
+        val watchPartySession by controller.watchPartySession.collectAsState()
 
         val watchedIndex = remember(profileState.progress, simklCompletedIndex) {
             val localCompleted = profileState.progress
@@ -185,8 +189,22 @@ fun CouchPlayApp(
             simklCompletedIndex + WatchedIndex.fromRecords(localCompleted, localShowHistories)
         }
 
-        val unreadNotifCount = remember(simklReleaseNotifications, readNotificationIds) {
-            simklReleaseNotifications.count { it.isReleased && it.id !in readNotificationIds }
+        val combinedReadNotifIds = remember(readNotificationIds, profileState.preferences.readAppNotificationIds) {
+            readNotificationIds + profileState.preferences.readAppNotificationIds
+        }
+        val activeAppNotifications = remember(appNotifications, profileState.preferences.clearedAppNotificationIds) {
+            val cleared = profileState.preferences.clearedAppNotificationIds
+            if (cleared.isEmpty()) appNotifications else appNotifications.filterNot { it.id in cleared }
+        }
+        val unreadNotifCount = remember(activeAppNotifications, combinedReadNotifIds) {
+            activeAppNotifications.count { it.isReleased && it.id !in combinedReadNotifIds }
+        }
+
+        // Keep the unified Notification Center fresh when Simkl updates or when returning from playback
+        LaunchedEffect(simklReleaseNotifications, destination is AppDestination.Player, profileState.profile.id) {
+            if (destination !is AppDestination.Player) {
+                controller.refreshAppNotifications(force = simklReleaseNotifications.isNotEmpty())
+            }
         }
 
         var showProfileSwitcher by remember { mutableStateOf(false) }
@@ -283,15 +301,43 @@ fun CouchPlayApp(
                     .background(CouchColors.BgVoid)
                     .desktopScrollAxisCoordinator(scrollAxisLock),
             ) {
-                // Strictly block all tabs, movies, and playback until authenticated (and lock background on TV overlays).
-                if (isAuthenticated && (!isTvDevice || !onboardingUi.active)) {
+                val activeWp = watchPartySession
+                val isGuestPartyPlayer = activeWp?.isGuest == true && destination is AppDestination.Player
+                if (isGuestPartyPlayer) {
+                    // Zero-Catalog Guest Lockout: strictly Player-Only + subtle Watch Party HUD pill.
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        playerContent(destination as AppDestination.Player)
+                        WatchPartyPlayerHudPill(
+                            session = activeWp!!,
+                            onEndOrLeave = { controller.endOrLeaveWatchParty() },
+                            onNotifyCopied = { code -> controller.showStatusMessage("Room code copied: $code") },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 18.dp, end = 22.dp),
+                        )
+                    }
+                } else if (isAuthenticated && (!isTvDevice || !onboardingUi.active)) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .blockFocusWhen(backgroundFocusBlocked),
                     ) {
                         when (val dest = destination) {
-                            is AppDestination.Player -> playerContent(dest)
+                            is AppDestination.Player -> {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    playerContent(dest)
+                                    activeWp?.let { wp ->
+                                        WatchPartyPlayerHudPill(
+                                            session = wp,
+                                            onEndOrLeave = { controller.endOrLeaveWatchParty() },
+                                            onNotifyCopied = { code -> controller.showStatusMessage("Room code copied: $code") },
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(top = 18.dp, end = 22.dp),
+                                        )
+                                    }
+                                }
+                            }
 
                             is AppDestination.Trailer -> trailerContent(dest)
 
@@ -317,6 +363,14 @@ fun CouchPlayApp(
                                     preferredQuality = profileState.playerSettings.preferredQuality,
                                     preferredLanguage = profileState.preferences.contentLanguage,
                                     allProgress = profileState.progress,
+                                    topStartInset = topStartInset,
+                                )
+                            }
+
+                            is AppDestination.Person -> {
+                                PersonDestinationHost(
+                                    dest = dest,
+                                    controller = controller,
                                     topStartInset = topStartInset,
                                 )
                             }
@@ -457,7 +511,7 @@ fun CouchPlayApp(
                                     val handler: () -> Boolean = {
                                         val isTopLevelBrowseTab = selectedTab != NavTab.SETTINGS
                                         val shouldSummonNav = if (isTvDevice) {
-                                            !navBarHasFocus
+                                            isTopLevelBrowseTab && !navBarHasFocus
                                         } else {
                                             isTopLevelBrowseTab && !navBarHasFocus &&
                                                 (topNavScrollState.isScrolledDown || topNavScrollState.isHidden)
@@ -499,6 +553,7 @@ fun CouchPlayApp(
                                             companionUrl = companionUrl,
                                             onStartCompanion = onStartCompanion,
                                             onStopCompanion = onStopCompanion,
+                                            onOpenNotifications = { showNotifications = true },
                                         )
                                     }
 
@@ -519,6 +574,7 @@ fun CouchPlayApp(
                                     } else {
                                         0
                                     }
+                                    val currentSettingsSection by controller.settingsInitialSection.collectAsState()
                                     TopNavBar(
                                         selectedTab = selectedTab,
                                         activeProfile = profileState.profile,
@@ -531,6 +587,12 @@ fun CouchPlayApp(
                                             controller.selectTab(it)
                                         },
                                         onToggleNotifications = { showNotifications = !showNotifications },
+                                        onOpenFeedback = {
+                                            showNotifications = false
+                                            controller.openSettingsSection("FEEDBACK")
+                                        },
+                                        feedbackActive = selectedTab == NavTab.SETTINGS &&
+                                            currentSettingsSection.equals("FEEDBACK", ignoreCase = true),
                                         onOpenProfileSwitcher = {
                                             showNotifications = false
                                             showProfileSwitcher = true
@@ -576,15 +638,23 @@ fun CouchPlayApp(
                 if (showNotifications && destination == AppDestination.Browse) {
                     ReleaseNotificationsOverlay(
                         simklConnected = profileState.simkl.connected,
-                        notifications = simklReleaseNotifications,
-                        readIds = readNotificationIds,
+                        notifications = activeAppNotifications,
+                        readIds = combinedReadNotifIds,
                         onSelectNotification = { notif ->
                             controller.markNotificationRead(notif.id)
                             showNotifications = false
-                            controller.openDetail(notif.mediaItem)
+                            if (notif.id.startsWith("wp_active:")) {
+                                controller.joinWatchPartyAsMember(notif.id.removePrefix("wp_active:"))
+                            } else {
+                                notif.mediaItem?.let { controller.openDetail(it) }
+                            }
                         },
                         onMarkAllRead = { controller.markAllNotificationsRead() },
-                        onRefresh = { controller.syncSimklWatching() },
+                        onClearVisible = { ids -> controller.clearNotifications(ids) },
+                        onRefresh = {
+                            if (profileState.simkl.connected) controller.syncSimklWatching()
+                            controller.refreshAppNotifications(force = true)
+                        },
                         onConnectSimkl = { controller.openSettingsSection("CONNECTIONS") },
                         onClose = { showNotifications = false },
                         returnFocusRequester = notificationsBtnFocus,
@@ -628,7 +698,7 @@ fun CouchPlayApp(
                     )
                 }
 
-                if (onboardingUi.active) {
+                if (onboardingUi.active && !isGuestPartyPlayer) {
                     val simklAuthUi by controller.simklAuthUi.collectAsState()
                     val savedProfiles = remember(allProfiles, onboardingUi.active, onboardingUi.loggedOut) {
                         controller.getSelectableSavedProfiles()
@@ -664,6 +734,9 @@ fun CouchPlayApp(
                             controller.saveClientIdAndStartSimklSignIn(cid)
                         },
                         onCancelSimklSignIn = { controller.cancelSimklSignIn() },
+                        onJoinWatchPartyGuest = { code, guestName, cb ->
+                            controller.joinWatchPartyAsGuest(code, guestName, cb)
+                        },
                         onFinish = { controller.finishOnboarding() },
                         onCancel = { controller.cancelOnboarding() },
                     )
@@ -809,7 +882,7 @@ fun CouchPlayApp(
                             .focusProperties { canFocus = false }
                             .liquidGlassSurface(
                                 shape = RoundedCornerShape(20.dp),
-                                tint = Color(0xE012141C),
+                                tint = Color(0xEA09090B),
                                 elevation = 16.dp,
                             )
                             .padding(horizontal = 20.dp, vertical = 10.dp),
@@ -891,6 +964,7 @@ private fun DetailDestinationHost(
 ) {
     val detailState by controller.detailState.collectAsState()
     val detailLoading by controller.detailLoading.collectAsState()
+    val detailMultiRatings by controller.detailMultiRatings.collectAsState()
     val detailReturnFocusTarget by controller.detailReturnFocusTarget.collectAsState()
     val detailTorBoxUnavailable by controller.detailTorBoxUnavailable.collectAsState()
     val detailAvailableLanguages by controller.detailAvailableLanguages.collectAsState()
@@ -910,6 +984,7 @@ private fun DetailDestinationHost(
                 loading = detailLoading,
                 streams = loadedStreams,
                 streamsLoading = streamsLoading,
+                multiRatings = detailMultiRatings,
                 torBoxUnavailable = detailTorBoxUnavailable,
                 preferredQuality = preferredQuality,
                 preferredLanguage = preferredLanguage,
@@ -955,6 +1030,21 @@ private fun DetailDestinationHost(
                 onOpenEpisodeRatings = {
                     controller.openEpisodeRatings(activeDetail)
                 },
+                onSelectItem = { item -> controller.openDetail(item) },
+                onSelectPerson = { member -> controller.openPerson(member) },
+                canHostWatchParty = controller.canCurrentProfileHostWatchParty(),
+                onStartWatchParty = { s, e, epTitle, allowGuests, allowMembers, cb ->
+                    controller.startWatchParty(
+                        item = activeDetail.item,
+                        detail = activeDetail,
+                        season = s,
+                        episode = e,
+                        episodeTitle = epTitle,
+                        allowGuestControls = allowGuests,
+                        allowAccountMembers = allowMembers,
+                        onResult = cb,
+                    )
+                },
                 returnFocusTarget = detailReturnFocusTarget,
                 onConsumeReturnFocusTarget = { controller.consumeDetailReturnFocusTarget() },
                 onBack = { controller.navigateBack() },
@@ -963,6 +1053,26 @@ private fun DetailDestinationHost(
             )
         }
     }
+}
+
+@Composable
+private fun PersonDestinationHost(
+    dest: AppDestination.Person,
+    controller: CouchPlayController,
+    topStartInset: androidx.compose.ui.unit.Dp,
+) {
+    val filmography by controller.personFilmography.collectAsState()
+    val loading by controller.personLoading.collectAsState()
+    PersonScreen(
+        personNameFallback = dest.name,
+        personProfileFallback = dest.profileUrl,
+        filmography = filmography,
+        loading = loading,
+        onSelectItem = { controller.openDetail(it) },
+        onBack = { controller.navigateBack() },
+        topStartInset = topStartInset,
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 @Composable
@@ -1016,6 +1126,7 @@ private fun BrowseTabHost(
     companionUrl: String?,
     onStartCompanion: (() -> Unit)?,
     onStopCompanion: (() -> Unit)?,
+    onOpenNotifications: () -> Unit = {},
 ) {
     val appStrings = LocalAppStrings.current
     when (tab) {
@@ -1026,6 +1137,8 @@ private fun BrowseTabHost(
             val simklWatchingShows by controller.simklWatchingShows.collectAsState()
             val simklPlanToWatch by controller.simklPlanToWatch.collectAsState()
             val simklRecommendations by controller.simklRecommendations.collectAsState()
+            val becauseYouWatchedRows by controller.becauseYouWatchedRows.collectAsState()
+            val customHomeRowData by controller.customHomeRowData.collectAsState()
             val filteredRecommendations = remember(simklRecommendations, watchedIndex, profileState.preferences) {
                 dev.couchplay.shared.data.sources.TmdbCatalogProvider.filterByPreferences(
                     simklRecommendations.combined.filterNot { watchedIndex.isWatched(it) },
@@ -1043,6 +1156,8 @@ private fun BrowseTabHost(
                 simklWatchingShows = simklWatchingShows,
                 simklPlanToWatch = simklPlanToWatch,
                 simklRecommendations = filteredRecommendations,
+                becauseYouWatchedRows = becauseYouWatchedRows,
+                customHomeRowData = customHomeRowData,
                 preferences = profileState.preferences,
                 isDesktop = isDesktopMode,
                 loading = homeLoading,
@@ -1057,6 +1172,7 @@ private fun BrowseTabHost(
                 onResumeProgress = { controller.resumeFromProgress(it) },
                 onRemoveContinueWatching = { controller.removeLocalFromCurrentlyWatching(it) },
                 onReshuffleRecommendations = { controller.reshuffleSimklRecommendations() },
+                onUpdatePreferences = { controller.updateUserPreferences(it) },
                 onOpenCategoryMore = { controller.openCategoryGrid(it) },
                 onOpenLiveSportsTab = { controller.selectTab(NavTab.LIVE_SPORTS) },
                 onOpenSimklSettings = { controller.openSettingsSection("CONNECTIONS") },
@@ -1067,23 +1183,33 @@ private fun BrowseTabHost(
             val discoverUiState by controller.discoverUiState.collectAsState()
             val discoverItems by controller.discoverItems.collectAsState()
             val discoverLoading by controller.discoverLoading.collectAsState()
+            val becauseYouWatchedRows by controller.becauseYouWatchedRows.collectAsState()
             val brandLogos by controller.brandLogos.collectAsState()
             DiscoverScreen(
                 uiState = discoverUiState,
                 items = discoverItems,
+                becauseYouWatchedRows = becauseYouWatchedRows,
                 brandLogos = brandLogos,
                 loading = discoverLoading,
                 showQuebecFilmsSetting = profileState.preferences.showQuebecFilmsFilter,
-                onFilterChanged = { f, s, g, qc ->
+                onFilterChanged = { f, s, g, qc, prov, mood, yr, country, langCode, minRating ->
                     controller.loadDiscover(
                         mediaFilter = f,
                         sortOption = s,
                         genreId = g,
                         quebecOnly = qc,
+                        providerId = prov,
+                        moodFilter = mood,
+                        decadeFilter = null,
+                        yearFilter = yr,
+                        countryCode = country,
+                        languageCode = langCode,
+                        minRating = minRating,
                         page = 1,
                         append = false,
                     )
                 },
+                onToggleUnwatchedOnly = { controller.setDiscoverUnwatchedOnly(it) },
                 onEnsureLoaded = { controller.ensureDiscoverLoaded() },
                 onLoadNextPage = { controller.loadNextDiscoverPage() },
                 onOpenBrand = { controller.openBrandCatalog(it) },
@@ -1094,6 +1220,8 @@ private fun BrowseTabHost(
         NavTab.MOVIES, NavTab.SHOWS, NavTab.ANIME, NavTab.DOCUMENTARY -> {
             val categoryRowsByCategory by controller.categoryRowsByCategory.collectAsState()
             val categoryLoading by controller.categoryLoading.collectAsState()
+            val catalogProviderFilter by controller.catalogProviderFilter.collectAsState()
+            val catalogUnwatchedOnly by controller.catalogUnwatchedOnly.collectAsState()
             val (category, title) = when (tab) {
                 NavTab.MOVIES -> ContentCategory.MOVIES to appStrings.navMovies
                 NavTab.SHOWS -> ContentCategory.TV_SERIES to appStrings.navTvSeries
@@ -1106,6 +1234,10 @@ private fun BrowseTabHost(
                 category = category,
                 rows = categoryRowsByCategory[category].orEmpty(),
                 loading = categoryLoading,
+                selectedProviderId = catalogProviderFilter,
+                unwatchedOnly = catalogUnwatchedOnly,
+                onSelectProvider = { prov -> controller.setCatalogProviderFilter(prov, category) },
+                onToggleUnwatchedOnly = { controller.setCatalogUnwatchedOnly(it) },
                 onLoadMoreRow = { rowId -> controller.loadMoreForCategoryRow(category, rowId) },
                 onOpenCategoryMore = { controller.openCategoryGrid(it) },
                 onOpenDetail = { controller.openDetail(it) },
@@ -1213,7 +1345,7 @@ private fun BrowseTabHost(
                 hasActiveTorBox = controller.hasActiveTorBox(),
                 initialCategoryKey = settingsInitialSection,
                 companionUrl = companionUrl,
-                onCloseSettings = { controller.selectTab(NavTab.HOME) },
+                onCloseSettings = { controller.closeSettingsToPreviousTab() },
                 onCheckForUpdates = { controller.checkForUpdates(manual = true) },
                 onOpenUpdateModal = { controller.openAvailableUpdateModal() },
                 onUpdatePreferences = { controller.updateUserPreferences(it) },
@@ -1224,6 +1356,9 @@ private fun BrowseTabHost(
                 onDeleteProfile = { controller.deleteProfile(it) },
                 onUpdateProfileAvatar = { pid, avatarId -> controller.updateProfileAvatarId(pid, avatarId) },
                 onUpdateProfileColor = { pid, hex -> controller.updateProfileAvatarColor(pid, hex) },
+                onChangeMyUsername = { newName, cb -> controller.changeMyUsername(newName, cb) },
+                onSetAccentColorHex = { hex -> controller.setAccentColorHex(hex) },
+                onOpenNotifications = onOpenNotifications,
                 onOpenOnboarding = { mode -> controller.openInviteOnboarding(mode) },
                 onAdminLogin = { url, pass -> controller.adminLogin(url, pass, fromOnboarding = false) },
                 onAdminSignOut = { controller.adminSignOut() },
@@ -1237,6 +1372,10 @@ private fun BrowseTabHost(
                 onAdminDeleteSportsAddon = { id -> controller.adminDeleteSportsAddon(id) },
                 onAdminSetStreamRoutingMode = { mode -> controller.adminSetStreamRoutingMode(mode) },
                 onAdminCreateUser = { uname, col -> controller.adminCreateManagedUser(uname, col) },
+                onAdminRenameUser = { uid, newName -> controller.adminRenameUser(uid, newName) },
+                onAdminSetUserCanHostWatchParty = { uid, canHost -> controller.adminSetUserCanHostWatchParty(uid, canHost) },
+                onAdminSendAnnouncement = { title, msg -> controller.adminSendAnnouncement(title, msg) },
+                onAdminDeleteAnnouncement = { annId -> controller.adminDeleteAnnouncement(annId) },
                 onAdminGenerateNewCode = { uid, uname -> controller.adminGenerateNewCodeForUser(uid, uname) },
                 onAdminSetUserRevoked = { uid, rev -> controller.adminSetUserRevoked(uid, rev) },
                 onAdminDeleteUser = { uid, uname -> controller.adminDeleteManagedUser(uid, uname) },
@@ -1309,7 +1448,7 @@ private fun ProfileSwitcherModal(
                     .width(520.dp)
                     .liquidGlassSurface(
                         shape = RoundedCornerShape(22.dp),
-                        tint = Color(0xEA12141C),
+                        tint = Color(0xF209090B),
                         elevation = 24.dp,
                     )
                     .padding(24.dp),

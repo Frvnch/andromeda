@@ -58,6 +58,32 @@ object AudioLanguageFilter {
         "(?<![a-z0-9])(vfq|fr-ca|fr-qc|qc|quebec|quebecois|quebecoise|canada|canadian|canadien|canadienne)(?![a-z0-9])",
     )
 
+    // Confirmed commentary & accessibility/audio-description tracks to hide & never auto-select
+    private val AUXILIARY_AUDIO_REGEX = Regex(
+        "(?<![a-z0-9])(" +
+            "commentary|commentaire|commentaires|director'?s?\\s+comment|cast\\s+comment|audio\\s+comment|" +
+            "audio\\s*description|audiodescription|descriptive\\s+audio|descriptive|visually\\s+impaired|" +
+            "visual\\s+impaired|for\\s+the\\s+blind|blind|dvs|sdh|hearing\\s+impaired|hard\\s+of\\s+hearing|" +
+            "malvoyant|malvoyants|non-?voyant|sourds|malentendants|isolated\\s+score|music\\s+only|" +
+            "ad" +
+            ")(?![a-z0-9])",
+    )
+
+    fun isExcludedAuxiliaryAudioTrack(
+        language: String?,
+        label: String? = null,
+        title: String? = null,
+    ): Boolean {
+        val combined = foldToAsciiLower(
+            listOfNotNull(language, label, title)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(" "),
+        )
+        if (combined.isEmpty()) return false
+        return AUXILIARY_AUDIO_REGEX.containsMatchIn(combined)
+    }
+
     fun isFrenchPreference(preferredLanguage: String?): Boolean {
         val norm = normalizeCode(preferredLanguage.orEmpty())
         if (norm.isEmpty()) return false
@@ -69,6 +95,7 @@ object AudioLanguageFilter {
         label: String? = null,
         title: String? = null,
     ): ClassifiedAudioTrack? {
+        if (isExcludedAuxiliaryAudioTrack(language, label, title)) return null
         val rawLang = language?.trim().orEmpty()
         val normalizedCode = normalizeCode(rawLang)
 

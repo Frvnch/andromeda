@@ -16,3 +16,11 @@ database_id = "1c7c7a13-f9fb-47a0-9e6f-db38160c4636"
 [triggers]
 # Weekly Sunday 04:00 UTC diff-only IMDb ratings sync (safe within D1 free-tier write limits)
 crons = ["0 4 * * SUN"]
+
+[[durable_objects.bindings]]
+name = "WATCH_PARTY_ROOMS"
+class_name = "WatchPartyRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WatchPartyRoom"]

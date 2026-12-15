@@ -1,7 +1,10 @@
 package dev.couchplay.shared.data.cloud
 
 import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaSegment
+import dev.couchplay.shared.model.MediaSegmentType
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.MultiSourceRatings
 import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.platform.createPlatformHttpClient
 import dev.couchplay.shared.platform.urlEncode
@@ -120,6 +123,9 @@ class CloudAccountClient(
             val sportsAddons = obj["sportsAddons"]?.jsonArray?.mapNotNull { el ->
                 runCatching { json.decodeFromJsonElement<SportsAddonDto>(el) }.getOrNull()
             }.orEmpty()
+            val announcements = obj["announcements"]?.jsonArray?.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement<AdminAnnouncementDto>(el) }.getOrNull()
+            }.orEmpty()
             AdminOverviewResult(
                 success = true,
                 hasTorboxKey = obj["hasTorboxKey"]?.jsonPrimitive?.booleanOrNull ?: false,
@@ -131,6 +137,7 @@ class CloudAccountClient(
                 notifications = notifConfig,
                 pendingRequests = pendingRequests,
                 users = users,
+                announcements = announcements,
                 feedbackUnreadCount = obj["feedbackUnreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
                 feedbackOpenCount = obj["feedbackOpenCount"]?.jsonPrimitive?.intOrNull ?: 0,
             )
@@ -1287,6 +1294,339 @@ class CloudAccountClient(
             AdminFeedbackMutateResult(false, error = t.message ?: "Connection failed")
         }
     }
+
+    /**
+     * Fetches skip-intro / recap / credits timestamps from the Worker's edge-cached
+     * TheIntroDB API v4 proxy. Never throws or blocks video playback.
+     */
+    suspend fun fetchMediaSegments(
+        rawBaseUrl: String,
+        mediaType: MediaType,
+        tmdbId: String,
+        season: Int = 0,
+        episode: Int = 0,
+    ): List<MediaSegment> = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        val cleanTmdb = tmdbId.trim().removePrefix("tmdb:")
+        if (base.isBlank() || cleanTmdb.isBlank() || !cleanTmdb.all { it.isDigit() }) {
+            return@withContext emptyList()
+        }
+        val pathType = if (mediaType == MediaType.SERIES) "tv" else "movie"
+        val query = if (mediaType == MediaType.SERIES && season > 0 && episode > 0) {
+            "?season=$season&episode=$episode"
+        } else {
+            ""
+        }
+        try {
+            val resp = http.get("$base/v1/segments/$pathType/$cleanTmdb$query") {
+                header("Accept", "application/json")
+            }
+            if (!resp.status.isSuccess()) return@withContext emptyList()
+            val obj = parseObject(resp.bodyAsText())
+            obj["segments"]?.jsonArray?.mapNotNull { el ->
+                val segObj = el as? JsonObject ?: return@mapNotNull null
+                val typeStr = segObj["type"]?.jsonPrimitive?.contentOrNull?.lowercase()?.trim() ?: return@mapNotNull null
+                val segType = when (typeStr) {
+                    "recap" -> MediaSegmentType.RECAP
+                    "intro" -> MediaSegmentType.INTRO
+                    "credits" -> MediaSegmentType.CREDITS
+                    "preview" -> MediaSegmentType.PREVIEW
+                    else -> return@mapNotNull null
+                }
+                val startMs = segObj["startMs"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+                val endMs = segObj["endMs"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+                if (endMs <= startMs) return@mapNotNull null
+                MediaSegment(type = segType, startMs = startMs, endMs = endMs)
+            }.orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Self-service username change with server-enforced 14-day cooldown (`PATCH /v1/profile/username`).
+     */
+    suspend fun updateMyUsername(
+        rawBaseUrl: String,
+        sessionToken: String,
+        newUsername: String,
+    ): UpdateUsernameResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || sessionToken.isBlank()) {
+            return@withContext UpdateUsernameResult(false, error = "Cloud session required.")
+        }
+        try {
+            val payload = buildJsonObject { put("username", newUsername.trim()) }
+            val resp = http.patch("$base/v1/profile/username") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $sessionToken")
+                contentType(ContentType.Application.Json)
+                setBody(payload.toString())
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (resp.status.value == 429) {
+                return@withContext UpdateUsernameResult(
+                    success = false,
+                    nextAllowedAt = obj["nextAllowedAt"]?.jsonPrimitive?.longOrNull,
+                    remainingDays = obj["remainingDays"]?.jsonPrimitive?.intOrNull ?: 1,
+                    cooldownActive = true,
+                    error = extractError(obj, "Username change is on cooldown."),
+                )
+            }
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext UpdateUsernameResult(
+                    success = false,
+                    error = extractError(obj, "Could not update username (HTTP ${resp.status.value})"),
+                )
+            }
+            UpdateUsernameResult(
+                success = true,
+                username = obj["username"]?.jsonPrimitive?.contentOrNull ?: newUsername.trim(),
+                usernameChangedAt = obj["usernameChangedAt"]?.jsonPrimitive?.longOrNull,
+                nextAllowedAt = obj["nextAllowedAt"]?.jsonPrimitive?.longOrNull,
+            )
+        } catch (t: Throwable) {
+            UpdateUsernameResult(false, error = "Could not reach Andromeda Cloud: ${t.message ?: "connection failed"}")
+        }
+    }
+
+    /**
+     * Admin rename any user directly (`PATCH /v1/admin/users/:id/username`), bypassing cooldown.
+     */
+    suspend fun adminRenameUser(
+        rawBaseUrl: String,
+        adminToken: String,
+        userId: String,
+        newUsername: String,
+    ): AdminUpdateUserResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext AdminUpdateUserResult(false, error = "Admin sign-in required.")
+        }
+        try {
+            val payload = buildJsonObject { put("username", newUsername.trim()) }
+            val resp = http.patch("$base/v1/admin/users/${urlEncode(userId)}/username") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+                contentType(ContentType.Application.Json)
+                setBody(payload.toString())
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext AdminUpdateUserResult(
+                    false,
+                    error = extractError(obj, "Failed to rename user (HTTP ${resp.status.value})"),
+                )
+            }
+            val user = obj["user"]?.let { runCatching { json.decodeFromJsonElement<AdminManagedUser>(it) }.getOrNull() }
+            AdminUpdateUserResult(true, user = user)
+        } catch (t: Throwable) {
+            AdminUpdateUserResult(false, error = "Could not reach Andromeda Cloud: ${t.message ?: "connection failed"}")
+        }
+    }
+
+    /**
+     * Admin toggle per-user permissions such as `canHostWatchParty` (`PATCH /v1/admin/users/:id/permissions`).
+     */
+    suspend fun adminUpdateUserPermissions(
+        rawBaseUrl: String,
+        adminToken: String,
+        userId: String,
+        canHostWatchParty: Boolean,
+    ): AdminUpdateUserResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext AdminUpdateUserResult(false, error = "Admin sign-in required.")
+        }
+        try {
+            val payload = buildJsonObject { put("canHostWatchParty", canHostWatchParty) }
+            val resp = http.patch("$base/v1/admin/users/${urlEncode(userId)}/permissions") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+                contentType(ContentType.Application.Json)
+                setBody(payload.toString())
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext AdminUpdateUserResult(
+                    false,
+                    error = extractError(obj, "Failed to update permissions (HTTP ${resp.status.value})"),
+                )
+            }
+            val user = obj["user"]?.let { runCatching { json.decodeFromJsonElement<AdminManagedUser>(it) }.getOrNull() }
+            AdminUpdateUserResult(true, user = user)
+        } catch (t: Throwable) {
+            AdminUpdateUserResult(false, error = "Could not reach Andromeda Cloud: ${t.message ?: "connection failed"}")
+        }
+    }
+
+    /**
+     * Fetches active Admin broadcast announcements for the signed-in user (`GET /v1/announcements`).
+     */
+    suspend fun fetchAnnouncements(
+        rawBaseUrl: String,
+        sessionToken: String,
+    ): List<AdminAnnouncementDto> = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || sessionToken.isBlank()) return@withContext emptyList()
+        try {
+            val resp = http.get("$base/v1/announcements") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $sessionToken")
+            }
+            if (!resp.status.isSuccess()) return@withContext emptyList()
+            val obj = parseObject(resp.bodyAsText())
+            if (obj["ok"]?.jsonPrimitive?.booleanOrNull != true) return@withContext emptyList()
+            obj["announcements"]?.jsonArray?.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement<AdminAnnouncementDto>(el) }.getOrNull()
+            }.orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Admin creates a broadcast announcement (`POST /v1/admin/announcements`) wired to users' 'From Admin' inbox.
+     */
+    suspend fun adminCreateAnnouncement(
+        rawBaseUrl: String,
+        adminToken: String,
+        title: String,
+        message: String,
+    ): AdminAnnouncementCreateResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext AdminAnnouncementCreateResult(false, error = "Admin sign-in required.")
+        }
+        try {
+            val payload = buildJsonObject {
+                put("title", title.trim())
+                put("message", message.trim())
+            }
+            val resp = http.post("$base/v1/admin/announcements") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+                contentType(ContentType.Application.Json)
+                setBody(payload.toString())
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext AdminAnnouncementCreateResult(
+                    false,
+                    error = extractError(obj, "Failed to send announcement (HTTP ${resp.status.value})"),
+                )
+            }
+            val ann = obj["announcement"]?.let {
+                runCatching { json.decodeFromJsonElement<AdminAnnouncementDto>(it) }.getOrNull()
+            }
+            AdminAnnouncementCreateResult(true, announcement = ann)
+        } catch (t: Throwable) {
+            AdminAnnouncementCreateResult(false, error = "Could not reach Andromeda Cloud: ${t.message ?: "connection failed"}")
+        }
+    }
+
+    /**
+     * Admin deletes a broadcast announcement (`DELETE /v1/admin/announcements/:id`).
+     */
+    suspend fun adminDeleteAnnouncement(
+        rawBaseUrl: String,
+        adminToken: String,
+        announcementId: String,
+    ): CloudActionResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext CloudActionResult(false, error = "Admin sign-in required.")
+        }
+        try {
+            val resp = http.delete("$base/v1/admin/announcements/${urlEncode(announcementId)}") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext CloudActionResult(
+                    false,
+                    error = extractError(obj, "Failed to delete announcement (HTTP ${resp.status.value})"),
+                )
+            }
+            CloudActionResult(true)
+        } catch (t: Throwable) {
+            CloudActionResult(false, error = "Could not reach Andromeda Cloud: ${t.message ?: "connection failed"}")
+        }
+    }
+
+    /**
+     * Fetches multi-source ratings (IMDb, Rotten Tomatoes, Metacritic, TMDB) from the Worker's
+     * edge-cached MDBList proxy (with D1 IMDb fallback). Never throws or blocks Details loading.
+     */
+    suspend fun fetchMultiSourceRatings(
+        rawBaseUrl: String,
+        mediaType: MediaType,
+        tmdbId: String,
+        imdbIdHint: String? = null,
+    ): MultiSourceRatings? = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        val cleanTmdb = tmdbId.trim().removePrefix("tmdb:")
+        if (base.isBlank() || cleanTmdb.isBlank() || !cleanTmdb.all { it.isDigit() }) {
+            return@withContext null
+        }
+        val pathType = if (mediaType == MediaType.SERIES) "show" else "movie"
+        val querySuffix = imdbIdHint
+            ?.trim()
+            ?.takeIf { it.startsWith("tt") }
+            ?.let { "?imdbId=${urlEncode(it)}" }
+            .orEmpty()
+        try {
+            val resp = http.get("$base/v1/ratings/multi/$pathType/$cleanTmdb$querySuffix") {
+                header("Accept", "application/json")
+            }
+            if (!resp.status.isSuccess()) return@withContext null
+            val obj = parseObject(resp.bodyAsText())
+            val fallback = obj["fallback"]?.jsonPrimitive?.booleanOrNull ?: true
+            val imdbObj = obj["imdb"] as? JsonObject
+            val rtObj = obj["rottenTomatoes"] as? JsonObject
+            val metaObj = obj["metacritic"] as? JsonObject
+            val tmdbObj = obj["tmdb"] as? JsonObject
+            MultiSourceRatings(
+                fallback = fallback,
+                imdbScore = imdbObj?.get("score")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 },
+                imdbVotes = imdbObj?.get("votes")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 },
+                rtCritics = rtObj?.get("critics")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 },
+                rtAudience = rtObj?.get("audience")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 },
+                metacriticScore = metaObj?.get("score")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 },
+                tmdbScore = tmdbObj?.get("score")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 },
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Fetches the authenticated user's own submitted feedback reports so they receive
+     * notifications when an admin resolves or updates a ticket.
+     */
+    suspend fun fetchMyFeedbackUpdates(
+        rawBaseUrl: String,
+        sessionToken: String,
+    ): List<UserFeedbackUpdateDto> = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || sessionToken.isBlank()) return@withContext emptyList()
+        try {
+            val resp = http.get("$base/v1/feedback/mine") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $sessionToken")
+            }
+            if (!resp.status.isSuccess()) return@withContext emptyList()
+            val obj = parseObject(resp.bodyAsText())
+            if (obj["ok"]?.jsonPrimitive?.booleanOrNull != true) return@withContext emptyList()
+            obj["reports"]?.jsonArray?.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement<UserFeedbackUpdateDto>(el) }.getOrNull()
+            }.orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
 
     private fun parseObject(raw: String): JsonObject = runCatching {
         json.parseToJsonElement(raw.ifBlank { "{}" }).jsonObject

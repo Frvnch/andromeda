@@ -1,0 +1,429 @@
+export interface WatchPartyRoomState {
+  roomCode: string;
+  hostUserId: string;
+  hostName: string;
+  mediaType: string; // "MOVIE" | "SERIES"
+  tmdbId: string;
+  imdbId: string;
+  season: number;
+  episode: number;
+  title: string;
+  episodeTitle: string;
+  posterUrl: string;
+  backdropUrl: string;
+  streamUrl: string;
+  streamTitle: string;
+  isPlaying: boolean;
+  positionSec: number;
+  updatedAt: number;
+  allowGuestControls: boolean;
+  allowAccountMembers: boolean;
+  expiresAt: number;
+  ended: boolean;
+  bufferingPauseBy: string | null;
+  bufferingPauseUntil: number;
+}
+
+interface ParticipantAttachment {
+  id: string;
+  name: string;
+  isHost: boolean;
+  isGuest: boolean;
+  isBuffering: boolean;
+  joinedAt: number;
+}
+
+const ROOM_STORAGE_KEY = "room_state";
+const BUFFER_SAFETY_CAP_MS = 12_000;
+
+/**
+ * WatchPartyRoom Durable Object using Cloudflare's WebSocket Hibernation API.
+ * Idle playback hibernates automatically (zero idle duration charges) while keeping
+ * all connected WebSockets alive for instant play/pause/seek/buffering broadcasts.
+ */
+export class WatchPartyRoom {
+  private readonly ctx: DurableObjectState;
+
+  constructor(ctx: DurableObjectState, _env: unknown) {
+    this.ctx = ctx;
+  }
+
+  private async loadState(): Promise<WatchPartyRoomState | null> {
+    const stored = await this.ctx.storage.get<WatchPartyRoomState>(ROOM_STORAGE_KEY);
+    return stored ?? null;
+  }
+
+  private async saveState(state: WatchPartyRoomState): Promise<void> {
+    await this.ctx.storage.put(ROOM_STORAGE_KEY, state);
+  }
+
+  private listParticipants(): Array<{
+    id: string;
+    name: string;
+    isHost: boolean;
+    isGuest: boolean;
+    isBuffering: boolean;
+  }> {
+    const out: Array<{
+      id: string;
+      name: string;
+      isHost: boolean;
+      isGuest: boolean;
+      isBuffering: boolean;
+    }> = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as ParticipantAttachment | null;
+      if (att) {
+        out.push({
+          id: att.id,
+          name: att.name,
+          isHost: att.isHost,
+          isGuest: att.isGuest,
+          isBuffering: att.isBuffering,
+        });
+      }
+    }
+    return out;
+  }
+
+  private broadcast(payload: Record<string, unknown>, exclude?: WebSocket): void {
+    const raw = JSON.stringify(payload);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (exclude && ws === exclude) continue;
+      try {
+        ws.send(raw);
+      } catch {
+        // Ignore dead sockets; webSocketClose will clean up
+      }
+    }
+  }
+
+  private currentProjectedPositionSec(state: WatchPartyRoomState, nowMs: number): number {
+    if (!state.isPlaying || state.bufferingPauseBy) return state.positionSec;
+    const elapsedSec = Math.max(0, (nowMs - state.updatedAt) / 1000);
+    return state.positionSec + elapsedSec;
+  }
+
+  private buildStateSnapshot(state: WatchPartyRoomState, nowMs: number) {
+    return {
+      type: "state",
+      roomCode: state.roomCode,
+      hostName: state.hostName,
+      title: state.title,
+      episodeTitle: state.episodeTitle,
+      mediaType: state.mediaType,
+      tmdbId: state.tmdbId,
+      season: state.season,
+      episode: state.episode,
+      isPlaying: state.isPlaying && !state.bufferingPauseBy,
+      positionSec: this.currentProjectedPositionSec(state, nowMs),
+      updatedAt: nowMs,
+      allowGuestControls: state.allowGuestControls,
+      allowAccountMembers: state.allowAccountMembers,
+      bufferingPauseBy: state.bufferingPauseBy,
+      participants: this.listParticipants(),
+      expiresAt: state.expiresAt,
+      ended: state.ended,
+    };
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    // ── Internal: Initialize Room State ─────────────────────────────────────
+    if (request.method === "POST" && path === "/init") {
+      const body = (await request.json()) as WatchPartyRoomState;
+      await this.saveState(body);
+      await this.ctx.storage.setAlarm(body.expiresAt);
+      return Response.json({ ok: true, roomCode: body.roomCode });
+    }
+
+    // ── Internal: Fetch Current Room State ──────────────────────────────────
+    if (request.method === "GET" && path === "/state") {
+      const state = await this.loadState();
+      if (!state || state.ended || Date.now() >= state.expiresAt) {
+        return Response.json({ ok: false, error: "Room expired or ended." }, { status: 404 });
+      }
+      return Response.json({
+        ok: true,
+        room: state,
+        participants: this.listParticipants(),
+      });
+    }
+
+    // ── Internal: End Room & Disconnect All Guests ──────────────────────────
+    if (request.method === "POST" && path === "/end") {
+      const state = await this.loadState();
+      if (state) {
+        state.ended = true;
+        state.isPlaying = false;
+        state.updatedAt = Date.now();
+        await this.saveState(state);
+      }
+      this.broadcast({ type: "room_ended", reason: "host_ended" });
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(1000, "Watch party ended");
+        } catch {
+          // ignore
+        }
+      }
+      return Response.json({ ok: true });
+    }
+
+    // ── WebSocket Upgrade (Hibernation API) ─────────────────────────────────
+    if (path === "/ws" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      const state = await this.loadState();
+      const now = Date.now();
+      if (!state || state.ended || now >= state.expiresAt) {
+        return new Response("Watch party has ended or expired.", { status: 410 });
+      }
+
+      const participantId = url.searchParams.get("pid") || crypto.randomUUID();
+      const participantName = (url.searchParams.get("name") || "Guest").slice(0, 32);
+      const isHost = url.searchParams.get("host") === "1";
+      const isGuest = url.searchParams.get("guest") === "1";
+
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+
+      const attachment: ParticipantAttachment = {
+        id: participantId,
+        name: participantName,
+        isHost,
+        isGuest,
+        isBuffering: false,
+        joinedAt: now,
+      };
+      this.ctx.acceptWebSocket(server);
+      server.serializeAttachment(attachment);
+
+      // Send full state snapshot immediately to the newly connected socket
+      try {
+        server.send(JSON.stringify(this.buildStateSnapshot(state, now)));
+      } catch {
+        // ignore
+      }
+
+      // Notify everyone else of updated participants list
+      this.broadcast(
+        {
+          type: "participants",
+          participants: this.listParticipants(),
+          joinedName: participantName,
+        },
+        server
+      );
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    return new Response("Not found", { status: 404 });
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== "string") return;
+    const state = await this.loadState();
+    const now = Date.now();
+    if (!state || state.ended || now >= state.expiresAt) {
+      try {
+        ws.send(JSON.stringify({ type: "room_ended", reason: "expired" }));
+        ws.close(1000, "Expired");
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const att = ws.deserializeAttachment() as ParticipantAttachment | null;
+    if (!att) return;
+
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(message) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const type = typeof msg.type === "string" ? msg.type : "";
+
+    if (type === "ping") {
+      ws.send(JSON.stringify({ type: "pong", serverNow: now }));
+      return;
+    }
+
+    // Play / Pause / Seek / Heartbeat
+    if (type === "sync" || type === "heartbeat") {
+      const canControl = att.isHost || (type === "sync" && state.allowGuestControls);
+      if (!canControl) return;
+
+      const nextPlaying = typeof msg.isPlaying === "boolean" ? msg.isPlaying : state.isPlaying;
+      const nextPos =
+        typeof msg.positionSec === "number" && Number.isFinite(msg.positionSec) && msg.positionSec >= 0
+          ? msg.positionSec
+          : this.currentProjectedPositionSec(state, now);
+
+      state.isPlaying = nextPlaying;
+      state.positionSec = nextPos;
+      state.updatedAt = now;
+      if (type === "sync" && nextPlaying) {
+        state.bufferingPauseBy = null;
+        state.bufferingPauseUntil = 0;
+      }
+      await this.saveState(state);
+
+      this.broadcast(
+        {
+          type,
+          isPlaying: state.isPlaying && !state.bufferingPauseBy,
+          positionSec: state.positionSec,
+          updatedAt: now,
+          actorName: att.name,
+          bufferingPauseBy: state.bufferingPauseBy,
+        },
+        ws
+      );
+      return;
+    }
+
+    // Host toggles allowGuestControls live
+    if (type === "set_guest_controls" && att.isHost) {
+      if (typeof msg.allowGuestControls === "boolean") {
+        state.allowGuestControls = msg.allowGuestControls;
+        state.updatedAt = now;
+        await this.saveState(state);
+        this.broadcast({
+          type: "settings",
+          allowGuestControls: state.allowGuestControls,
+          allowAccountMembers: state.allowAccountMembers,
+        });
+      }
+      return;
+    }
+
+    // Buffering coordination with 12-second safety cap
+    if (type === "buffer_start") {
+      att.isBuffering = true;
+      ws.serializeAttachment(att);
+
+      if (state.isPlaying && !state.bufferingPauseBy) {
+        state.positionSec = this.currentProjectedPositionSec(state, now);
+        state.updatedAt = now;
+        state.bufferingPauseBy = att.name;
+        state.bufferingPauseUntil = now + BUFFER_SAFETY_CAP_MS;
+        await this.saveState(state);
+        await this.ctx.storage.setAlarm(Math.min(state.expiresAt, state.bufferingPauseUntil));
+        this.broadcast({
+          type: "buffering",
+          bufferingBy: att.name,
+          isPlaying: false,
+          positionSec: state.positionSec,
+          updatedAt: now,
+          participants: this.listParticipants(),
+        });
+      } else {
+        this.broadcast({ type: "participants", participants: this.listParticipants() });
+      }
+      return;
+    }
+
+    if (type === "buffer_end") {
+      att.isBuffering = false;
+      ws.serializeAttachment(att);
+
+      const anyoneBuffering = this.listParticipants().some((p) => p.isBuffering);
+      if (!anyoneBuffering && state.bufferingPauseBy) {
+        state.bufferingPauseBy = null;
+        state.bufferingPauseUntil = 0;
+        state.updatedAt = now;
+        await this.saveState(state);
+        this.broadcast({
+          type: "buffering_resolved",
+          isPlaying: state.isPlaying,
+          positionSec: state.positionSec,
+          updatedAt: now,
+          participants: this.listParticipants(),
+        });
+      } else {
+        this.broadcast({ type: "participants", participants: this.listParticipants() });
+      }
+      return;
+    }
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    const att = ws.deserializeAttachment() as ParticipantAttachment | null;
+    const state = await this.loadState();
+    const now = Date.now();
+    if (state && !state.ended) {
+      // If the buffering participant disconnected, immediately release the buffer pause
+      if (att && state.bufferingPauseBy === att.name) {
+        state.bufferingPauseBy = null;
+        state.bufferingPauseUntil = 0;
+        state.updatedAt = now;
+        await this.saveState(state);
+        this.broadcast({
+          type: "buffering_resolved",
+          isPlaying: state.isPlaying,
+          positionSec: state.positionSec,
+          updatedAt: now,
+          participants: this.listParticipants(),
+        });
+      } else {
+        this.broadcast({
+          type: "participants",
+          participants: this.listParticipants(),
+          leftName: att?.name,
+        });
+      }
+    }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    try {
+      ws.close(1011, "WebSocket error");
+    } catch {
+      // ignore
+    }
+    await this.webSocketClose(ws);
+  }
+
+  async alarm(): Promise<void> {
+    const state = await this.loadState();
+    const now = Date.now();
+    if (!state || state.ended) return;
+
+    // 1. Auto-expire room after 5 hours
+    if (now >= state.expiresAt) {
+      state.ended = true;
+      state.isPlaying = false;
+      await this.saveState(state);
+      this.broadcast({ type: "room_ended", reason: "expired" });
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(1000, "Room expired");
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    // 2. Buffering safety cap (12s) — never let a disconnected/slow guest freeze the room
+    if (state.bufferingPauseBy && state.bufferingPauseUntil > 0 && now >= state.bufferingPauseUntil) {
+      state.bufferingPauseBy = null;
+      state.bufferingPauseUntil = 0;
+      state.updatedAt = now;
+      await this.saveState(state);
+      this.broadcast({
+        type: "buffering_resolved",
+        isPlaying: state.isPlaying,
+        positionSec: state.positionSec,
+        updatedAt: now,
+        participants: this.listParticipants(),
+      });
+      await this.ctx.storage.setAlarm(state.expiresAt);
+    }
+  }
+}

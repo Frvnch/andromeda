@@ -98,6 +98,9 @@ data class AdminManagedUser(
     val avatarColorHex: String = "#8AB4F8",
     val avatarImageUrl: String? = null,
     val status: String = "active", // "active" | "revoked"
+    val role: String = "viewer",
+    val usernameChangedAt: Long? = null,
+    val canHostWatchParty: Boolean = false,
     val createdAt: Long = 0L,
     val lastCodeGeneratedAt: Long? = null,
     val lastRedeemedAt: Long? = null,
@@ -118,6 +121,8 @@ data class CloudRedeemedUserInfo(
     val avatarId: String? = null,
     val avatarColorHex: String = "#8AB4F8",
     val avatarImageUrl: String? = null,
+    val usernameChangedAt: Long? = null,
+    val canHostWatchParty: Boolean = false,
     val lastCodeGeneratedAt: Long? = null,
     val lastSyncedAt: Long? = null,
 )
@@ -164,6 +169,7 @@ data class AdminOverviewResult(
     val notifications: NotificationConfigDto = NotificationConfigDto(),
     val pendingRequests: List<CodeRequestItem> = emptyList(),
     val users: List<AdminManagedUser> = emptyList(),
+    val announcements: List<AdminAnnouncementDto> = emptyList(),
     val feedbackUnreadCount: Int = 0,
     val feedbackOpenCount: Int = 0,
     val unauthorized: Boolean = false,
@@ -321,6 +327,8 @@ data class AdminUiState(
     val notifications: NotificationConfigDto = NotificationConfigDto(),
     val pendingRequests: List<CodeRequestItem> = emptyList(),
     val users: List<AdminManagedUser> = emptyList(),
+    val announcements: List<AdminAnnouncementDto> = emptyList(),
+    val announcementsLoading: Boolean = false,
     val feedbackReports: List<FeedbackReportDto> = emptyList(),
     val feedbackLoading: Boolean = false,
     val feedbackUnreadCount: Int = 0,
@@ -379,4 +387,46 @@ data class AiSearchBannerState(
     val mode: AiSearchMode,
     val query: String,
     val correctedQuery: String? = null,
+)
+
+@Serializable
+data class UserFeedbackUpdateDto(
+    val id: String,
+    val category: String = "other",
+    val subject: String = "",
+    val status: String = "open",
+    val adminNote: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class AdminAnnouncementDto(
+    val id: String,
+    val title: String,
+    val message: String,
+    val createdBy: String = "Admin",
+    val createdAt: Long = 0L,
+)
+
+data class UpdateUsernameResult(
+    val success: Boolean,
+    val username: String = "",
+    val usernameChangedAt: Long? = null,
+    val nextAllowedAt: Long? = null,
+    val remainingDays: Int = 0,
+    val cooldownActive: Boolean = false,
+    val error: String = "",
+)
+
+data class AdminUpdateUserResult(
+    val success: Boolean,
+    val user: AdminManagedUser? = null,
+    val error: String = "",
+)
+
+data class AdminAnnouncementCreateResult(
+    val success: Boolean,
+    val announcement: AdminAnnouncementDto? = null,
+    val error: String = "",
 )

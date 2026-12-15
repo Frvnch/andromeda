@@ -13,8 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build & publish (e.g. v1.0.4)"
-        required: true
+        description: "Release tag to build & publish (leave default for current version, e.g. v1.3.0)"
+        required: false
+        default: "v1.3.0"
         type: string
 
 permissions:
@@ -37,7 +38,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
@@ -64,7 +65,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Guard — require free Ed25519 updater private key secret
         env:
@@ -146,7 +147,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Guard — require free Ed25519 updater private key secret
         shell: pwsh
@@ -226,7 +227,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Guard — require Android keystore GitHub Secrets
         env:
@@ -338,7 +339,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
@@ -369,9 +370,12 @@ jobs:
             fi
           done
 
-          TAG_VER="${RELEASE_TAG#v}"
           GRADLE_VER="$(grep -E '^andromeda\.versionName=' gradle.properties | head -n1 | cut -d= -f2- | tr -d '[:space:]')"
           GRADLE_CODE="$(grep -E '^andromeda\.versionCode=' gradle.properties | head -n1 | cut -d= -f2- | tr -d '[:space:]')"
+          if [[ -z "${RELEASE_TAG:-}" || "${RELEASE_TAG}" == "main" ]]; then
+            RELEASE_TAG="v${GRADLE_VER}"
+          fi
+          TAG_VER="${RELEASE_TAG#v}"
           if [[ "$TAG_VER" != "$GRADLE_VER" ]]; then
             echo "::error::Git tag '${RELEASE_TAG}' does not match gradle.properties version '${GRADLE_VER}'. Use scripts/release.sh to keep versions synced."
             exit 1
@@ -428,6 +432,7 @@ jobs:
             gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber
           else
             gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
+              --target "${GITHUB_SHA}" \
               --title "Andromeda ${RELEASE_TAG}" \
               --notes-file release-assets/RELEASE_NOTES.md
           fi
@@ -488,7 +493,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Download newly generated latest.json
         uses: actions/download-artifact@v4

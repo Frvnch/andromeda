@@ -426,6 +426,33 @@ class LocalProfileStore(
         }
     }
 
+    override suspend fun updateProfileIdentity(
+        profileId: String,
+        name: String?,
+        usernameChangedAt: Long?,
+        canHostWatchParty: Boolean?,
+    ) {
+        val now = currentTimeMillis()
+        mutex.withLock {
+            val updatedProfiles = root.profiles.map { state ->
+                if (state.profile.id != profileId) {
+                    state
+                } else {
+                    state.copy(
+                        profile = state.profile.copy(
+                            name = name?.trim()?.takeIf { it.isNotBlank() } ?: state.profile.name,
+                            usernameChangedAt = usernameChangedAt ?: state.profile.usernameChangedAt,
+                            canHostWatchParty = canHostWatchParty ?: state.profile.canHostWatchParty,
+                            updatedAtMs = now,
+                        ),
+                    )
+                }
+            }
+            root = root.copy(profiles = updatedProfiles)
+            persistAndEmitLocked()
+        }
+    }
+
     override suspend fun signOutAndRemoveProfile(profileId: String): List<UserProfile> {
         return mutex.withLock {
             val target = root.profiles.firstOrNull { it.profile.id == profileId }

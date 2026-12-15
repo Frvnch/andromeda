@@ -637,7 +637,9 @@ final class MpvEngine {
     private var liveRecoveryTimestamps: [TimeInterval] = []
     private var lastWarnLog: String = ""
     private var preferredAudioLang: String = "en"
+    private var preferredSubLang: String = "off"
     private var didAutoSelectAudioForCurrentFile: Bool = false
+    private var didAutoSelectSubForCurrentFile: Bool = false
 
     // Callbacks (always delivered on main queue)
     var onFileLoaded: (() -> Void)?
@@ -665,11 +667,17 @@ final class MpvEngine {
         subSize: Float,
         subColorHex: String,
         subBgOpacity: Float,
+        subOneLine: Bool = false,
+        subDelayMs: Int = 0,
+        subBottomMarginPct: Float = 0.08,
         preferredAudioLang: String = "en",
+        preferredSubLang: String = "off",
         isLive: Bool = false
     ) -> Bool {
         self.preferredAudioLang = preferredAudioLang
+        self.preferredSubLang = preferredSubLang
         self.didAutoSelectAudioForCurrentFile = false
+        self.didAutoSelectSubForCurrentFile = false
         self.isLiveProfile = isLive
         self.lastObservedCacheTime = 0
         self.lastObservedSeekable = false
@@ -751,7 +759,14 @@ final class MpvEngine {
             return false
         }
 
-        applySubtitleStyle(size: subSize, colorHex: subColorHex, bgOpacity: subBgOpacity)
+        applySubtitleStyle(
+            size: subSize,
+            colorHex: subColorHex,
+            bgOpacity: subBgOpacity,
+            oneLine: subOneLine,
+            delayMs: subDelayMs,
+            bottomMarginPct: subBottomMarginPct
+        )
 
         _ = api.requestLogMessages(handle, "warn")
         _ = api.observeProperty(handle, 1, "time-pos", MPV_FORMAT_DOUBLE)
@@ -815,6 +830,7 @@ final class MpvEngine {
         }
         hasFileLoaded = false
         didAutoSelectAudioForCurrentFile = false
+        didAutoSelectSubForCurrentFile = false
         isLiveProfile = isLive
         lastObservedPos = 0
         lastObservedDur = 0
@@ -964,9 +980,18 @@ final class MpvEngine {
         setPropString("sid", "\(id)")
     }
 
-    func applySubtitleStyle(size: Float, colorHex: String, bgOpacity: Float) {
-        // mpv default sub-font-size is 55 for 720p virtual height; map Andromeda's 18..36sp smoothly
-        let mpvSize = max(28, min(72, Int((size * 1.95).rounded())))
+    func applySubtitleStyle(
+        size: Float,
+        colorHex: String,
+        bgOpacity: Float,
+        oneLine: Bool = false,
+        delayMs: Int = 0,
+        bottomMarginPct: Float = 0.08
+    ) {
+        // Map Andromeda's 12..36sp stepped slider cleanly to BOTH sub-font-size (SRT/VTT)
+        // and sub-scale (ASS/PGS/VobSub) so every server scales consistently and can go truly small.
+        let clampedSize = max(12.0, min(36.0, Double(size)))
+        let mpvSize = max(18, min(68, Int((clampedSize * 1.75).rounded())))
         setPropString("sub-font-size", "\(mpvSize)")
         let cleanHex = colorHex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
         if cleanHex.count == 6 {
@@ -974,6 +999,17 @@ final class MpvEngine {
         }
         let alphaByte = Int((max(0, min(1, bgOpacity)) * 255.0).rounded())
         setPropString("sub-back-color", String(format: "#%02X000000", alphaByte))
+        setPropString("sub-delay", String(format: "%.2f", Double(delayMs) / 1000.0))
+        // Keep subtitles in the normal lower-third zone, anchored on their top line so
+        // shrinking/growing stays on the exact same line instead of dropping toward the bottom edge.
+        let subPos = max(72, min(90, 96 - Int((bottomMarginPct * 100.0).rounded())))
+        setPropString("sub-align-y", "top")
+        setPropString("sub-pos", "\(subPos)")
+        setPropString("sub-ass-override", oneLine ? "strip" : "yes")
+        let baseScale = clampedSize / 24.0
+        let finalScale = max(0.48, min(1.50, oneLine ? baseScale * 0.90 : baseScale))
+        setPropString("sub-scale", String(format: "%.2f", finalScale))
+        setPropString("sub-margin-x", oneLine ? "14" : "40")
     }
 
     // MARK: - Event Loop
@@ -1354,11 +1390,35 @@ final class MpvEngine {
             return a.order < b.order
         }
         let subLabels = formatDisambiguatedSubtitleLabels(sortedSubs.map { ($0.classified, false) })
+
+        var autoPickedSubId: Int? = nil
+        stateLock.lock()
+        let shouldAutoPickSub = !didAutoSelectSubForCurrentFile && !sortedSubs.isEmpty
+        if shouldAutoPickSub {
+            didAutoSelectSubForCurrentFile = true
+        }
+        stateLock.unlock()
+
+        if shouldAutoPickSub {
+            let prefSub = preferredSubLang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !prefSub.isEmpty && prefSub != "off" && prefSub != "none" {
+                let wantFr = prefSub.hasPrefix("fr") || prefSub.contains("french") || prefSub.contains("français")
+                let desiredSubLang: AllowedSubtitleLanguage = wantFr ? .french : .english
+                if let bestSub = sortedSubs.first(where: { $0.classified.language == desiredSubLang }) {
+                    if !bestSub.selected {
+                        setPropString("sid", "\(bestSub.id)")
+                    }
+                    autoPickedSubId = bestSub.id
+                }
+            }
+        }
+
         let subOut: [TrackOption] = sortedSubs.enumerated().map { idx, cand in
-            TrackOption(
+            let isSel = autoPickedSubId != nil ? (cand.id == autoPickedSubId) : cand.selected
+            return TrackOption(
                 id: cand.id,
                 label: subLabels[idx],
-                selected: cand.selected,
+                selected: isSel,
                 subtitleClass: cand.classified
             )
         }

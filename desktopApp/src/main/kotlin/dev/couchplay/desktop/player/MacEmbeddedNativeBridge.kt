@@ -1,5 +1,6 @@
 package dev.couchplay.desktop.player
 
+import dev.couchplay.shared.model.CastMember
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleLanguageFilter
@@ -152,7 +153,9 @@ class EmbeddedMacPlayerSession(
         accentColorHex: String = "#E50914",
         preferredQuality: String = "1080p",
         preferredAudioLang: String = "en",
+        preferredSubLang: String = "off",
         suggestionsWhenPaused: Boolean = true,
+        castMembers: List<CastMember> = emptyList(),
     ): Boolean {
         if (!MacEmbeddedNativeBridge.ensureLoaded()) return false
 
@@ -167,6 +170,9 @@ class EmbeddedMacPlayerSession(
             put("subSize", subStyle.fontSizeSp)
             put("subColorHex", colorHex)
             put("subBgOpacity", subStyle.bgOpacity)
+            put("subOneLine", subStyle.oneLineSubtitles)
+            put("subDelayMs", subStyle.syncOffsetMs)
+            put("subBottomMarginPct", subStyle.bottomMarginPct)
             put("streamId", streamId)
             put("streamDescription", streamDescription)
             put("providerName", providerName)
@@ -178,7 +184,17 @@ class EmbeddedMacPlayerSession(
             put("accentColorHex", accentColorHex)
             put("preferredQuality", preferredQuality)
             put("preferredAudioLang", preferredAudioLang)
+            put("preferredSubLang", preferredSubLang)
             put("suggestionsWhenPaused", suggestionsWhenPaused)
+            putJsonArray("castStrip") {
+                castMembers.filterNot { it.isDirectorOrCreator }.take(6).forEach { a ->
+                    addJsonObject {
+                        put("name", a.name)
+                        put("role", a.role)
+                        put("profileUrl", a.profileUrl ?: "")
+                    }
+                }
+            }
             putJsonObject("headers") {
                 headers.forEach { (k, v) -> put(k, v) }
             }
@@ -201,13 +217,19 @@ class EmbeddedMacPlayerSession(
                     preferredLanguage = preferredAudioLang,
                 )
                 balancedStreams.forEach { st ->
+                    val richSpecs = listOf(
+                        st.hdrTag,
+                        st.codecTag,
+                        st.audioChannels,
+                        st.audioLanguage,
+                    ).map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(" · ")
                     addJsonObject {
                         put("id", st.id)
                         put("title", st.displayServerName.ifBlank { st.title })
                         put("providerName", st.providerName)
                         put("description", st.description)
                         put("qualityTag", st.qualityTag)
-                        put("codecTag", "")
+                        put("codecTag", richSpecs)
                         put("sizeTag", st.sizeTag)
                         put("serverGroupKey", st.serverGroupKey)
                         put("forcedSubtitlesLabel", st.forcedSubtitlesLabel)
@@ -278,6 +300,26 @@ class EmbeddedMacPlayerSession(
                 val argb = runCatching { ("FF$hex").toLong(16) }.getOrDefault(0xFFFFFFFFL)
                 val bg = obj["bgOpacity"]?.jsonPrimitive?.floatOrNull ?: 0.35f
                 scope.launch(Dispatchers.Main) { listener.onSubStyleChanged(sz, argb, bg) }
+                val oneLine = obj["oneLineSubtitles"]?.jsonPrimitive?.booleanOrNull
+                val delayMs = obj["syncOffsetMs"]?.jsonPrimitive?.longOrNull
+                if (oneLine != null || delayMs != null) {
+                    scope.launch(Dispatchers.Main) {
+                        listener.onSubExtrasChanged(oneLine ?: false, delayMs ?: 0L)
+                    }
+                }
+            }
+            "audioTrackChanged" -> {
+                val lang = obj["lang"]?.jsonPrimitive?.contentOrNull
+                val label = obj["label"]?.jsonPrimitive?.contentOrNull
+                scope.launch(Dispatchers.Main) { listener.onAudioTrackRemembered(lang, label) }
+            }
+            "subtitleTrackChanged" -> {
+                val lang = obj["lang"]?.jsonPrimitive?.contentOrNull
+                val off = obj["off"]?.jsonPrimitive?.booleanOrNull ?: false
+                scope.launch(Dispatchers.Main) { listener.onSubtitleTrackRemembered(lang, off) }
+            }
+            "searchExternalSubs" -> {
+                scope.launch(Dispatchers.Main) { listener.onSearchExternalSubtitles() }
             }
             "switchStream" -> {
                 val streamId = obj["streamId"]?.jsonPrimitive?.contentOrNull ?: return
@@ -315,6 +357,44 @@ class EmbeddedMacPlayerSession(
                 put("fontSizeSp", style.fontSizeSp)
                 put("colorHex", colorHex)
                 put("bgOpacity", style.bgOpacity)
+                put("oneLineSubtitles", style.oneLineSubtitles)
+                put("syncOffsetMs", style.syncOffsetMs)
+                put("bottomMarginPct", style.bottomMarginPct)
+            }.toString(),
+        )
+    }
+
+    fun sendSkipSegment(type: String?, endMs: Long) {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return
+        MacEmbeddedNativeBridge.nativeSendCommand(
+            buildJsonObject {
+                put("cmd", "skipSegment")
+                put("type", type ?: "")
+                put("endMs", endMs)
+            }.toString(),
+        )
+    }
+
+    fun sendCastStrip(cast: List<CastMember>) {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return
+        val actors = cast.filterNot { it.isDirectorOrCreator }.take(6)
+        MacEmbeddedNativeBridge.nativeSendCommand(
+            buildJsonObject {
+                put("cmd", "castStrip")
+                put(
+                    "cast",
+                    kotlinx.serialization.json.buildJsonArray {
+                        actors.forEach { a ->
+                            add(
+                                buildJsonObject {
+                                    put("name", a.name)
+                                    put("role", a.role)
+                                    put("profileUrl", a.profileUrl ?: "")
+                                },
+                            )
+                        }
+                    },
+                )
             }.toString(),
         )
     }
@@ -350,6 +430,7 @@ class EmbeddedMacPlayerSession(
         episode: Int,
         label: String,
         title: String,
+        thumbnailUrl: String = "",
         secondsLeft: Int,
         totalSeconds: Int,
     ) {
@@ -362,6 +443,7 @@ class EmbeddedMacPlayerSession(
                 put("episode", episode)
                 put("label", label)
                 put("title", title)
+                put("thumbnailUrl", thumbnailUrl)
                 put("secondsLeft", secondsLeft)
                 put("totalSeconds", totalSeconds)
             }.toString(),

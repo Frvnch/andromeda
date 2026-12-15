@@ -113,6 +113,19 @@ struct SessionEpisodeOption: Codable, Identifiable, Equatable {
     let title: String
 }
 
+struct SessionCastEntry: Codable {
+    var name: String = ""
+    var role: String = ""
+    var profileUrl: String = ""
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        profileUrl = try c.decodeIfPresent(String.self, forKey: .profileUrl) ?? ""
+    }
+}
+
 struct EmbeddedPlayerConfig: Codable {
     var url: String = ""
     var title: String = "Andromeda"
@@ -120,9 +133,12 @@ struct EmbeddedPlayerConfig: Codable {
     var startMs: Int64 = 0
     var speed: Float = 1.0
     var subUrl: String = ""
-    var subSize: Float = 24.0
+    var subSize: Float = 18.0
     var subColorHex: String = "#FFFFFF"
     var subBgOpacity: Float = 0.35
+    var subOneLine: Bool = true
+    var subDelayMs: Int = 0
+    var subBottomMarginPct: Float = 0.08
     var headers: [String: String] = [:]
     var streamId: String = ""
     var streamDescription: String = ""
@@ -138,7 +154,9 @@ struct EmbeddedPlayerConfig: Codable {
     var accentColorHex: String = "#E50914"
     var preferredQuality: String = "1080p"
     var preferredAudioLang: String = "en"
+    var preferredSubLang: String = "off"
     var suggestionsWhenPaused: Bool = true
+    var castStrip: [SessionCastEntry] = []
 
     init() {}
 
@@ -150,9 +168,12 @@ struct EmbeddedPlayerConfig: Codable {
         startMs = try c.decodeIfPresent(Int64.self, forKey: .startMs) ?? 0
         speed = try c.decodeIfPresent(Float.self, forKey: .speed) ?? 1.0
         subUrl = try c.decodeIfPresent(String.self, forKey: .subUrl) ?? ""
-        subSize = try c.decodeIfPresent(Float.self, forKey: .subSize) ?? 24.0
+        subSize = try c.decodeIfPresent(Float.self, forKey: .subSize) ?? 18.0
         subColorHex = try c.decodeIfPresent(String.self, forKey: .subColorHex) ?? "#FFFFFF"
         subBgOpacity = try c.decodeIfPresent(Float.self, forKey: .subBgOpacity) ?? 0.35
+        subOneLine = try c.decodeIfPresent(Bool.self, forKey: .subOneLine) ?? true
+        subDelayMs = try c.decodeIfPresent(Int.self, forKey: .subDelayMs) ?? 0
+        subBottomMarginPct = try c.decodeIfPresent(Float.self, forKey: .subBottomMarginPct) ?? 0.08
         headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
         streamId = try c.decodeIfPresent(String.self, forKey: .streamId) ?? ""
         streamDescription = try c.decodeIfPresent(String.self, forKey: .streamDescription) ?? ""
@@ -168,14 +189,16 @@ struct EmbeddedPlayerConfig: Codable {
         accentColorHex = try c.decodeIfPresent(String.self, forKey: .accentColorHex) ?? "#E50914"
         preferredQuality = try c.decodeIfPresent(String.self, forKey: .preferredQuality) ?? "1080p"
         preferredAudioLang = try c.decodeIfPresent(String.self, forKey: .preferredAudioLang) ?? "en"
+        preferredSubLang = try c.decodeIfPresent(String.self, forKey: .preferredSubLang) ?? "off"
         suggestionsWhenPaused = try c.decodeIfPresent(Bool.self, forKey: .suggestionsWhenPaused) ?? true
+        castStrip = try c.decodeIfPresent([SessionCastEntry].self, forKey: .castStrip) ?? []
     }
 }
 
 enum PlayerPopover: Equatable {
     case subtitles
     case audio
-    case speed
+    case quality
     case streams
     case episodes
 }
@@ -254,6 +277,20 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     var subSize: Float
     var subColorHex: String
     var subBgOpacity: Float
+    var subOneLine: Bool = true
+    var subDelayMs: Int = 0
+    var subBottomMarginPct: Float = 0.08
+    var selectedQualityFilter: String = ""
+    struct CastStripActor: Equatable {
+        let name: String
+        let role: String
+        let profileUrl: String
+    }
+
+    var skipSegmentType: String = ""
+    var skipSegmentEndMs: Int64 = 0
+    var castStripActors: [CastStripActor] = []
+    private var didAutoSelectExternalSub: Bool = false
     var currentSubtitleText: String = ""
 
     // In-window Overlays
@@ -267,6 +304,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     var autoPlayVisible: Bool = false
     var autoPlayEpLabel: String = ""
     var autoPlayEpTitle: String = ""
+    var autoPlayThumbUrl: String = ""
     var autoPlaySecondsLeft: Int = 10
     var autoPlayTotalSeconds: Int = 10
     private var autoPlayEpId: String = ""
@@ -346,12 +384,28 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         self.subSize = config.subSize
         self.subColorHex = config.subColorHex
         self.subBgOpacity = config.subBgOpacity
+        self.subOneLine = config.subOneLine
+        self.subDelayMs = config.subDelayMs
+        self.subBottomMarginPct = config.subBottomMarginPct
+        self.castStripActors = config.castStrip.compactMap { entry in
+            let n = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let r = entry.role.trimmingCharacters(in: .whitespacesAndNewlines)
+            let p = entry.profileUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !n.isEmpty else { return nil }
+            return CastStripActor(name: n, role: r, profileUrl: p)
+        }
         self.externalSubtitles = filterAndSortExternalSubtitles(config.externalSubtitles)
         self.streams = config.streams
         self.episodes = config.episodes
         self.currentStreamId = config.streamId
         self.currentSeason = config.currentSeason
         self.currentEpisode = config.currentEpisode
+        if let activeSt = config.streams.first(where: { $0.id == config.streamId }),
+           !activeSt.qualityTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.selectedQualityFilter = activeSt.qualityTag.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            self.selectedQualityFilter = config.preferredQuality
+        }
         super.init()
 
         if !config.subUrl.isEmpty,
@@ -681,6 +735,21 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             } else if self.selectedSubKey.hasPrefix("emb:") {
                 self.selectedSubKey = "off"
             }
+            // If a remembered subtitle language was requested and no embedded sub matched,
+            // auto-select the best matching external subtitle track once.
+            if !self.didAutoSelectExternalSub && self.selectedSubKey == "off" && !self.config.isLive {
+                let prefSub = self.config.preferredSubLang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !prefSub.isEmpty && prefSub != "off" && prefSub != "none" {
+                    self.didAutoSelectExternalSub = true
+                    let wantFr = prefSub.hasPrefix("fr") || prefSub.contains("french") || prefSub.contains("français")
+                    let desired: AllowedSubtitleLanguage = wantFr ? .french : .english
+                    if let match = self.externalSubtitles.first(where: {
+                        classifySubtitleTrack(language: $0.language, label: $0.label)?.language == desired
+                    }) {
+                        self.selectExternalSubtitle(match, remember: false)
+                    }
+                }
+            }
             if self.activePopover == .audio || self.activePopover == .subtitles {
                 self.onPopoverChanged?()
             }
@@ -716,7 +785,11 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             subSize: subSize,
             subColorHex: subColorHex,
             subBgOpacity: subBgOpacity,
+            subOneLine: subOneLine,
+            subDelayMs: subDelayMs,
+            subBottomMarginPct: subBottomMarginPct,
             preferredAudioLang: config.preferredAudioLang,
+            preferredSubLang: config.preferredSubLang,
             isLive: config.isLive
         )
         if !started {
@@ -743,6 +816,23 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 }
             }
         }
+    }
+
+    func selectQualityTier(_ tier: String) {
+        let clean = tier.trimmingCharacters(in: .whitespacesAndNewlines)
+        selectedQualityFilter = clean
+        if !clean.isEmpty {
+            let curStream = streams.first(where: { $0.id == currentStreamId })
+            let curMatches = curStream?.qualityTag.caseInsensitiveCompare(clean) == .orderedSame
+            if !curMatches,
+               let best = streams.first(where: { $0.qualityTag.caseInsensitiveCompare(clean) == .orderedSame && !failedStreamIds.contains($0.id) })
+                ?? streams.first(where: { $0.qualityTag.caseInsensitiveCompare(clean) == .orderedSame }) {
+                requestStreamSwitch(best)
+                return
+            }
+        }
+        closePopover()
+        notifyState()
     }
 
     func requestBackClose() {
@@ -1152,12 +1242,45 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func togglePiP() {
-        guard let pip = pipController else { return }
+        // Native macOS AVPictureInPictureController only (AVKit); never use a fake floating window.
+        guard !isMpvActive, let pip = pipController else { return }
         if pip.isPictureInPictureActive {
             pip.stopPictureInPicture()
         } else if pip.isPictureInPicturePossible {
             pip.startPictureInPicture()
         }
+    }
+
+    private func inferLangCode(from text: String) -> String {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("fr") || lower.contains("french") || lower.contains("français") ||
+            lower.contains("francais") || lower.contains("vf") || lower.contains("vff") || lower.contains("vfq") {
+            return "fr"
+        }
+        if lower.hasPrefix("en") || lower.contains("english") || lower.contains("anglais") || lower.contains("vo") {
+            return "en"
+        }
+        return lower
+    }
+
+    @discardableResult
+    func skipActiveSegmentIfAvailable() -> Bool {
+        guard !isLiveStream, isPlaying, skipSegmentEndMs > 0 else { return false }
+        let targetSec = Double(skipSegmentEndMs) / 1000.0
+        let label = (skipSegmentType == "recap")
+            ? (config.isFrench ? "Passer le résumé" : "Skip Recap")
+            : (config.isFrench ? "Passer l'intro" : "Skip Intro")
+        skipSegmentType = ""
+        skipSegmentEndMs = 0
+        seekTo(seconds: targetSec)
+        showToast(symbol: "forward.end.fill", text: label)
+        notifyState()
+        return true
+    }
+
+    func requestSearchExternalSubtitles() {
+        emitJson(["type": "searchExternalSubs"])
+        showToast(symbol: "magnifyingglass", text: config.isFrench ? "Recherche de sous-titres…" : "Searching subtitles…")
     }
 
     func selectAudioTrack(index: Int) {
@@ -1167,6 +1290,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 audioTracks[i].selected = (audioTracks[i].id == index)
             }
             let pickedLabel = audioTracks.first(where: { $0.id == index })?.label ?? "Audio Track \(index)"
+            emitJson(["type": "audioTrackChanged", "lang": inferLangCode(from: pickedLabel), "label": pickedLabel])
             showToast(symbol: "waveform", text: pickedLabel)
             closePopover()
             return
@@ -1179,6 +1303,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 audioTracks[i].selected = (audioTracks[i].id == index)
             }
             let pickedLabel = audioTracks.first(where: { $0.id == index })?.label ?? "Track \(index + 1)"
+            emitJson(["type": "audioTrackChanged", "lang": inferLangCode(from: pickedLabel), "label": pickedLabel])
             closePopover()
             if changed {
                 showToast(symbol: "waveform", text: pickedLabel)
@@ -1209,6 +1334,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             audioTracks[i].selected = (audioTracks[i].id == index)
         }
         let pickedLabel = audioTracks.first(where: { $0.id == index })?.label ?? "Audio"
+        emitJson(["type": "audioTrackChanged", "lang": inferLangCode(from: pickedLabel), "label": pickedLabel])
         showToast(symbol: "waveform", text: pickedLabel)
         closePopover()
     }
@@ -1301,12 +1427,13 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             item.select(nil, in: group)
         }
         for i in embeddedSubTracks.indices { embeddedSubTracks[i].selected = false }
+        emitJson(["type": "subtitleTrackChanged", "off": true])
         showToast(symbol: "captions.bubble", text: config.isFrench ? "Sous-titres désactivés" : "Subtitles Off")
         onPopoverChanged?()
         notifyState()
     }
 
-    func selectExternalSubtitle(_ sub: SessionSubOption) {
+    func selectExternalSubtitle(_ sub: SessionSubOption, remember: Bool = true) {
         selectedSubKey = "ext:\(sub.url)"
         selectedEmbeddedSubOrdinal = nil
         stopSubtitleExtraction()
@@ -1320,6 +1447,10 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         }
         for i in embeddedSubTracks.indices { embeddedSubTracks[i].selected = false }
         loadExternalSubtitles(urlStr: sub.url)
+        if remember {
+            let langCode = inferLangCode(from: sub.language.isEmpty ? sub.label : sub.language)
+            emitJson(["type": "subtitleTrackChanged", "lang": langCode, "label": sub.label, "off": false])
+        }
         showToast(symbol: "captions.bubble.fill", text: sub.label)
         onPopoverChanged?()
         notifyState()
@@ -1337,6 +1468,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 embeddedSubTracks[i].selected = (embeddedSubTracks[i].id == index)
             }
             let pickedLabel = embeddedSubTracks.first(where: { $0.id == index })?.label ?? "Subtitles"
+            emitJson(["type": "subtitleTrackChanged", "lang": inferLangCode(from: pickedLabel), "label": pickedLabel, "off": false])
             showToast(symbol: "captions.bubble.fill", text: pickedLabel)
             onPopoverChanged?()
             notifyState()
@@ -1354,6 +1486,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 streamIndex: subInfo.streamIndex,
                 fromSec: max(0, positionSec - 2.0)
             )
+            emitJson(["type": "subtitleTrackChanged", "lang": inferLangCode(from: subInfo.label), "label": subInfo.label, "off": false])
             showToast(symbol: "captions.bubble.fill", text: subInfo.label)
             onPopoverChanged?()
             notifyState()
@@ -1374,20 +1507,40 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         }
         let pickedLabel = embeddedSubTracks.first(where: { $0.id == index })?.label ?? "Subtitles"
         showToast(symbol: "captions.bubble.fill", text: pickedLabel)
+        emitJson(["type": "subtitleTrackChanged", "lang": inferLangCode(from: pickedLabel), "label": pickedLabel, "off": false])
         onPopoverChanged?()
         notifyState()
     }
 
-    func updateSubtitleStyle(size: Float? = nil, colorHex: String? = nil, bgOpacity: Float? = nil) {
+    func updateSubtitleStyle(
+        size: Float? = nil,
+        colorHex: String? = nil,
+        bgOpacity: Float? = nil,
+        oneLine: Bool? = nil,
+        delayMs: Int? = nil,
+        bottomMarginPct: Float? = nil
+    ) {
         if let size { subSize = size }
         if let colorHex { subColorHex = colorHex }
         if let bgOpacity { subBgOpacity = bgOpacity }
-        mpvEngine?.applySubtitleStyle(size: subSize, colorHex: subColorHex, bgOpacity: subBgOpacity)
+        if let oneLine { subOneLine = oneLine }
+        if let delayMs { subDelayMs = max(-30000, min(30000, delayMs)) }
+        if let bottomMarginPct { subBottomMarginPct = bottomMarginPct }
+        mpvEngine?.applySubtitleStyle(
+            size: subSize,
+            colorHex: subColorHex,
+            bgOpacity: subBgOpacity,
+            oneLine: subOneLine,
+            delayMs: subDelayMs,
+            bottomMarginPct: subBottomMarginPct
+        )
         emitJson([
             "type": "subStyleChanged",
             "fontSizeSp": subSize,
             "colorHex": subColorHex,
             "bgOpacity": subBgOpacity,
+            "oneLineSubtitles": subOneLine,
+            "syncOffsetMs": subDelayMs,
         ])
         onPopoverChanged?()
         notifyState()
@@ -1477,7 +1630,33 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             if let sz = (obj["fontSizeSp"] as? NSNumber)?.floatValue { subSize = sz }
             if let col = obj["colorHex"] as? String { subColorHex = col }
             if let bg = (obj["bgOpacity"] as? NSNumber)?.floatValue { subBgOpacity = bg }
-            mpvEngine?.applySubtitleStyle(size: subSize, colorHex: subColorHex, bgOpacity: subBgOpacity)
+            if let oneLine = obj["oneLineSubtitles"] as? Bool { subOneLine = oneLine }
+            if let delayMs = (obj["syncOffsetMs"] as? NSNumber)?.intValue { subDelayMs = delayMs }
+            if let margin = (obj["bottomMarginPct"] as? NSNumber)?.floatValue { subBottomMarginPct = margin }
+            mpvEngine?.applySubtitleStyle(
+                size: subSize,
+                colorHex: subColorHex,
+                bgOpacity: subBgOpacity,
+                oneLine: subOneLine,
+                delayMs: subDelayMs,
+                bottomMarginPct: subBottomMarginPct
+            )
+            notifyState()
+        case "skipSegment":
+            skipSegmentType = obj["type"] as? String ?? ""
+            skipSegmentEndMs = (obj["endMs"] as? NSNumber)?.int64Value ?? 0
+            notifyState()
+        case "castStrip":
+            if let arr = obj["cast"] as? [[String: Any]] {
+                castStripActors = arr.compactMap { entry in
+                    let n = (entry["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let r = (entry["role"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let p = (entry["profileUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !n.isEmpty else { return nil }
+                    return CastStripActor(name: n, role: r, profileUrl: p)
+                }
+                notifyState()
+            }
         case "showSimklPill":
             simklTitle = obj["title"] as? String ?? title
             simklSubtitle = obj["subtitle"] as? String ?? ""
@@ -1493,6 +1672,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             autoPlayEpisode = (obj["episode"] as? NSNumber)?.intValue ?? 0
             autoPlayEpLabel = obj["label"] as? String ?? ""
             autoPlayEpTitle = obj["title"] as? String ?? ""
+            autoPlayThumbUrl = obj["thumbnailUrl"] as? String ?? ""
             autoPlaySecondsLeft = (obj["secondsLeft"] as? NSNumber)?.intValue ?? 10
             autoPlayTotalSeconds = (obj["totalSeconds"] as? NSNumber)?.intValue ?? 10
             autoPlayVisible = true

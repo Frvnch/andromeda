@@ -143,6 +143,7 @@ final class EmbeddedHostController {
     private var activeTrailerView: TrailerRootView?
     private var activeVm: PlayerViewModel?
     private var eventMonitor: Any?
+    private var windowResizeObservers: [NSObjectProtocol] = []
     private var eventCallback: AndromedaEventCallback?
 
     private func resolveWindow(windowLayerPtr: UnsafeMutableRawPointer?) -> NSWindow? {
@@ -189,16 +190,42 @@ final class EmbeddedHostController {
             }
 
             let cinema = CinemaRootView(vm: vm)
-            cinema.frame = contentView.bounds
-            cinema.autoresizingMask = [.width, .height]
+            cinema.translatesAutoresizingMaskIntoConstraints = false
             cinema.layer?.zPosition = 1000
             contentView.addSubview(cinema, positioned: .above, relativeTo: nil)
+            NSLayoutConstraint.activate([
+                cinema.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                cinema.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+                cinema.topAnchor.constraint(equalTo: contentView.topAnchor),
+                cinema.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            ])
             cinema.needsLayout = true
             cinema.layoutSubtreeIfNeeded()
             win.makeFirstResponder(cinema)
 
             self.activeVm = vm
             self.activeCinemaView = cinema
+
+            // Force-sync player geometry on live resize and macOS native fullscreen enter/exit
+            // (Compose/AWT contentView does not always propagate autoresizingMask across fullscreen transitions).
+            let syncCinemaBounds: () -> Void = { [weak self] in
+                guard let self, let cv = self.hostWindow?.contentView, let view = self.activeCinemaView else { return }
+                view.frame = cv.bounds
+                view.needsLayout = true
+                view.layoutSubtreeIfNeeded()
+            }
+            let nc = NotificationCenter.default
+            self.windowResizeObservers = [
+                nc.addObserver(forName: NSWindow.didResizeNotification, object: win, queue: .main) { _ in syncCinemaBounds() },
+                nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: win, queue: .main) { _ in
+                    syncCinemaBounds()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { syncCinemaBounds() }
+                },
+                nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: win, queue: .main) { _ in
+                    syncCinemaBounds()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { syncCinemaBounds() }
+                },
+            ]
 
             self.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .keyDown]) { [weak self] ev in
                 guard let self, let curVm = self.activeVm else { return ev }
@@ -264,6 +291,10 @@ final class EmbeddedHostController {
             NSEvent.removeMonitor(mon)
             eventMonitor = nil
         }
+        for obs in windowResizeObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        windowResizeObservers.removeAll()
         setTrafficLights(visible: true)
 
         let cb = eventCallback
@@ -291,7 +322,10 @@ final class EmbeddedHostController {
 
     private func handlePlayerKey(_ ev: NSEvent, vm: PlayerViewModel) -> Bool {
         switch ev.keyCode {
-        case 49: vm.togglePlayPause(); return true // Space
+        case 49: // Space (Skip Intro/Recap when active, otherwise Play/Pause)
+            if vm.skipActiveSegmentIfAvailable() { return true }
+            vm.togglePlayPause()
+            return true
         case 123: vm.seekRelative(seconds: -10); return true // Left
         case 124: vm.seekRelative(seconds: 10); return true // Right
         case 126: vm.setVolume(vm.volume + 0.1); return true // Up

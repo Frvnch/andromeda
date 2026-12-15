@@ -196,6 +196,11 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     playerContent = { dest ->
+                        val playerSegments by controller.playerSegments.collectAsState()
+                        val searchingExternalSubs by controller.searchingExternalSubs.collectAsState()
+                        val effectivePlayerSettings = remember(profileState.playerSettings, dest.item) {
+                            controller.effectivePlayerSettingsFor(dest.item)
+                        }
                         AndroidMedia3Player(
                             item = dest.item,
                             detail = dest.detail,
@@ -206,9 +211,15 @@ class MainActivity : ComponentActivity() {
                             episode = dest.episode,
                             episodeTitle = dest.episodeTitle,
                             startPositionMs = dest.startPositionMs,
-                            playerSettings = profileState.playerSettings,
+                            playerSettings = effectivePlayerSettings,
                             preferredLanguage = profileState.preferences.contentLanguage,
                             simklConfig = profileState.simkl,
+                            segments = playerSegments,
+                            searchingExternalSubtitles = searchingExternalSubs,
+                            onSearchExternalSubtitles = { controller.searchExternalSubtitlesForActivePlayer() },
+                            onRememberAudioTrack = { lang, label -> controller.rememberShowAudioPreference(dest.item, lang, label) },
+                            onRememberSubtitleTrack = { lang, isOff -> controller.rememberShowSubtitlePreference(dest.item, lang, isOff) },
+                            onRememberStream = { st -> controller.rememberShowStreamPreference(dest.item, st) },
                             onUpdateSettings = { controller.updatePlayerSettings(it) },
                             onSaveProgress = { pos, dur, url ->
                                 if (!dest.item.isLiveEvent && !dest.stream.isLive) {

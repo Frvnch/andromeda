@@ -23,11 +23,84 @@ enum class ContentCategory {
 }
 
 @Serializable
+enum class CustomRowMediaType {
+    MOVIES,
+    TV_SHOWS,
+    BOTH,
+}
+
+@Serializable
+data class CustomHomeRow(
+    val id: String,
+    val title: String,
+    val mediaType: CustomRowMediaType = CustomRowMediaType.BOTH,
+    val genreId: Int? = null,
+    val quebecOnly: Boolean = false,
+    val streamingProviderId: String? = null,
+    val moodPresetId: String? = null,
+    val sortOption: String = "MOST_POPULAR",
+)
+
+@Serializable
+enum class NotificationFrequency {
+    INSTANT,
+    FREQUENT,
+    DAILY,
+    QUIET,
+}
+
+@Serializable
+enum class AppNotificationCategory {
+    NEW_EPISODE,
+    NEW_FILM_RELEASE,
+    WATCH_PARTY,
+    FUN_RECOMMENDATION,
+    ADMIN_UPDATE,
+}
+
+@Serializable
+data class NotificationPreferences(
+    val frequency: NotificationFrequency = NotificationFrequency.FREQUENT,
+    val enableNewEpisodes: Boolean = true,
+    val enableNewFilmReleases: Boolean = true,
+    val enableWatchParty: Boolean = true,
+    val enableFunRecommendations: Boolean = true,
+    val enableAdminUpdates: Boolean = true,
+) {
+    fun isCategoryEnabled(category: AppNotificationCategory): Boolean = when (category) {
+        AppNotificationCategory.NEW_EPISODE -> enableNewEpisodes
+        AppNotificationCategory.NEW_FILM_RELEASE -> enableNewFilmReleases
+        AppNotificationCategory.WATCH_PARTY -> enableWatchParty
+        AppNotificationCategory.FUN_RECOMMENDATION -> enableFunRecommendations
+        AppNotificationCategory.ADMIN_UPDATE -> enableAdminUpdates
+    }
+}
+
+@Serializable
+data class AppNotificationItem(
+    val id: String,
+    val category: AppNotificationCategory,
+    val title: String,
+    val subtitle: String = "",
+    val body: String = "",
+    val badgeLabel: String = "",
+    val posterUrl: String? = null,
+    val mediaItem: MediaItem? = null,
+    val createdAtMs: Long = currentTimeMillis(),
+    val isReleased: Boolean = true,
+)
+
+@Serializable
 data class UserPreferences(
     val contentLanguage: String = "en", // "en" | "fr"
     val uiLanguage: String = "en",      // "en" | "fr"
     val enabledCategories: Set<ContentCategory> = ContentCategory.entries.toSet(),
     val homeRowOrder: List<String> = DEFAULT_HOME_ROW_ORDER,
+    val hiddenHomeRowIds: Set<String> = emptySet(),
+    val customHomeRows: List<CustomHomeRow> = emptyList(),
+    val notificationPreferences: NotificationPreferences = NotificationPreferences(),
+    val readAppNotificationIds: Set<String> = emptySet(),
+    val clearedAppNotificationIds: Set<String> = emptySet(),
     val preferencesCompleted: Boolean = false,
     /** Null inherits platform default (ON for Android TV / Chromecast, OFF for Mac desktop). */
     val reduceAnimations: Boolean? = null,
@@ -36,6 +109,8 @@ data class UserPreferences(
     val enabledLiveSports: Set<String> = DEFAULT_ENABLED_LIVE_SPORTS,
     val favoriteSportsCountry: String? = null,
     val favoriteSportsTeamIds: Set<String> = emptySet(),
+    /** Selected vibrant UI accent hex (Solar Amber default; Crimson, Violet, Emerald, Amber, Cyan, White). */
+    val accentColorHex: String = "#F59E0B",
     val updatedAtMs: Long = currentTimeMillis(),
 ) {
     fun isCategoryEnabled(category: ContentCategory): Boolean = category in enabledCategories
@@ -131,6 +206,8 @@ data class UserProfile(
     val avatarImagePath: String? = null,
     val isOwner: Boolean = false,
     val isAdmin: Boolean = false,
+    val canHostWatchParty: Boolean = false,
+    val usernameChangedAt: Long? = null,
     val cloudUserId: String? = null,
     val lastCloudSyncMs: Long = 0L,
     val createdAtMs: Long = currentTimeMillis(),
@@ -172,13 +249,25 @@ data class WatchProgress(
 }
 
 @Serializable
+data class ShowTrackPreference(
+    val audioLang: String? = null,
+    val audioLabelHint: String? = null,
+    val subtitleLang: String? = null,
+    val subtitlesOff: Boolean = false,
+    val preferredStreamId: String? = null,
+    val preferredServerGroupKey: String? = null,
+    val preferredQuality: String? = null,
+)
+
+@Serializable
 data class SubtitleStyleConfig(
-    val fontSizeSp: Float = 24f,
-    val textColorArgb: Long = 0xFFFFFFFF,
+    val fontSizeSp: Float = 18f, // Small default
+    val textColorArgb: Long = 0xFFFFFFFF, // White default
     val edgeType: Int = 1, // 0=none, 1=outline, 2=dropShadow
-    val bgOpacity: Float = 0.35f,
+    val bgOpacity: Float = 0.35f, // Soft default
     val bottomMarginPct: Float = 0.08f,
     val syncOffsetMs: Long = 0L,
+    val oneLineSubtitles: Boolean = true, // One-line default ON
 )
 
 @Serializable
@@ -190,6 +279,10 @@ data class PlayerSettings(
     val autoPlayNext: Boolean = true,
     val autoPlayCountdownSec: Int = 10,
     val suggestionsWhenPaused: Boolean = true,
+    /** Desktop (macOS/Windows) shows the Pause X-Ray Cast Strip by default; Android TV gates it behind this toggle (default OFF). */
+    val showPauseCastStripOnTv: Boolean = false,
+    /** Per-show Audio & Subtitle memory keyed by show canonical/tmdb ID (global default applies first when absent). */
+    val showTrackMemory: Map<String, ShowTrackPreference> = emptyMap(),
     val preferredQuality: String = "1080p", // "4K" | "1080p" | "720p" | "480p" | "360p"
     val accentColorHex: String = "#E50914",
     val updatedAtMs: Long = currentTimeMillis(),

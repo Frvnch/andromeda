@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,10 +29,14 @@ import dev.couchplay.shared.data.simkl.SimklClient
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaSegment
+import dev.couchplay.shared.model.MediaSegmentType
 import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleTrackOption
+import dev.couchplay.shared.ui.components.activeSkippableSegment
+import dev.couchplay.shared.ui.components.effectiveCreditsStartMs
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.WiseBatCubeLoader
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
@@ -60,6 +65,12 @@ fun DesktopPlayerScreen(
     playerSettings: PlayerSettings,
     preferredLanguage: String = "en",
     simklConfig: SimklProfileConfig,
+    segments: List<MediaSegment> = emptyList(),
+    searchingExternalSubtitles: Boolean = false,
+    onSearchExternalSubtitles: () -> Unit = {},
+    onRememberAudioTrack: (audioLang: String?, labelHint: String?) -> Unit = { _, _ -> },
+    onRememberSubtitleTrack: (subtitleLang: String?, subtitlesOff: Boolean) -> Unit = { _, _ -> },
+    onRememberStream: (StreamSource) -> Unit = {},
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
     onSwitchStream: (StreamSource, Long) -> Unit,
@@ -85,6 +96,12 @@ fun DesktopPlayerScreen(
             playerSettings = playerSettings,
             preferredLanguage = preferredLanguage,
             simklConfig = simklConfig,
+            segments = segments,
+            searchingExternalSubtitles = searchingExternalSubtitles,
+            onSearchExternalSubtitles = onSearchExternalSubtitles,
+            onRememberAudioTrack = onRememberAudioTrack,
+            onRememberSubtitleTrack = onRememberSubtitleTrack,
+            onRememberStream = onRememberStream,
             onUpdateSettings = onUpdateSettings,
             onSaveProgress = onSaveProgress,
             onSwitchStream = onSwitchStream,
@@ -115,6 +132,8 @@ fun DesktopPlayerScreen(
     var simklConfirmedMsg by remember { mutableStateOf("") }
 
     val nextEpisode = remember(detail, season, episode) { findNextEpisode(detail, season, episode) }
+    val latestSegments by rememberUpdatedState(segments)
+    var activeSkipSegment by remember(stream.id, season, episode) { mutableStateOf<MediaSegment?>(null) }
     var autoPlayDismissed by remember(stream.id, season, episode) { mutableStateOf(false) }
     var autoPlayVisible by remember { mutableStateOf(false) }
     var autoPlaySecondsLeft by remember { mutableIntStateOf(playerSettings.autoPlayCountdownSec) }
@@ -182,8 +201,16 @@ fun DesktopPlayerScreen(
                     }
                 }
 
+                val nextSkip = activeSkippableSegment(latestSegments, posMs)
+                if (activeSkipSegment != nextSkip) {
+                    activeSkipSegment = nextSkip
+                }
+                val creditsStart = effectiveCreditsStartMs(latestSegments, durMs)
+                if (autoPlayVisible && creditsStart != null && posMs < creditsStart - 3_000L) {
+                    autoPlayVisible = false
+                }
                 if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed &&
-                    !autoPlayVisible && durMs > 120_000L && (durMs - posMs) in 1L..15_000L
+                    !autoPlayVisible && creditsStart != null && posMs >= creditsStart && posMs < durMs
                 ) {
                     simklPillVisible = false
                     autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
@@ -225,12 +252,38 @@ fun DesktopPlayerScreen(
                 )
             }
 
+            override fun onSubExtrasChanged(oneLineSubtitles: Boolean, syncOffsetMs: Long) {
+                onUpdateSettings(
+                    playerSettings.copy(
+                        subtitleStyle = playerSettings.subtitleStyle.copy(
+                            oneLineSubtitles = oneLineSubtitles,
+                            syncOffsetMs = syncOffsetMs,
+                        ),
+                    ),
+                )
+            }
+
+            override fun onAudioTrackRemembered(lang: String?, label: String?) {
+                onRememberAudioTrack(lang, label)
+            }
+
+            override fun onSubtitleTrackRemembered(lang: String?, subtitlesOff: Boolean) {
+                onRememberSubtitleTrack(lang, subtitlesOff)
+            }
+
+            override fun onSearchExternalSubtitles() {
+                onSearchExternalSubtitles()
+            }
+
             override fun onRequestStreamSwitch(streamId: String, posMs: Long) {
                 allStreams.firstOrNull { it.id == streamId }?.let { onSwitchStream(it, posMs) }
             }
 
             override fun onActiveStreamChanged(streamId: String) {
-                allStreams.firstOrNull { it.id == streamId }?.let { activeStreamUrl = it.url }
+                allStreams.firstOrNull { it.id == streamId }?.let {
+                    activeStreamUrl = it.url
+                    onRememberStream(it)
+                }
             }
 
             override fun onRequestEpisodePlay(season: Int, episode: Int) {
@@ -261,6 +314,23 @@ fun DesktopPlayerScreen(
 
     LaunchedEffect(playerSettings.subtitleStyle) {
         session.sendSubtitleStyle(playerSettings.subtitleStyle)
+    }
+
+    LaunchedEffect(activeSkipSegment, isLiveStream) {
+        val seg = if (isLiveStream) null else activeSkipSegment
+        val typeStr = when (seg?.type) {
+            MediaSegmentType.RECAP -> "recap"
+            MediaSegmentType.INTRO -> "intro"
+            else -> null
+        }
+        session.sendSkipSegment(typeStr, seg?.endMs ?: 0L)
+    }
+
+    LaunchedEffect(detail?.castMembers, isLiveStream, stream.id) {
+        if (!isLiveStream && !detail?.castMembers.isNullOrEmpty()) {
+            delay(350L)
+            session.sendCastStrip(detail!!.castMembers)
+        }
     }
 
     LaunchedEffect(simklPillVisible, simklConfirmed, simklCountdownFrac, simklCandidate) {
@@ -303,6 +373,7 @@ fun DesktopPlayerScreen(
                 episode = nextEpisode.episode,
                 label = "S${nextEpisode.season} · E${nextEpisode.episode}",
                 title = nextEpisode.title,
+                thumbnailUrl = nextEpisode.thumbnailUrl ?: "",
                 secondsLeft = autoPlaySecondsLeft,
                 totalSeconds = playerSettings.autoPlayCountdownSec,
             )
@@ -359,8 +430,10 @@ fun DesktopPlayerScreen(
             isFrench = strings.isFrench,
             accentColorHex = playerSettings.accentColorHex,
             preferredQuality = playerSettings.preferredQuality,
-            preferredAudioLang = preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
+            preferredAudioLang = playerSettings.preferredAudioLang.ifBlank { preferredLanguage },
+            preferredSubLang = playerSettings.preferredSubLang,
             suggestionsWhenPaused = playerSettings.suggestionsWhenPaused,
+            castMembers = if (isLiveStream) emptyList() else detail?.castMembers.orEmpty(),
         )
         if (!attached) {
             embedFailedMsg = "Embedded Mac player library not built (launch via ./scripts/run-mac.sh)."

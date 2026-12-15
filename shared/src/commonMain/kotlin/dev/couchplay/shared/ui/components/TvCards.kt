@@ -57,13 +57,14 @@ import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.platform.formatOneDecimal
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 
 val LocalWatchedIndex = staticCompositionLocalOf { WatchedIndex.EMPTY }
 
 private val CardBottomScrimBrush = Brush.verticalGradient(
     0.0f to Color.Transparent,
     0.65f to Color.Transparent,
-    1.0f to Color(0x5A090A0E),
+    1.0f to Color(0x5A000000),
 )
 
 private val CardFallbackBrush = Brush.linearGradient(
@@ -73,8 +74,8 @@ private val CardFallbackBrush = Brush.linearGradient(
 
 private val CwBottomScrimBrush = Brush.verticalGradient(
     0.0f to Color.Transparent,
-    0.42f to Color(0x28090A0E),
-    1.0f to Color(0xEB090A0E),
+    0.42f to Color(0x28000000),
+    1.0f to Color(0xEB000000),
 )
 
 /**
@@ -719,7 +720,7 @@ fun CurrentlyWatchingCard(
                                 modifier = Modifier
                                     .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
                                     .height(3.dp)
-                                    .background(Color.White),
+                                    .background(LocalAndromedaAccent.current.primary),
                             )
                         }
                     }
@@ -753,8 +754,9 @@ fun TvActionButton(
     modifier: Modifier = Modifier,
 ) {
     val isTv = LocalIsTvDevice.current
-    val baseBg = if (primary) CouchColors.FocusWhite else CouchColors.GlassPill
-    val focusBg = if (primary) Color(0xFFE6E8EF) else CouchColors.FocusWhite
+    val accent = LocalAndromedaAccent.current
+    val baseBg = if (primary) accent.primary else CouchColors.GlassPill
+    val focusBg = if (primary) accent.primary.copy(alpha = 0.88f) else accent.primary
 
     FocusableSurface(
         onClick = onClick,
@@ -764,15 +766,15 @@ fun TvActionButton(
         focusedContainerColor = focusBg,
         border = if (primary) null else BorderStroke(0.75.dp, CouchColors.GlassRimTop),
         focusedBorder = if (isTv && primary) {
-            BorderStroke(2.5.dp, CouchColors.AccentStarlight)
+            BorderStroke(2.5.dp, Color.White)
         } else {
-            BorderStroke(2.dp, Color.White)
+            BorderStroke(2.dp, if (primary) Color.White else accent.primary)
         },
         scaleOnFocus = if (isTv) 1.035f else 1.04f,
         showGlassSheen = !primary,
         contentAlignment = Alignment.Center,
     ) { highlighted ->
-        val fg = if (highlighted || primary) CouchColors.BgVoid else CouchColors.TextPrimary
+        val fg = if (highlighted || primary) accent.onPrimary else CouchColors.TextPrimary
         Row(
             modifier = Modifier
                 .fillMaxHeight()
@@ -822,14 +824,15 @@ fun TvIconCircleButton(
     sizeDp: Int = 40,
 ) {
     val isTv = LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
         modifier = modifier.size(sizeDp.dp),
         shape = CircleShape,
-        containerColor = Color(0xA612141C),
-        focusedContainerColor = CouchColors.FocusWhite,
+        containerColor = Color(0xB3121215),
+        focusedContainerColor = accent.primary,
         border = BorderStroke(0.75.dp, CouchColors.GlassRimTop),
-        focusedBorder = BorderStroke(if (isTv) 3.dp else 2.dp, Color.White),
+        focusedBorder = BorderStroke(if (isTv) 3.dp else 2.dp, accent.primary),
         scaleOnFocus = 1.06f,
         showGlassSheen = !isTv,
         contentAlignment = Alignment.Center,
@@ -837,7 +840,7 @@ fun TvIconCircleButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (highlighted) CouchColors.BgVoid else CouchColors.TextPrimary,
+            tint = if (highlighted) accent.onPrimary else CouchColors.TextPrimary,
             modifier = Modifier.size((sizeDp * 0.48f).dp),
         )
     }

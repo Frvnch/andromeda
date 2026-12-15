@@ -591,7 +591,56 @@ interface AppStrings {
     val feedbackErrorEmptyMsg: String
     val feedbackRateLimitedMsg: String
     val adminSubtabOverview: String
+    val adminSubtabUsers: String
+    val adminSubtabAnnouncements: String
     val adminSubtabFeedback: String
+    val settingsProfile: String
+    val settingsAppearance: String
+    val settingsTabFeedback: String
+    val profileChangeUsernameTitle: String
+    val profileChangeUsernameHint: String
+    val profileUsernamePlaceholder: String
+    val profileUsernameSaveBtn: String
+    val profileUsernameReady: String
+    val appearanceAccentTitle: String
+    val appearanceAccentDesc: String
+    val appearanceHomeLayoutTitle: String
+    val generalNotificationsTitle: String
+    val generalNotificationsDesc: String
+    val generalOpenNotificationsBtn: String
+    val adminOverviewTotalUsers: String
+    val adminOverviewActiveUsers: String
+    val adminOverviewWatchPartyHosts: String
+    val adminOverviewOpenReports: String
+    val adminRenameBtn: String
+    val adminRenamePlaceholder: String
+    val adminCanHostWatchParty: String
+    val adminAnnouncementsTitle: String
+    val adminAnnouncementsSubtitle: String
+    val adminAnnouncementTitlePlaceholder: String
+    val adminAnnouncementMessagePlaceholder: String
+    val adminAnnouncementSendBtn: String
+    val adminAnnouncementsEmpty: String
+    val loginTabSignIn: String
+    val loginTabJoinWatchParty: String
+    val wpGuestBadge: String
+    val wpRoomCodeLabel: String
+    val wpRoomCodePlaceholder: String
+    val wpGuestNameLabel: String
+    val wpGuestNamePlaceholder: String
+    val wpJoinBtn: String
+    val wpJoiningBtn: String
+    val wpWatchTogetherBtn: String
+    val wpStartModalTitle: String
+    val wpStartModalDesc: String
+    val wpAllowGuestControlsLabel: String
+    val wpAllowAccountMembersLabel: String
+    val wpStartPartyBtn: String
+    val wpStartingPartyBtn: String
+    val wpEndPartyBtn: String
+    val wpLeavePartyBtn: String
+    val wpWaitingForBufferFmt: String
+    val wpGuestControlsHint: String
     val adminFeedbackTitle: String
     val adminFeedbackSubtitle: String
     val adminFeedbackFilterAll: String
@@ -612,6 +661,96 @@ interface AppStrings {
     val adminFeedbackToastTitleTemplate: String
     val adminFeedbackToastViewBtn: String
     val adminFeedbackToastDismissBtn: String
+    val homeCustomizeBtn: String
+    val homeCustomizeTitle: String
+    val homeCustomizeSubtitle: String
+    val homeAddCustomRowBtn: String
+    val homeRestoreDefaultsBtn: String
+    val homeRowHideBtn: String
+    val homeRowShowBtn: String
+    val homeRowRemoveBtn: String
+    val homeRowHiddenBadge: String
+    val homeRowCustomBadge: String
+    val homeCustomRowTitleLabel: String
+    val homeCustomRowTitlePlaceholder: String
+    val homeCustomRowMediaTypeLabel: String
+    val homeCustomRowBoth: String
+    val homeCustomRowFilterLabel: String
+    val homeCustomRowProviderLabel: String
+    val homeCustomRowMoodLabel: String
+    val homeCustomRowSortLabel: String
+    val homeCustomRowSaveBtn: String
+    val homeCustomRowCancelBtn: String
+    val homeCustomRowAny: String
+    val homeBecauseYouWatchedPrefix: String
+    val discoverStreamingServicesLabel: String
+    val discoverAllServices: String
+    val discoverMoodUnder95: String
+    val discoverMoodAcclaimed: String
+    val discoverMoodHiddenGems: String
+    val discoverDecadeLabel: String
+    val discoverAllDecades: String
+    val discoverUnwatchedOnly: String
+    val sortShortestRuntime: String
+    val settingsHomeLayoutPortrait: String
+    val settingsHomeLayoutContinueWatching: String
+    val discoverPillGenre: String
+    val discoverPillYear: String
+    val discoverPillService: String
+    val discoverPillCountry: String
+    val discoverPillLanguage: String
+    val discoverPillRating: String
+    val discoverAnyGenre: String
+    val discoverAnyYear: String
+    val discoverBefore1970: String
+    val discoverAnyService: String
+    val discoverAnyCountry: String
+    val discoverAnyLanguage: String
+    val discoverAnyRating: String
+    val discoverAllDecadePrefix: String
+    // Phase 2: Details Tabs, Collections, Person Filmography & Expanded Notifications
+    val detailTabMoreLikeThis: String
+    val detailTabCast: String
+    val detailCollectionFilmPrefix: String
+    val detailCollectionYouAreHere: String
+    val personTabKnownFor: String
+    val personTabMovies: String
+    val personTabSeries: String
+    val personBioMore: String
+    val personBioLess: String
+    val personNoCredits: String
+    val notifCenterTitle: String
+    val notifFilterAll: String
+    val notifCatNewEpisodes: String
+    val notifCatNewFilms: String
+    val notifCatWatchParty: String
+    val notifCatFunPicks: String
+    val notifCatAdmin: String
+    val notifEmptyAll: String
+    val notifSettingsTitle: String
+    val notifSettingsDesc: String
+    val notifFreqLabel: String
+    val notifFreqInstant: String
+    val notifFreqFrequent: String
+    val notifFreqDaily: String
+    val notifFreqQuiet: String
+    val notifCategoriesLabel: String
+    // Phase 3: Video Player Upgrades
+    val playerSkipIntro: String
+    val playerSkipRecap: String
+    val playerShortcutSpace: String
+    val playerCancelBtn: String
+    val playerOneLineSubtitles: String
+    val playerOneLineSubtitlesDesc: String
+    val playerSubtitleDelayHeading: String
+    val playerSearchExternalSubsBtn: String
+    val playerSearchingSubsLabel: String
+    val playerNoExternalSubsFound: String
+    val playerPipBtn: String
+    val playerPipExitBtn: String
+    val playerXRayCastTitle: String
+    val settingsPauseCastStripTv: String
+    val settingsPauseCastStripTvDesc: String
 
     fun categoryLabel(category: ContentCategory): String = when (category) {
         ContentCategory.MOVIES -> catMovies
@@ -1015,7 +1154,7 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val settingsDefaultStreamQuality = "Default Stream Quality"
     override val settingsDefaultStreamQualityDesc = "Choose Auto / Best, 1080p, or 720p for smooth playback on any internet speed."
     override val settingsAutoBestOption = "Auto / Best"
-    override val settingsHomeLayoutLandscape = "16:9 Landscape"
+    override val settingsHomeLayoutLandscape = "Portrait Poster"
     override val settingsSimklGeneratePinBtn = "Generate PIN"
     override val settingsSimklGetPinBtn = "Get PIN"
     override val settingsSimklPersonalClientIdHeading = "PERSONAL SIMKL CLIENT ID"
@@ -1193,8 +1332,57 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val feedbackSuccessMsg = "Thank you! Your report has been sent."
     override val feedbackErrorEmptyMsg = "Please describe the problem or feedback."
     override val feedbackRateLimitedMsg = "You've sent several reports recently. Please wait a few minutes before sending another."
-    override val adminSubtabOverview = "Overview & Users"
+    override val adminSubtabOverview = "Overview"
+    override val adminSubtabUsers = "Users & Permissions"
+    override val adminSubtabAnnouncements = "Announcements"
     override val adminSubtabFeedback = "Feedback & Reports"
+    override val settingsProfile = "Profile"
+    override val settingsAppearance = "Appearance"
+    override val settingsTabFeedback = "Report Issue / Feedback"
+    override val profileChangeUsernameTitle = "Change Username"
+    override val profileChangeUsernameHint = "3–24 characters (letters, numbers, _ or .). Regular accounts can change username once every 14 days."
+    override val profileUsernamePlaceholder = "New username"
+    override val profileUsernameSaveBtn = "Save Username"
+    override val profileUsernameReady = "Available to change now"
+    override val appearanceAccentTitle = "Accent Color"
+    override val appearanceAccentDesc = "Personalize buttons, active navigation pills, focus rings, toggles, and progress bars on pure black."
+    override val appearanceHomeLayoutTitle = "Home Page Layout"
+    override val generalNotificationsTitle = "Notifications"
+    override val generalNotificationsDesc = "Silent dot-only alerts for new episodes, film releases, Watch Parties, daily fun picks, and Admin messages. Automatically paused while watching."
+    override val generalOpenNotificationsBtn = "Open Inbox"
+    override val adminOverviewTotalUsers = "Total Users"
+    override val adminOverviewActiveUsers = "Active Accounts"
+    override val adminOverviewWatchPartyHosts = "Watch Party Hosts"
+    override val adminOverviewOpenReports = "Open Reports"
+    override val adminRenameBtn = "Rename"
+    override val adminRenamePlaceholder = "New username (3-24 chars)"
+    override val adminCanHostWatchParty = "Can Host Watch Party"
+    override val adminAnnouncementsTitle = "Broadcast to All Users"
+    override val adminAnnouncementsSubtitle = "Messages sent here appear in every user's Notification Center under 'From Admin'."
+    override val adminAnnouncementTitlePlaceholder = "Announcement title (e.g. Server Maintenance, New Feature)"
+    override val adminAnnouncementMessagePlaceholder = "Write your message for friends and family..."
+    override val adminAnnouncementSendBtn = "Send Notification"
+    override val adminAnnouncementsEmpty = "No active announcements yet."
+    override val loginTabSignIn = "Sign In"
+    override val loginTabJoinWatchParty = "Join a Watch Party"
+    override val wpGuestBadge = "One-time guest access • No account needed"
+    override val wpRoomCodeLabel = "6-Character Room Code"
+    override val wpRoomCodePlaceholder = "e.g. DUNE42"
+    override val wpGuestNameLabel = "Guest Display Name"
+    override val wpGuestNamePlaceholder = "e.g. Alex"
+    override val wpJoinBtn = "Join Watch Party"
+    override val wpJoiningBtn = "Joining..."
+    override val wpWatchTogetherBtn = "Watch Together"
+    override val wpStartModalTitle = "Start a Watch Party"
+    override val wpStartModalDesc = "Share the 6-character room code with friends to watch in real-time sync."
+    override val wpAllowGuestControlsLabel = "Allow guests to pause / seek"
+    override val wpAllowAccountMembersLabel = "Notify & allow Andromeda friends to join"
+    override val wpStartPartyBtn = "Start Watch Party"
+    override val wpStartingPartyBtn = "Starting..."
+    override val wpEndPartyBtn = "End Watch Party"
+    override val wpLeavePartyBtn = "Leave Party"
+    override val wpWaitingForBufferFmt = "Waiting for %s to buffer..."
+    override val wpGuestControlsHint = "Playback synced to host"
     override val adminFeedbackTitle = "Feedback & Reports"
     override val adminFeedbackSubtitle = "Review incoming bug reports and feature suggestions from Android TV, macOS, and Windows."
     override val adminFeedbackFilterAll = "All"
@@ -1215,6 +1403,94 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val adminFeedbackToastTitleTemplate = "New problem report from {user} • {platform}"
     override val adminFeedbackToastViewBtn = "View"
     override val adminFeedbackToastDismissBtn = "Dismiss"
+    override val homeCustomizeBtn = "Customize Home"
+    override val homeCustomizeTitle = "Customize Home"
+    override val homeCustomizeSubtitle = "Reorder, hide, or add custom auto-updating rows to your Home screen."
+    override val homeAddCustomRowBtn = "Add Custom Row"
+    override val homeRestoreDefaultsBtn = "Restore Defaults"
+    override val homeRowHideBtn = "Hide"
+    override val homeRowShowBtn = "Show"
+    override val homeRowRemoveBtn = "Remove"
+    override val homeRowHiddenBadge = "Hidden"
+    override val homeRowCustomBadge = "Custom Row"
+    override val homeCustomRowTitleLabel = "Row Title"
+    override val homeCustomRowTitlePlaceholder = "e.g. Sci-Fi on Netflix"
+    override val homeCustomRowMediaTypeLabel = "Media Type"
+    override val homeCustomRowBoth = "Both"
+    override val homeCustomRowFilterLabel = "Genre"
+    override val homeCustomRowProviderLabel = "Streaming Service"
+    override val homeCustomRowMoodLabel = "Mood / Decade"
+    override val homeCustomRowSortLabel = "Sort Order"
+    override val homeCustomRowSaveBtn = "Add Row"
+    override val homeCustomRowCancelBtn = "Cancel"
+    override val homeCustomRowAny = "Any"
+    override val homeBecauseYouWatchedPrefix = "Because You Watched"
+    override val discoverStreamingServicesLabel = "STREAMING SERVICES"
+    override val discoverAllServices = "All Services"
+    override val discoverMoodUnder95 = "Under 95 mins"
+    override val discoverMoodAcclaimed = "8.0+ Acclaimed"
+    override val discoverMoodHiddenGems = "Hidden Gems"
+    override val discoverDecadeLabel = "Decade"
+    override val discoverAllDecades = "Any Era"
+    override val discoverUnwatchedOnly = "Unwatched Only"
+    override val sortShortestRuntime = "Shortest Runtime"
+    override val settingsHomeLayoutPortrait = "Portrait Poster"
+    override val settingsHomeLayoutContinueWatching = "Continue Watching"
+    override val discoverPillGenre = "Genre"
+    override val discoverPillYear = "Year"
+    override val discoverPillService = "Service"
+    override val discoverPillCountry = "Country"
+    override val discoverPillLanguage = "Language"
+    override val discoverPillRating = "Rating"
+    override val discoverAnyGenre = "Any genre"
+    override val discoverAnyYear = "Any year"
+    override val discoverBefore1970 = "Before 1970"
+    override val discoverAnyService = "Any service"
+    override val discoverAnyCountry = "Any country"
+    override val discoverAnyLanguage = "Any language"
+    override val discoverAnyRating = "Any rating"
+    override val discoverAllDecadePrefix = "All"
+    override val detailTabMoreLikeThis = "More like this"
+    override val detailTabCast = "Cast"
+    override val detailCollectionFilmPrefix = "Film"
+    override val detailCollectionYouAreHere = "You're here"
+    override val personTabKnownFor = "Known for"
+    override val personTabMovies = "Movies"
+    override val personTabSeries = "Series"
+    override val personBioMore = "More"
+    override val personBioLess = "Less"
+    override val personNoCredits = "No filmography credits found."
+    override val notifCenterTitle = "Notifications"
+    override val notifFilterAll = "All"
+    override val notifCatNewEpisodes = "New Episodes"
+    override val notifCatNewFilms = "New Film Releases"
+    override val notifCatWatchParty = "Watch Party"
+    override val notifCatFunPicks = "Fun Picks"
+    override val notifCatAdmin = "From Admin"
+    override val notifEmptyAll = "You're all caught up! New episodes, film releases, Watch Party invites, fun picks, and admin updates will appear here."
+    override val notifSettingsTitle = "Notifications"
+    override val notifSettingsDesc = "Choose how often Andromeda notifies you and which alert categories are active. Alerts pause automatically during playback."
+    override val notifFreqLabel = "Alert Frequency"
+    override val notifFreqInstant = "Instant"
+    override val notifFreqFrequent = "Frequent"
+    override val notifFreqDaily = "Daily"
+    override val notifFreqQuiet = "Quiet"
+    override val notifCategoriesLabel = "Alert Categories"
+    override val playerSkipIntro = "Skip Intro"
+    override val playerSkipRecap = "Skip Recap"
+    override val playerShortcutSpace = "Space"
+    override val playerCancelBtn = "Cancel"
+    override val playerOneLineSubtitles = "One-Line Subtitles"
+    override val playerOneLineSubtitlesDesc = "Flatten stacked two-line subtitles into a single clean horizontal line."
+    override val playerSubtitleDelayHeading = "SUBTITLE DELAY"
+    override val playerSearchExternalSubsBtn = "Search External Subtitles"
+    override val playerSearchingSubsLabel = "Searching subtitles…"
+    override val playerNoExternalSubsFound = "No extra external subtitles found"
+    override val playerPipBtn = "Picture-in-Picture"
+    override val playerPipExitBtn = "Exit PiP"
+    override val playerXRayCastTitle = "CAST"
+    override val settingsPauseCastStripTv = "Pause Cast Strip (X-Ray)"
+    override val settingsPauseCastStripTvDesc = "Show top-billed cast thumbnails when paused on Android TV / Chromecast."
 }
 
 val FrenchStrings: AppStrings = object : AppStrings {
@@ -1602,7 +1878,7 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val settingsDefaultStreamQuality = "Qualité de flux par défaut"
     override val settingsDefaultStreamQualityDesc = "Choisissez Auto / Meilleure, 1080p ou 720p pour une lecture fluide selon votre connexion."
     override val settingsAutoBestOption = "Auto / Meilleure"
-    override val settingsHomeLayoutLandscape = "Paysage 16:9"
+    override val settingsHomeLayoutLandscape = "Affiche portrait"
     override val settingsSimklGeneratePinBtn = "Générer un PIN"
     override val settingsSimklGetPinBtn = "Obtenir un PIN"
     override val settingsSimklPersonalClientIdHeading = "CLIENT ID SIMKL PERSONNEL"
@@ -1780,8 +2056,57 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val feedbackSuccessMsg = "Merci ! Votre signalement a bien été envoyé."
     override val feedbackErrorEmptyMsg = "Veuillez décrire le problème ou votre commentaire."
     override val feedbackRateLimitedMsg = "Vous avez envoyé plusieurs signalements récemment. Veuillez patienter quelques minutes."
-    override val adminSubtabOverview = "Aperçu et utilisateurs"
+    override val adminSubtabOverview = "Aperçu"
+    override val adminSubtabUsers = "Utilisateurs et permissions"
+    override val adminSubtabAnnouncements = "Annonces"
     override val adminSubtabFeedback = "Signalements et avis"
+    override val settingsProfile = "Profil"
+    override val settingsAppearance = "Apparence"
+    override val settingsTabFeedback = "Signaler un problème"
+    override val profileChangeUsernameTitle = "Changer le nom d'utilisateur"
+    override val profileChangeUsernameHint = "3 à 24 caractères (lettres, chiffres, _ ou .). Un changement tous les 14 jours pour les membres."
+    override val profileUsernamePlaceholder = "Nouveau nom d'utilisateur"
+    override val profileUsernameSaveBtn = "Enregistrer"
+    override val profileUsernameReady = "Modification disponible maintenant"
+    override val appearanceAccentTitle = "Couleur d'accent"
+    override val appearanceAccentDesc = "Personnalisez les boutons, onglets actifs, bordures de focus, interrupteurs et barres de progression sur fond noir pur."
+    override val appearanceHomeLayoutTitle = "Disposition de l'accueil"
+    override val generalNotificationsTitle = "Notifications"
+    override val generalNotificationsDesc = "Alertes silencieuses (pastille discrète) pour les nouveaux épisodes, sorties films, soirées Watch Party, suggestions du jour et messages Admin. En pause pendant la lecture."
+    override val generalOpenNotificationsBtn = "Ouvrir la boîte"
+    override val adminOverviewTotalUsers = "Utilisateurs"
+    override val adminOverviewActiveUsers = "Comptes actifs"
+    override val adminOverviewWatchPartyHosts = "Hôtes Watch Party"
+    override val adminOverviewOpenReports = "Signalements ouverts"
+    override val adminRenameBtn = "Renommer"
+    override val adminRenamePlaceholder = "Nouveau nom (3-24 car.)"
+    override val adminCanHostWatchParty = "Peut héberger Watch Party"
+    override val adminAnnouncementsTitle = "Envoyer une annonce à tous"
+    override val adminAnnouncementsSubtitle = "Les messages envoyés ici apparaissent dans le centre de notifications de chaque utilisateur sous « De l'Admin »."
+    override val adminAnnouncementTitlePlaceholder = "Titre de l'annonce (ex. Nouveauté, Maintenance)"
+    override val adminAnnouncementMessagePlaceholder = "Écrivez votre message pour vos proches..."
+    override val adminAnnouncementSendBtn = "Envoyer la notification"
+    override val adminAnnouncementsEmpty = "Aucune annonce active pour le moment."
+    override val loginTabSignIn = "Connexion"
+    override val loginTabJoinWatchParty = "Rejoindre une soirée cinéma"
+    override val wpGuestBadge = "Accès invité unique • Aucun compte requis"
+    override val wpRoomCodeLabel = "Code de salle (6 caractères)"
+    override val wpRoomCodePlaceholder = "ex. DUNE42"
+    override val wpGuestNameLabel = "Votre prénom / pseudo"
+    override val wpGuestNamePlaceholder = "ex. Alex"
+    override val wpJoinBtn = "Rejoindre la soirée"
+    override val wpJoiningBtn = "Connexion..."
+    override val wpWatchTogetherBtn = "Regarder ensemble"
+    override val wpStartModalTitle = "Lancer une soirée cinéma"
+    override val wpStartModalDesc = "Partagez le code à 6 caractères avec vos proches pour regarder ensemble en temps réel."
+    override val wpAllowGuestControlsLabel = "Autoriser les invités à mettre en pause / avancer"
+    override val wpAllowAccountMembersLabel = "Notifier et autoriser les amis Andromeda à rejoindre"
+    override val wpStartPartyBtn = "Lancer la soirée"
+    override val wpStartingPartyBtn = "Démarrage..."
+    override val wpEndPartyBtn = "Terminer la soirée"
+    override val wpLeavePartyBtn = "Quitter"
+    override val wpWaitingForBufferFmt = "En attente de %s..."
+    override val wpGuestControlsHint = "Lecture synchronisée avec l'hôte"
     override val adminFeedbackTitle = "Signalements et avis"
     override val adminFeedbackSubtitle = "Consultez les signalements et suggestions envoyés depuis Android TV, macOS et Windows."
     override val adminFeedbackFilterAll = "Tous"
@@ -1802,6 +2127,94 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val adminFeedbackToastTitleTemplate = "Nouveau signalement de {user} • {platform}"
     override val adminFeedbackToastViewBtn = "Voir"
     override val adminFeedbackToastDismissBtn = "Fermer"
+    override val homeCustomizeBtn = "Personnaliser l'accueil"
+    override val homeCustomizeTitle = "Personnaliser l'accueil"
+    override val homeCustomizeSubtitle = "Réorganisez, masquez ou ajoutez des rangées dynamiques à votre page d'accueil."
+    override val homeAddCustomRowBtn = "Ajouter une rangée"
+    override val homeRestoreDefaultsBtn = "Rétablir par défaut"
+    override val homeRowHideBtn = "Masquer"
+    override val homeRowShowBtn = "Afficher"
+    override val homeRowRemoveBtn = "Supprimer"
+    override val homeRowHiddenBadge = "Masquée"
+    override val homeRowCustomBadge = "Rangée personnalisée"
+    override val homeCustomRowTitleLabel = "Titre de la rangée"
+    override val homeCustomRowTitlePlaceholder = "ex. Sci-Fi sur Netflix"
+    override val homeCustomRowMediaTypeLabel = "Type de contenu"
+    override val homeCustomRowBoth = "Les deux"
+    override val homeCustomRowFilterLabel = "Genre"
+    override val homeCustomRowProviderLabel = "Plateforme"
+    override val homeCustomRowMoodLabel = "Ambiance / Décennie"
+    override val homeCustomRowSortLabel = "Tri"
+    override val homeCustomRowSaveBtn = "Ajouter la rangée"
+    override val homeCustomRowCancelBtn = "Annuler"
+    override val homeCustomRowAny = "Tous"
+    override val homeBecauseYouWatchedPrefix = "Parce que vous avez regardé"
+    override val discoverStreamingServicesLabel = "PLATEFORMES DE STREAMING"
+    override val discoverAllServices = "Toutes"
+    override val discoverMoodUnder95 = "Moins de 95 min"
+    override val discoverMoodAcclaimed = "Acclamés 8.0+"
+    override val discoverMoodHiddenGems = "Pépites cachées"
+    override val discoverDecadeLabel = "Décennie"
+    override val discoverAllDecades = "Toutes époques"
+    override val discoverUnwatchedOnly = "Non vus uniquement"
+    override val sortShortestRuntime = "Durée la plus courte"
+    override val settingsHomeLayoutPortrait = "Affiche portrait"
+    override val settingsHomeLayoutContinueWatching = "En cours de lecture"
+    override val discoverPillGenre = "Genre"
+    override val discoverPillYear = "Année"
+    override val discoverPillService = "Service"
+    override val discoverPillCountry = "Pays"
+    override val discoverPillLanguage = "Langue"
+    override val discoverPillRating = "Note"
+    override val discoverAnyGenre = "Tous les genres"
+    override val discoverAnyYear = "Toutes les années"
+    override val discoverBefore1970 = "Avant 1970"
+    override val discoverAnyService = "Tous les services"
+    override val discoverAnyCountry = "Tous les pays"
+    override val discoverAnyLanguage = "Toutes les langues"
+    override val discoverAnyRating = "Toutes les notes"
+    override val discoverAllDecadePrefix = "Tout"
+    override val detailTabMoreLikeThis = "Similaires"
+    override val detailTabCast = "Distribution"
+    override val detailCollectionFilmPrefix = "Film"
+    override val detailCollectionYouAreHere = "Vous êtes ici"
+    override val personTabKnownFor = "Connu pour"
+    override val personTabMovies = "Films"
+    override val personTabSeries = "Séries"
+    override val personBioMore = "Plus"
+    override val personBioLess = "Moins"
+    override val personNoCredits = "Aucun crédit trouvé."
+    override val notifCenterTitle = "Notifications"
+    override val notifFilterAll = "Tout"
+    override val notifCatNewEpisodes = "Nouveaux épisodes"
+    override val notifCatNewFilms = "Sorties films"
+    override val notifCatWatchParty = "Watch Party"
+    override val notifCatFunPicks = "Recommandations"
+    override val notifCatAdmin = "Admin"
+    override val notifEmptyAll = "Tout est à jour ! Vos nouveaux épisodes, sorties films, invitations Watch Party, recommandations et messages de l'Admin apparaîtront ici."
+    override val notifSettingsTitle = "Notifications"
+    override val notifSettingsDesc = "Choisissez la fréquence des alertes et les catégories actives. Les notifications se mettent en pause pendant la lecture."
+    override val notifFreqLabel = "Fréquence des alertes"
+    override val notifFreqInstant = "Instantanée"
+    override val notifFreqFrequent = "Fréquente"
+    override val notifFreqDaily = "Quotidienne"
+    override val notifFreqQuiet = "Silencieuse"
+    override val notifCategoriesLabel = "Catégories d'alertes"
+    override val playerSkipIntro = "Passer l'intro"
+    override val playerSkipRecap = "Passer le résumé"
+    override val playerShortcutSpace = "Espace"
+    override val playerCancelBtn = "Annuler"
+    override val playerOneLineSubtitles = "Sous-titres sur une ligne"
+    override val playerOneLineSubtitlesDesc = "Aplatir les sous-titres empilés sur deux lignes en une seule ligne horizontale."
+    override val playerSubtitleDelayHeading = "DÉCALAGE SOUS-TITRES"
+    override val playerSearchExternalSubsBtn = "Rechercher sous-titres externes"
+    override val playerSearchingSubsLabel = "Recherche de sous-titres…"
+    override val playerNoExternalSubsFound = "Aucun sous-titre externe supplémentaire trouvé"
+    override val playerPipBtn = "Image dans l'image"
+    override val playerPipExitBtn = "Quitter PiP"
+    override val playerXRayCastTitle = "DISTRIBUTION"
+    override val settingsPauseCastStripTv = "Bandeau distribution en pause (X-Ray)"
+    override val settingsPauseCastStripTvDesc = "Afficher les acteurs principaux en pause sur Android TV / Chromecast."
 }
 
 fun stringsForLanguage(code: String): AppStrings =

@@ -59,6 +59,7 @@ import dev.couchplay.shared.ui.components.groupedSurface
 import dev.couchplay.shared.ui.i18n.AppStrings
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -526,21 +527,22 @@ private fun AdminFeedbackReportCard(
     var noteDraft by remember(report.id, report.adminNote) { mutableStateOf(report.adminNote) }
     var confirmDelete by remember(report.id) { mutableStateOf(false) }
 
+    val accent = LocalAndromedaAccent.current
     val statusColor = when (report.status.lowercase()) {
         "resolved" -> CouchColors.WatchedEmerald
-        "in_progress" -> CouchColors.AccentNebula
+        "in_progress" -> accent.primary
         else -> CouchColors.AccentStarlight
     }
     val statusBg = when (report.status.lowercase()) {
         "resolved" -> Color(0x2430D158)
-        "in_progress" -> Color(0x248AB4F8)
+        "in_progress" -> accent.soft
         else -> Color(0x24F5C518)
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+            .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
             .border(
                 width = if (!report.isRead) 1.25.dp else 1.dp,
                 color = if (!report.isRead) Color(0x66FF5B6E) else Color(0x16FFFFFF),
@@ -588,12 +590,14 @@ private fun AdminFeedbackReportCard(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(statusBg)
-                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = feedbackStatusDisplayName(report.status, strings),
                     color = statusColor,
                     fontSize = 11.5.sp,
+                    lineHeight = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -604,7 +608,7 @@ private fun AdminFeedbackReportCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            FeedbackMetaBadge(feedbackCategoryDisplayName(report.category, strings), Color(0x228AB4F8), Color(0xFFB3D1FF))
+            FeedbackMetaBadge(feedbackCategoryDisplayName(report.category, strings), accent.soft, accent.primary)
             FeedbackMetaBadge(
                 buildString {
                     append(feedbackPlatformDisplayName(report.platform))
@@ -760,12 +764,14 @@ private fun FeedbackMetaBadge(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(bgColor)
-            .padding(horizontal = 9.dp, vertical = 3.dp),
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             color = fgColor,
             fontSize = 11.sp,
+            lineHeight = 11.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

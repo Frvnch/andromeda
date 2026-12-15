@@ -4,6 +4,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -90,8 +92,15 @@ import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.MultiSourceRatings
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.WatchProgress
+import dev.couchplay.shared.platform.formatOneDecimal
+import dev.couchplay.shared.resources.Res
+import dev.couchplay.shared.resources.rating_imdb
+import dev.couchplay.shared.resources.rating_rt
+import dev.couchplay.shared.resources.rating_tmdb
+import org.jetbrains.compose.resources.painterResource
 import dev.couchplay.shared.ui.CategoryGridSource
 import dev.couchplay.shared.ui.CategoryGridSpec
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
@@ -104,6 +113,7 @@ import dev.couchplay.shared.ui.components.ContinueWatchingCard
 import dev.couchplay.shared.ui.components.CrtWarpBackground
 import dev.couchplay.shared.ui.components.CurrentlyWatchingCard
 import dev.couchplay.shared.ui.components.FluidShelfSection
+import dev.couchplay.shared.ui.components.HomeCustomizeModal
 import dev.couchplay.shared.ui.components.ImdbRatingBadge
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalPlaybackReturnFocus
@@ -147,6 +157,8 @@ fun HomeScreen(
     simklWatchingShows: List<SimklWatchingShow> = emptyList(),
     simklPlanToWatch: SimklPlanToWatch = SimklPlanToWatch(),
     simklRecommendations: List<MediaItem> = emptyList(),
+    becauseYouWatchedRows: List<CatalogRow> = emptyList(),
+    customHomeRowData: Map<String, CatalogRow> = emptyMap(),
     liveSportsNow: List<MediaItem> = emptyList(),
     preferences: UserPreferences = UserPreferences(),
     isDesktop: Boolean = true,
@@ -158,6 +170,7 @@ fun HomeScreen(
     onResumeProgress: (WatchProgress) -> Unit,
     onRemoveContinueWatching: (WatchProgress) -> Unit = {},
     onReshuffleRecommendations: () -> Unit = {},
+    onUpdatePreferences: (UserPreferences) -> Unit = {},
     onOpenCategoryMore: (CategoryGridSpec) -> Unit = {},
     onOpenLiveSportsTab: () -> Unit = {},
     onOpenSimklSettings: () -> Unit = {},
@@ -243,6 +256,7 @@ fun HomeScreen(
     // Held as a MutableState and read strictly inside HomeHeroShowcase so hero auto-advance,
     // enrichment, and Desktop shelf-hover updates never recompose HomeScreen or any shelf rows.
     val pendingFocusHeroState = remember { mutableStateOf<MediaItem?>(null) }
+    var showCustomizeModal by remember { mutableStateOf(false) }
 
     fun snapHomeToTop() {
         if (!isTv) return
@@ -283,8 +297,11 @@ fun HomeScreen(
         }
     }
 
-    val partitionedRows = remember(rows, preferences.homeRowOrder) {
-        val orderedIds = (preferences.homeRowOrder + UserPreferences.DEFAULT_HOME_ROW_ORDER).distinct()
+    val partitionedRows = remember(rows, preferences.homeRowOrder, preferences.hiddenHomeRowIds, preferences.customHomeRows) {
+        val customIds = preferences.customHomeRows.map { it.id }
+        val orderedIds = (preferences.homeRowOrder + UserPreferences.DEFAULT_HOME_ROW_ORDER + customIds)
+            .distinct()
+            .filterNot { it in preferences.hiddenHomeRowIds }
         val comingSoonRow = rows.firstOrNull { it.id == "discovery_coming_soon" && it.items.isNotEmpty() }
         val animeHomeRow = rows.firstOrNull { it.id == UserPreferences.ROW_ANIME && it.items.isNotEmpty() }
         val otherCatalogRows = rows.filter {
@@ -358,8 +375,10 @@ fun HomeScreen(
             val movieCatalogRows = partitionedRows.movieCatalogRows
             val seriesCatalogRows = partitionedRows.seriesCatalogRows
             val emittedRowIds = HashSet<String>()
+            val hiddenIds = preferences.hiddenHomeRowIds
+            var bywEmitted = false
 
-            // Render Home rows in user-configured Settings > Home page order, strictly hiding any 0-item rows (SPEC §1 & §5)
+            // Render Home rows in user-configured order, strictly hiding hidden & 0-item rows
             orderedIds.forEach { slotId ->
                 when (slotId) {
                     UserPreferences.ROW_CONTINUE_WATCHING -> if (unifiedWatching.isNotEmpty()) {
@@ -556,11 +575,80 @@ fun HomeScreen(
                             )
                         }
                     }
+
+                    else -> {
+                        val customRow = customHomeRowData[slotId]
+                        if (customRow != null && customRow.items.isNotEmpty()) {
+                            emittedRowIds.add(customRow.id)
+                            item(key = customRow.id, contentType = "poster_shelf") {
+                                HomePosterShelf(
+                                    row = customRow,
+                                    pageKey = pageKey,
+                                    pendingFocusKey = pendingFocusKey,
+                                    listState = listState,
+                                    isDesktop = isDesktop,
+                                    onOpenDetail = onOpenDetail,
+                                    onOpenMore = { spec -> onOpenCategoryMore(spec) },
+                                    onFocused = desktopShelfFocusCallback,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Emit "Because You Watched [Title]" shelves right after Continue Watching / Recommended for You
+                if (!bywEmitted &&
+                    becauseYouWatchedRows.isNotEmpty() &&
+                    (slotId == UserPreferences.ROW_SIMKL_RECOMMENDATIONS || slotId == UserPreferences.ROW_CONTINUE_WATCHING)
+                ) {
+                    bywEmitted = true
+                    becauseYouWatchedRows.forEach { bywRow ->
+                        if (bywRow.items.isNotEmpty()) {
+                            item(key = bywRow.id, contentType = "poster_shelf") {
+                                HomePosterShelf(
+                                    row = bywRow,
+                                    pageKey = pageKey,
+                                    pendingFocusKey = pendingFocusKey,
+                                    listState = listState,
+                                    isDesktop = isDesktop,
+                                    onOpenDetail = onOpenDetail,
+                                    onOpenMore = { spec -> onOpenCategoryMore(spec) },
+                                    onFocused = desktopShelfFocusCallback,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            // Remaining non-empty catalog rows (never emit empty rows!)
-            val remainingRows = otherCatalogRows.filter { it.id !in emittedRowIds && it.items.isNotEmpty() }
+            if (!bywEmitted && becauseYouWatchedRows.isNotEmpty()) {
+                becauseYouWatchedRows.forEach { bywRow ->
+                    if (bywRow.items.isNotEmpty()) {
+                        item(key = bywRow.id, contentType = "poster_shelf") {
+                            HomePosterShelf(
+                                row = bywRow,
+                                pageKey = pageKey,
+                                pendingFocusKey = pendingFocusKey,
+                                listState = listState,
+                                isDesktop = isDesktop,
+                                onOpenDetail = onOpenDetail,
+                                onOpenMore = { spec -> onOpenCategoryMore(spec) },
+                                onFocused = desktopShelfFocusCallback,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Remaining non-empty catalog rows (respecting hidden defaults; never emit empty rows!)
+            val remainingRows = otherCatalogRows.filter { row ->
+                row.id !in emittedRowIds &&
+                    row.items.isNotEmpty() &&
+                    row.id !in hiddenIds &&
+                    !(row.id.endsWith("_imdbRating") && UserPreferences.ROW_TOP_RATED in hiddenIds) &&
+                    !(row.mediaType == MediaType.MOVIE && UserPreferences.ROW_TRENDING_MOVIES in hiddenIds && row.id.contains("popular")) &&
+                    !(row.mediaType == MediaType.SERIES && UserPreferences.ROW_TRENDING_SERIES in hiddenIds && row.id.contains("popular"))
+            }
             items(
                 items = remainingRows,
                 key = { it.id },
@@ -621,6 +709,32 @@ fun HomeScreen(
                     }
                 }
             }
+
+            // Sleek Customize Home footer bar (accessible via mouse & TV D-pad)
+            item(key = "home_customize_bar", contentType = "home_customize_bar") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 48.dp, vertical = 20.dp),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TvActionButton(
+                        label = strings.homeCustomizeBtn,
+                        leadingIcon = Icons.Rounded.Tune,
+                        compact = true,
+                        onClick = { showCustomizeModal = true },
+                    )
+                }
+            }
+        }
+
+        if (showCustomizeModal) {
+            HomeCustomizeModal(
+                preferences = preferences,
+                onUpdatePreferences = onUpdatePreferences,
+                onDismiss = { showCustomizeModal = false },
+            )
         }
     }
 }
@@ -973,15 +1087,27 @@ private fun HomePosterShelf(
                             supportsSorting = true,
                             initialItems = row.items,
                         )
-                        row.sourceId == "simkl" -> CategoryGridSpec(
+                        row.sourceId == "simkl" || row.id.startsWith("byw_") -> CategoryGridSpec(
                             id = "home_${row.id}",
                             title = row.title,
-                            eyebrow = "Simkl",
+                            eyebrow = if (row.sourceId == "simkl") "Simkl" else strings.navHome,
                             source = CategoryGridSource.FIXED_LIST,
                             rowId = row.id,
                             mediaType = row.mediaType ?: row.items.firstOrNull()?.type ?: MediaType.MOVIE,
                             sourceId = row.sourceId,
                             supportsPagination = false,
+                            supportsSorting = true,
+                            initialItems = row.items,
+                        )
+                        row.id.startsWith("custom_row_") -> CategoryGridSpec(
+                            id = "home_${row.id}",
+                            title = row.title,
+                            eyebrow = strings.homeRowCustomBadge,
+                            source = CategoryGridSource.CUSTOM_HOME_ROW,
+                            rowId = row.id,
+                            mediaType = row.mediaType ?: row.items.firstOrNull()?.type ?: MediaType.MOVIE,
+                            sourceId = row.sourceId,
+                            supportsPagination = true,
                             supportsSorting = true,
                             initialItems = row.items,
                         )
@@ -1188,18 +1314,23 @@ fun InlineHeroMetadata(
     isWatchedOverride: Boolean? = null,
     availableLanguagesBadge: String? = null,
     hasVfq: Boolean = false,
+    showWatchedBadge: Boolean = true,
+    multiRatings: MultiSourceRatings? = null,
+    showRatingLogosInline: Boolean = false,
 ) {
     val strings = LocalAppStrings.current
     val parts = buildList {
         add(if (item.type == MediaType.SERIES) strings.mediaTypeTvShow else strings.mediaTypeMovie)
         item.year?.let { add(it.toString()) }
-        item.runtimeMinutes?.takeIf { it > 0 }?.let { mins ->
-            val h = mins / 60
-            val m = mins % 60
-            if (strings.isFrench) {
-                add(if (h > 0) "${h}h ${m} min" else "$m min")
-            } else {
-                add(if (h > 0) "${h}h ${m}m" else "${m}m")
+        if (item.type != MediaType.SERIES) {
+            item.runtimeMinutes?.takeIf { it > 0 }?.let { mins ->
+                val h = mins / 60
+                val m = mins % 60
+                if (strings.isFrench) {
+                    add(if (h > 0) "${h}h ${m} min" else "$m min")
+                } else {
+                    add(if (h > 0) "${h}h ${m}m" else "${m}m")
+                }
             }
         }
         if (item.genres.isNotEmpty()) {
@@ -1216,11 +1347,81 @@ fun InlineHeroMetadata(
         if (item.isUnreleased) {
             UnreleasedBadge(item.releaseDate)
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
-        } else if (isWatched) {
+        } else if (showWatchedBadge && isWatched) {
             WatchedBadge()
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         }
-        if (item.rating != null && item.rating > 0.0) {
+        if (showRatingLogosInline) {
+            val imdbScore = multiRatings?.imdbScore ?: item.rating?.takeIf { it > 0.0 }
+            val rtScore = multiRatings?.rtCritics ?: multiRatings?.rtAudience
+            val rawTmdbScore = multiRatings?.tmdbScore ?: item.rating?.takeIf { it > 0.0 }
+            // Only show TMDB alongside IMDb when the displayed 1-decimal score actually differs
+            val tmdbScore = rawTmdbScore?.takeIf { t ->
+                imdbScore == null || formatOneDecimal(t) != formatOneDecimal(imdbScore)
+            }
+            var showedAnyRating = false
+
+            if (imdbScore != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Image(
+                        painter = painterResource(Res.drawable.rating_imdb),
+                        contentDescription = "IMDb",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.height(15.dp),
+                    )
+                    Text(
+                        text = formatOneDecimal(imdbScore),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                }
+                showedAnyRating = true
+            }
+            if (rtScore != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Image(
+                        painter = painterResource(Res.drawable.rating_rt),
+                        contentDescription = "Rotten Tomatoes",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.height(16.dp),
+                    )
+                    Text(
+                        text = "$rtScore%",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                }
+                showedAnyRating = true
+            }
+            if (tmdbScore != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Image(
+                        painter = painterResource(Res.drawable.rating_tmdb),
+                        contentDescription = "TMDB",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.height(14.dp),
+                    )
+                    Text(
+                        text = formatOneDecimal(tmdbScore),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                }
+                showedAnyRating = true
+            }
+            if (showedAnyRating) {
+                Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
+            }
+        } else if (item.rating != null && item.rating > 0.0) {
             ImdbRatingBadge(item.rating)
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         }

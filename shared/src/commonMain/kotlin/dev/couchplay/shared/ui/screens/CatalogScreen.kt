@@ -1,9 +1,11 @@
 package dev.couchplay.shared.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,8 +13,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,9 +34,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.data.sources.DiscoverSortOption
+import dev.couchplay.shared.data.sources.TmdbCatalogProvider
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.MediaItem
@@ -40,10 +47,14 @@ import dev.couchplay.shared.ui.CategoryGridSpec
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.components.CrtWarpBackground
 import dev.couchplay.shared.ui.components.FluidShelfSection
+import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
+import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.PosterCard
 import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -65,6 +76,10 @@ fun CatalogScreen(
     category: ContentCategory,
     rows: List<CatalogRow>,
     loading: Boolean,
+    selectedProviderId: String? = null,
+    unwatchedOnly: Boolean = false,
+    onSelectProvider: (String?) -> Unit = {},
+    onToggleUnwatchedOnly: (Boolean) -> Unit = {},
     onLoadMoreRow: (rowId: String) -> Unit,
     onOpenCategoryMore: (CategoryGridSpec) -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
@@ -74,14 +89,24 @@ fun CatalogScreen(
     val strings = LocalAppStrings.current
     val viewStateStore = LocalBrowseViewStateStore.current
     val navCoordinator = LocalTvBrowseNavCoordinator.current
+    val watchedIndex = LocalWatchedIndex.current
+    val axisLock = LocalDesktopScrollAxisLock.current
     val firstCardFocus = remember { FocusRequester() }
-    val nonEmptyRows = remember(rows) { rows.filter { it.items.isNotEmpty() } }
+    val firstFilterFocus = remember { FocusRequester() }
+    val supportsStreamingFilters = category == ContentCategory.MOVIES || category == ContentCategory.TV_SERIES
+    val entryFocusTarget = if (supportsStreamingFilters) firstFilterFocus else firstCardFocus
+    val nonEmptyRows = remember(rows, unwatchedOnly, watchedIndex) {
+        rows.mapNotNull { row ->
+            val items = if (unwatchedOnly) row.items.filterNot { watchedIndex.isWatched(it) } else row.items
+            if (items.isEmpty()) null else row.copy(items = items)
+        }
+    }
     val pendingFocusKey = rememberPendingFocusKeyFor(pageKey)
 
-    DisposableEffect(navCoordinator, firstCardFocus) {
-        navCoordinator.firstContentFocusRequester = firstCardFocus
+    DisposableEffect(navCoordinator, entryFocusTarget) {
+        navCoordinator.firstContentFocusRequester = entryFocusTarget
         onDispose {
-            if (navCoordinator.firstContentFocusRequester === firstCardFocus) {
+            if (navCoordinator.firstContentFocusRequester === entryFocusTarget) {
                 navCoordinator.firstContentFocusRequester = null
             }
         }
@@ -139,12 +164,49 @@ fun CatalogScreen(
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     item(key = "cat_title_$title", contentType = "category_title") {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 28.sp),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 48.dp),
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.displaySmall.copy(fontSize = 28.sp),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 48.dp),
+                            )
+                            if (supportsStreamingFilters) {
+                                val filterRowState = rememberLazyListState()
+                                LazyRow(
+                                    state = filterRowState,
+                                    userScrollEnabled = !axisLock.enabled,
+                                    contentPadding = PaddingValues(horizontal = 48.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fluidHorizontalWheelScroll(filterRowState, axisLock),
+                                ) {
+                                    item(key = "cat_provider_all") {
+                                        CatalogFilterPill(
+                                            label = strings.discoverAllServices,
+                                            selected = selectedProviderId == null,
+                                            modifier = Modifier.focusRequester(firstFilterFocus),
+                                            onClick = { onSelectProvider(null) },
+                                        )
+                                    }
+                                    items(TmdbCatalogProvider.PRIMARY_STREAMING_SERVICES, key = { "cat_prov_${it.id}" }) { svc ->
+                                        CatalogFilterPill(
+                                            label = svc.name,
+                                            selected = selectedProviderId == svc.id,
+                                            onClick = {
+                                                onSelectProvider(if (selectedProviderId == svc.id) null else svc.id)
+                                            },
+                                        )
+                                    }
+                                    item(key = "cat_unwatched_only") {
+                                        CatalogFilterPill(
+                                            label = strings.discoverUnwatchedOnly,
+                                            selected = unwatchedOnly,
+                                            onClick = { onToggleUnwatchedOnly(!unwatchedOnly) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     itemsIndexed(
                         items = nonEmptyRows,
@@ -181,7 +243,7 @@ fun CatalogScreen(
                                             listState.firstVisibleItemScrollOffset,
                                         )
                                         viewStateStore.recordClickedCard(pageKey, moreKey)
-                                        val isFixed = row.id == "tv_airing_next" || row.sourceId == "simkl"
+                                        val isFixed = row.id == "tv_airing_next" || row.sourceId == "simkl" || row.id.startsWith("byw_")
                                         val gridSource = when {
                                             isFixed -> CategoryGridSource.FIXED_LIST
                                             category == ContentCategory.ANIME -> CategoryGridSource.ANILIST_ROW
@@ -246,5 +308,32 @@ fun CatalogScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CatalogFilterPill(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    FocusableSurface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        containerColor = if (selected) Color.White else Color(0xFF171923),
+        focusedContainerColor = Color.White,
+        border = BorderStroke(1.dp, if (selected) Color.White else Color(0x1FFFFFFF)),
+        focusedBorder = BorderStroke(1.5.dp, Color.White),
+        scaleOnFocus = 1.03f,
+    ) { focused ->
+        Text(
+            text = label,
+            color = if (selected || focused) CouchColors.BgVoid else CouchColors.TextSecondary,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+        )
     }
 }

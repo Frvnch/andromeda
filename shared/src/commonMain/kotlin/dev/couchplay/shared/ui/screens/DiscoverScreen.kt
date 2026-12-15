@@ -1,11 +1,14 @@
 package dev.couchplay.shared.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,9 +16,13 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -28,10 +35,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,18 +77,27 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import dev.couchplay.shared.data.sources.BrandEntity
+import dev.couchplay.shared.data.sources.DiscoverDecadeFilter
 import dev.couchplay.shared.data.sources.DiscoverMediaFilter
+import dev.couchplay.shared.data.sources.DiscoverMoodFilter
 import dev.couchplay.shared.data.sources.DiscoverSortOption
+import dev.couchplay.shared.data.sources.DiscoverYearFilter
+import dev.couchplay.shared.data.sources.StreamingServiceChip
 import dev.couchplay.shared.data.sources.TmdbCatalogProvider
+import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.platform.formatOneDecimal
 import dev.couchplay.shared.ui.DiscoverUiState
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
+import dev.couchplay.shared.ui.components.BrandLogoAssets
 import dev.couchplay.shared.ui.components.BrandLogoImage
 import dev.couchplay.shared.ui.components.CrtWarpBackground
 import dev.couchplay.shared.ui.components.FocusableSurface
@@ -95,6 +116,7 @@ import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
 import dev.couchplay.shared.ui.rememberPersistentLazyGridState
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.painterResource
 
 /**
  * CineLite Live TMDB Catalog Discover Tab (SPEC §8, matches 02-discover-catalog.png):
@@ -103,14 +125,36 @@ import kotlinx.coroutines.launch
  * - Genre filter strip: 24 TMDB genres + All Genres + left/right scroll arrow buttons
  * - Infinite vertical poster grid with title, IMDb star rating, year, and Movie/Series label
  */
+private enum class OpenDiscoverDropdown {
+    GENRE,
+    YEAR,
+    SERVICE,
+    COUNTRY,
+    RATING,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiscoverScreen(
     uiState: DiscoverUiState,
     items: List<MediaItem>,
+    becauseYouWatchedRows: List<CatalogRow> = emptyList(),
     brandLogos: Map<String, String> = emptyMap(),
     loading: Boolean,
     showQuebecFilmsSetting: Boolean = false,
-    onFilterChanged: (DiscoverMediaFilter, DiscoverSortOption, Int?, Boolean) -> Unit,
+    onFilterChanged: (
+        DiscoverMediaFilter,
+        DiscoverSortOption,
+        Int?,
+        Boolean,
+        String?,
+        DiscoverMoodFilter?,
+        DiscoverYearFilter?,
+        String?,
+        String?,
+        Double?,
+    ) -> Unit,
+    onToggleUnwatchedOnly: (Boolean) -> Unit = {},
     onEnsureLoaded: () -> Unit = {},
     onLoadNextPage: () -> Unit,
     onOpenBrand: (BrandEntity) -> Unit,
@@ -123,6 +167,7 @@ fun DiscoverScreen(
     val viewStateStore = LocalBrowseViewStateStore.current
     val navCoordinator = LocalTvBrowseNavCoordinator.current
     val topFilterFocus = remember { FocusRequester() }
+    var openDropdown by remember { mutableStateOf<OpenDiscoverDropdown?>(null) }
 
     DisposableEffect(navCoordinator, topFilterFocus) {
         navCoordinator.firstContentFocusRequester = topFilterFocus
@@ -133,11 +178,43 @@ fun DiscoverScreen(
         }
     }
 
-    val mediaFilter = uiState.mediaFilter
+    val mediaFilter = if (uiState.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
+        DiscoverMediaFilter.ALL
+    } else {
+        uiState.mediaFilter
+    }
     val sortOption = uiState.sortOption
     val selectedGenreId = uiState.selectedGenreId
     val quebecOnly = uiState.quebecOnly && showQuebecFilmsSetting
-    val isBrandsMode = mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS
+    val selectedProviderId = uiState.selectedProviderId
+    val selectedMood = uiState.selectedMood
+    val selectedYearFilter = uiState.selectedYearFilter
+    val selectedCountryCode = uiState.selectedCountryCode
+    val selectedLanguageCode = uiState.selectedLanguageCode
+    val selectedMinRating = uiState.selectedMinRating
+    val unwatchedOnly = uiState.unwatchedOnly
+    val watchedIndex = LocalWatchedIndex.current
+    val visibleItems = remember(items, unwatchedOnly, watchedIndex) {
+        if (unwatchedOnly) items.filterNot { watchedIndex.isWatched(it) } else items
+    }
+    val hasActiveFilter = selectedGenreId != null ||
+        quebecOnly ||
+        selectedProviderId != null ||
+        selectedMood != null ||
+        selectedYearFilter != null ||
+        !selectedCountryCode.isNullOrBlank() ||
+        !selectedLanguageCode.isNullOrBlank() ||
+        selectedMinRating != null
+    val activeBywRow = remember(becauseYouWatchedRows, mediaFilter, hasActiveFilter) {
+        if (hasActiveFilter) null
+        else becauseYouWatchedRows.firstOrNull { row ->
+            row.items.isNotEmpty() && when (mediaFilter) {
+                DiscoverMediaFilter.MOVIES -> row.mediaType == MediaType.MOVIE
+                DiscoverMediaFilter.TV_SHOWS -> row.mediaType == MediaType.SERIES
+                else -> true
+            }
+        }
+    }
     val showQuebecFilmsFilter = showQuebecFilmsSetting &&
         (mediaFilter == DiscoverMediaFilter.MOVIES || mediaFilter == DiscoverMediaFilter.ALL)
     val showQuebecTvFilter = showQuebecFilmsSetting &&
@@ -147,11 +224,10 @@ fun DiscoverScreen(
     }
 
     // Guarantee Discover automatically triggers an initial load if mounted with empty items
-    // (e.g., after preference change, profile switch, or settings reset) without looping offline.
     var autoLoadRequestedForKey by remember { mutableStateOf<String?>(null) }
-    val filterLoadKey = "${mediaFilter.name}:${sortOption.name}:${selectedGenreId ?: "all"}:$quebecOnly"
-    LaunchedEffect(filterLoadKey, isBrandsMode, items.isEmpty(), loading) {
-        if (!isBrandsMode && items.isEmpty() && !loading && autoLoadRequestedForKey != filterLoadKey) {
+    val filterLoadKey = "${mediaFilter.name}:${sortOption.name}:${selectedGenreId ?: "all"}:$quebecOnly:${selectedProviderId ?: "all"}:${selectedMood?.id ?: "none"}:${selectedYearFilter?.cacheKey ?: "any"}:${selectedCountryCode ?: "any"}:${selectedLanguageCode ?: "any"}:${selectedMinRating ?: "any"}"
+    LaunchedEffect(filterLoadKey, items.isEmpty(), loading) {
+        if (items.isEmpty() && !loading && autoLoadRequestedForKey != filterLoadKey) {
             autoLoadRequestedForKey = filterLoadKey
             onEnsureLoaded()
         } else if (items.isNotEmpty() && autoLoadRequestedForKey == filterLoadKey) {
@@ -161,48 +237,74 @@ fun DiscoverScreen(
 
     val pageKey = "tab_${NavTab.DISCOVER.name}"
     val pendingFocusKey = rememberPendingFocusKeyFor(pageKey)
-    val genreListState = rememberLazyListState()
     val axisLock = LocalDesktopScrollAxisLock.current
-
-    // Keep the preserved active filter pill scrolled into view when switching Movies <-> TV Shows
-    LaunchedEffect(mediaFilter, selectedGenreId, quebecOnly, showQuebecFilmsFilter, showQuebecTvFilter) {
-        if (isBrandsMode) return@LaunchedEffect
-        val hasQuebecPill = showQuebecFilmsFilter || showQuebecTvFilter
-        val targetIndex = when {
-            quebecOnly && hasQuebecPill -> 1
-            selectedGenreId != null -> {
-                val gIdx = displayedGenres.indexOfFirst { it.id == selectedGenreId }
-                if (gIdx >= 0) (if (hasQuebecPill) 2 else 1) + gIdx else 0
-            }
-            else -> 0
-        }
-        val visibleIndices = genreListState.layoutInfo.visibleItemsInfo.map { it.index }
-        if (visibleIndices.isNotEmpty() && targetIndex !in visibleIndices) {
-            runCatching { genreListState.animateScrollToItem((targetIndex - 1).coerceAtLeast(0)) }
-        }
-    }
-
-    if (isTv) {
-        DisposableEffect(navCoordinator, genreListState) {
-            val unregister = navCoordinator.registerCarouselReset {
-                if (genreListState.firstVisibleItemIndex != 0 || genreListState.firstVisibleItemScrollOffset != 0) {
-                    scope.launch { runCatching { genreListState.scrollToItem(0, 0) } }
-                }
-            }
-            onDispose { unregister() }
-        }
-    }
 
     fun triggerReload(
         nextFilter: DiscoverMediaFilter = mediaFilter,
         nextSort: DiscoverSortOption = sortOption,
         nextGenre: Int? = selectedGenreId,
-        nextQuebec: Boolean = false,
+        nextQuebec: Boolean = quebecOnly,
+        nextProvider: String? = selectedProviderId,
+        nextMood: DiscoverMoodFilter? = selectedMood,
+        nextYear: DiscoverYearFilter? = selectedYearFilter,
+        nextCountry: String? = selectedCountryCode,
+        nextLanguage: String? = selectedLanguageCode,
+        nextMinRating: Double? = selectedMinRating,
     ) {
         val effectiveQuebec = nextQuebec && showQuebecFilmsSetting &&
             (nextFilter == DiscoverMediaFilter.MOVIES || nextFilter == DiscoverMediaFilter.TV_SHOWS)
         val effectiveGenre = if (effectiveQuebec) null else nextGenre
-        onFilterChanged(nextFilter, nextSort, effectiveGenre, effectiveQuebec)
+        val effectiveMood = if (nextMood == DiscoverMoodFilter.UNDER_95_MINS && nextFilter == DiscoverMediaFilter.TV_SHOWS) {
+            null
+        } else {
+            nextMood
+        }
+        val effectiveSort = if (nextSort == DiscoverSortOption.SHORTEST_RUNTIME && nextFilter == DiscoverMediaFilter.TV_SHOWS) {
+            DiscoverSortOption.MOST_POPULAR
+        } else {
+            nextSort
+        }
+        onFilterChanged(
+            nextFilter,
+            effectiveSort,
+            effectiveGenre,
+            effectiveQuebec,
+            nextProvider,
+            effectiveMood,
+            nextYear,
+            nextCountry,
+            nextLanguage,
+            nextMinRating,
+        )
+    }
+
+    val genrePillLabel = when {
+        quebecOnly && mediaFilter == DiscoverMediaFilter.TV_SHOWS -> strings.discoverQuebecTv
+        quebecOnly -> strings.discoverQuebecFilms
+        selectedGenreId != null -> displayedGenres.firstOrNull { it.id == selectedGenreId }?.let {
+            if (strings.isFrench) it.nameFr else it.nameEn
+        } ?: strings.discoverPillGenre
+        else -> strings.discoverPillGenre
+    }
+    val yearPillLabel = when (selectedYearFilter) {
+        is DiscoverYearFilter.ExactYear -> selectedYearFilter.year.toString()
+        is DiscoverYearFilter.Decade -> "${selectedYearFilter.decadeStart}s"
+        is DiscoverYearFilter.Before1970 -> strings.discoverBefore1970
+        null -> strings.discoverPillYear
+    }
+    val servicePillLabel = TmdbCatalogProvider.findBrandById(selectedProviderId)?.name
+        ?: TmdbCatalogProvider.streamingServiceById(selectedProviderId)?.name
+        ?: strings.discoverPillService
+    val countryPillLabel = selectedCountryCode?.let { code ->
+        TmdbCatalogProvider.DISCOVER_COUNTRIES.firstOrNull { it.code == code }?.let {
+            if (strings.isFrench) it.nameFr else it.nameEn
+        }
+    } ?: strings.discoverPillCountry
+    val ratingPillLabel = when {
+        selectedMood == DiscoverMoodFilter.HIDDEN_GEMS -> strings.discoverMoodHiddenGems
+        selectedMood == DiscoverMoodFilter.UNDER_95_MINS -> strings.discoverMoodUnder95
+        selectedMinRating != null -> "${selectedMinRating.toInt()}+"
+        else -> strings.discoverPillRating
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -213,7 +315,7 @@ fun DiscoverScreen(
                 .fillMaxSize()
                 .padding(top = if (isTv) 72.dp else 80.dp),
         ) {
-            // Header row: Left title + Right filter & sort controls
+            // Header row: Left title + Right All | Movies | TV Shows & Sort controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -276,10 +378,10 @@ fun DiscoverScreen(
                             DiscoverMediaFilter.ALL to strings.discoverAll,
                             DiscoverMediaFilter.MOVIES to strings.discoverMovies,
                             DiscoverMediaFilter.TV_SHOWS to strings.discoverTvShows,
-                            DiscoverMediaFilter.NETWORKS_STUDIOS to strings.discoverNetworks,
                         ),
                         selected = mediaFilter,
                         onSelect = { next ->
+                            openDropdown = null
                             val preserveQuebec = quebecOnly && showQuebecFilmsSetting &&
                                 (next == DiscoverMediaFilter.MOVIES || next == DiscoverMediaFilter.TV_SHOWS)
                             val nextGenre = if (preserveQuebec) {
@@ -295,18 +397,20 @@ fun DiscoverScreen(
                         },
                         activeItemFocusRequester = topFilterFocus,
                     )
-                    if (!isBrandsMode) {
-                        TvActionButton(
-                            label = discoverSortLabel(sortOption, strings),
-                            leadingIcon = Icons.Rounded.FilterList,
-                            compact = true,
-                            onClick = {
-                                val entries = DiscoverSortOption.entries
-                                val next = entries[(entries.indexOf(sortOption) + 1) % entries.size]
-                                triggerReload(nextSort = next, nextQuebec = quebecOnly)
-                            },
-                        )
-                    }
+                    TvActionButton(
+                        label = discoverSortLabel(sortOption, strings),
+                        leadingIcon = Icons.Rounded.FilterList,
+                        compact = true,
+                        onClick = {
+                            openDropdown = null
+                            val entries = DiscoverSortOption.entries.filter { opt ->
+                                mediaFilter != DiscoverMediaFilter.TV_SHOWS || opt != DiscoverSortOption.SHORTEST_RUNTIME
+                            }
+                            val curIdx = entries.indexOf(sortOption).coerceAtLeast(0)
+                            val next = entries[(curIdx + 1) % entries.size]
+                            triggerReload(nextSort = next)
+                        },
+                    )
                 }
             }
 
@@ -317,248 +421,237 @@ fun DiscoverScreen(
             )
             Spacer(Modifier.height(12.dp))
 
-            if (!isBrandsMode) {
-                // Genre Filter Strip header + left/right scroll arrows
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 44.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            // Sleek Dropdown Filter Pill Bar (Genre, Year, Service, Country, Language, Rating + Unwatched Only)
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 44.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // 1. Genre dropdown pill
+                DiscoverDropdownPill(
+                    label = genrePillLabel,
+                    active = selectedGenreId != null || quebecOnly,
+                    expanded = openDropdown == OpenDiscoverDropdown.GENRE,
+                    onToggle = {
+                        openDropdown = if (openDropdown == OpenDiscoverDropdown.GENRE) null else OpenDiscoverDropdown.GENRE
+                    },
+                    onDismiss = { if (openDropdown == OpenDiscoverDropdown.GENRE) openDropdown = null },
                 ) {
-                    Text(
-                        text = "${strings.discoverFilterGenre} (${displayedGenres.size} ${strings.discoverAvailableLabel})",
-                        color = CouchColors.TextMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.sp,
+                    GenreDropdownContent(
+                        genres = displayedGenres,
+                        selectedGenreId = selectedGenreId,
+                        quebecOnly = quebecOnly,
+                        showQuebecFilms = showQuebecFilmsFilter,
+                        showQuebecTv = showQuebecTvFilter,
+                        mediaFilter = mediaFilter,
+                        onSelectAny = {
+                            openDropdown = null
+                            triggerReload(nextGenre = null, nextQuebec = false)
+                        },
+                        onSelectQuebec = { targetFilter ->
+                            openDropdown = null
+                            triggerReload(nextFilter = targetFilter, nextGenre = null, nextQuebec = true)
+                        },
+                        onSelectGenre = { gid ->
+                            openDropdown = null
+                            triggerReload(nextGenre = gid, nextQuebec = false)
+                        },
                     )
-                    if (!isTv) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            GenreScrollArrow(Icons.Rounded.ChevronLeft) {
-                                scope.launch {
-                                    val target = (genreListState.firstVisibleItemIndex - 4).coerceAtLeast(0)
-                                    genreListState.animateScrollToItem(target)
-                                }
-                            }
-                            GenreScrollArrow(Icons.Rounded.ChevronRight) {
-                                scope.launch {
-                                    val target = (genreListState.firstVisibleItemIndex + 4)
-                                        .coerceAtMost(displayedGenres.size)
-                                    genreListState.animateScrollToItem(target)
-                                }
-                            }
-                        }
-                    }
                 }
 
-                Spacer(Modifier.height(8.dp))
-
-                // Scrollable 24-genre pill strip
-                LazyRow(
-                    state = genreListState,
-                    userScrollEnabled = !axisLock.enabled,
-                    contentPadding = PaddingValues(
-                        start = 44.dp,
-                        end = 44.dp,
-                        top = if (isTv) 6.dp else 2.dp,
-                        bottom = if (isTv) 6.dp else 2.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fluidHorizontalWheelScroll(genreListState, axisLock),
+                // 2. Year dropdown pill
+                DiscoverDropdownPill(
+                    label = yearPillLabel,
+                    active = selectedYearFilter != null,
+                    expanded = openDropdown == OpenDiscoverDropdown.YEAR,
+                    onToggle = {
+                        openDropdown = if (openDropdown == OpenDiscoverDropdown.YEAR) null else OpenDiscoverDropdown.YEAR
+                    },
+                    onDismiss = { if (openDropdown == OpenDiscoverDropdown.YEAR) openDropdown = null },
                 ) {
-                    item(key = "genre_all") {
-                        GenreChipButton(
-                            label = strings.discoverAllGenres,
-                            selected = selectedGenreId == null && !quebecOnly,
-                            onClick = { triggerReload(nextGenre = null, nextQuebec = false) },
-                        )
-                    }
-                    if (showQuebecFilmsFilter) {
-                        item(key = "filter_quebec_films") {
-                            GenreChipButton(
-                                label = strings.discoverQuebecFilms,
-                                selected = quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES,
-                                onClick = {
-                                    if (quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES) {
-                                        triggerReload(
-                                            nextFilter = DiscoverMediaFilter.MOVIES,
-                                            nextGenre = null,
-                                            nextQuebec = false,
-                                        )
-                                    } else {
-                                        triggerReload(
-                                            nextFilter = DiscoverMediaFilter.MOVIES,
-                                            nextGenre = null,
-                                            nextQuebec = true,
-                                        )
-                                    }
-                                },
-                            )
-                        }
-                    }
-                    if (showQuebecTvFilter) {
-                        item(key = "filter_quebec_tv") {
-                            GenreChipButton(
-                                label = strings.discoverQuebecTv,
-                                selected = quebecOnly && mediaFilter == DiscoverMediaFilter.TV_SHOWS,
-                                onClick = {
-                                    if (quebecOnly && mediaFilter == DiscoverMediaFilter.TV_SHOWS) {
-                                        triggerReload(
-                                            nextFilter = DiscoverMediaFilter.TV_SHOWS,
-                                            nextGenre = null,
-                                            nextQuebec = false,
-                                        )
-                                    } else {
-                                        triggerReload(
-                                            nextFilter = DiscoverMediaFilter.TV_SHOWS,
-                                            nextGenre = null,
-                                            nextQuebec = true,
-                                        )
-                                    }
-                                },
-                            )
-                        }
-                    }
-                    items(displayedGenres, key = { it.id }) { g ->
-                        GenreChipButton(
-                            label = if (strings.isFrench) g.nameFr else g.nameEn,
-                            selected = selectedGenreId == g.id && !quebecOnly,
-                            onClick = { triggerReload(nextGenre = g.id, nextQuebec = false) },
-                        )
-                    }
+                    YearDropdownContent(
+                        selectedYearFilter = selectedYearFilter,
+                        onSelect = { nextYear ->
+                            openDropdown = null
+                            triggerReload(nextYear = nextYear)
+                        },
+                    )
                 }
 
-                Spacer(Modifier.height(16.dp))
+                // 3. Service dropdown pill (replaces Networks & Studios tab)
+                DiscoverDropdownPill(
+                    label = servicePillLabel,
+                    active = selectedProviderId != null,
+                    expanded = openDropdown == OpenDiscoverDropdown.SERVICE,
+                    onToggle = {
+                        openDropdown = if (openDropdown == OpenDiscoverDropdown.SERVICE) null else OpenDiscoverDropdown.SERVICE
+                    },
+                    onDismiss = { if (openDropdown == OpenDiscoverDropdown.SERVICE) openDropdown = null },
+                ) {
+                    ServiceDropdownContent(
+                        selectedProviderId = selectedProviderId,
+                        onSelect = { provId ->
+                            openDropdown = null
+                            triggerReload(nextProvider = provId)
+                        },
+                    )
+                }
+
+                // 4. Country dropdown pill
+                DiscoverDropdownPill(
+                    label = countryPillLabel,
+                    active = !selectedCountryCode.isNullOrBlank(),
+                    expanded = openDropdown == OpenDiscoverDropdown.COUNTRY,
+                    onToggle = {
+                        openDropdown = if (openDropdown == OpenDiscoverDropdown.COUNTRY) null else OpenDiscoverDropdown.COUNTRY
+                    },
+                    onDismiss = { if (openDropdown == OpenDiscoverDropdown.COUNTRY) openDropdown = null },
+                ) {
+                    CountryDropdownContent(
+                        selectedCode = selectedCountryCode,
+                        onSelect = { code ->
+                            openDropdown = null
+                            triggerReload(nextCountry = code, nextQuebec = false)
+                        },
+                    )
+                }
+
+                // 5. Rating dropdown pill (Any, 6+, 7+, 8+, Hidden Gems, Under 95 mins)
+                DiscoverDropdownPill(
+                    label = ratingPillLabel,
+                    active = selectedMinRating != null || selectedMood != null,
+                    expanded = openDropdown == OpenDiscoverDropdown.RATING,
+                    onToggle = {
+                        openDropdown = if (openDropdown == OpenDiscoverDropdown.RATING) null else OpenDiscoverDropdown.RATING
+                    },
+                    onDismiss = { if (openDropdown == OpenDiscoverDropdown.RATING) openDropdown = null },
+                ) {
+                    RatingDropdownContent(
+                        selectedMinRating = selectedMinRating,
+                        selectedMood = selectedMood,
+                        showUnder95 = mediaFilter != DiscoverMediaFilter.TV_SHOWS,
+                        onSelectRating = { minR ->
+                            openDropdown = null
+                            triggerReload(nextMinRating = minR, nextMood = null)
+                        },
+                        onSelectMood = { mood ->
+                            openDropdown = null
+                            triggerReload(nextMinRating = null, nextMood = mood)
+                        },
+                    )
+                }
+
+                // 7. Unwatched Only toggle pill
+                GenreChipButton(
+                    label = strings.discoverUnwatchedOnly,
+                    selected = unwatchedOnly,
+                    onClick = {
+                        openDropdown = null
+                        onToggleUnwatchedOnly(!unwatchedOnly)
+                    },
+                )
+
+                // Quick Reset pill when any filter is active
+                if (hasActiveFilter || unwatchedOnly) {
+                    FocusableSurface(
+                        onClick = {
+                            openDropdown = null
+                            if (unwatchedOnly) onToggleUnwatchedOnly(false)
+                            triggerReload(
+                                nextGenre = null,
+                                nextQuebec = false,
+                                nextProvider = null,
+                                nextMood = null,
+                                nextYear = null,
+                                nextCountry = null,
+                                nextLanguage = null,
+                                nextMinRating = null,
+                            )
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        containerColor = Color(0x22FFFFFF),
+                        focusedContainerColor = Color.White,
+                        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                        focusedBorder = BorderStroke(1.5.dp, Color.White),
+                        scaleOnFocus = 1.03f,
+                    ) { focused ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = if (focused) CouchColors.BgVoid else Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = strings.discoverResetFilters,
+                                color = if (focused) CouchColors.BgVoid else Color.White.copy(alpha = 0.85f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
             }
 
-            if (isBrandsMode) {
-                val brandsGridState = rememberPersistentLazyGridState(
-                    key = "${pageKey}::brands",
-                    itemCount = TmdbCatalogProvider.STREAMING_NETWORKS.size + TmdbCatalogProvider.FILM_STUDIOS.size,
-                )
-                DisposableEffect(navCoordinator, brandsGridState, isTv) {
-                    val scrollTopHandler: () -> Unit = {
-                        if (isTv && (brandsGridState.firstVisibleItemIndex != 0 || brandsGridState.firstVisibleItemScrollOffset != 0)) {
-                            scope.launch { brandsGridState.scrollToItem(0, 0) }
-                        }
-                    }
-                    navCoordinator.onScrollToTop = scrollTopHandler
-                    onDispose {
-                        if (navCoordinator.onScrollToTop === scrollTopHandler) navCoordinator.onScrollToTop = null
-                    }
-                }
-                LaunchedEffect(brandsGridState, navCoordinator) {
-                    snapshotFlow {
-                        brandsGridState.firstVisibleItemIndex == 0 && brandsGridState.firstVisibleItemScrollOffset <= 40
-                    }.collect { atTop ->
-                        if (atTop) navCoordinator.onScrolledToTop?.invoke()
-                        else navCoordinator.onScrolledBelowTop?.invoke()
-                    }
-                }
-                LazyVerticalGrid(
-                    state = brandsGridState,
-                    columns = GridCells.Adaptive(210.dp),
-                    contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 6.dp, bottom = 48.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    item(key = "hdr_streaming_networks", span = { GridItemSpan(maxLineSpan) }) {
-                        Text(
-                            text = strings.discoverStreamingNetworks,
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
-                            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
-                        )
-                    }
-                    items(
-                        items = TmdbCatalogProvider.STREAMING_NETWORKS,
-                        key = { it.id },
-                        contentType = { "brand_card" },
-                    ) { brand ->
-                        val cardKey = "brand_${brand.id}"
-                        val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
-                        BrandLogoCard(
-                            brand = brand,
-                            logoUrl = brandLogos[brand.id],
-                            focusRequester = restoreFocus,
-                            onClick = {
-                                viewStateStore.saveScrollPosition(
-                                    "${pageKey}::brands",
-                                    brandsGridState.firstVisibleItemIndex,
-                                    brandsGridState.firstVisibleItemScrollOffset,
-                                )
-                                viewStateStore.recordClickedCard(pageKey, cardKey)
-                                onOpenBrand(brand)
-                            },
-                        )
-                    }
-                    item(key = "hdr_film_studios", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
-                        Text(
-                            text = strings.discoverFilmStudios,
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
-                            modifier = Modifier.padding(top = 18.dp, bottom = 2.dp),
-                        )
-                    }
-                    items(
-                        items = TmdbCatalogProvider.FILM_STUDIOS,
-                        key = { it.id },
-                        contentType = { "brand_card" },
-                    ) { brand ->
-                        val cardKey = "brand_${brand.id}"
-                        val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
-                        BrandLogoCard(
-                            brand = brand,
-                            logoUrl = brandLogos[brand.id],
-                            focusRequester = restoreFocus,
-                            onClick = {
-                                viewStateStore.saveScrollPosition(
-                                    "${pageKey}::brands",
-                                    brandsGridState.firstVisibleItemIndex,
-                                    brandsGridState.firstVisibleItemScrollOffset,
-                                )
-                                viewStateStore.recordClickedCard(pageKey, cardKey)
-                                onOpenBrand(brand)
-                            },
-                        )
-                    }
-                }
-            } else when {
-                loading && items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Spacer(Modifier.height(14.dp))
+
+            when {
+                loading && visibleItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
                 }
-                items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                visibleItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(strings.discoverNoResults, color = CouchColors.TextSecondary)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            TvActionButton(
-                                label = strings.retryBtn,
-                                primary = true,
-                                compact = true,
-                                onClick = {
-                                    autoLoadRequestedForKey = null
-                                    triggerReload(mediaFilter, sortOption, selectedGenreId, quebecOnly)
-                                },
-                            )
+                            if (unwatchedOnly && uiState.hasMore && items.isNotEmpty()) {
+                                TvActionButton(
+                                    label = strings.loadMoreBtn,
+                                    primary = true,
+                                    compact = true,
+                                    onClick = onLoadNextPage,
+                                )
+                            } else {
+                                TvActionButton(
+                                    label = strings.retryBtn,
+                                    primary = true,
+                                    compact = true,
+                                    onClick = {
+                                        autoLoadRequestedForKey = null
+                                        triggerReload()
+                                    },
+                                )
+                            }
                             if (mediaFilter != DiscoverMediaFilter.ALL ||
                                 sortOption != DiscoverSortOption.MOST_POPULAR ||
-                                selectedGenreId != null ||
-                                quebecOnly
+                                hasActiveFilter ||
+                                unwatchedOnly
                             ) {
                                 TvActionButton(
                                     label = strings.discoverResetFilters,
                                     compact = true,
                                     onClick = {
                                         autoLoadRequestedForKey = null
+                                        if (unwatchedOnly) onToggleUnwatchedOnly(false)
                                         triggerReload(
                                             nextFilter = DiscoverMediaFilter.ALL,
                                             nextSort = DiscoverSortOption.MOST_POPULAR,
                                             nextGenre = null,
                                             nextQuebec = false,
+                                            nextProvider = null,
+                                            nextMood = null,
+                                            nextYear = null,
+                                            nextCountry = null,
+                                            nextLanguage = null,
+                                            nextMinRating = null,
                                         )
                                     },
                                 )
@@ -567,7 +660,7 @@ fun DiscoverScreen(
                     }
                 }
                 else -> {
-                    val gridState = rememberPersistentLazyGridState(key = pageKey, itemCount = items.size)
+                    val gridState = rememberPersistentLazyGridState(key = pageKey, itemCount = visibleItems.size)
                     DisposableEffect(navCoordinator, gridState, isTv) {
                         val scrollTopHandler: () -> Unit = {
                             if (isTv && (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)) {
@@ -587,7 +680,7 @@ fun DiscoverScreen(
                             else navCoordinator.onScrolledBelowTop?.invoke()
                         }
                     }
-                    LaunchedEffect(mediaFilter, sortOption, selectedGenreId, quebecOnly) {
+                    LaunchedEffect(filterLoadKey) {
                         val saved = viewStateStore.getScrollPosition(pageKey)
                         if (saved.index == 0 && saved.offset == 0 &&
                             (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)
@@ -602,13 +695,54 @@ fun DiscoverScreen(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
+                        if (activeBywRow != null) {
+                            item(key = "discover_byw_${activeBywRow.id}", span = { GridItemSpan(maxLineSpan) }, contentType = "byw_shelf") {
+                                val bywItems = remember(activeBywRow.items, unwatchedOnly, watchedIndex) {
+                                    if (unwatchedOnly) activeBywRow.items.filterNot { watchedIndex.isWatched(it) } else activeBywRow.items
+                                }
+                                if (bywItems.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = activeBywRow.title,
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White,
+                                        )
+                                        val bywListState = rememberLazyListState()
+                                        LazyRow(
+                                            state = bywListState,
+                                            userScrollEnabled = !axisLock.enabled,
+                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                            modifier = Modifier.fluidHorizontalWheelScroll(bywListState, axisLock),
+                                        ) {
+                                            items(
+                                                items = bywItems.take(16),
+                                                key = { "byw_${it.type}:${it.canonicalKey()}" },
+                                                contentType = { "poster_card" },
+                                            ) { media ->
+                                                VerticalDiscoverPosterCard(
+                                                    item = media,
+                                                    onClick = { onOpenDetail(media) },
+                                                    modifier = Modifier.width(152.dp),
+                                                )
+                                            }
+                                        }
+                                        HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(top = 6.dp))
+                                    }
+                                }
+                            }
+                        }
                         itemsIndexed(
-                            items = items,
+                            items = visibleItems,
                             key = { _, m -> "${m.type}:${m.canonicalKey()}" },
                             contentType = { _, _ -> "poster_card" },
                         ) { index, media ->
-                            if (uiState.hasMore && index >= items.size - 6 && !loading && !uiState.loadingMore) {
-                                LaunchedEffect(items.size, filterLoadKey) { onLoadNextPage() }
+                            if (uiState.hasMore && index >= visibleItems.size - 6 && !loading && !uiState.loadingMore) {
+                                LaunchedEffect(visibleItems.size, filterLoadKey) { onLoadNextPage() }
                             }
                             val cardKey = "card_${media.type}:${media.canonicalKey()}"
                             val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
@@ -653,6 +787,471 @@ fun DiscoverScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DiscoverDropdownPill(
+    label: String,
+    active: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onDismiss: () -> Unit,
+    dropdownContent: @Composable () -> Unit,
+) {
+    Box {
+        FocusableSurface(
+            onClick = onToggle,
+            shape = RoundedCornerShape(999.dp),
+            containerColor = when {
+                expanded -> Color(0xFF2B2E3D)
+                active -> Color.White
+                else -> Color(0xFF171923)
+            },
+            focusedContainerColor = Color.White,
+            border = BorderStroke(
+                1.dp,
+                when {
+                    expanded || active -> Color.White.copy(alpha = 0.85f)
+                    else -> Color(0x24FFFFFF)
+                },
+            ),
+            focusedBorder = BorderStroke(1.5.dp, Color.White),
+            scaleOnFocus = 1.03f,
+        ) { focused ->
+            val fg = when {
+                focused -> CouchColors.BgVoid
+                active && !expanded -> CouchColors.BgVoid
+                expanded -> Color.White
+                else -> CouchColors.TextSecondary
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = label,
+                    color = fg,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (active || expanded) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        if (expanded) {
+            Popup(
+                alignment = Alignment.TopStart,
+                offset = IntOffset(0, 44),
+                onDismissRequest = onDismiss,
+                properties = PopupProperties(focusable = true),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xF214161F))
+                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
+                        .padding(10.dp),
+                ) {
+                    dropdownContent()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DropdownOptionCell(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    leadingBadge: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    FocusableSurface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        containerColor = if (selected) Color(0x24FFFFFF) else Color.Transparent,
+        focusedContainerColor = Color(0x36FFFFFF),
+        border = BorderStroke(0.dp, Color.Transparent),
+        focusedBorder = BorderStroke(1.dp, Color.White.copy(alpha = 0.85f)),
+        scaleOnFocus = 1.01f,
+    ) { _ ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                leadingBadge?.invoke()
+                Text(
+                    text = label,
+                    color = if (selected) Color.White else Color.White.copy(alpha = 0.82f),
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GenreDropdownContent(
+    genres: List<dev.couchplay.shared.data.sources.TmdbGenreChip>,
+    selectedGenreId: Int?,
+    quebecOnly: Boolean,
+    showQuebecFilms: Boolean,
+    showQuebecTv: Boolean,
+    mediaFilter: DiscoverMediaFilter,
+    onSelectAny: () -> Unit,
+    onSelectQuebec: (DiscoverMediaFilter) -> Unit,
+    onSelectGenre: (Int) -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val entries = buildList<Triple<String, Boolean, () -> Unit>> {
+        add(Triple(strings.discoverAnyGenre, selectedGenreId == null && !quebecOnly, onSelectAny))
+        if (showQuebecFilms) {
+            add(Triple(strings.discoverQuebecFilms, quebecOnly && mediaFilter == DiscoverMediaFilter.MOVIES) {
+                onSelectQuebec(DiscoverMediaFilter.MOVIES)
+            })
+        }
+        if (showQuebecTv) {
+            add(Triple(strings.discoverQuebecTv, quebecOnly && mediaFilter == DiscoverMediaFilter.TV_SHOWS) {
+                onSelectQuebec(DiscoverMediaFilter.TV_SHOWS)
+            })
+        }
+        genres.forEach { g ->
+            add(Triple(if (strings.isFrench) g.nameFr else g.nameEn, !quebecOnly && selectedGenreId == g.id) {
+                onSelectGenre(g.id)
+            })
+        }
+    }
+    Column(
+        modifier = Modifier
+            .width(340.dp)
+            .heightIn(max = 420.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        entries.chunked(2).forEach { pair ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                pair.forEach { (lbl, sel, act) ->
+                    DropdownOptionCell(
+                        label = lbl,
+                        selected = sel,
+                        onClick = act,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun YearDropdownContent(
+    selectedYearFilter: DiscoverYearFilter?,
+    onSelect: (DiscoverYearFilter?) -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val decades = listOf(2020, 2010, 2000, 1990, 1980, 1970)
+    var activeDecade by remember(selectedYearFilter) {
+        val init = when (selectedYearFilter) {
+            is DiscoverYearFilter.Decade -> selectedYearFilter.decadeStart
+            is DiscoverYearFilter.ExactYear -> ((selectedYearFilter.year / 10) * 10).coerceIn(1970, 2020)
+            else -> 2020
+        }
+        mutableStateOf(init)
+    }
+    val yearsInDecade = remember(activeDecade) {
+        val maxYear = if (activeDecade == 2020) 2026 else activeDecade + 9
+        (maxYear downTo activeDecade).toList()
+    }
+
+    Column(
+        modifier = Modifier.width(330.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Decade tabs across the top
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            decades.forEach { dec ->
+                val isTab = activeDecade == dec
+                FocusableSurface(
+                    onClick = { activeDecade = dec },
+                    shape = RoundedCornerShape(8.dp),
+                    containerColor = if (isTab) Color(0x28FFFFFF) else Color.Transparent,
+                    focusedContainerColor = Color(0x38FFFFFF),
+                    border = BorderStroke(0.dp, Color.Transparent),
+                    focusedBorder = BorderStroke(1.dp, Color.White),
+                ) { _ ->
+                    Text(
+                        text = "${dec}s",
+                        color = if (isTab) Color.White else CouchColors.TextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = if (isTab) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = Color(0x18FFFFFF))
+
+        // "All 2020s" button
+        DropdownOptionCell(
+            label = "${strings.discoverAllDecadePrefix} ${activeDecade}s",
+            selected = selectedYearFilter == DiscoverYearFilter.Decade(activeDecade),
+            onClick = { onSelect(DiscoverYearFilter.Decade(activeDecade)) },
+        )
+
+        // 3-column year grid
+        yearsInDecade.chunked(3).forEach { rowYears ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                rowYears.forEach { yr ->
+                    DropdownOptionCell(
+                        label = yr.toString(),
+                        selected = selectedYearFilter == DiscoverYearFilter.ExactYear(yr),
+                        onClick = { onSelect(DiscoverYearFilter.ExactYear(yr)) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                repeat(3 - rowYears.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+
+        HorizontalDivider(color = Color(0x18FFFFFF))
+
+        // Bottom row: Before 1970 + Any year
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            DropdownOptionCell(
+                label = strings.discoverBefore1970,
+                selected = selectedYearFilter == DiscoverYearFilter.Before1970,
+                onClick = { onSelect(DiscoverYearFilter.Before1970) },
+                modifier = Modifier.weight(1f),
+            )
+            DropdownOptionCell(
+                label = strings.discoverAnyYear,
+                selected = selectedYearFilter == null,
+                onClick = { onSelect(null) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServiceDropdownContent(
+    selectedProviderId: String?,
+    onSelect: (String?) -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val networks = remember {
+        TmdbCatalogProvider.STREAMING_NETWORKS.filter { BrandLogoAssets.drawableFor(it.id) != null }
+    }
+    val studios = remember {
+        TmdbCatalogProvider.FILM_STUDIOS.filter { BrandLogoAssets.drawableFor(it.id) != null }
+    }
+    Column(
+        modifier = Modifier
+            .width(368.dp)
+            .heightIn(max = 460.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        DropdownOptionCell(
+            label = strings.discoverAnyService,
+            selected = selectedProviderId == null,
+            onClick = { onSelect(null) },
+        )
+
+        if (networks.isNotEmpty()) {
+            Text(
+                text = strings.discoverStreamingNetworks.uppercase(),
+                color = CouchColors.TextMuted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.9.sp,
+                modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 2.dp),
+            )
+            networks.chunked(2).forEach { pair ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    pair.forEach { brand ->
+                        val drawable = BrandLogoAssets.drawableFor(brand.id)
+                        DropdownOptionCell(
+                            label = brand.name,
+                            selected = selectedProviderId == brand.id,
+                            onClick = { onSelect(brand.id) },
+                            leadingBadge = {
+                                if (drawable != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(34.dp)
+                                            .height(20.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            painter = painterResource(drawable),
+                                            contentDescription = brand.name,
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        if (studios.isNotEmpty()) {
+            HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(vertical = 6.dp))
+            Text(
+                text = strings.discoverFilmStudios.uppercase(),
+                color = CouchColors.TextMuted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.9.sp,
+                modifier = Modifier.padding(start = 10.dp, bottom = 2.dp),
+            )
+            studios.chunked(2).forEach { pair ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    pair.forEach { brand ->
+                        val drawable = BrandLogoAssets.drawableFor(brand.id)
+                        DropdownOptionCell(
+                            label = brand.name,
+                            selected = selectedProviderId == brand.id,
+                            onClick = { onSelect(brand.id) },
+                            leadingBadge = {
+                                if (drawable != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(34.dp)
+                                            .height(20.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            painter = painterResource(drawable),
+                                            contentDescription = brand.name,
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountryDropdownContent(
+    selectedCode: String?,
+    onSelect: (String?) -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val entries = buildList<Pair<String?, String>> {
+        add(null to strings.discoverAnyCountry)
+        TmdbCatalogProvider.DISCOVER_COUNTRIES.forEach { c ->
+            add(c.code to (if (strings.isFrench) c.nameFr else c.nameEn))
+        }
+    }
+    Column(
+        modifier = Modifier
+            .width(340.dp)
+            .heightIn(max = 420.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        entries.chunked(2).forEach { pair ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                pair.forEach { (code, lbl) ->
+                    DropdownOptionCell(
+                        label = lbl,
+                        selected = selectedCode == code,
+                        onClick = { onSelect(code) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RatingDropdownContent(
+    selectedMinRating: Double?,
+    selectedMood: DiscoverMoodFilter?,
+    showUnder95: Boolean,
+    onSelectRating: (Double?) -> Unit,
+    onSelectMood: (DiscoverMoodFilter?) -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    Column(
+        modifier = Modifier.width(196.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        DropdownOptionCell(
+            label = strings.discoverAnyRating,
+            selected = selectedMinRating == null && selectedMood == null,
+            onClick = { onSelectRating(null) },
+        )
+        listOf(6.0 to "6+", 7.0 to "7+", 8.0 to "8+").forEach { (r, lbl) ->
+            DropdownOptionCell(
+                label = lbl,
+                selected = selectedMood == null && selectedMinRating == r,
+                onClick = { onSelectRating(r) },
+            )
+        }
+        HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(vertical = 4.dp))
+        DropdownOptionCell(
+            label = strings.discoverMoodHiddenGems,
+            selected = selectedMood == DiscoverMoodFilter.HIDDEN_GEMS,
+            onClick = { onSelectMood(DiscoverMoodFilter.HIDDEN_GEMS) },
+        )
+        if (showUnder95) {
+            DropdownOptionCell(
+                label = strings.discoverMoodUnder95,
+                selected = selectedMood == DiscoverMoodFilter.UNDER_95_MINS,
+                onClick = { onSelectMood(DiscoverMoodFilter.UNDER_95_MINS) },
+            )
         }
     }
 }

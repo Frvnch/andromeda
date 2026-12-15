@@ -53,13 +53,18 @@ import {
   loadLiveSportsSnapshot,
   resolveSportsEventStreams,
 } from "./webCatalog";
+import { WatchPartyRoom, type WatchPartyRoomState } from "./watchPartyRoom";
+
+export { WatchPartyRoom };
 
 export interface Env {
   DB: D1Database;
+  WATCH_PARTY_ROOMS?: DurableObjectNamespace;
   ADMIN_PASSWORD: string;
   VAULT_ENCRYPTION_KEY: string;
   TMDB_API_KEY?: string;
   SERIESGRAPH_API_KEY?: string;
+  MDBLIST_API_KEY?: string;
   GEMINI_API_KEY?: string;
   // Optional Twilio SMS secrets (if Admin prefers paid carrier SMS instead of free ntfy)
   TWILIO_ACCOUNT_SID?: string;
@@ -108,8 +113,19 @@ interface UserRow {
   last_code_generated_at: number | null;
   last_redeemed_at: number | null;
   last_synced_at: number | null;
+  username_changed_at?: number | null;
+  can_host_watch_party?: number | null;
   created_at: number;
   updated_at: number;
+}
+
+interface AdminAnnouncementRow {
+  id: string;
+  title: string;
+  message: string;
+  created_by: string;
+  created_at: number;
+  active: number;
 }
 
 interface InviteCodeRow {
@@ -230,6 +246,23 @@ function sanitizeAvatarId(raw: unknown): string | null {
   return VALID_AVATAR_IDS.has(trimmed) ? trimmed : null;
 }
 
+const USERNAME_CHANGE_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
+const USERNAME_REGEX = /^[A-Za-z0-9_.]{3,24}$/;
+
+function validateStrictUsername(raw: unknown): { ok: true; username: string } | { ok: false; error: string } {
+  if (typeof raw !== "string") {
+    return { ok: false, error: "Username is required." };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length < 3 || trimmed.length > 24) {
+    return { ok: false, error: "Username must be between 3 and 24 characters." };
+  }
+  if (!USERNAME_REGEX.test(trimmed)) {
+    return { ok: false, error: "Username may only contain letters, numbers, underscores, and dots." };
+  }
+  return { ok: true, username: trimmed };
+}
+
 let usersAvatarColumnEnsured = false;
 
 async function ensureUsersAvatarColumn(env: Env): Promise<void> {
@@ -239,7 +272,180 @@ async function ensureUsersAvatarColumn(env: Env): Promise<void> {
   } catch {
     // Column already exists or handled by schema.sql
   }
+  try {
+    await env.DB.prepare("ALTER TABLE users ADD COLUMN username_changed_at INTEGER").run();
+  } catch {
+    // Column already exists
+  }
+  try {
+    await env.DB.prepare("ALTER TABLE users ADD COLUMN can_host_watch_party INTEGER NOT NULL DEFAULT 0").run();
+  } catch {
+    // Column already exists
+  }
   usersAvatarColumnEnsured = true;
+}
+
+let announcementsTableEnsured = false;
+
+async function ensureAnnouncementsTable(env: Env): Promise<void> {
+  if (announcementsTableEnsured) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS admin_announcements (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_by TEXT NOT NULL DEFAULT 'Admin',
+        created_at INTEGER NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1
+      )`
+    ).run();
+    await env.DB.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_admin_announcements_created ON admin_announcements(created_at DESC)"
+    ).run();
+  } catch {
+    // Already exists
+  }
+  announcementsTableEnsured = true;
+}
+
+let watchPartiesTableEnsured = false;
+const WATCH_PARTY_TTL_MS = 5 * 60 * 60 * 1000; // 5 hours max
+const WATCH_PARTY_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // unambiguous chars (no 0/O/1/I)
+const watchPartyJoinRateMap = new Map<string, { count: number; resetAt: number }>();
+
+async function ensureWatchPartiesTable(env: Env): Promise<void> {
+  if (watchPartiesTableEnsured) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS watch_parties (
+        room_code TEXT PRIMARY KEY,
+        host_user_id TEXT NOT NULL,
+        host_name TEXT NOT NULL DEFAULT 'Host',
+        media_type TEXT NOT NULL DEFAULT 'MOVIE',
+        tmdb_id TEXT NOT NULL DEFAULT '',
+        imdb_id TEXT NOT NULL DEFAULT '',
+        season INTEGER NOT NULL DEFAULT 0,
+        episode INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL DEFAULT '',
+        episode_title TEXT NOT NULL DEFAULT '',
+        poster_url TEXT NOT NULL DEFAULT '',
+        backdrop_url TEXT NOT NULL DEFAULT '',
+        stream_url TEXT NOT NULL DEFAULT '',
+        stream_title TEXT NOT NULL DEFAULT '',
+        allow_guest_controls INTEGER NOT NULL DEFAULT 0,
+        allow_account_members INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        ended_at INTEGER
+      )`
+    ).run();
+    await env.DB.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_watch_parties_active ON watch_parties(ended_at, expires_at DESC)"
+    ).run();
+  } catch {
+    // Already exists
+  }
+  watchPartiesTableEnsured = true;
+}
+
+interface WatchPartyRow {
+  room_code: string;
+  host_user_id: string;
+  host_name: string;
+  media_type: string;
+  tmdb_id: string;
+  imdb_id: string;
+  season: number;
+  episode: number;
+  title: string;
+  episode_title: string;
+  poster_url: string;
+  backdrop_url: string;
+  stream_url: string;
+  stream_title: string;
+  allow_guest_controls: number;
+  allow_account_members: number;
+  created_at: number;
+  expires_at: number;
+  ended_at: number | null;
+}
+
+interface WatchPartyGuestClaims {
+  role: "guest";
+  roomCode: string;
+  mediaKey: string;
+  guestName: string;
+  pid: string;
+  exp: number;
+}
+
+function generateWatchPartyCode(): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < 6; i++) {
+    out += WATCH_PARTY_CODE_CHARS[bytes[i] % WATCH_PARTY_CODE_CHARS.length];
+  }
+  return out;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function fromBase64Url(b64: string): Uint8Array<ArrayBuffer> {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const std = (b64 + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(std);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function signWatchPartyGuestToken(claims: WatchPartyGuestClaims, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const payloadB64 = toBase64Url(enc.encode(JSON.stringify(claims)));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(`wp-guest:${secret}`),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(payloadB64)));
+  return `wpg.${payloadB64}.${toBase64Url(sig)}`;
+}
+
+async function verifyWatchPartyGuestToken(
+  token: string,
+  secret: string
+): Promise<WatchPartyGuestClaims | null> {
+  if (!token.startsWith("wpg.")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sigB64] = parts;
+  try {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(`wp-guest:${secret}`),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const valid = await crypto.subtle.verify("HMAC", key, fromBase64Url(sigB64), enc.encode(payloadB64));
+    if (!valid) return null;
+    const claims = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64))) as WatchPartyGuestClaims;
+    if (claims.role !== "guest" || !claims.roomCode || !claims.exp || Date.now() >= claims.exp) {
+      return null;
+    }
+    return claims;
+  } catch {
+    return null;
+  }
 }
 
 let feedbackTableEnsured = false;
@@ -772,6 +978,346 @@ async function resolveTmdbTvIdFromImdb(env: Env, imdbId: string): Promise<string
     return typeof firstId === "number" && Number.isFinite(firstId) && firstId > 0 ? String(firstId) : null;
   } catch {
     return null;
+  }
+}
+
+const SEGMENTS_CACHE_TTL_SEC = 64_800; // 18 hours edge cache
+
+interface NormalizedSegment {
+  type: "recap" | "intro" | "credits" | "preview";
+  startMs: number;
+  endMs: number;
+}
+
+function segmentsJsonResponse(segments: NormalizedSegment[], ttlSec: number): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    ...CORS_HEADERS,
+  };
+  headers["Cache-Control"] = ttlSec > 0 ? `public, max-age=${ttlSec}, s-maxage=${ttlSec}` : "no-store";
+  return new Response(JSON.stringify({ segments }), { status: 200, headers });
+}
+
+function parseSegmentMs(raw: unknown, isSecondsFallback: boolean): number | null {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return isSecondsFallback ? Math.round(n * 1000) : Math.round(n);
+}
+
+async function handleIntroDbSegments(
+  rawMediaType: string,
+  rawTmdbId: string,
+  seasonParam: string | null,
+  episodeParam: string | null,
+  origin: string,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  const cleanTmdbId = rawTmdbId.trim().replace(/^tmdb:/i, "");
+  if (!/^\d+$/.test(cleanTmdbId)) {
+    return segmentsJsonResponse([], 0);
+  }
+  const normalizedType = rawMediaType.trim().toLowerCase();
+  const isTv = normalizedType === "tv" || normalizedType === "show" || normalizedType === "series";
+  const season = seasonParam && /^\d+$/.test(seasonParam.trim()) ? Number(seasonParam.trim()) : null;
+  const episode = episodeParam && /^\d+$/.test(episodeParam.trim()) ? Number(episodeParam.trim()) : null;
+  if (isTv && (!season || !episode || season <= 0 || episode <= 0)) {
+    return segmentsJsonResponse([], 0);
+  }
+
+  const cacheQuery = isTv ? `?season=${season}&episode=${episode}&v=2` : "?v=2";
+  const edgeCache =
+    typeof caches !== "undefined" ? (caches as unknown as { default?: Cache }).default : undefined;
+  const cacheKey = new Request(
+    `${origin}/v1/segments/${isTv ? "tv" : "movie"}/${cleanTmdbId}${cacheQuery}`,
+    { method: "GET" }
+  );
+  if (edgeCache) {
+    const cached = await edgeCache.match(cacheKey);
+    if (cached) return cached;
+  }
+
+  try {
+    const target = new URL("https://api.theintrodb.org/v2/media");
+    target.searchParams.set("tmdb_id", cleanTmdbId);
+    if (isTv && season && episode) {
+      target.searchParams.set("season", String(season));
+      target.searchParams.set("episode", String(episode));
+    }
+
+    const upstreamResp = await fetchWithTimeout(
+      target.toString(),
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "Andromeda/2.0",
+        },
+      },
+      2500
+    );
+
+    if (upstreamResp.status === 404) {
+      const emptyResp = segmentsJsonResponse([], 3600);
+      if (edgeCache && ctx) ctx.waitUntil(edgeCache.put(cacheKey, emptyResp.clone()));
+      return emptyResp;
+    }
+    if (!upstreamResp.ok) {
+      return segmentsJsonResponse([], 0);
+    }
+
+    const raw = (await upstreamResp.json()) as Record<string, unknown>;
+    const segments: NormalizedSegment[] = [];
+    const allowedTypes = ["recap", "intro", "credits", "preview"] as const;
+
+    const pushInterval = (
+      type: "recap" | "intro" | "credits" | "preview",
+      obj: Record<string, unknown> | null | undefined
+    ) => {
+      if (!obj || typeof obj !== "object") return;
+      let startMs =
+        parseSegmentMs(obj.start_ms ?? obj.startMs, false) ??
+        parseSegmentMs(obj.start_sec ?? obj.start ?? obj.startTime, true);
+      let endMs =
+        parseSegmentMs(obj.end_ms ?? obj.endMs, false) ??
+        parseSegmentMs(obj.end_sec ?? obj.end ?? obj.endTime, true);
+
+      // TheIntroDB v2 returns `end_ms: null` for `credits` (runs to end of episode)
+      // and occasionally `start_ms: null` for `intro`/`recap` starting at 00:00.
+      if (type === "credits" && startMs !== null && startMs > 1000 && (endMs === null || endMs <= startMs)) {
+        endMs = startMs + 600_000;
+      }
+      if ((type === "intro" || type === "recap") && startMs === null && endMs !== null && endMs > 1000) {
+        startMs = 0;
+      }
+
+      if (startMs !== null && endMs !== null && endMs > startMs + 1000) {
+        segments.push({ type, startMs, endMs });
+      }
+    };
+
+    // Format A: top-level keyed arrays/objects { intro: [...], recap: [...], credits: [...], preview: [...] }
+    for (const segType of allowedTypes) {
+      const val = raw[segType];
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          pushInterval(segType, item as Record<string, unknown>);
+        }
+      } else if (val && typeof val === "object") {
+        pushInterval(segType, val as Record<string, unknown>);
+      }
+    }
+
+    // Format B: { segments: [{ type/category, start_ms, end_ms, ... }] }
+    if (segments.length === 0 && Array.isArray(raw.segments)) {
+      for (const item of raw.segments as Array<Record<string, unknown>>) {
+        const rawType = String(item?.type ?? item?.category ?? "").toLowerCase().trim();
+        const mapped =
+          rawType === "recap"
+            ? "recap"
+            : rawType === "intro" || rawType === "opening"
+              ? "intro"
+              : rawType === "credits" || rawType === "outro" || rawType === "ending"
+                ? "credits"
+                : rawType === "preview"
+                  ? "preview"
+                  : null;
+        if (mapped) pushInterval(mapped, item);
+      }
+    }
+
+    segments.sort((a, b) => a.startMs - b.startMs);
+    const resp = segmentsJsonResponse(segments, SEGMENTS_CACHE_TTL_SEC);
+    if (edgeCache && ctx) {
+      ctx.waitUntil(edgeCache.put(cacheKey, resp.clone()));
+    }
+    return resp;
+  } catch {
+    return segmentsJsonResponse([], 0);
+  }
+}
+
+const MULTI_RATINGS_CACHE_TTL_SEC = 86_400; // 24 hours edge cache
+
+interface MultiSourceRatingsPayload {
+  fallback: boolean;
+  imdb?: { score: number; votes?: number } | null;
+  rottenTomatoes?: { critics?: number | null; audience?: number | null } | null;
+  metacritic?: { score: number } | null;
+  tmdb?: { score: number } | null;
+}
+
+function multiRatingsJsonResponse(payload: MultiSourceRatingsPayload, ttlSec: number): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    ...CORS_HEADERS,
+  };
+  if (ttlSec > 0) {
+    headers["Cache-Control"] = `public, max-age=${ttlSec}, s-maxage=${ttlSec}`;
+  } else {
+    headers["Cache-Control"] = "no-store";
+  }
+  return new Response(JSON.stringify(payload), { status: 200, headers });
+}
+
+async function handleMultiSourceRatings(
+  rawMediaType: string,
+  rawTmdbId: string,
+  imdbIdHint: string | null,
+  origin: string,
+  env: Env,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  const normalizedType = rawMediaType.trim().toLowerCase();
+  const mdbType =
+    normalizedType === "movie" || normalizedType === "movies"
+      ? "movie"
+      : normalizedType === "tv" || normalizedType === "show" || normalizedType === "series"
+        ? "show"
+        : null;
+  const cleanTmdbId = rawTmdbId.trim().replace(/^tmdb:/i, "");
+  if (!mdbType || !/^\d+$/.test(cleanTmdbId)) {
+    return multiRatingsJsonResponse({ fallback: true }, 0);
+  }
+
+  const cleanImdbHint =
+    imdbIdHint && /^tt\d{5,}$/.test(imdbIdHint.trim()) ? imdbIdHint.trim() : null;
+
+  const fallbackWithD1 = async (): Promise<Response> => {
+    if (cleanImdbHint) {
+      try {
+        const d1Map = await lookupImdbRatings(env.DB, [cleanImdbHint]);
+        const entry = d1Map[cleanImdbHint];
+        if (entry && Number.isFinite(entry.rating) && entry.rating > 0) {
+          return multiRatingsJsonResponse(
+            {
+              fallback: true,
+              imdb: {
+                score: Math.round(entry.rating * 10) / 10,
+                votes: Number.isFinite(entry.votes) ? entry.votes : undefined,
+              },
+            },
+            3600
+          );
+        }
+      } catch {
+        // Ignore D1 fallback failure
+      }
+    }
+    return multiRatingsJsonResponse({ fallback: true }, 0);
+  };
+
+  const apiKey = (env.MDBLIST_API_KEY ?? "").trim();
+  if (!apiKey) {
+    return fallbackWithD1();
+  }
+
+  const edgeCache =
+    typeof caches !== "undefined" ? (caches as unknown as { default?: Cache }).default : undefined;
+  const cacheKey = new Request(`${origin}/v1/ratings/multi/${mdbType}/${cleanTmdbId}`, {
+    method: "GET",
+  });
+  if (edgeCache) {
+    const cached = await edgeCache.match(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  try {
+    const upstreamUrl = `https://api.mdblist.com/tmdb/${mdbType}/${encodeURIComponent(cleanTmdbId)}?apikey=${encodeURIComponent(apiKey)}`;
+    const upstreamResp = await fetchWithTimeout(
+      upstreamUrl,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "Andromeda/2.0",
+        },
+      },
+      3000
+    );
+
+    if (!upstreamResp.ok) {
+      return fallbackWithD1();
+    }
+
+    const raw = (await upstreamResp.json()) as {
+      ratings?: Array<{
+        source?: string;
+        value?: number | string | null;
+        score?: number | string | null;
+        votes?: number | string | null;
+      }>;
+    };
+
+    const ratingsArr = Array.isArray(raw?.ratings) ? raw.ratings : [];
+    let imdb: { score: number; votes?: number } | null = null;
+    let rtCritics: number | null = null;
+    let rtAudience: number | null = null;
+    let metacritic: { score: number } | null = null;
+    let tmdb: { score: number } | null = null;
+
+    for (const entry of ratingsArr) {
+      const src = String(entry?.source ?? "").toLowerCase().trim();
+      const rawVal = entry?.value ?? entry?.score;
+      const numVal = typeof rawVal === "number" ? rawVal : Number(rawVal);
+      if (!Number.isFinite(numVal) || numVal <= 0) continue;
+
+      if (src === "imdb") {
+        const votesNum = Number(entry?.votes);
+        imdb = {
+          score: Math.round(numVal * 10) / 10,
+          votes: Number.isFinite(votesNum) && votesNum > 0 ? Math.round(votesNum) : undefined,
+        };
+      } else if (src === "tomatoes" || src === "rottentomatoes") {
+        rtCritics = Math.round(numVal);
+      } else if (src === "tomatoesaudience" || src === "popcorn" || src === "popcornmeter") {
+        rtAudience = Math.round(numVal);
+      } else if (src === "metacritic") {
+        metacritic = { score: Math.round(numVal) };
+      } else if (src === "tmdb") {
+        const normalizedTmdb = numVal > 10 ? numVal / 10 : numVal;
+        tmdb = { score: Math.round(normalizedTmdb * 10) / 10 };
+      }
+    }
+
+    // If MDBList didn't include IMDb score, supplement from D1 if hint exists
+    if (!imdb && cleanImdbHint) {
+      try {
+        const d1Map = await lookupImdbRatings(env.DB, [cleanImdbHint]);
+        const d1Entry = d1Map[cleanImdbHint];
+        if (d1Entry && Number.isFinite(d1Entry.rating) && d1Entry.rating > 0) {
+          imdb = {
+            score: Math.round(d1Entry.rating * 10) / 10,
+            votes: Number.isFinite(d1Entry.votes) ? d1Entry.votes : undefined,
+          };
+        }
+      } catch {
+        // Ignore D1 supplement failure
+      }
+    }
+
+    const rottenTomatoes =
+      rtCritics !== null || rtAudience !== null
+        ? { critics: rtCritics, audience: rtAudience }
+        : null;
+
+    const payload: MultiSourceRatingsPayload = {
+      fallback: !imdb && !rottenTomatoes && !metacritic && !tmdb,
+      imdb,
+      rottenTomatoes,
+      metacritic,
+      tmdb,
+    };
+
+    const ttl = payload.fallback ? 1800 : MULTI_RATINGS_CACHE_TTL_SEC;
+    const response = multiRatingsJsonResponse(payload, ttl);
+    if (edgeCache && !payload.fallback && ctx) {
+      ctx.waitUntil(edgeCache.put(cacheKey, response.clone()));
+    }
+    return response;
+  } catch {
+    return fallbackWithD1();
   }
 }
 
@@ -1628,6 +2174,9 @@ async function buildManagedUserDto(env: Env, user: UserRow) {
     avatarColorHex: user.avatar_color,
     avatarImageUrl: user.avatar_image_url,
     status: user.status,
+    role: user.role,
+    usernameChangedAt: user.username_changed_at ?? null,
+    canHostWatchParty: user.role === "admin" ? true : Boolean(user.can_host_watch_party),
     createdAt: user.created_at,
     lastCodeGeneratedAt: user.last_code_generated_at ?? latestCode?.created_at ?? null,
     lastRedeemedAt: user.last_redeemed_at,
@@ -2282,6 +2831,8 @@ export async function handleRequest(
       const auth = await requireSession(request, env, "admin");
       if ("response" in auth) return auth.response;
 
+      await ensureUsersAvatarColumn(env);
+      await ensureAnnouncementsTable(env);
       const vault = await getVaultTorboxKey(env);
       const tmdbVault = await getVaultTmdbKey(env);
       const streamRoutingMode = await getStreamRoutingMode(env);
@@ -2308,9 +2859,31 @@ export async function handleRequest(
         openCount: 0,
         totalCount: 0,
       }));
+      let announcements: Array<{
+        id: string;
+        title: string;
+        message: string;
+        createdBy: string;
+        createdAt: number;
+      }> = [];
+      try {
+        const annRes = await env.DB.prepare(
+          "SELECT id, title, message, created_by, created_at, active FROM admin_announcements WHERE active = 1 ORDER BY created_at DESC LIMIT 30"
+        ).all<AdminAnnouncementRow>();
+        announcements = (annRes.results ?? []).map((row) => ({
+          id: row.id,
+          title: row.title,
+          message: row.message,
+          createdBy: row.created_by || "Admin",
+          createdAt: Number(row.created_at) || 0,
+        }));
+      } catch {
+        announcements = [];
+      }
 
       return jsonResponse({
         ok: true,
+        announcements,
         adminPasscode: (env.ADMIN_PASSWORD ?? "").trim(),
         hasTorboxKey: vault.apiKey.length > 0,
         torboxUpdatedAt: vault.updatedAt,
@@ -2531,6 +3104,43 @@ export async function handleRequest(
         proxiedUrl: buildProxiedStreamUrl(url.origin, token),
         expiresInSec: 14400,
       });
+    }
+
+    // ── TheIntroDB API v4 Segments Proxy (Intro / Recap / Credits / Preview, 18h Edge Cache) ──
+    const segmentsMatch = /^\/(?:v1\/)?segments\/(movie|tv|show|series)\/([^/]+)$/.exec(path);
+    if (method === "GET" && segmentsMatch) {
+      return handleIntroDbSegments(
+        segmentsMatch[1],
+        decodeURIComponent(segmentsMatch[2]),
+        url.searchParams.get("season"),
+        url.searchParams.get("episode"),
+        url.origin,
+        ctx
+      );
+    }
+
+    // ── Multi-Source Ratings Proxy (MDBList + D1 IMDb Fallback, 24h Edge Cache) ──
+    const multiRatingsMatch = /^\/(?:v1\/)?ratings\/multi\/(movie|show|tv|series)\/([^/]+)$/.exec(path);
+    if (method === "GET" && multiRatingsMatch) {
+      return handleMultiSourceRatings(
+        multiRatingsMatch[1],
+        decodeURIComponent(multiRatingsMatch[2]),
+        url.searchParams.get("imdbId"),
+        url.origin,
+        env,
+        ctx
+      );
+    }
+    const directMultiRatingsMatch = /^\/(?:v1\/)?ratings\/(movie|show)\/([^/]+)$/.exec(path);
+    if (method === "GET" && directMultiRatingsMatch) {
+      return handleMultiSourceRatings(
+        directMultiRatingsMatch[1],
+        decodeURIComponent(directMultiRatingsMatch[2]),
+        url.searchParams.get("imdbId"),
+        url.origin,
+        env,
+        ctx
+      );
     }
 
     // ── Series Graph Community Episode Ratings Proxy (12h Edge Cache) ────────
@@ -3163,6 +3773,659 @@ export async function handleRequest(
       });
     }
 
+    // ── Admin Rename User (Bypasses Cooldown, Strict Admin RBAC) ──────────────
+    const adminRenameMatch = path.match(/^\/(?:v1\/)?admin\/users\/([^/]+)\/username$/);
+    if (method === "PATCH" && adminRenameMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureUsersAvatarColumn(env);
+      const userId = decodeURIComponent(adminRenameMatch[1]);
+      const body = await readJsonBody<{ username?: unknown }>(request);
+      const checked = validateStrictUsername(body?.username);
+      if (!checked.ok) {
+        return errorResponse(checked.error, 400, "invalid_username");
+      }
+
+      const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(userId)
+        .first<UserRow>();
+      if (!target) {
+        return errorResponse("User not found.", 404, "not_found");
+      }
+
+      const duplicate = await env.DB.prepare(
+        "SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?"
+      )
+        .bind(checked.username, userId)
+        .first<{ id: string }>();
+      if (duplicate) {
+        return errorResponse(`Username "${checked.username}" is already taken.`, 409, "duplicate_username");
+      }
+
+      const now = Date.now();
+      await env.DB.prepare("UPDATE users SET username = ?, updated_at = ? WHERE id = ?")
+        .bind(checked.username, now, userId)
+        .run();
+
+      const updated = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(userId)
+        .first<UserRow>();
+
+      return jsonResponse({
+        ok: true,
+        user: updated ? await buildManagedUserDto(env, updated) : null,
+      });
+    }
+
+    // ── Admin Update User Permissions (e.g. can_host_watch_party) ─────────────
+    const adminPermsMatch = path.match(/^\/(?:v1\/)?admin\/users\/([^/]+)\/permissions$/);
+    if (method === "PATCH" && adminPermsMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureUsersAvatarColumn(env);
+      const userId = decodeURIComponent(adminPermsMatch[1]);
+      const body = await readJsonBody<{ canHostWatchParty?: unknown; can_host_watch_party?: unknown }>(request);
+      const rawFlag = body?.canHostWatchParty ?? body?.can_host_watch_party;
+      if (typeof rawFlag !== "boolean") {
+        return errorResponse("canHostWatchParty boolean is required.", 400, "invalid_payload");
+      }
+
+      const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(userId)
+        .first<UserRow>();
+      if (!target) {
+        return errorResponse("User not found.", 404, "not_found");
+      }
+
+      const now = Date.now();
+      const value = target.role === "admin" ? 1 : rawFlag ? 1 : 0;
+      await env.DB.prepare(
+        "UPDATE users SET can_host_watch_party = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(value, now, userId)
+        .run();
+
+      const updated = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(userId)
+        .first<UserRow>();
+
+      return jsonResponse({
+        ok: true,
+        user: updated ? await buildManagedUserDto(env, updated) : null,
+      });
+    }
+
+    // ── Watch Together: Create Room (Admin or can_host_watch_party=1 ONLY) ───
+    if (method === "POST" && (path === "/watch-party/create" || path === "/v1/watch-party/create")) {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      await ensureUsersAvatarColumn(env);
+      await ensureWatchPartiesTable(env);
+
+      const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(auth.session.user_id)
+        .first<UserRow>();
+      const canHost =
+        auth.session.role === "admin" ||
+        (userRow !== null && userRow.status === "active" && Boolean(userRow.can_host_watch_party));
+      if (!canHost) {
+        return errorResponse(
+          "You do not have permission to host Watch Parties. Ask your Admin to enable it.",
+          403,
+          "watch_party_forbidden"
+        );
+      }
+
+      if (!env.WATCH_PARTY_ROOMS) {
+        return errorResponse("Watch Party Durable Object binding is not configured.", 503, "not_configured");
+      }
+
+      const body = await readJsonBody<{
+        mediaType?: string;
+        tmdbId?: string;
+        imdbId?: string;
+        season?: number;
+        episode?: number;
+        title?: string;
+        episodeTitle?: string;
+        posterUrl?: string;
+        backdropUrl?: string;
+        streamUrl?: string;
+        streamTitle?: string;
+        allowGuestControls?: boolean;
+        allowAccountMembers?: boolean;
+        positionSec?: number;
+      }>(request);
+
+      const title = (body?.title ?? "").trim().slice(0, 180);
+      const streamUrl = (body?.streamUrl ?? "").trim();
+      if (!title || !streamUrl) {
+        return errorResponse("Title and stream URL are required to start a Watch Party.", 400, "invalid_payload");
+      }
+
+      const now = Date.now();
+      const expiresAt = now + WATCH_PARTY_TTL_MS;
+      const hostName = userRow?.username?.trim() || (auth.session.role === "admin" ? "Admin" : "Host");
+      const mediaType = (body?.mediaType ?? "MOVIE").toUpperCase() === "SERIES" ? "SERIES" : "MOVIE";
+      const tmdbId = (body?.tmdbId ?? "").trim().slice(0, 40);
+      const imdbId = (body?.imdbId ?? "").trim().slice(0, 40);
+      const season = Math.max(0, Number(body?.season) || 0);
+      const episode = Math.max(0, Number(body?.episode) || 0);
+      const episodeTitle = (body?.episodeTitle ?? "").trim().slice(0, 180);
+      const posterUrl = (body?.posterUrl ?? "").trim().slice(0, 500);
+      const backdropUrl = (body?.backdropUrl ?? "").trim().slice(0, 500);
+      const streamTitle = (body?.streamTitle ?? "").trim().slice(0, 180);
+      const allowGuestControls = Boolean(body?.allowGuestControls);
+      const allowAccountMembers = Boolean(body?.allowAccountMembers);
+      const initialPos = Math.max(0, Number(body?.positionSec) || 0);
+
+      let roomCode = generateWatchPartyCode();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const existing = await env.DB.prepare(
+          "SELECT room_code FROM watch_parties WHERE room_code = ? AND ended_at IS NULL AND expires_at > ?"
+        )
+          .bind(roomCode, now)
+          .first<{ room_code: string }>();
+        if (!existing) break;
+        roomCode = generateWatchPartyCode();
+      }
+
+      await env.DB.prepare(
+        `INSERT OR REPLACE INTO watch_parties (
+          room_code, host_user_id, host_name, media_type, tmdb_id, imdb_id, season, episode,
+          title, episode_title, poster_url, backdrop_url, stream_url, stream_title,
+          allow_guest_controls, allow_account_members, created_at, expires_at, ended_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+      )
+        .bind(
+          roomCode,
+          auth.session.user_id,
+          hostName,
+          mediaType,
+          tmdbId,
+          imdbId,
+          season,
+          episode,
+          title,
+          episodeTitle,
+          posterUrl,
+          backdropUrl,
+          streamUrl,
+          streamTitle,
+          allowGuestControls ? 1 : 0,
+          allowAccountMembers ? 1 : 0,
+          now,
+          expiresAt
+        )
+        .run();
+
+      const roomState: WatchPartyRoomState = {
+        roomCode,
+        hostUserId: auth.session.user_id,
+        hostName,
+        mediaType,
+        tmdbId,
+        imdbId,
+        season,
+        episode,
+        title,
+        episodeTitle,
+        posterUrl,
+        backdropUrl,
+        streamUrl,
+        streamTitle,
+        isPlaying: true,
+        positionSec: initialPos,
+        updatedAt: now,
+        allowGuestControls,
+        allowAccountMembers,
+        expiresAt,
+        ended: false,
+        bufferingPauseBy: null,
+        bufferingPauseUntil: 0,
+      };
+
+      const doId = env.WATCH_PARTY_ROOMS.idFromName(roomCode);
+      const stub = env.WATCH_PARTY_ROOMS.get(doId);
+      await stub.fetch("https://watch-party.internal/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(roomState),
+      });
+
+      const bearerToken = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "").trim() ?? "";
+      return jsonResponse(
+        {
+          ok: true,
+          roomCode,
+          wsToken: bearerToken,
+          expiresAt,
+          allowGuestControls,
+          allowAccountMembers,
+        },
+        201
+      );
+    }
+
+    // ── Watch Together: Active Public-to-Friends Rooms (Authenticated Only) ──
+    if (method === "GET" && (path === "/watch-party/active" || path === "/v1/watch-party/active")) {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      await ensureWatchPartiesTable(env);
+      const now = Date.now();
+      const res = await env.DB.prepare(
+        `SELECT room_code, host_name, media_type, tmdb_id, imdb_id, season, episode, title, episode_title,
+                poster_url, allow_guest_controls, created_at, expires_at
+         FROM watch_parties
+         WHERE ended_at IS NULL AND expires_at > ? AND allow_account_members = 1
+         ORDER BY created_at DESC
+         LIMIT 15`
+      )
+        .bind(now)
+        .all<WatchPartyRow>();
+
+      const rooms = (res.results ?? []).map((r) => ({
+        roomCode: r.room_code,
+        hostName: r.host_name,
+        mediaType: r.media_type,
+        tmdbId: r.tmdb_id,
+        imdbId: r.imdb_id,
+        season: Number(r.season) || 0,
+        episode: Number(r.episode) || 0,
+        title: r.title,
+        episodeTitle: r.episode_title,
+        posterUrl: r.poster_url,
+        allowGuestControls: Boolean(r.allow_guest_controls),
+        createdAt: Number(r.created_at) || 0,
+        expiresAt: Number(r.expires_at) || 0,
+      }));
+      return jsonResponse({ ok: true, rooms });
+    }
+
+    // ── Watch Together: Join Room (Public Rate-Limited Guest OR Signed-In Member) ─
+    if (method === "POST" && (path === "/watch-party/join" || path === "/v1/watch-party/join")) {
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      const now = Date.now();
+      const rl = watchPartyJoinRateMap.get(ip);
+      if (rl && now < rl.resetAt && rl.count >= 25) {
+        return errorResponse("Too many join attempts. Please wait a minute.", 429, "rate_limited");
+      }
+      if (!rl || now >= rl.resetAt) {
+        watchPartyJoinRateMap.set(ip, { count: 1, resetAt: now + 60_000 });
+      } else {
+        rl.count += 1;
+      }
+
+      await ensureWatchPartiesTable(env);
+      const body = await readJsonBody<{ roomCode?: string; guestName?: string }>(request);
+      const roomCode = (body?.roomCode ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (roomCode.length !== 6) {
+        return errorResponse("Please enter a valid 6-character room code.", 400, "invalid_room_code");
+      }
+
+      const row = await env.DB.prepare(
+        "SELECT * FROM watch_parties WHERE room_code = ? AND ended_at IS NULL AND expires_at > ?"
+      )
+        .bind(roomCode, now)
+        .first<WatchPartyRow>();
+      if (!row) {
+        return errorResponse("Watch Party not found or already ended.", 404, "room_not_found");
+      }
+
+      // Check if caller is an authenticated Andromeda member
+      const authHeader = request.headers.get("Authorization")?.trim() ?? "";
+      let isGuest = true;
+      let displayName = (body?.guestName ?? "").trim().slice(0, 28);
+      let wsToken = "";
+      let isHost = false;
+
+      if (authHeader.toLowerCase().startsWith("bearer ")) {
+        const authCheck = await requireSession(request, env);
+        if (!("response" in authCheck)) {
+          isGuest = false;
+          isHost = authCheck.session.user_id === row.host_user_id;
+          const memberRow = await env.DB.prepare("SELECT username FROM users WHERE id = ?")
+            .bind(authCheck.session.user_id)
+            .first<{ username: string }>();
+          displayName = displayName || memberRow?.username || (authCheck.session.role === "admin" ? "Admin" : "Member");
+          wsToken = authHeader.replace(/^Bearer\s+/i, "").trim();
+        }
+      }
+
+      if (isGuest) {
+        if (displayName.length < 2) {
+          return errorResponse("Please enter a guest name (at least 2 characters).", 400, "invalid_guest_name");
+        }
+        const mediaKey = `${row.media_type}:${row.tmdb_id || row.imdb_id || row.title}:S${row.season}E${row.episode}`;
+        wsToken = await signWatchPartyGuestToken(
+          {
+            role: "guest",
+            roomCode: row.room_code,
+            mediaKey,
+            guestName: displayName,
+            pid: randomId("gst", 6),
+            exp: row.expires_at,
+          },
+          env.VAULT_ENCRYPTION_KEY
+        );
+      }
+
+      // Sign a scoped single-stream proxy URL for guests (never exposes raw debrid keys or other catalog items)
+      const scopedStreamUrl = isGuest
+        ? `${url.origin}/v1/watch-party/${encodeURIComponent(row.room_code)}/stream?token=${encodeURIComponent(wsToken)}`
+        : row.stream_url;
+
+      return jsonResponse({
+        ok: true,
+        roomCode: row.room_code,
+        wsToken,
+        isGuest,
+        isHost,
+        displayName,
+        hostName: row.host_name,
+        mediaType: row.media_type,
+        tmdbId: row.tmdb_id,
+        imdbId: row.imdb_id,
+        season: Number(row.season) || 0,
+        episode: Number(row.episode) || 0,
+        title: row.title,
+        episodeTitle: row.episode_title,
+        posterUrl: row.poster_url,
+        backdropUrl: row.backdrop_url,
+        streamUrl: scopedStreamUrl,
+        streamTitle: row.stream_title,
+        allowGuestControls: Boolean(row.allow_guest_controls),
+        allowAccountMembers: Boolean(row.allow_account_members),
+        expiresAt: Number(row.expires_at) || 0,
+      });
+    }
+
+    // ── Watch Together: WebSocket Upgrade into WatchPartyRoom DO ─────────────
+    const wpWsMatch = path.match(/^\/(?:v1\/)?watch-party\/([A-Za-z0-9]{6})\/ws$/);
+    if (method === "GET" && wpWsMatch) {
+      if (!env.WATCH_PARTY_ROOMS) {
+        return errorResponse("Watch Party Durable Object not configured.", 503);
+      }
+      await ensureWatchPartiesTable(env);
+      const roomCode = wpWsMatch[1].toUpperCase();
+      const token =
+        url.searchParams.get("token")?.trim() ||
+        request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "").trim() ||
+        "";
+      if (!token) {
+        return errorResponse("Authentication token required.", 401);
+      }
+
+      const now = Date.now();
+      const row = await env.DB.prepare(
+        "SELECT * FROM watch_parties WHERE room_code = ? AND ended_at IS NULL AND expires_at > ?"
+      )
+        .bind(roomCode, now)
+        .first<WatchPartyRow>();
+      if (!row) {
+        return errorResponse("Watch Party not found or ended.", 410);
+      }
+
+      let pid = "";
+      let name = "Guest";
+      let isHost = false;
+      let isGuest = false;
+
+      if (token.startsWith("wpg.")) {
+        const claims = await verifyWatchPartyGuestToken(token, env.VAULT_ENCRYPTION_KEY);
+        if (!claims || claims.roomCode !== roomCode) {
+          return errorResponse("Invalid or expired guest token for this room.", 403);
+        }
+        pid = claims.pid;
+        name = claims.guestName;
+        isGuest = true;
+      } else {
+        const authReq = new Request(request.url, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const auth = await requireSession(authReq, env);
+        if ("response" in auth) return auth.response;
+        pid = auth.session.user_id;
+        isHost = auth.session.user_id === row.host_user_id;
+        const memberRow = await env.DB.prepare("SELECT username FROM users WHERE id = ?")
+          .bind(auth.session.user_id)
+          .first<{ username: string }>();
+        name = memberRow?.username || (auth.session.role === "admin" ? "Admin" : "Member");
+      }
+
+      const doId = env.WATCH_PARTY_ROOMS.idFromName(roomCode);
+      const stub = env.WATCH_PARTY_ROOMS.get(doId);
+      const doUrl = new URL("https://watch-party.internal/ws");
+      doUrl.searchParams.set("pid", pid);
+      doUrl.searchParams.set("name", name);
+      doUrl.searchParams.set("host", isHost ? "1" : "0");
+      doUrl.searchParams.set("guest", isGuest ? "1" : "0");
+      return stub.fetch(doUrl.toString(), request);
+    }
+
+    // ── Watch Together: Scoped Single-Media Stream Proxy for Guests ──────────
+    const wpStreamMatch = path.match(/^\/(?:v1\/)?watch-party\/([A-Za-z0-9]{6})\/stream$/);
+    if ((method === "GET" || method === "HEAD") && wpStreamMatch) {
+      await ensureWatchPartiesTable(env);
+      const roomCode = wpStreamMatch[1].toUpperCase();
+      const token =
+        url.searchParams.get("token")?.trim() ||
+        request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "").trim() ||
+        "";
+      const claims = await verifyWatchPartyGuestToken(token, env.VAULT_ENCRYPTION_KEY);
+      if (!claims || claims.roomCode !== roomCode) {
+        return errorResponse("Forbidden: invalid or mismatched Watch Party guest token.", 403);
+      }
+      const now = Date.now();
+      const row = await env.DB.prepare(
+        "SELECT stream_url, ended_at, expires_at FROM watch_parties WHERE room_code = ?"
+      )
+        .bind(roomCode)
+        .first<{ stream_url: string; ended_at: number | null; expires_at: number }>();
+      if (!row || row.ended_at !== null || now >= row.expires_at || !row.stream_url) {
+        return errorResponse("Watch Party has ended.", 403);
+      }
+
+      // Forward Range/HTTP stream strictly for this room's single streamUrl
+      const signedTok = await signStreamToken({ u: row.stream_url, k: "torbox" }, env.VAULT_ENCRYPTION_KEY);
+      const proxyUrl = new URL(`${url.origin}/v1/stream/proxy`);
+      proxyUrl.searchParams.set("t", signedTok);
+      const proxyHeaders = new Headers();
+      const rangeHeader = request.headers.get("Range");
+      if (rangeHeader) proxyHeaders.set("Range", rangeHeader);
+      const proxyReq = new Request(proxyUrl.toString(), { method, headers: proxyHeaders });
+      return handleProxiedStreamRequest(proxyReq, url.origin, env.VAULT_ENCRYPTION_KEY);
+    }
+
+    // ── Watch Together: End Room (Host or Admin Only) ────────────────────────
+    const wpEndMatch = path.match(/^\/(?:v1\/)?watch-party\/([A-Za-z0-9]{6})\/end$/);
+    if (method === "POST" && wpEndMatch) {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      await ensureWatchPartiesTable(env);
+      const roomCode = wpEndMatch[1].toUpperCase();
+      const row = await env.DB.prepare("SELECT host_user_id FROM watch_parties WHERE room_code = ?")
+        .bind(roomCode)
+        .first<{ host_user_id: string }>();
+      if (!row) {
+        return errorResponse("Watch Party not found.", 404);
+      }
+      if (auth.session.role !== "admin" && auth.session.user_id !== row.host_user_id) {
+        return errorResponse("Only the host or Admin can end this Watch Party.", 403);
+      }
+
+      const now = Date.now();
+      await env.DB.prepare("UPDATE watch_parties SET ended_at = ? WHERE room_code = ?")
+        .bind(now, roomCode)
+        .run();
+
+      if (env.WATCH_PARTY_ROOMS) {
+        const doId = env.WATCH_PARTY_ROOMS.idFromName(roomCode);
+        const stub = env.WATCH_PARTY_ROOMS.get(doId);
+        await stub.fetch("https://watch-party.internal/end", { method: "POST" }).catch(() => {});
+      }
+
+      return jsonResponse({ ok: true, roomCode });
+    }
+
+    // ── Admin Broadcast Announcements (Wired to Notification Center 'From Admin') ──
+    if (method === "GET" && (path === "/announcements" || path === "/v1/announcements")) {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      await ensureAnnouncementsTable(env);
+      const res = await env.DB.prepare(
+        "SELECT id, title, message, created_by, created_at, active FROM admin_announcements WHERE active = 1 ORDER BY created_at DESC LIMIT 20"
+      ).all<AdminAnnouncementRow>();
+
+      const announcements = (res.results ?? []).map((row) => ({
+        id: row.id,
+        title: row.title,
+        message: row.message,
+        createdBy: row.created_by || "Admin",
+        createdAt: Number(row.created_at) || 0,
+      }));
+      return jsonResponse({ ok: true, announcements });
+    }
+
+    if (method === "GET" && (path === "/admin/announcements" || path === "/v1/admin/announcements")) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureAnnouncementsTable(env);
+      const res = await env.DB.prepare(
+        "SELECT id, title, message, created_by, created_at, active FROM admin_announcements WHERE active = 1 ORDER BY created_at DESC LIMIT 50"
+      ).all<AdminAnnouncementRow>();
+
+      const announcements = (res.results ?? []).map((row) => ({
+        id: row.id,
+        title: row.title,
+        message: row.message,
+        createdBy: row.created_by || "Admin",
+        createdAt: Number(row.created_at) || 0,
+      }));
+      return jsonResponse({ ok: true, announcements });
+    }
+
+    if (method === "POST" && (path === "/admin/announcements" || path === "/v1/admin/announcements")) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureAnnouncementsTable(env);
+      const body = await readJsonBody<{ title?: unknown; message?: unknown }>(request);
+      const title = typeof body?.title === "string" ? body.title.trim().slice(0, 120) : "";
+      const message = typeof body?.message === "string" ? body.message.trim().slice(0, 1000) : "";
+      if (!title || !message) {
+        return errorResponse("Both title and message are required.", 400, "invalid_payload");
+      }
+
+      const id = randomId("ann", 8);
+      const now = Date.now();
+      await env.DB.prepare(
+        "INSERT INTO admin_announcements (id, title, message, created_by, created_at, active) VALUES (?, ?, ?, 'Admin', ?, 1)"
+      )
+        .bind(id, title, message, now)
+        .run();
+
+      return jsonResponse(
+        {
+          ok: true,
+          announcement: { id, title, message, createdBy: "Admin", createdAt: now },
+        },
+        201
+      );
+    }
+
+    const deleteAnnouncementMatch = path.match(/^\/(?:v1\/)?admin\/announcements\/([^/]+)$/);
+    if (method === "DELETE" && deleteAnnouncementMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureAnnouncementsTable(env);
+      const annId = decodeURIComponent(deleteAnnouncementMatch[1]);
+      await env.DB.prepare("DELETE FROM admin_announcements WHERE id = ?").bind(annId).run();
+      return jsonResponse({ ok: true, id: annId });
+    }
+
+    // ── User Self-Service Username Change (Strict 14-Day Cooldown) ────────────
+    if (method === "PATCH" && (path === "/profile/username" || path === "/v1/profile/username")) {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      await ensureUsersAvatarColumn(env);
+      const body = await readJsonBody<{ username?: unknown }>(request);
+      const checked = validateStrictUsername(body?.username);
+      if (!checked.ok) {
+        return errorResponse(checked.error, 400, "invalid_username");
+      }
+
+      const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+        .bind(auth.session.user_id)
+        .first<UserRow>();
+      if (!userRow) {
+        return errorResponse("Account not found.", 404, "not_found");
+      }
+      if (auth.session.role !== "admin" && userRow.status !== "active") {
+        return errorResponse("Account disabled by Admin.", 403, "account_revoked");
+      }
+
+      if (userRow.username.toLowerCase() === checked.username.toLowerCase()) {
+        return jsonResponse({
+          ok: true,
+          username: userRow.username,
+          usernameChangedAt: userRow.username_changed_at ?? null,
+          nextAllowedAt: userRow.username_changed_at
+            ? userRow.username_changed_at + USERNAME_CHANGE_COOLDOWN_MS
+            : null,
+        });
+      }
+
+      const now = Date.now();
+      if (auth.session.role !== "admin" && userRow.username_changed_at) {
+        const nextAllowedAt = userRow.username_changed_at + USERNAME_CHANGE_COOLDOWN_MS;
+        if (now < nextAllowedAt) {
+          const remainingDays = Math.max(1, Math.ceil((nextAllowedAt - now) / (24 * 60 * 60 * 1000)));
+          return jsonResponse(
+            {
+              ok: false,
+              code: "username_cooldown",
+              error: `You can change your username again in ${remainingDays} day${remainingDays === 1 ? "" : "s"}.`,
+              nextAllowedAt,
+              remainingDays,
+            },
+            429
+          );
+        }
+      }
+
+      const duplicate = await env.DB.prepare(
+        "SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?"
+      )
+        .bind(checked.username, userRow.id)
+        .first<{ id: string }>();
+      if (duplicate) {
+        return errorResponse(`Username "${checked.username}" is already taken.`, 409, "duplicate_username");
+      }
+
+      await env.DB.prepare(
+        "UPDATE users SET username = ?, username_changed_at = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(checked.username, now, now, userRow.id)
+        .run();
+
+      return jsonResponse({
+        ok: true,
+        username: checked.username,
+        usernameChangedAt: now,
+        nextAllowedAt: auth.session.role === "admin" ? null : now + USERNAME_CHANGE_COOLDOWN_MS,
+      });
+    }
+
     // ── Admin Revoke / Restore User Access ───────────────────────────────────
     const revokeMatch = path.match(/^\/v1\/admin\/users\/([^/]+)\/(revoke|restore)$/);
     if (method === "POST" && revokeMatch) {
@@ -3335,6 +4598,8 @@ export async function handleRequest(
           avatarId: sanitizeAvatarId(userRow.avatar_id),
           avatarColorHex: userRow.avatar_color,
           avatarImageUrl: userRow.avatar_image_url,
+          usernameChangedAt: userRow.username_changed_at ?? null,
+          canHostWatchParty: userRow.role === "admin" ? true : Boolean(userRow.can_host_watch_party),
           lastCodeGeneratedAt: userRow.last_code_generated_at,
           lastSyncedAt: userRow.last_synced_at,
         },
@@ -3349,6 +4614,7 @@ export async function handleRequest(
       const auth = await requireSession(request, env);
       if ("response" in auth) return auth.response;
 
+      await ensureUsersAvatarColumn(env);
       const vault = await getVaultTorboxKey(env);
       const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
         .bind(auth.session.user_id)
@@ -3400,6 +4666,8 @@ export async function handleRequest(
           avatarId: sanitizeAvatarId(userRow.avatar_id),
           avatarColorHex: userRow.avatar_color,
           avatarImageUrl: userRow.avatar_image_url,
+          usernameChangedAt: userRow.username_changed_at ?? null,
+          canHostWatchParty: userRow.role === "admin" ? true : Boolean(userRow.can_host_watch_party),
           lastCodeGeneratedAt: userRow.last_code_generated_at,
           lastSyncedAt: userRow.last_synced_at,
         },
@@ -3575,6 +4843,42 @@ export async function handleRequest(
       }
 
       return jsonResponse({ ok: true, lastSyncedAt: now });
+    }
+
+    // ── User's Own Feedback Updates (Admin Replies / Resolutions) ─────────────
+    if (method === "GET" && (path === "/feedback/mine" || path === "/v1/feedback/mine")) {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      await ensureFeedbackTable(env);
+      const res = await env.DB.prepare(
+        `SELECT id, category, subject, status, admin_note, created_at, updated_at
+         FROM feedback_reports
+         WHERE user_id = ?
+         ORDER BY updated_at DESC
+         LIMIT 25`
+      )
+        .bind(auth.session.user_id)
+        .all<{
+          id: string;
+          category: string;
+          subject: string;
+          status: string;
+          admin_note: string;
+          created_at: number;
+          updated_at: number;
+        }>();
+
+      const reports = (res.results ?? []).map((row) => ({
+        id: row.id,
+        category: row.category,
+        subject: row.subject ?? "",
+        status: row.status,
+        adminNote: row.admin_note ?? "",
+        createdAt: Number(row.created_at) || 0,
+        updatedAt: Number(row.updated_at) || 0,
+      }));
+      return jsonResponse({ ok: true, reports });
     }
 
     // ── Feedback & Problem Reports (Authenticated Users + Strict Admin RBAC) ──

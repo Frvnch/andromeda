@@ -431,11 +431,34 @@ func mpvAlangOption(for preferredLanguage: String?) -> String {
     return "en,eng,fr,fre,fra"
 }
 
+private let audioExcludedAuxiliaryRegex = try! NSRegularExpression(
+    pattern: "(?<![a-z0-9])(commentary|commentaire|commentaires|director'?s?\\s+comment|cast\\s+comment|audio\\s+comment|audio\\s*description|audiodescription|descriptive\\s+audio|descriptive|visually\\s+impaired|visual\\s+impaired|for\\s+the\\s+blind|blind|dvs|sdh|hearing\\s+impaired|hard\\s+of\\s+hearing|malvoyant|malvoyants|non-?voyant|sourds|malentendants|isolated\\s+score|music\\s+only|ad)(?![a-z0-9])",
+    options: []
+)
+
+func isExcludedAuxiliaryAudioTrack(
+    language: String?,
+    label: String? = nil,
+    title: String? = nil
+) -> Bool {
+    let combined = foldSubtitleAsciiLower(
+        [language, label, title]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    )
+    guard !combined.isEmpty else { return false }
+    return regexMatches(audioExcludedAuxiliaryRegex, in: combined)
+}
+
 func classifyAudioTrack(
     language: String?,
     label: String? = nil,
     title: String? = nil
 ) -> ClassifiedAudioTrack? {
+    if isExcludedAuxiliaryAudioTrack(language: language, label: label, title: title) {
+        return nil
+    }
     let rawLang = (language ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     let normalizedCode = normalizeSubtitleCode(rawLang)
 

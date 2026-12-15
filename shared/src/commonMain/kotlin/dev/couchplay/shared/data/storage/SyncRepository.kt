@@ -61,6 +61,12 @@ interface SyncRepository {
         clearImage: Boolean = false,
         avatarId: String? = null,
     )
+    suspend fun updateProfileIdentity(
+        profileId: String,
+        name: String? = null,
+        usernameChangedAt: Long? = null,
+        canHostWatchParty: Boolean? = null,
+    ) {}
     suspend fun deleteProfile(profileId: String)
     suspend fun signOutAndRemoveProfile(profileId: String): List<UserProfile>
 

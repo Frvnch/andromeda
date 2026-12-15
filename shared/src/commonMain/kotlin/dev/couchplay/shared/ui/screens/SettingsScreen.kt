@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,11 +28,13 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Home
@@ -39,6 +42,8 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
@@ -55,8 +60,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +71,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -82,6 +92,10 @@ import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.cloud.AdminManagedUser
 import dev.couchplay.shared.data.cloud.AdminUiState
 import dev.couchplay.shared.data.cloud.SubmitFeedbackResult
+import dev.couchplay.shared.data.cloud.UpdateUsernameResult
+import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.ui.theme.AndromedaAccentPreset
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import dev.couchplay.shared.data.simkl.SimklAuthUiState
 import dev.couchplay.shared.data.sources.EspnTeam
 import dev.couchplay.shared.data.update.AppUpdateUiState
@@ -97,6 +111,8 @@ import dev.couchplay.shared.ui.components.CategoryThumbnailPicker
 import dev.couchplay.shared.ui.components.CrtWarpBackground
 import dev.couchplay.shared.ui.components.CharacterAvatarPickerModal
 import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.HomeCustomizeContent
+import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.ProfileAvatar
 import dev.couchplay.shared.ui.components.ProfileAvatarView
@@ -124,42 +140,25 @@ private val PLAYER_ACCENT_SWATCHES = listOf(
     "#FFFFFF",
 )
 
+private val LocalSettingsLeftExitFocus = compositionLocalOf<FocusRequester?> { null }
+
 private enum class SettingsTab(val icon: ImageVector) {
+    PROFILE(Icons.Rounded.Person),
+    APPEARANCE(Icons.Rounded.Palette),
     GENERAL(Icons.Rounded.Settings),
-    HOME_PAGE(Icons.Rounded.Home),
+    PLAYER(Icons.Rounded.PlayCircleOutline),
     LIVE_SPORTS(Icons.Rounded.SportsHockey),
     CONNECTIONS(Icons.Rounded.Sync),
-    PLAYER(Icons.Rounded.PlayCircleOutline),
     FEEDBACK(Icons.Rounded.Feedback),
     ADMIN(Icons.Rounded.AdminPanelSettings),
 }
 
 private enum class AdminSubTab {
     OVERVIEW,
+    USERS,
+    ANNOUNCEMENTS,
     FEEDBACK,
 }
-
-private data class HomeRowDescriptor(
-    val id: String,
-    val titleEn: String,
-    val titleFr: String,
-    val layoutDesc: String,
-    val requiredCategory: ContentCategory? = null,
-)
-
-private val ALL_HOME_ROW_DESCRIPTORS = listOf(
-    HomeRowDescriptor(UserPreferences.ROW_CONTINUE_WATCHING, "Currently Watching", "En cours de lecture", "16:9 Landscape"),
-    HomeRowDescriptor(UserPreferences.ROW_SIMKL_RECOMMENDATIONS, "Recommended For You (Simkl)", "Recommandé pour vous (Simkl)", "16:9 Landscape"),
-    HomeRowDescriptor(UserPreferences.ROW_UPCOMING_AIRING, "Upcoming & Airing Next", "À venir & Prochains épisodes", "16:9 Landscape"),
-    HomeRowDescriptor(UserPreferences.ROW_TRENDING_MOVIES, "Trending Movies", "Films tendances", "16:9 Landscape", ContentCategory.MOVIES),
-    HomeRowDescriptor(UserPreferences.ROW_TRENDING_SERIES, "Trending TV Shows", "Séries TV tendances", "16:9 Landscape", ContentCategory.TV_SERIES),
-    HomeRowDescriptor(UserPreferences.ROW_TOP_RATED, "Top Rated Masterpieces", "Chefs-d'œuvre les mieux notés", "16:9 Landscape"),
-    HomeRowDescriptor(UserPreferences.ROW_SCI_FI, "Sci-Fi & Future Universes", "Sci-Fi & Univers futurs", "16:9 Landscape"),
-    HomeRowDescriptor(UserPreferences.ROW_ACTION, "High-Octane Action", "Action intense", "16:9 Landscape"),
-    HomeRowDescriptor(UserPreferences.ROW_ANIMATION, "Animated Worlds", "Mondes animés", "16:9 Landscape", ContentCategory.ANIMATION),
-    HomeRowDescriptor(UserPreferences.ROW_ANIME, "Popular Anime", "Anime populaires", "16:9 Landscape", ContentCategory.ANIME),
-    HomeRowDescriptor(UserPreferences.ROW_DOCUMENTARY, "Documentaries", "Documentaires", "16:9 Landscape", ContentCategory.DOCUMENTARY),
-)
 
 /**
  * CineLite-inspired Dark Two-Column Settings Modal (SPEC §12).
@@ -191,6 +190,9 @@ fun SettingsScreen(
     onDeleteProfile: (String) -> Unit,
     onUpdateProfileAvatar: (String, String) -> Unit = { _, _ -> },
     onUpdateProfileColor: (String, String) -> Unit = { _, _ -> },
+    onChangeMyUsername: (String, (UpdateUsernameResult) -> Unit) -> Unit = { _, _ -> },
+    onSetAccentColorHex: (String) -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
     onOpenOnboarding: (OnboardingMode) -> Unit = {},
     onAdminLogin: (serverUrl: String, passcode: String) -> Unit = { _, _ -> },
     onAdminSignOut: () -> Unit = {},
@@ -204,6 +206,10 @@ fun SettingsScreen(
     onAdminDeleteSportsAddon: (addonId: String) -> Unit = {},
     onAdminSetStreamRoutingMode: (mode: String) -> Unit = {},
     onAdminCreateUser: (username: String, avatarColorHex: String) -> Unit = { _, _ -> },
+    onAdminRenameUser: (userId: String, newUsername: String) -> Unit = { _, _ -> },
+    onAdminSetUserCanHostWatchParty: (userId: String, canHost: Boolean) -> Unit = { _, _ -> },
+    onAdminSendAnnouncement: (title: String, message: String) -> Unit = { _, _ -> },
+    onAdminDeleteAnnouncement: (announcementId: String) -> Unit = {},
     onAdminGenerateNewCode: (userId: String, username: String) -> Unit = { _, _ -> },
     onAdminSetUserRevoked: (userId: String, revoked: Boolean) -> Unit = { _, _ -> },
     onAdminDeleteUser: (userId: String, username: String) -> Unit = { _, _ -> },
@@ -240,6 +246,7 @@ fun SettingsScreen(
 ) {
     val strings = LocalAppStrings.current
     val isTv = LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
     val clipboardManager = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
 
@@ -249,16 +256,29 @@ fun SettingsScreen(
 
     var activeTab by remember(initialCategoryKey, canAccessAdmin) {
         val mapped = when (initialCategoryKey?.uppercase()) {
+            "PROFILE", "ACCOUNT" -> SettingsTab.PROFILE
+            "APPEARANCE", "THEME", "HOME", "HOME_PAGE", "HOMEPAGE" -> SettingsTab.APPEARANCE
             "LIVE_SPORTS", "SPORTS", "LIVESPORTS" -> SettingsTab.LIVE_SPORTS
             "SIMKL", "CONNECTIONS", "TRACKERS" -> SettingsTab.CONNECTIONS
-            "HOME", "HOME_PAGE", "HOMEPAGE" -> SettingsTab.HOME_PAGE
             "PLAYER", "PLAYBACK" -> SettingsTab.PLAYER
             "FEEDBACK", "REPORT" -> SettingsTab.FEEDBACK
             "ADMIN", "ADMIN_FEEDBACK" -> if (canAccessAdmin) SettingsTab.ADMIN else SettingsTab.GENERAL
-            else -> SettingsTab.GENERAL
+            else -> SettingsTab.PROFILE
         }
         mutableStateOf(mapped)
     }
+
+    // Username change local form state
+    var usernameDraft by remember(profileState.profile.id, profileState.profile.name) {
+        mutableStateOf(profileState.profile.name)
+    }
+    var usernameSubmitting by remember { mutableStateOf(false) }
+    var usernameStatusMsg by remember { mutableStateOf<String?>(null) }
+    var usernameIsError by remember { mutableStateOf(false) }
+
+    // Admin announcement form state
+    var adminAnnTitleDraft by remember { mutableStateOf("") }
+    var adminAnnMessageDraft by remember { mutableStateOf("") }
 
     var adminSubTab by remember(initialCategoryKey, canAccessAdmin) {
         mutableStateOf(
@@ -280,7 +300,32 @@ fun SettingsScreen(
     var showAvatarPicker by remember { mutableStateOf(false) }
     val resetBtnFocus = remember { FocusRequester() }
     val changeAvatarBtnFocus = remember { FocusRequester() }
-    val activeTabSidebarFocus = remember { FocusRequester() }
+    val tabFocusRequesters = remember { SettingsTab.entries.associateWith { FocusRequester() } }
+    val activeTabSidebarFocus = tabFocusRequesters[activeTab] ?: remember { FocusRequester() }
+    var rightPaneHasFocus by remember { mutableStateOf(false) }
+    val focusTrapRegistry = LocalFocusTrapRegistry.current
+
+    // Android TV Back inside the right Settings pane jumps straight back to the active tab in the left rail;
+    // pressing Back while already in the left rail falls through to controller.navigateBack() -> previous tab.
+    DisposableEffect(focusTrapRegistry, isTv, activeTab, rightPaneHasFocus) {
+        if (!isTv) return@DisposableEffect onDispose { }
+        val settingsBackHandler: () -> Boolean = {
+            if (rightPaneHasFocus) {
+                runCatching { tabFocusRequesters[activeTab]?.requestFocus() }
+                true
+            } else {
+                false
+            }
+        }
+        val prev = focusTrapRegistry.browseBackToNavHandler
+        focusTrapRegistry.browseBackToNavHandler = settingsBackHandler
+        onDispose {
+            if (focusTrapRegistry.browseBackToNavHandler === settingsBackHandler) {
+                focusTrapRegistry.browseBackToNavHandler = prev
+            }
+        }
+    }
+
     RequestInitialFocusEffect(
         focusRequester = activeTabSidebarFocus,
         enabled = isTv,
@@ -337,15 +382,15 @@ fun SettingsScreen(
                     .widthIn(max = 1120.dp)
                     .fillMaxSize()
                     .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xF212131A))
-                    .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(22.dp)),
+                    .background(Color(0xF709090B))
+                    .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(22.dp)),
             ) {
-                // Left Fixed Navigation Sidebar (Strictly 5 tabs)
+                // Left Fixed Navigation Sidebar
                 Column(
                     modifier = Modifier
                         .width(236.dp)
                         .fillMaxHeight()
-                        .background(Color(0xFF0E0F15))
+                        .background(Color(0xFF000000))
                         .padding(horizontal = 14.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -385,8 +430,8 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF151822))
-                            .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(12.dp))
+                            .background(CouchColors.SurfaceDark)
+                            .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(12.dp))
                             .padding(horizontal = 10.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -424,11 +469,12 @@ fun SettingsScreen(
                     visibleTabs.forEach { tab ->
                         val selected = activeTab == tab
                         val label = when (tab) {
+                            SettingsTab.PROFILE -> strings.settingsProfile
+                            SettingsTab.APPEARANCE -> strings.settingsAppearance
                             SettingsTab.GENERAL -> strings.settingsGeneral
-                            SettingsTab.HOME_PAGE -> strings.settingsHomePage
+                            SettingsTab.PLAYER -> strings.settingsPlayer
                             SettingsTab.LIVE_SPORTS -> strings.settingsLiveSports
                             SettingsTab.CONNECTIONS -> strings.settingsConnections
-                            SettingsTab.PLAYER -> strings.settingsPlayer
                             SettingsTab.FEEDBACK -> strings.settingsFeedback
                             SettingsTab.ADMIN -> strings.settingsAdmin
                         }
@@ -437,30 +483,31 @@ fun SettingsScreen(
                         } else {
                             0
                         }
+                        val tabFocusRequester = tabFocusRequesters[tab]
                         FocusableSurface(
                             onClick = { activeTab = tab },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(if (selected) Modifier.focusRequester(activeTabSidebarFocus) else Modifier)
+                                .then(if (tabFocusRequester != null) Modifier.focusRequester(tabFocusRequester) else Modifier)
                                 .onFocusChanged { if (it.isFocused && isTv) activeTab = tab },
                             shape = RoundedCornerShape(11.dp),
-                            containerColor = if (selected) Color(0xFF222430) else Color.Transparent,
-                            focusedContainerColor = Color(0xFF2C2F3E),
-                            border = null,
-                            focusedBorder = BorderStroke(1.5.dp, Color.White),
+                            containerColor = if (selected) accent.soft else Color.Transparent,
+                            focusedContainerColor = CouchColors.SurfaceElevated,
+                            border = if (selected) BorderStroke(1.dp, accent.border) else null,
+                            focusedBorder = BorderStroke(1.5.dp, accent.primary),
                             scaleOnFocus = 1.01f,
                         ) { focused ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Icon(
                                     imageVector = tab.icon,
                                     contentDescription = null,
-                                    tint = if (selected || focused) Color.White else CouchColors.TextSecondary,
+                                    tint = if (selected) accent.primary else if (focused) Color.White else CouchColors.TextSecondary,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
@@ -539,26 +586,45 @@ fun SettingsScreen(
                 )
 
                 // Right Scrollable Settings Panel
+                // On Android TV: block Up/Down/Right from escaping into the left sidebar, and redirect
+                // Left strictly back to the currently active Settings tab (never an adjacent tab like Admin).
+                @OptIn(ExperimentalComposeUiApi::class)
+                CompositionLocalProvider(LocalSettingsLeftExitFocus provides tabFocusRequesters[activeTab]) {
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .focusGroup()
+                        .onFocusChanged { rightPaneHasFocus = it.hasFocus }
+                        .focusProperties {
+                            if (isTv) {
+                                exit = { direction ->
+                                    when (direction) {
+                                        FocusDirection.Left -> tabFocusRequesters[activeTab] ?: FocusRequester.Default
+                                        FocusDirection.Up,
+                                        FocusDirection.Down,
+                                        FocusDirection.Right -> FocusRequester.Cancel
+                                        else -> FocusRequester.Default
+                                    }
+                                }
+                            }
+                        }
                         .padding(horizontal = 36.dp),
                     contentPadding = PaddingValues(vertical = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     when (activeTab) {
-                        SettingsTab.GENERAL -> {
+                        SettingsTab.PROFILE -> {
                             item {
                                 Text(
-                                    text = strings.settingsGeneral,
+                                    text = strings.settingsProfile,
                                     style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
                                     color = Color.White,
                                 )
                             }
                             item { HorizontalDivider(color = Color(0x14FFFFFF)) }
 
-                            // Profile & Character Avatar Section
+                            // Profile & Character Avatar Card
                             item {
                                 val avatarSpec = remember(profileState.profile.avatarId) {
                                     ProfileAvatarCatalog.specFor(profileState.profile.avatarId)
@@ -567,8 +633,8 @@ fun SettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0x0DFFFFFF))
-                                        .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(14.dp))
+                                        .background(CouchColors.SurfaceDark)
+                                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
                                         .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -597,9 +663,10 @@ fun SettingsScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(999.dp))
-                                                    .background(Color(0x18FFFFFF))
-                                                    .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(999.dp))
-                                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    .background(accent.soft)
+                                                    .border(1.dp, accent.border, RoundedCornerShape(999.dp))
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                                contentAlignment = Alignment.Center,
                                             ) {
                                                 Text(
                                                     text = if (profileState.profile.isAdmin) {
@@ -608,8 +675,9 @@ fun SettingsScreen(
                                                         strings.settingsRoleMember
                                                     },
                                                     fontSize = 11.sp,
+                                                    lineHeight = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = Color(0xFFE5E9F2),
+                                                    color = accent.primary,
                                                 )
                                             }
                                         }
@@ -623,10 +691,323 @@ fun SettingsScreen(
                                     }
                                     TvActionButton(
                                         label = strings.changeAvatarBtn,
-                                        primary = false,
+                                        primary = true,
                                         compact = true,
                                         onClick = { showAvatarPicker = true },
                                         modifier = Modifier.focusRequester(changeAvatarBtnFocus),
+                                    )
+                                }
+                            }
+
+                            // Change Username Card (Rate-Limited 14-day cooldown)
+                            item {
+                                val cooldownMs = 14L * 24L * 60L * 60L * 1000L
+                                val lastChanged = profileState.profile.usernameChangedAt
+                                val nowMs = currentTimeMillis()
+                                val remainingDays = if (!profileState.profile.isAdmin && !profileState.profile.isOwner && lastChanged != null) {
+                                    val nextAt = lastChanged + cooldownMs
+                                    if (nowMs < nextAt) (((nextAt - nowMs) + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(1) else 0
+                                } else {
+                                    0
+                                }
+                                val onCooldown = remainingDays > 0
+                                val cooldownLine = if (onCooldown) {
+                                    if (strings.isFrench) {
+                                        "Vous pourrez changer votre nom d'utilisateur dans $remainingDays jour(s)."
+                                    } else {
+                                        "You can change your username again in $remainingDays day${if (remainingDays == 1) "" else "s"}."
+                                    }
+                                } else {
+                                    strings.profileUsernameReady
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(CouchColors.SurfaceDark)
+                                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = strings.profileChangeUsernameTitle,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White,
+                                        )
+                                        StatusPill(
+                                            label = cooldownLine,
+                                            positive = !onCooldown,
+                                        )
+                                    }
+                                    Text(
+                                        text = strings.profileChangeUsernameHint,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = CouchColors.TextSecondary,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TvTextField(
+                                            value = usernameDraft,
+                                            onValueChange = {
+                                                usernameDraft = it
+                                                usernameStatusMsg = null
+                                            },
+                                            placeholder = strings.profileUsernamePlaceholder,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TvActionButton(
+                                            label = strings.profileUsernameSaveBtn,
+                                            primary = !onCooldown,
+                                            compact = true,
+                                            onClick = {
+                                                if (usernameSubmitting || onCooldown) return@TvActionButton
+                                                usernameSubmitting = true
+                                                usernameStatusMsg = null
+                                                onChangeMyUsername(usernameDraft) { res ->
+                                                    usernameSubmitting = false
+                                                    if (res.success) {
+                                                        usernameIsError = false
+                                                        usernameStatusMsg = if (strings.isFrench) {
+                                                            "Nom d'utilisateur mis à jour : ${res.username}"
+                                                        } else {
+                                                            "Username updated to ${res.username}"
+                                                        }
+                                                    } else {
+                                                        usernameIsError = true
+                                                        usernameStatusMsg = res.error
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    usernameStatusMsg?.let { msg ->
+                                        Text(
+                                            text = msg,
+                                            color = if (usernameIsError) CouchColors.DangerCoral else CouchColors.WatchedEmerald,
+                                            fontSize = 12.5.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsTab.APPEARANCE -> {
+                            item {
+                                Text(
+                                    text = strings.settingsAppearance,
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
+                                    color = Color.White,
+                                )
+                            }
+                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            // Vibrant Accent Color Presets on Pure Black
+                            item {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(CouchColors.SurfaceDark)
+                                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = strings.appearanceAccentTitle,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = strings.appearanceAccentDesc,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = CouchColors.TextSecondary,
+                                    )
+                                    val presets = AndromedaAccentPreset.entries
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        presets.chunked(3).forEach { rowPresets ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                rowPresets.forEach { preset ->
+                                                    val isSelected = accent.preset == preset
+                                                    FocusableSurface(
+                                                        onClick = { onSetAccentColorHex(preset.hex) },
+                                                        modifier = Modifier.weight(1f),
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        containerColor = if (isSelected) preset.color.copy(alpha = 0.16f) else CouchColors.BgDeep,
+                                                        focusedContainerColor = CouchColors.SurfaceElevated,
+                                                        border = BorderStroke(
+                                                            width = if (isSelected) 1.5.dp else 1.dp,
+                                                            color = if (isSelected) preset.color else Color(0x1CFFFFFF),
+                                                        ),
+                                                        focusedBorder = BorderStroke(2.dp, preset.color),
+                                                        scaleOnFocus = 1.02f,
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(20.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(preset.color)
+                                                                    .border(1.dp, Color(0x40FFFFFF), CircleShape),
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                if (isSelected) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.Check,
+                                                                        contentDescription = null,
+                                                                        tint = preset.onColor,
+                                                                        modifier = Modifier.size(13.dp),
+                                                                    )
+                                                                }
+                                                            }
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = if (strings.isFrench) preset.labelFr else preset.labelEn,
+                                                                    color = Color.White,
+                                                                    fontSize = 13.sp,
+                                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                                Text(
+                                                                    text = preset.hex,
+                                                                    color = CouchColors.TextMuted,
+                                                                    fontSize = 10.5.sp,
+                                                                    fontFamily = FontFamily.Monospace,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            // Menu Language & Reduce Animations
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.uiLanguageLabel,
+                                ) {
+                                    SegmentedPillRow(
+                                        options = listOf("en" to "English", "fr" to "Français"),
+                                        selected = prefs.uiLanguage,
+                                        onSelect = { lang -> onUpdatePreferences(prefs.copy(uiLanguage = lang)) },
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                val reduceAnimEnabled = prefs.effectiveReduceAnimations(isTv)
+                                CineLiteSettingRow(
+                                    title = strings.reduceAnimationsLabel,
+                                    subtitle = strings.reduceAnimationsDesc,
+                                ) {
+                                    TvToggleSwitch(
+                                        checked = reduceAnimEnabled,
+                                        onCheckedChange = { checked ->
+                                            onUpdatePreferences(prefs.copy(reduceAnimations = checked))
+                                        },
+                                        accentHex = playerSettings.accentColorHex,
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            // Home Page Row Customization
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = strings.appearanceHomeLayoutTitle,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = strings.homeCustomizeSubtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = CouchColors.TextSecondary,
+                                    )
+                                }
+                            }
+                            item {
+                                HomeCustomizeContent(
+                                    preferences = prefs,
+                                    onUpdatePreferences = onUpdatePreferences,
+                                )
+                            }
+                        }
+
+                        SettingsTab.GENERAL -> {
+                            item {
+                                Text(
+                                    text = strings.settingsGeneral,
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
+                                    color = Color.White,
+                                )
+                            }
+                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
+
+                            // Notifications Summary Card (Silent Dot-Only Inbox)
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(CouchColors.SurfaceDark)
+                                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.NotificationsActive,
+                                        contentDescription = null,
+                                        tint = accent.primary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            text = strings.generalNotificationsTitle,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White,
+                                        )
+                                        Text(
+                                            text = strings.generalNotificationsDesc,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = CouchColors.TextSecondary,
+                                        )
+                                    }
+                                    TvActionButton(
+                                        label = strings.generalOpenNotificationsBtn,
+                                        compact = true,
+                                        onClick = {
+                                            onCloseSettings()
+                                            onOpenNotifications()
+                                        },
                                     )
                                 }
                             }
@@ -638,7 +1019,7 @@ fun SettingsScreen(
                                 val hasUpdate = updateUi.hasInstallableUpdate && availableVersion.isNotEmpty()
                                 val statusColor = when {
                                     updateUi.lastCheckIsError -> Color(0xFFFDA4AF)
-                                    hasUpdate -> Color(0xFF93C5FD)
+                                    hasUpdate -> accent.primary
                                     !updateUi.lastCheckMessage.isNullOrBlank() && !updateUi.checking -> Color(0xFF6EE7B7)
                                     else -> CouchColors.TextSecondary
                                 }
@@ -657,10 +1038,10 @@ fun SettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(if (hasUpdate) Color(0x1C3B82F6) else Color(0x0DFFFFFF))
+                                        .background(if (hasUpdate) accent.soft else CouchColors.SurfaceDark)
                                         .border(
                                             1.dp,
-                                            if (hasUpdate) Color(0x5560A5FA) else Color(0x16FFFFFF),
+                                            if (hasUpdate) accent.border else Color(0x18FFFFFF),
                                             RoundedCornerShape(14.dp),
                                         )
                                         .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -689,11 +1070,13 @@ fun SettingsScreen(
                                                         .clip(RoundedCornerShape(999.dp))
                                                         .background(Color(0x18FFFFFF))
                                                         .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(999.dp))
-                                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                                    contentAlignment = Alignment.Center,
                                                 ) {
                                                     Text(
                                                         text = "v${updateUi.installedVersionName} (Build ${updateUi.installedVersionCode})",
                                                         fontSize = 11.5.sp,
+                                                        lineHeight = 12.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = Color(0xFFE5E9F2),
                                                     )
@@ -734,84 +1117,6 @@ fun SettingsScreen(
                                             )
                                         }
                                     }
-                                }
-                            }
-                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
-
-                            // Preferred Content Language & Menu Language
-                            item {
-                                CineLiteSettingRow(
-                                    title = strings.contentLanguageLabel,
-                                ) {
-                                    SegmentedPillRow(
-                                        options = listOf("en" to "English", "fr" to "Français"),
-                                        selected = prefs.contentLanguage,
-                                        onSelect = { lang ->
-                                            val iso3 = if (lang == "fr") "fre" else "eng"
-                                            onUpdatePreferences(prefs.copy(contentLanguage = lang))
-                                            onUpdatePlayerSettings(
-                                                playerSettings.copy(
-                                                    preferredAudioLang = iso3,
-                                                    preferredSubLang = iso3,
-                                                ),
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
-
-                            item {
-                                CineLiteSettingRow(
-                                    title = strings.uiLanguageLabel,
-                                ) {
-                                    SegmentedPillRow(
-                                        options = listOf("en" to "English", "fr" to "Français"),
-                                        selected = prefs.uiLanguage,
-                                        onSelect = { lang -> onUpdatePreferences(prefs.copy(uiLanguage = lang)) },
-                                    )
-                                }
-                            }
-                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
-
-                            item {
-                                val normalizedDefaultQ = when {
-                                    playerSettings.preferredQuality.equals("1080p", ignoreCase = true) -> "1080p"
-                                    playerSettings.preferredQuality.equals("720p", ignoreCase = true) -> "720p"
-                                    else -> "Auto"
-                                }
-                                CineLiteSettingRow(
-                                    title = strings.settingsDefaultStreamQuality,
-                                    subtitle = strings.settingsDefaultStreamQualityDesc,
-                                ) {
-                                    SegmentedPillRow(
-                                        options = listOf(
-                                            "Auto" to strings.settingsAutoBestOption,
-                                            "1080p" to "1080p",
-                                            "720p" to "720p",
-                                        ),
-                                        selected = normalizedDefaultQ,
-                                        onSelect = { q ->
-                                            onUpdatePlayerSettings(playerSettings.copy(preferredQuality = q))
-                                        },
-                                    )
-                                }
-                            }
-                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
-
-                            item {
-                                val reduceAnimEnabled = prefs.effectiveReduceAnimations(isTv)
-                                CineLiteSettingRow(
-                                    title = strings.reduceAnimationsLabel,
-                                    subtitle = strings.reduceAnimationsDesc,
-                                ) {
-                                    TvToggleSwitch(
-                                        checked = reduceAnimEnabled,
-                                        onCheckedChange = { checked ->
-                                            onUpdatePreferences(prefs.copy(reduceAnimations = checked))
-                                        },
-                                        accentHex = playerSettings.accentColorHex,
-                                    )
                                 }
                             }
                             item { HorizontalDivider(color = Color(0x12FFFFFF)) }
@@ -876,123 +1181,10 @@ fun SettingsScreen(
                             }
                         }
 
-                        SettingsTab.HOME_PAGE -> {
-                            item {
-                                Text(
-                                    text = strings.settingsHomePage,
-                                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
-                                    color = Color.White,
-                                )
-                            }
-                            item { HorizontalDivider(color = Color(0x14FFFFFF)) }
-
-                            item {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(
-                                            text = strings.homeOrderTitle,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color.White,
-                                        )
-                                        Text(
-                                            text = strings.homeOrderDesc,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = CouchColors.TextSecondary,
-                                        )
-                                    }
-                                    TvActionButton(
-                                        label = strings.resetOrder,
-                                        leadingIcon = Icons.Rounded.Restore,
-                                        compact = true,
-                                        onClick = {
-                                            onUpdatePreferences(
-                                                prefs.copy(homeRowOrder = UserPreferences.DEFAULT_HOME_ROW_ORDER),
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-
-                            val activeOrder = (prefs.homeRowOrder + UserPreferences.DEFAULT_HOME_ROW_ORDER)
-                                .distinct()
-                                .mapNotNull { id -> ALL_HOME_ROW_DESCRIPTORS.firstOrNull { it.id == id } }
-                                .filter { desc ->
-                                    desc.requiredCategory == null || prefs.isCategoryEnabled(desc.requiredCategory)
-                                }
-
-                            item {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    activeOrder.forEachIndexed { idx, rowDesc ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                        ) {
-                                            Text(
-                                                text = "${idx + 1}",
-                                                color = CouchColors.TextMuted,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.width(22.dp),
-                                            )
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    text = if (strings.isFrench) rowDesc.titleFr else rowDesc.titleEn,
-                                                    color = Color.White,
-                                                    fontSize = 14.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                )
-                                                Text(
-                                                    text = strings.settingsHomeLayoutLandscape,
-                                                    color = CouchColors.TextMuted,
-                                                    fontSize = 12.sp,
-                                                )
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                ReorderArrowButton(
-                                                    icon = Icons.Rounded.ArrowUpward,
-                                                    enabled = idx > 0,
-                                                    onClick = {
-                                                        val mutable = activeOrder.map { it.id }.toMutableList()
-                                                        val tmp = mutable[idx - 1]
-                                                        mutable[idx - 1] = mutable[idx]
-                                                        mutable[idx] = tmp
-                                                        val missing = UserPreferences.DEFAULT_HOME_ROW_ORDER.filterNot { it in mutable }
-                                                        onUpdatePreferences(prefs.copy(homeRowOrder = mutable + missing))
-                                                    },
-                                                )
-                                                ReorderArrowButton(
-                                                    icon = Icons.Rounded.ArrowDownward,
-                                                    enabled = idx < activeOrder.lastIndex,
-                                                    onClick = {
-                                                        val mutable = activeOrder.map { it.id }.toMutableList()
-                                                        val tmp = mutable[idx + 1]
-                                                        mutable[idx + 1] = mutable[idx]
-                                                        mutable[idx] = tmp
-                                                        val missing = UserPreferences.DEFAULT_HOME_ROW_ORDER.filterNot { it in mutable }
-                                                        onUpdatePreferences(prefs.copy(homeRowOrder = mutable + missing))
-                                                    },
-                                                )
-                                            }
-                                        }
-                                        if (idx < activeOrder.lastIndex) {
-                                            HorizontalDivider(color = Color(0x10FFFFFF))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
                         SettingsTab.LIVE_SPORTS -> {
                             liveSportsSettingsItems(
                                 prefs = prefs,
-                                accentHex = playerSettings.accentColorHex,
+                                accentHex = prefs.accentColorHex,
                                 strings = strings,
                                 isTv = isTv,
                                 espnTeams = espnTeams,
@@ -1255,8 +1447,66 @@ fun SettingsScreen(
 
                             item {
                                 CineLiteSettingRow(
-                                    title = strings.preferredQuality,
-                                    subtitle = strings.preferredQualityDesc,
+                                    title = strings.playerOneLineSubtitles,
+                                    subtitle = strings.playerOneLineSubtitlesDesc,
+                                ) {
+                                    TvToggleSwitch(
+                                        checked = playerSettings.subtitleStyle.oneLineSubtitles,
+                                        onCheckedChange = { enabled ->
+                                            onUpdatePlayerSettings(
+                                                playerSettings.copy(
+                                                    subtitleStyle = playerSettings.subtitleStyle.copy(oneLineSubtitles = enabled),
+                                                ),
+                                            )
+                                        },
+                                        accentHex = playerSettings.accentColorHex,
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.settingsPauseCastStripTv,
+                                    subtitle = strings.settingsPauseCastStripTvDesc,
+                                ) {
+                                    TvToggleSwitch(
+                                        checked = playerSettings.showPauseCastStripOnTv,
+                                        onCheckedChange = { enabled ->
+                                            onUpdatePlayerSettings(playerSettings.copy(showPauseCastStripOnTv = enabled))
+                                        },
+                                        accentHex = playerSettings.accentColorHex,
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.contentLanguageLabel,
+                                ) {
+                                    SegmentedPillRow(
+                                        options = listOf("en" to "English", "fr" to "Français"),
+                                        selected = prefs.contentLanguage,
+                                        onSelect = { lang ->
+                                            val iso3 = if (lang == "fr") "fre" else "eng"
+                                            onUpdatePreferences(prefs.copy(contentLanguage = lang))
+                                            onUpdatePlayerSettings(
+                                                playerSettings.copy(
+                                                    preferredAudioLang = iso3,
+                                                    preferredSubLang = iso3,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.settingsDefaultStreamQuality,
+                                    subtitle = strings.settingsDefaultStreamQualityDesc,
                                 ) {
                                     SegmentedPillRow(
                                         options = listOf(
@@ -1445,10 +1695,10 @@ fun SettingsScreen(
                                     item { Text(adminUi.statusMessage, color = CouchColors.WatchedEmerald, fontSize = 13.sp) }
                                 }
 
-                                // Admin Sub-Navigation: Overview & Users | Feedback & Reports (with live unread badge)
+                                // Admin Sub-Navigation: Overview | Users & Permissions | Announcements | Feedback & Reports
                                 item(key = "admin_subtabs") {
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         TvActionButton(
@@ -1456,6 +1706,23 @@ fun SettingsScreen(
                                             primary = adminSubTab == AdminSubTab.OVERVIEW,
                                             compact = true,
                                             onClick = { adminSubTab = AdminSubTab.OVERVIEW },
+                                        )
+                                        val usersLabel = if (adminUi.pendingRequests.isNotEmpty()) {
+                                            "${strings.adminSubtabUsers} (${adminUi.pendingRequests.size})"
+                                        } else {
+                                            strings.adminSubtabUsers
+                                        }
+                                        TvActionButton(
+                                            label = usersLabel,
+                                            primary = adminSubTab == AdminSubTab.USERS,
+                                            compact = true,
+                                            onClick = { adminSubTab = AdminSubTab.USERS },
+                                        )
+                                        TvActionButton(
+                                            label = strings.adminSubtabAnnouncements,
+                                            primary = adminSubTab == AdminSubTab.ANNOUNCEMENTS,
+                                            compact = true,
+                                            onClick = { adminSubTab = AdminSubTab.ANNOUNCEMENTS },
                                         )
                                         val fbTabLabel = if (adminUi.feedbackUnreadCount > 0) {
                                             "${strings.adminSubtabFeedback} (${adminUi.feedbackUnreadCount})"
@@ -1474,30 +1741,359 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                if (adminSubTab == AdminSubTab.FEEDBACK) {
-                                    adminFeedbackInboxItems(
-                                        adminUi = adminUi,
-                                        strings = strings,
-                                        isTv = isTv,
-                                        onFilterChange = { status, unreadOnly ->
-                                            onAdminLoadFeedback(status, unreadOnly)
-                                        },
-                                        onRefresh = {
-                                            onAdminLoadFeedback(adminUi.feedbackFilterStatus, adminUi.feedbackUnreadOnly)
-                                        },
-                                        onUpdateReport = onAdminUpdateFeedback,
-                                        onDeleteReport = onAdminDeleteFeedback,
-                                    )
-                                } else {
+                                when (adminSubTab) {
+                                    AdminSubTab.FEEDBACK -> {
+                                        adminFeedbackInboxItems(
+                                            adminUi = adminUi,
+                                            strings = strings,
+                                            isTv = isTv,
+                                            onFilterChange = { status, unreadOnly ->
+                                                onAdminLoadFeedback(status, unreadOnly)
+                                            },
+                                            onRefresh = {
+                                                onAdminLoadFeedback(adminUi.feedbackFilterStatus, adminUi.feedbackUnreadOnly)
+                                            },
+                                            onUpdateReport = onAdminUpdateFeedback,
+                                            onDeleteReport = onAdminDeleteFeedback,
+                                        )
+                                    }
 
-                                // ── 1. TorBox API Key ─────────────────────────────────────────────────
-                                item {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
-                                            .padding(20.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    AdminSubTab.ANNOUNCEMENTS -> {
+                                        item(key = "admin_announcements_compose") {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
+                                                    .padding(20.dp),
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(Icons.Rounded.Campaign, null, tint = accent.primary, modifier = Modifier.size(20.dp))
+                                                    Text(
+                                                        text = strings.adminAnnouncementsTitle,
+                                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = Color.White,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = strings.adminAnnouncementsSubtitle,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = CouchColors.TextSecondary,
+                                                )
+                                                TvTextField(
+                                                    value = adminAnnTitleDraft,
+                                                    onValueChange = { adminAnnTitleDraft = it },
+                                                    placeholder = strings.adminAnnouncementTitlePlaceholder,
+                                                )
+                                                TvTextField(
+                                                    value = adminAnnMessageDraft,
+                                                    onValueChange = { adminAnnMessageDraft = it },
+                                                    placeholder = strings.adminAnnouncementMessagePlaceholder,
+                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.End,
+                                                ) {
+                                                    TvActionButton(
+                                                        label = strings.adminAnnouncementSendBtn,
+                                                        leadingIcon = Icons.Rounded.Campaign,
+                                                        primary = true,
+                                                        compact = true,
+                                                        onClick = {
+                                                            val t = adminAnnTitleDraft.trim()
+                                                            val m = adminAnnMessageDraft.trim()
+                                                            if (t.isNotBlank() && m.isNotBlank() && !adminUi.announcementsLoading) {
+                                                                onAdminSendAnnouncement(t, m)
+                                                                adminAnnTitleDraft = ""
+                                                                adminAnnMessageDraft = ""
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        item(key = "admin_announcements_list") {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
+                                                    .padding(20.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                if (adminUi.announcements.isEmpty()) {
+                                                    Text(
+                                                        text = strings.adminAnnouncementsEmpty,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = CouchColors.TextMuted,
+                                                    )
+                                                } else {
+                                                    adminUi.announcements.forEach { ann ->
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(12.dp))
+                                                                .background(CouchColors.BgDeep)
+                                                                .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(12.dp))
+                                                                .padding(14.dp),
+                                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(
+                                                                modifier = Modifier.weight(1f),
+                                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = ann.title,
+                                                                    color = Color.White,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    fontSize = 14.sp,
+                                                                )
+                                                                Text(
+                                                                    text = ann.message,
+                                                                    color = CouchColors.TextSecondary,
+                                                                    fontSize = 12.5.sp,
+                                                                )
+                                                                if (ann.createdAt > 0L) {
+                                                                    Text(
+                                                                        text = formatEpochDateTime(ann.createdAt, strings.isFrench),
+                                                                        color = CouchColors.TextMuted,
+                                                                        fontSize = 11.sp,
+                                                                    )
+                                                                }
+                                                            }
+                                                            TvActionButton(
+                                                                label = strings.adminDeleteBtn,
+                                                                compact = true,
+                                                                onClick = { onAdminDeleteAnnouncement(ann.id) },
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    AdminSubTab.USERS -> {
+                                        // ── Users & Permissions (Pending Requests, Create User, Rename, Watch Party Host) ──
+                                        item {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
+                                                    .padding(20.dp),
+                                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(Icons.Rounded.PersonAdd, null, tint = accent.primary, modifier = Modifier.size(18.dp))
+                                                    Text(strings.adminUsersTitle, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
+                                                }
+
+                                                // Pending Code Requests Inbox
+                                                if (adminUi.pendingRequests.isNotEmpty()) {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Text(
+                                                            "${strings.adminPendingRequests} (${adminUi.pendingRequests.size})",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = CouchColors.AccentStarlight,
+                                                        )
+                                                        adminUi.pendingRequests.forEach { req ->
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .clip(RoundedCornerShape(12.dp))
+                                                                    .background(CouchColors.BgDeep)
+                                                                    .padding(12.dp),
+                                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                            ) {
+                                                                Column(modifier = Modifier.weight(1f)) {
+                                                                    Text(req.requesterName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                                    Text(
+                                                                        "${if (req.requestType == "returning") strings.adminRequestReturning else strings.adminRequestNew} · ${formatEpochDateTime(req.createdAt, strings.isFrench)}",
+                                                                        color = CouchColors.TextMuted,
+                                                                        fontSize = 12.sp,
+                                                                    )
+                                                                }
+                                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                                    TvActionButton(
+                                                                        label = strings.adminApproveBtn,
+                                                                        primary = true,
+                                                                        compact = true,
+                                                                        onClick = { onAdminApproveRequest(req.id, req.requesterName) },
+                                                                    )
+                                                                    TvActionButton(
+                                                                        label = strings.adminDeclineBtn,
+                                                                        compact = true,
+                                                                        onClick = { onAdminDeclineRequest(req.id) },
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                // Create New Viewer Account
+                                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    TvTextField(
+                                                        value = adminNewUsername,
+                                                        onValueChange = { adminNewUsername = it },
+                                                        placeholder = strings.adminNewUserPlaceholder,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    TvActionButton(
+                                                        label = strings.adminCreateCodeBtn,
+                                                        primary = true,
+                                                        compact = true,
+                                                        onClick = {
+                                                            if (adminNewUsername.isNotBlank()) {
+                                                                onAdminCreateUser(adminNewUsername, adminNewUserColor)
+                                                                adminNewUsername = ""
+                                                            }
+                                                        },
+                                                    )
+                                                }
+
+                                                adminUi.latestGeneratedCode?.let { code ->
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .background(Color(0x1F30D158))
+                                                            .padding(14.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Column {
+                                                            Text("${strings.adminAccessCodeFor} ${adminUi.latestGeneratedForUsername.orEmpty()}", color = CouchColors.WatchedEmerald, fontSize = 12.sp)
+                                                            Text(code, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
+                                                        }
+                                                        TvActionButton(
+                                                            label = strings.adminCopyBtn,
+                                                            leadingIcon = Icons.Rounded.ContentCopy,
+                                                            compact = true,
+                                                            onClick = {
+                                                                clipboardManager.setText(AnnotatedString(code))
+                                                                onNotifyStatus("${strings.adminCopiedToast} $code")
+                                                            },
+                                                        )
+                                                    }
+                                                }
+
+                                                // Phone Alerts Quick Strip
+                                                if (adminUi.notifications.phoneSetupUrl.isNotBlank()) {
+                                                    val devCount = adminUi.notifications.subscribedCount
+                                                    val devWord = if (devCount == 1) strings.adminDeviceSingular else strings.adminDevicePlural
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .background(CouchColors.BgDeep)
+                                                            .padding(12.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            Icon(Icons.Rounded.NotificationsActive, null, tint = accent.primary, modifier = Modifier.size(16.dp))
+                                                            Text(
+                                                                text = "${strings.adminPhoneAlerts} ($devCount $devWord)",
+                                                                color = Color.White,
+                                                                fontSize = 13.sp,
+                                                            )
+                                                        }
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            TvActionButton(
+                                                                label = strings.adminCopyLinkBtn,
+                                                                compact = true,
+                                                                onClick = {
+                                                                    clipboardManager.setText(AnnotatedString(adminUi.notifications.phoneSetupUrl))
+                                                                    onNotifyStatus(strings.adminPhoneLinkCopiedToast)
+                                                                },
+                                                            )
+                                                            if (adminUi.notifications.enabled) {
+                                                                TvActionButton(strings.adminTestBtn, compact = true, onClick = onAdminSendTestPhoneAlert)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                // Managed Users List
+                                                if (adminUi.users.isNotEmpty()) {
+                                                    HorizontalDivider(color = Color(0x12FFFFFF))
+                                                    adminUi.users.forEach { user ->
+                                                        AdminManagedUserRow(
+                                                            user = user,
+                                                            accentHex = prefs.accentColorHex,
+                                                            onCopyCode = { code ->
+                                                                clipboardManager.setText(AnnotatedString(code))
+                                                                onNotifyStatus("${strings.adminCopiedToast} $code")
+                                                            },
+                                                            onRename = { newName -> onAdminRenameUser(user.id, newName) },
+                                                            onToggleCanHostWatchParty = { canHost ->
+                                                                onAdminSetUserCanHostWatchParty(user.id, canHost)
+                                                            },
+                                                            onGenerateNewCode = { onAdminGenerateNewCode(user.id, user.username) },
+                                                            onToggleRevoked = { onAdminSetUserRevoked(user.id, user.status == "active") },
+                                                            onDelete = { onAdminDeleteUser(user.id, user.username) },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    AdminSubTab.OVERVIEW -> {
+                                        // ── 0. Compact Overview Summary Cards ─────────────────────────────
+                                        item(key = "admin_overview_kpis") {
+                                            val totalUsers = adminUi.users.size
+                                            val activeUsers = adminUi.users.count { it.status == "active" }
+                                            val watchPartyHosts = adminUi.users.count { it.canHostWatchParty } + 1 // +1 for Admin
+                                            val openReports = adminUi.feedbackOpenCount
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                AdminKpiCard(
+                                                    label = strings.adminOverviewTotalUsers,
+                                                    value = totalUsers.toString(),
+                                                    accentColor = accent.primary,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                AdminKpiCard(
+                                                    label = strings.adminOverviewActiveUsers,
+                                                    value = activeUsers.toString(),
+                                                    accentColor = CouchColors.WatchedEmerald,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                AdminKpiCard(
+                                                    label = strings.adminOverviewWatchPartyHosts,
+                                                    value = watchPartyHosts.toString(),
+                                                    accentColor = accent.primary,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                AdminKpiCard(
+                                                    label = strings.adminOverviewOpenReports,
+                                                    value = openReports.toString(),
+                                                    accentColor = if (openReports > 0) CouchColors.AccentStarlight else CouchColors.WatchedEmerald,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                        }
+
+                                        // ── 1. TorBox API Key ─────────────────────────────────────────────────
+                                        item {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
+                                                    .padding(20.dp),
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -1745,176 +2341,12 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                // ── 3. User Accounts & Codes ──────────────────────────────────────────
-                                item {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
-                                            .padding(20.dp),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.PersonAdd, null, tint = CouchColors.AccentNebula, modifier = Modifier.size(18.dp))
-                                            Text(strings.adminUsersTitle, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
-                                        }
-
-                                        // Pending Code Requests Inbox
-                                        if (adminUi.pendingRequests.isNotEmpty()) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Text(
-                                                    "${strings.adminPendingRequests} (${adminUi.pendingRequests.size})",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = CouchColors.AccentStarlight,
-                                                )
-                                                adminUi.pendingRequests.forEach { req ->
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .clip(RoundedCornerShape(12.dp))
-                                                            .background(Color(0xFF10121A))
-                                                            .padding(12.dp),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(req.requesterName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                                            Text(
-                                                                "${if (req.requestType == "returning") strings.adminRequestReturning else strings.adminRequestNew} · ${formatEpochDateTime(req.createdAt, strings.isFrench)}",
-                                                                color = CouchColors.TextMuted,
-                                                                fontSize = 12.sp,
-                                                            )
-                                                        }
-                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                            TvActionButton(
-                                                                label = strings.adminApproveBtn,
-                                                                primary = true,
-                                                                compact = true,
-                                                                onClick = { onAdminApproveRequest(req.id, req.requesterName) },
-                                                            )
-                                                            TvActionButton(
-                                                                label = strings.adminDeclineBtn,
-                                                                compact = true,
-                                                                onClick = { onAdminDeclineRequest(req.id) },
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // Create New Viewer Account
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            TvTextField(
-                                                value = adminNewUsername,
-                                                onValueChange = { adminNewUsername = it },
-                                                placeholder = strings.adminNewUserPlaceholder,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            TvActionButton(
-                                                label = strings.adminCreateCodeBtn,
-                                                primary = true,
-                                                compact = true,
-                                                onClick = {
-                                                    if (adminNewUsername.isNotBlank()) {
-                                                        onAdminCreateUser(adminNewUsername, adminNewUserColor)
-                                                        adminNewUsername = ""
-                                                    }
-                                                },
-                                            )
-                                        }
-
-                                        adminUi.latestGeneratedCode?.let { code ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(Color(0x1F30D158))
-                                                    .padding(14.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Column {
-                                                    Text("${strings.adminAccessCodeFor} ${adminUi.latestGeneratedForUsername.orEmpty()}", color = CouchColors.WatchedEmerald, fontSize = 12.sp)
-                                                    Text(code, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
-                                                }
-                                                TvActionButton(
-                                                    label = strings.adminCopyBtn,
-                                                    leadingIcon = Icons.Rounded.ContentCopy,
-                                                    compact = true,
-                                                    onClick = {
-                                                        clipboardManager.setText(AnnotatedString(code))
-                                                        onNotifyStatus("${strings.adminCopiedToast} $code")
-                                                    },
-                                                )
-                                            }
-                                        }
-
-                                        // Phone Alerts Quick Strip
-                                        if (adminUi.notifications.phoneSetupUrl.isNotBlank()) {
-                                            val devCount = adminUi.notifications.subscribedCount
-                                            val devWord = if (devCount == 1) strings.adminDeviceSingular else strings.adminDevicePlural
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(Color(0xFF10121A))
-                                                    .padding(12.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Icon(Icons.Rounded.NotificationsActive, null, tint = CouchColors.AccentNebula, modifier = Modifier.size(16.dp))
-                                                    Text(
-                                                        text = "${strings.adminPhoneAlerts} ($devCount $devWord)",
-                                                        color = Color.White,
-                                                        fontSize = 13.sp,
-                                                    )
-                                                }
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    TvActionButton(
-                                                        label = strings.adminCopyLinkBtn,
-                                                        compact = true,
-                                                        onClick = {
-                                                            clipboardManager.setText(AnnotatedString(adminUi.notifications.phoneSetupUrl))
-                                                            onNotifyStatus(strings.adminPhoneLinkCopiedToast)
-                                                        },
-                                                    )
-                                                    if (adminUi.notifications.enabled) {
-                                                        TvActionButton(strings.adminTestBtn, compact = true, onClick = onAdminSendTestPhoneAlert)
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // Managed Users List
-                                        if (adminUi.users.isNotEmpty()) {
-                                            HorizontalDivider(color = Color(0x12FFFFFF))
-                                            adminUi.users.forEach { user ->
-                                                AdminManagedUserRow(
-                                                    user = user,
-                                                    onCopyCode = { code ->
-                                                        clipboardManager.setText(AnnotatedString(code))
-                                                        onNotifyStatus("${strings.adminCopiedToast} $code")
-                                                    },
-                                                    onGenerateNewCode = { onAdminGenerateNewCode(user.id, user.username) },
-                                                    onToggleRevoked = { onAdminSetUserRevoked(user.id, user.status == "active") },
-                                                    onDelete = { onAdminDeleteUser(user.id, user.username) },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
                                 // ── 4. Stream Routing ─────────────────────────────────────────────────
                                 item {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                                            .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
                                             .padding(20.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
@@ -1958,10 +2390,12 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                                    }
                                 }
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -2035,12 +2469,15 @@ fun SettingsScreen(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun CineLiteSettingRow(
     title: String,
     subtitle: String? = null,
     control: @Composable () -> Unit,
 ) {
+    val isTv = LocalIsTvDevice.current
+    val leftExit = LocalSettingsLeftExitFocus.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -2060,7 +2497,19 @@ private fun CineLiteSettingRow(
                 )
             }
         }
-        control()
+        Box(
+            modifier = Modifier
+                .focusGroup()
+                .focusProperties {
+                    if (isTv && leftExit != null) {
+                        exit = { dir ->
+                            if (dir == FocusDirection.Left) leftExit else FocusRequester.Default
+                        }
+                    }
+                },
+        ) {
+            control()
+        }
     }
 }
 
@@ -2100,13 +2549,46 @@ private fun StatusPill(label: String, positive: Boolean) {
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(if (positive) Color(0x2630D158) else Color(0x1CFFFFFF))
-            .padding(horizontal = 10.dp, vertical = 3.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = if (positive) CouchColors.WatchedEmerald else CouchColors.TextSecondary,
             fontSize = 11.5.sp,
+            lineHeight = 12.sp,
             fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun AdminKpiCard(
+    label: String,
+    value: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(CouchColors.SurfaceDark)
+            .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = value,
+            color = accentColor,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = label,
+            color = CouchColors.TextSecondary,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -2114,59 +2596,136 @@ private fun StatusPill(label: String, positive: Boolean) {
 @Composable
 private fun AdminManagedUserRow(
     user: AdminManagedUser,
+    accentHex: String,
     onCopyCode: (String) -> Unit,
+    onRename: (String) -> Unit,
+    onToggleCanHostWatchParty: (Boolean) -> Unit,
     onGenerateNewCode: () -> Unit,
     onToggleRevoked: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val strings = LocalAppStrings.current
     val isActive = user.status == "active"
-    Row(
+    var renaming by remember(user.id) { mutableStateOf(false) }
+    var renameDraft by remember(user.id, user.username) { mutableStateOf(user.username) }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF10121A))
+            .background(CouchColors.BgDeep)
+            .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(12.dp))
             .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ProfileAvatarView(
-            profile = UserProfile(
-                id = user.id,
-                name = user.username,
-                avatarId = user.avatarId,
-                avatarColorHex = user.avatarColorHex,
-                avatarImagePath = user.avatarImageUrl,
-            ),
-            size = 34.dp,
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(user.username, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                StatusPill(
-                    label = if (isActive) strings.adminStatusActive else strings.adminStatusRevoked,
-                    positive = isActive,
-                )
-                if (user.hasSimklConnected) {
-                    StatusPill(label = "Simkl: ${user.simklUsername.ifBlank { "OK" }}", positive = true)
-                }
-            }
-            val codeText = user.activeCode?.let { "${strings.adminUnusedCode} $it" }
-                ?: user.lastCodeGeneratedAt?.let { "${strings.adminLastCode} ${formatEpochDateTime(it, strings.isFrench)}" }
-                ?: strings.adminNoCodeYet
-            Text(codeText, color = CouchColors.TextMuted, fontSize = 11.5.sp)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            user.activeCode?.let { code ->
-                TvActionButton(strings.adminCopyBtn, compact = true, onClick = { onCopyCode(code) })
-            }
-            TvActionButton(strings.adminNewCodeBtn, compact = true, onClick = onGenerateNewCode)
-            TvActionButton(
-                label = if (isActive) strings.adminRevokeBtn else strings.adminRestoreBtn,
-                compact = true,
-                onClick = onToggleRevoked,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ProfileAvatarView(
+                profile = UserProfile(
+                    id = user.id,
+                    name = user.username,
+                    avatarId = user.avatarId,
+                    avatarColorHex = user.avatarColorHex,
+                    avatarImagePath = user.avatarImageUrl,
+                ),
+                size = 34.dp,
             )
-            TvActionButton(strings.adminDeleteBtn, compact = true, onClick = onDelete)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(user.username, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    StatusPill(
+                        label = if (isActive) strings.adminStatusActive else strings.adminStatusRevoked,
+                        positive = isActive,
+                    )
+                    if (user.hasSimklConnected) {
+                        StatusPill(label = "Simkl: ${user.simklUsername.ifBlank { "OK" }}", positive = true)
+                    }
+                }
+                val codeText = user.activeCode?.let { "${strings.adminUnusedCode} $it" }
+                    ?: user.lastCodeGeneratedAt?.let { "${strings.adminLastCode} ${formatEpochDateTime(it, strings.isFrench)}" }
+                    ?: strings.adminNoCodeYet
+                Text(codeText, color = CouchColors.TextMuted, fontSize = 11.5.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                user.activeCode?.let { code ->
+                    TvActionButton(strings.adminCopyBtn, compact = true, onClick = { onCopyCode(code) })
+                }
+                TvActionButton(
+                    label = strings.adminRenameBtn,
+                    leadingIcon = Icons.Rounded.Edit,
+                    compact = true,
+                    onClick = {
+                        renameDraft = user.username
+                        renaming = !renaming
+                    },
+                )
+                TvActionButton(strings.adminNewCodeBtn, compact = true, onClick = onGenerateNewCode)
+                TvActionButton(
+                    label = if (isActive) strings.adminRevokeBtn else strings.adminRestoreBtn,
+                    compact = true,
+                    onClick = onToggleRevoked,
+                )
+                TvActionButton(strings.adminDeleteBtn, compact = true, onClick = onDelete)
+            }
+        }
+
+        // Per-user Watch Party Host permission row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .background(CouchColors.SurfaceDark)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = strings.adminCanHostWatchParty,
+                color = CouchColors.TextSecondary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            TvToggleSwitch(
+                checked = user.canHostWatchParty,
+                onCheckedChange = onToggleCanHostWatchParty,
+                accentHex = accentHex,
+            )
+        }
+
+        // Inline Admin Rename form
+        if (renaming) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TvTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    placeholder = strings.adminRenamePlaceholder,
+                    modifier = Modifier.weight(1f),
+                )
+                TvActionButton(
+                    label = strings.adminSaveBtn,
+                    primary = true,
+                    compact = true,
+                    onClick = {
+                        val trimmed = renameDraft.trim()
+                        if (trimmed.length in 3..24) {
+                            onRename(trimmed)
+                            renaming = false
+                        }
+                    },
+                )
+                TvActionButton(
+                    label = strings.cancelBtn,
+                    compact = true,
+                    onClick = { renaming = false },
+                )
+            }
         }
     }
 }
@@ -2213,10 +2772,13 @@ private fun TvToggleSwitch(
 }
 
 @Composable
-private fun cineLiteSwitchColors(accentHex: String) = SwitchDefaults.colors(
-    checkedThumbColor = Color.White,
-    checkedTrackColor = parseHexColor(accentHex),
-    uncheckedThumbColor = Color(0xCCFFFFFF),
-    uncheckedTrackColor = Color(0x33FFFFFF),
-    uncheckedBorderColor = Color.Transparent,
-)
+private fun cineLiteSwitchColors(accentHex: String): androidx.compose.material3.SwitchColors {
+    val preset = AndromedaAccentPreset.fromHexOrId(accentHex)
+    return SwitchDefaults.colors(
+        checkedThumbColor = preset.onColor,
+        checkedTrackColor = preset.color,
+        uncheckedThumbColor = Color(0xCCFFFFFF),
+        uncheckedTrackColor = Color(0x33FFFFFF),
+        uncheckedBorderColor = Color.Transparent,
+    )
+}

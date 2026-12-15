@@ -27,8 +27,11 @@ import dev.couchplay.shared.data.sources.AniListProvider
 import dev.couchplay.shared.data.sources.AvailableLanguagesInfo
 import dev.couchplay.shared.data.sources.BrandEntity
 import dev.couchplay.shared.data.sources.BrandMediaFilter
+import dev.couchplay.shared.data.sources.DiscoverDecadeFilter
 import dev.couchplay.shared.data.sources.DiscoverMediaFilter
+import dev.couchplay.shared.data.sources.DiscoverMoodFilter
 import dev.couchplay.shared.data.sources.DiscoverSortOption
+import dev.couchplay.shared.data.sources.DiscoverYearFilter
 import dev.couchplay.shared.data.sources.EspnSportsDirectory
 import dev.couchplay.shared.data.sources.EspnTeam
 import dev.couchplay.shared.data.sources.HybridSearchHeuristics
@@ -49,15 +52,24 @@ import dev.couchplay.shared.data.update.PlatformAppUpdater
 import dev.couchplay.shared.data.update.UpdateEvaluation
 import dev.couchplay.shared.data.update.UpdateInstallOutcome
 import dev.couchplay.shared.data.update.UpdateInstallPhase
+import dev.couchplay.shared.model.AppNotificationCategory
+import dev.couchplay.shared.model.AppNotificationItem
+import dev.couchplay.shared.model.CastMember
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
-import dev.couchplay.shared.model.MediaSourceConfig
+import dev.couchplay.shared.model.MediaSegment
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.MediaSourceConfig
+import dev.couchplay.shared.model.MultiSourceRatings
+import dev.couchplay.shared.model.NotificationFrequency
+import dev.couchplay.shared.model.NotificationPreferences
+import dev.couchplay.shared.model.PersonFilmography
 import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.ShowTrackPreference
 import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.model.ProfileDataState
 import dev.couchplay.shared.model.ShowProgressResolver
@@ -72,6 +84,7 @@ import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import dev.couchplay.shared.platform.InMemoryFileStore
 import dev.couchplay.shared.platform.KeyValueSecretStore
@@ -211,6 +224,14 @@ data class DiscoverUiState(
     val sortOption: DiscoverSortOption = DiscoverSortOption.MOST_POPULAR,
     val selectedGenreId: Int? = null,
     val quebecOnly: Boolean = false,
+    val selectedProviderId: String? = null,
+    val selectedMood: DiscoverMoodFilter? = null,
+    val selectedDecade: DiscoverDecadeFilter? = null,
+    val selectedYearFilter: DiscoverYearFilter? = null,
+    val selectedCountryCode: String? = null,
+    val selectedLanguageCode: String? = null,
+    val selectedMinRating: Double? = null,
+    val unwatchedOnly: Boolean = false,
     val loadingMore: Boolean = false,
     val hasMore: Boolean = true,
 )
@@ -220,6 +241,7 @@ enum class CategoryGridSource {
     TMDB_DOCUMENTARY,
     ANILIST_ROW,
     HOME_CATALOG_ROW,
+    CUSTOM_HOME_ROW,
     FIXED_LIST,
 }
 
@@ -265,6 +287,11 @@ sealed interface AppDestination {
     data class CategoryGrid(val spec: CategoryGridSpec) : AppDestination
     data class BrandCatalog(val brand: BrandEntity) : AppDestination
     data class Detail(val item: MediaItem) : AppDestination
+    data class Person(
+        val personId: Int,
+        val name: String,
+        val profileUrl: String? = null,
+    ) : AppDestination
     data class EpisodeRatings(val detail: MediaDetail) : AppDestination
     data class Trailer(
         val item: MediaItem,
@@ -300,6 +327,19 @@ class CouchPlayController(
     val store: SyncRepository = LocalProfileStore(stateFileStore, secretStore)
     private val sourceManager = SourceManager(secretStore)
     val cloudClient = CloudAccountClient()
+    val watchPartyClient = dev.couchplay.shared.data.cloud.WatchPartyClient()
+    private val _watchPartySession = MutableStateFlow<dev.couchplay.shared.data.cloud.WatchPartySession?>(null)
+    val watchPartySession: StateFlow<dev.couchplay.shared.data.cloud.WatchPartySession?> = _watchPartySession.asStateFlow()
+    private val _watchPartyRemoteCommands = kotlinx.coroutines.flow.MutableSharedFlow<dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand>(
+        extraBufferCapacity = 16,
+    )
+    val watchPartyRemoteCommands: kotlinx.coroutines.flow.SharedFlow<dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand> =
+        _watchPartyRemoteCommands
+    private var watchPartySocket: dev.couchplay.shared.data.cloud.WatchPartyClient.RoomSocketConnection? = null
+    private var watchPartyHeartbeatJob: Job? = null
+    private var watchPartyLastPosMs: Long = 0L
+    private var watchPartyLastPlaying: Boolean = true
+    private var watchPartyLastEmitMs: Long = 0L
     val tmdbCatalog = TmdbCatalogProvider(cloudClient = cloudClient)
     val aniListProvider = AniListProvider()
     val liveSportsProvider = LiveSportsProvider()
@@ -409,6 +449,32 @@ class CouchPlayController(
     private val _detailAvailableLanguages = MutableStateFlow(AvailableLanguagesInfo())
     val detailAvailableLanguages: StateFlow<AvailableLanguagesInfo> = _detailAvailableLanguages.asStateFlow()
 
+    private val _detailMultiRatings = MutableStateFlow<MultiSourceRatings?>(null)
+    val detailMultiRatings: StateFlow<MultiSourceRatings?> = _detailMultiRatings.asStateFlow()
+
+    private val _personFilmography = MutableStateFlow<PersonFilmography?>(null)
+    val personFilmography: StateFlow<PersonFilmography?> = _personFilmography.asStateFlow()
+
+    private val _personLoading = MutableStateFlow(false)
+    val personLoading: StateFlow<Boolean> = _personLoading.asStateFlow()
+
+    private var detailExtrasJob: Job? = null
+    private var detailRatingsJob: Job? = null
+    private var personLoadJob: Job? = null
+
+    private val _watchPartyNotifications = MutableStateFlow<List<AppNotificationItem>>(emptyList())
+    private val _appNotifications = MutableStateFlow<List<AppNotificationItem>>(emptyList())
+    val appNotifications: StateFlow<List<AppNotificationItem>> = _appNotifications.asStateFlow()
+    private var appNotificationsJob: Job? = null
+    private var lastAppNotifRefreshMs: Long = 0L
+
+    private val _playerSegments = MutableStateFlow<List<MediaSegment>>(emptyList())
+    val playerSegments: StateFlow<List<MediaSegment>> = _playerSegments.asStateFlow()
+    private var playerSegmentsJob: Job? = null
+
+    private val _searchingExternalSubs = MutableStateFlow(false)
+    val searchingExternalSubs: StateFlow<Boolean> = _searchingExternalSubs.asStateFlow()
+
     private var playbackSessionSeq: Long = 0L
     private val autoMarkedWatchedSessions = HashSet<String>()
 
@@ -427,6 +493,18 @@ class CouchPlayController(
 
     private val _homeRows = MutableStateFlow<List<CatalogRow>>(emptyList())
     val homeRows: StateFlow<List<CatalogRow>> = _homeRows.asStateFlow()
+
+    private val _becauseYouWatchedRows = MutableStateFlow<List<CatalogRow>>(emptyList())
+    val becauseYouWatchedRows: StateFlow<List<CatalogRow>> = _becauseYouWatchedRows.asStateFlow()
+
+    private val _customHomeRowData = MutableStateFlow<Map<String, CatalogRow>>(emptyMap())
+    val customHomeRowData: StateFlow<Map<String, CatalogRow>> = _customHomeRowData.asStateFlow()
+
+    private val _catalogProviderFilter = MutableStateFlow<String?>(null)
+    val catalogProviderFilter: StateFlow<String?> = _catalogProviderFilter.asStateFlow()
+
+    private val _catalogUnwatchedOnly = MutableStateFlow(false)
+    val catalogUnwatchedOnly: StateFlow<Boolean> = _catalogUnwatchedOnly.asStateFlow()
 
     private val _homeLoading = MutableStateFlow(false)
     val homeLoading: StateFlow<Boolean> = _homeLoading.asStateFlow()
@@ -593,13 +671,17 @@ class CouchPlayController(
                 secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() &&
                 store.cloudBaseUrl.value.isNotBlank()
             ) {
-                refreshAdminOverview(silent = true)
-                startAdminFeedbackPolling()
+                // Defer non-critical admin/polling startup work so Android TV renders Home smoothly first
+                scope.launch {
+                    delay(4_000L)
+                    refreshAdminOverview(silent = true)
+                    startAdminFeedbackPolling()
+                }
             }
         }
         if (autoCheckUpdatesOnStartup) {
             scope.launch {
-                delay(2_500L)
+                delay(5_000L)
                 // Always run a fresh cache-busted startup check on macOS, Windows & Android TV
                 checkForUpdates(manual = false, bypassThrottle = true)
             }
@@ -611,12 +693,23 @@ class CouchPlayController(
         is AppDestination.CategoryGrid -> "cat_grid_${dest.spec.id}"
         is AppDestination.BrandCatalog -> "brand_${dest.brand.id}"
         is AppDestination.Detail -> "detail_${dest.item.canonicalKey()}"
+        is AppDestination.Person -> "person_${dest.personId}"
         is AppDestination.EpisodeRatings -> "episode_ratings_${dest.detail.item.canonicalKey()}"
         is AppDestination.Trailer -> "trailer_${dest.youtubeId}"
         is AppDestination.Player -> "player_${dest.item.canonicalKey()}"
     }
 
+    private var discoverLeftAtMs: Long = 0L
+    private var lastNonSettingsTab: NavTab = NavTab.HOME
+
     fun selectTab(tab: NavTab) {
+        val prevTab = _selectedTab.value
+        if (prevTab != NavTab.SETTINGS && tab == NavTab.SETTINGS) {
+            lastNonSettingsTab = prevTab
+        }
+        if (prevTab == NavTab.DISCOVER && tab != NavTab.DISCOVER) {
+            discoverLeftAtMs = currentTimeMillis()
+        }
         if (tab != NavTab.SETTINGS) _settingsInitialSection.value = null
         destinationBackStack.clear()
         // Cancel off-tab in-flight fetches and release detached Detail payloads so fast D-pad
@@ -658,18 +751,45 @@ class CouchPlayController(
                 }
             }
             NavTab.DISCOVER -> {
+                val now = currentTimeMillis()
+                val awayTooLong = prevTab != NavTab.DISCOVER &&
+                    discoverLeftAtMs > 0L &&
+                    (now - discoverLeftAtMs) > 60_000L
+                if (prevTab != NavTab.DISCOVER) {
+                    discoverLeftAtMs = 0L
+                }
                 val ui = _discoverUiState.value
-                if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
-                    ensureBrandLogosLoaded()
-                } else if (_discoverItems.value.isEmpty()) {
+                val hasAnyNonDefaultFilter = ui.mediaFilter != DiscoverMediaFilter.ALL ||
+                    ui.sortOption != DiscoverSortOption.MOST_POPULAR ||
+                    ui.selectedGenreId != null ||
+                    ui.quebecOnly ||
+                    ui.selectedProviderId != null ||
+                    ui.selectedMood != null ||
+                    ui.selectedDecade != null ||
+                    ui.selectedYearFilter != null ||
+                    !ui.selectedCountryCode.isNullOrBlank() ||
+                    !ui.selectedLanguageCode.isNullOrBlank() ||
+                    ui.selectedMinRating != null ||
+                    ui.unwatchedOnly
+                if (awayTooLong && hasAnyNonDefaultFilter) {
                     loadDiscover(
-                        mediaFilter = ui.mediaFilter,
-                        sortOption = ui.sortOption,
-                        genreId = ui.selectedGenreId,
-                        quebecOnly = ui.quebecOnly,
+                        mediaFilter = DiscoverMediaFilter.ALL,
+                        sortOption = DiscoverSortOption.MOST_POPULAR,
+                        genreId = null,
+                        quebecOnly = false,
+                        providerId = null,
+                        moodFilter = null,
+                        decadeFilter = null,
+                        yearFilter = null,
+                        countryCode = null,
+                        languageCode = null,
+                        minRating = null,
+                        unwatchedOnly = false,
                         page = 1,
                         append = false,
                     )
+                } else if (_discoverItems.value.isEmpty()) {
+                    ensureDiscoverLoaded()
                 }
             }
             NavTab.MOVIES -> loadCategoryTab(ContentCategory.MOVIES)
@@ -966,6 +1086,18 @@ class CouchPlayController(
                             .firstOrNull { it.id == spec.rowId }
                         if (def != null) {
                             tmdbCatalog.loadCategoryRowPage(def, page, baseUrl, prefs, sortOverride = effectiveSort)
+                        } else if (spec.rowId.startsWith("streaming_chart_") || spec.rowId.startsWith("provider_")) {
+                            val providerId = parseStreamingRowProviderId(spec.rowId)
+                            val mf = if (spec.mediaType == MediaType.SERIES) DiscoverMediaFilter.TV_SHOWS else DiscoverMediaFilter.MOVIES
+                            tmdbCatalog.loadDiscoverCatalogPaged(
+                                mediaFilter = mf,
+                                sortOption = effectiveSort ?: spec.defaultSort,
+                                genreId = null,
+                                page = page,
+                                cloudBaseUrl = baseUrl,
+                                prefs = prefs,
+                                providerId = providerId,
+                            ).items
                         } else {
                             emptyList()
                         }
@@ -979,6 +1111,15 @@ class CouchPlayController(
                             prefs = prefs,
                             sortOverride = effectiveSort,
                         )
+                    CategoryGridSource.CUSTOM_HOME_ROW -> {
+                        val customDef = prefs.customHomeRows.firstOrNull { it.id == spec.rowId }
+                        if (customDef != null) {
+                            val overridden = if (effectiveSort != null) customDef.copy(sortOption = effectiveSort.name) else customDef
+                            tmdbCatalog.loadCustomHomeRow(overridden, baseUrl, prefs, page).items
+                        } else {
+                            emptyList()
+                        }
+                    }
                     CategoryGridSource.FIXED_LIST -> emptyList()
                 }
             }.getOrDefault(emptyList())
@@ -998,6 +1139,9 @@ class CouchPlayController(
 
     fun openSettingsSection(sectionKey: String) {
         destinationBackStack.clear()
+        if (_selectedTab.value != NavTab.SETTINGS) {
+            lastNonSettingsTab = _selectedTab.value
+        }
         _settingsInitialSection.value = sectionKey
         _selectedTab.value = NavTab.SETTINGS
         _destination.value = AppDestination.Browse
@@ -1059,9 +1203,13 @@ class CouchPlayController(
                 }
                 _homeRows.value = filteredRows
 
+                val customRowsJob = launch { refreshCustomHomeRows(prefs, baseUrl) }
                 simklJob.join()
+                val bywJob = launch { refreshBecauseYouWatched(prefs, baseUrl) }
                 heroJob.join()
                 sportsJob.join()
+                customRowsJob.join()
+                bywJob.join()
                 // Defer off-screen Search shelf prefetching until after Home's initial frames settle
                 // so cold launch on Chromecast never competes with off-screen TMDB requests.
                 deferredPreSearchJob = scope.launch {
@@ -1076,12 +1224,113 @@ class CouchPlayController(
         }
     }
 
+    private fun collectRecentWatchedSeeds(filterType: MediaType? = null): List<MediaItem> {
+        val localCompleted = activeProfileState.value.progress
+            .filter { it.completed || it.previouslyWatched }
+            .sortedByDescending { it.updatedAtMs }
+            .map { wp ->
+                MediaItem(
+                    id = wp.canonicalId,
+                    sourceId = wp.sourceId.ifBlank { LocalProfileStore.BUILTIN_TMDB_SOURCE_ID },
+                    type = wp.mediaType,
+                    title = wp.title,
+                    posterUrl = wp.posterUrl,
+                    backdropUrl = wp.backdropUrl,
+                    imdbId = wp.imdbId ?: wp.canonicalId.takeIf { it.startsWith("tt") },
+                    tmdbId = wp.tmdbId ?: wp.canonicalId.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:"),
+                )
+            }
+        val simklWatched = simklLibraryBundle.value.watched
+        return (localCompleted + simklWatched)
+            .filter { filterType == null || it.type == filterType }
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+    }
+
+    private suspend fun refreshBecauseYouWatched(prefs: UserPreferences, baseUrl: String) {
+        val seeds = collectRecentWatchedSeeds()
+        if (seeds.isEmpty()) {
+            _becauseYouWatchedRows.value = emptyList()
+            return
+        }
+        val rows = runCatching {
+            tmdbCatalog.loadBecauseYouWatchedRows(
+                seeds = seeds,
+                cloudBaseUrl = baseUrl,
+                prefs = prefs,
+                watchedIndex = combinedWatchedIndex(),
+                maxRows = 2,
+            )
+        }.getOrDefault(emptyList())
+        _becauseYouWatchedRows.value = rows
+    }
+
+    private suspend fun refreshCustomHomeRows(prefs: UserPreferences, baseUrl: String) {
+        if (prefs.customHomeRows.isEmpty()) {
+            _customHomeRowData.value = emptyMap()
+            return
+        }
+        val built = coroutineScope {
+            prefs.customHomeRows.map { rowDef ->
+                async {
+                    val items = runCatching {
+                        tmdbCatalog.loadCustomHomeRow(rowDef, baseUrl, prefs, page = 1).items
+                    }.getOrDefault(emptyList())
+                    val mediaType = when (rowDef.mediaType) {
+                        dev.couchplay.shared.model.CustomRowMediaType.TV_SHOWS -> MediaType.SERIES
+                        else -> MediaType.MOVIE
+                    }
+                    if (items.isEmpty()) {
+                        null
+                    } else {
+                        rowDef.id to CatalogRow(
+                            id = rowDef.id,
+                            title = rowDef.title,
+                            sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                            items = items,
+                            mediaType = mediaType,
+                        )
+                    }
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+        _customHomeRowData.value = built
+    }
+
+    private fun parseStreamingRowProviderId(rowId: String): String? {
+        return TmdbCatalogProvider.STREAMING_SERVICES.firstOrNull { svc ->
+            rowId.endsWith("_${svc.id}") || rowId.startsWith("provider_${svc.id}_")
+        }?.id
+    }
+
+    fun setCatalogProviderFilter(providerId: String?, activeCategory: ContentCategory) {
+        if (_catalogProviderFilter.value == providerId) return
+        _catalogProviderFilter.value = providerId
+        // Invalidate cached Movies/TV rows so both tabs immediately reflect the preserved streaming service
+        categoryCacheKeys.remove(ContentCategory.MOVIES)
+        categoryCacheKeys.remove(ContentCategory.TV_SERIES)
+        categoryCacheTimestamps.remove(ContentCategory.MOVIES)
+        categoryCacheTimestamps.remove(ContentCategory.TV_SERIES)
+        if (activeCategory == ContentCategory.MOVIES || activeCategory == ContentCategory.TV_SERIES) {
+            browseViewState.resetScrollPosition("tab_${tabForCategory(activeCategory).name}")
+            loadCategoryTab(activeCategory, forceRefresh = true)
+        }
+    }
+
+    fun setCatalogUnwatchedOnly(enabled: Boolean) {
+        _catalogUnwatchedOnly.value = enabled
+    }
+
     private var categoryLoadSeq: Long = 0L
     private val categoryCacheKeys = HashMap<ContentCategory, String>()
 
     fun loadCategoryTab(category: ContentCategory, forceRefresh: Boolean = false) {
         val prefs = activeProfileState.value.preferences
-        val cacheScopeKey = "${category.name}:${prefs.tmdbLanguageTag()}:${prefs.uiLanguage}:${prefs.isCategoryEnabled(ContentCategory.ANIMATION)}"
+        val activeProvider = if (category == ContentCategory.MOVIES || category == ContentCategory.TV_SERIES) {
+            _catalogProviderFilter.value
+        } else {
+            null
+        }
+        val cacheScopeKey = "${category.name}:${prefs.tmdbLanguageTag()}:${prefs.uiLanguage}:${prefs.isCategoryEnabled(ContentCategory.ANIMATION)}:${activeProvider ?: "all"}"
         val now = currentTimeMillis()
         val cached = _categoryRowsByCategory.value[category]
         val cachedAt = categoryCacheTimestamps[category] ?: 0L
@@ -1112,8 +1361,8 @@ class CouchPlayController(
                 val rows = when (category) {
                     ContentCategory.ANIME -> aniListProvider.loadAnimeCategoryRows(isFrench = isFrench)
                     ContentCategory.TV_SERIES -> {
-                        val tmdbRows = tmdbCatalog.loadCategoryRows(ContentCategory.TV_SERIES, baseUrl, prefs)
-                        val airingItems = if (activeProfileState.value.simkl.connected) {
+                        val tmdbRows = tmdbCatalog.loadCategoryRows(ContentCategory.TV_SERIES, baseUrl, prefs, providerId = activeProvider)
+                        val airingItems = if (activeProvider == null && activeProfileState.value.simkl.connected) {
                             simklWatchingShows.value
                                 .filter { it.hasUnwatchedEpisodes }
                                 .map { it.toMediaItem() }
@@ -1130,7 +1379,36 @@ class CouchPlayController(
                                 mediaType = MediaType.SERIES,
                             )
                         }
-                        listOfNotNull(airingRow) + tmdbRows
+                        val bywTv = if (activeProvider == null) {
+                            val existing = _becauseYouWatchedRows.value.filter { it.mediaType == MediaType.SERIES }
+                            if (existing.isNotEmpty()) existing else {
+                                val seeds = collectRecentWatchedSeeds(MediaType.SERIES)
+                                runCatching {
+                                    tmdbCatalog.loadBecauseYouWatchedRows(seeds, baseUrl, prefs, combinedWatchedIndex(), maxRows = 1)
+                                }.getOrDefault(emptyList())
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        listOfNotNull(airingRow) + bywTv + tmdbRows
+                    }
+                    ContentCategory.MOVIES -> {
+                        val tmdbRows = tmdbCatalog.loadCategoryRows(ContentCategory.MOVIES, baseUrl, prefs, providerId = activeProvider)
+                        val bywMovies = if (activeProvider == null) {
+                            val existing = _becauseYouWatchedRows.value.filter { it.mediaType == MediaType.MOVIE }
+                            if (existing.isNotEmpty()) existing else {
+                                val seeds = collectRecentWatchedSeeds(MediaType.MOVIE)
+                                runCatching {
+                                    tmdbCatalog.loadBecauseYouWatchedRows(seeds, baseUrl, prefs, combinedWatchedIndex(), maxRows = 1)
+                                }.getOrDefault(emptyList())
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        if (bywMovies.isEmpty()) tmdbRows else {
+                            val insertAt = minOf(2, tmdbRows.size)
+                            tmdbRows.take(insertAt) + bywMovies + tmdbRows.drop(insertAt)
+                        }
                     }
                     else -> tmdbCatalog.loadCategoryRows(category, baseUrl, prefs)
                 }
@@ -1179,8 +1457,29 @@ class CouchPlayController(
                     }
                     else -> {
                         val def = (tmdbCatalog.movieRowDefs + tmdbCatalog.tvRowDefs)
-                            .firstOrNull { it.id == rowId } ?: return@launch
-                        tmdbCatalog.loadCategoryRowPage(def, nextPage, baseUrl, prefs)
+                            .firstOrNull { it.id == rowId }
+                        if (def != null) {
+                            tmdbCatalog.loadCategoryRowPage(def, nextPage, baseUrl, prefs)
+                        } else if (rowId.startsWith("streaming_chart_") || rowId.startsWith("provider_")) {
+                            val provId = parseStreamingRowProviderId(rowId) ?: return@launch
+                            val mf = if (category == ContentCategory.TV_SERIES) DiscoverMediaFilter.TV_SHOWS else DiscoverMediaFilter.MOVIES
+                            val sort = when {
+                                rowId.endsWith("_top_rated") -> DiscoverSortOption.TOP_RATED
+                                rowId.endsWith("_newest") -> DiscoverSortOption.NEWEST
+                                else -> DiscoverSortOption.MOST_POPULAR
+                            }
+                            tmdbCatalog.loadDiscoverCatalogPaged(
+                                mediaFilter = mf,
+                                sortOption = sort,
+                                genreId = null,
+                                page = nextPage,
+                                cloudBaseUrl = baseUrl,
+                                prefs = prefs,
+                                providerId = provId,
+                            ).items
+                        } else {
+                            return@launch
+                        }
                     }
                 }
                 if (extra.isEmpty()) return@launch
@@ -1212,18 +1511,33 @@ class CouchPlayController(
 
     fun ensureDiscoverLoaded() {
         val ui = _discoverUiState.value
-        if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
-            ensureBrandLogosLoaded()
-        } else if (_discoverItems.value.isEmpty() && !_discoverLoading.value) {
+        val normalizedMedia = if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
+            DiscoverMediaFilter.ALL
+        } else {
+            ui.mediaFilter
+        }
+        if (_discoverItems.value.isEmpty() && !_discoverLoading.value) {
             loadDiscover(
-                mediaFilter = ui.mediaFilter,
+                mediaFilter = normalizedMedia,
                 sortOption = ui.sortOption,
                 genreId = ui.selectedGenreId,
                 quebecOnly = ui.quebecOnly,
+                providerId = ui.selectedProviderId,
+                moodFilter = ui.selectedMood,
+                decadeFilter = ui.selectedDecade,
+                yearFilter = ui.selectedYearFilter,
+                countryCode = ui.selectedCountryCode,
+                languageCode = ui.selectedLanguageCode,
+                minRating = ui.selectedMinRating,
+                unwatchedOnly = ui.unwatchedOnly,
                 page = 1,
                 append = false,
             )
         }
+    }
+
+    fun setDiscoverUnwatchedOnly(enabled: Boolean) {
+        _discoverUiState.value = _discoverUiState.value.copy(unwatchedOnly = enabled)
     }
 
     fun loadDiscover(
@@ -1231,28 +1545,66 @@ class CouchPlayController(
         sortOption: DiscoverSortOption,
         genreId: Int?,
         quebecOnly: Boolean = false,
+        providerId: String? = _discoverUiState.value.selectedProviderId,
+        moodFilter: DiscoverMoodFilter? = _discoverUiState.value.selectedMood,
+        decadeFilter: DiscoverDecadeFilter? = _discoverUiState.value.selectedDecade,
+        yearFilter: DiscoverYearFilter? = _discoverUiState.value.selectedYearFilter,
+        countryCode: String? = _discoverUiState.value.selectedCountryCode,
+        languageCode: String? = _discoverUiState.value.selectedLanguageCode,
+        minRating: Double? = _discoverUiState.value.selectedMinRating,
+        unwatchedOnly: Boolean = _discoverUiState.value.unwatchedOnly,
         page: Int = 1,
         append: Boolean = false,
     ) {
+        val effectiveMediaFilter = if (mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
+            DiscoverMediaFilter.ALL
+        } else {
+            mediaFilter
+        }
         val showQuebecSetting = activeProfileState.value.preferences.showQuebecFilmsFilter
         val effectiveQuebec = quebecOnly && showQuebecSetting &&
-            (mediaFilter == DiscoverMediaFilter.MOVIES || mediaFilter == DiscoverMediaFilter.TV_SHOWS)
+            (effectiveMediaFilter == DiscoverMediaFilter.MOVIES || effectiveMediaFilter == DiscoverMediaFilter.TV_SHOWS)
         val effectiveGenreId = if (effectiveQuebec) {
             null
         } else {
-            TmdbCatalogProvider.normalizeGenreIdForMediaFilter(genreId, mediaFilter)
+            TmdbCatalogProvider.normalizeGenreIdForMediaFilter(genreId, effectiveMediaFilter)
+        }
+        val effectiveMood = if (moodFilter == DiscoverMoodFilter.UNDER_95_MINS && effectiveMediaFilter == DiscoverMediaFilter.TV_SHOWS) {
+            null
+        } else {
+            moodFilter
+        }
+        val effectiveSort = if (sortOption == DiscoverSortOption.SHORTEST_RUNTIME && effectiveMediaFilter == DiscoverMediaFilter.TV_SHOWS) {
+            DiscoverSortOption.MOST_POPULAR
+        } else {
+            sortOption
         }
         val prevUi = _discoverUiState.value
-        val filterChanged = prevUi.mediaFilter != mediaFilter ||
-            prevUi.sortOption != sortOption ||
+        val filterChanged = prevUi.mediaFilter != effectiveMediaFilter ||
+            prevUi.sortOption != effectiveSort ||
             prevUi.selectedGenreId != effectiveGenreId ||
-            prevUi.quebecOnly != effectiveQuebec
+            prevUi.quebecOnly != effectiveQuebec ||
+            prevUi.selectedProviderId != providerId ||
+            prevUi.selectedMood != effectiveMood ||
+            prevUi.selectedDecade != decadeFilter ||
+            prevUi.selectedYearFilter != yearFilter ||
+            prevUi.selectedCountryCode != countryCode ||
+            prevUi.selectedLanguageCode != languageCode ||
+            prevUi.selectedMinRating != minRating
 
         _discoverUiState.value = DiscoverUiState(
-            mediaFilter = mediaFilter,
-            sortOption = sortOption,
+            mediaFilter = effectiveMediaFilter,
+            sortOption = effectiveSort,
             selectedGenreId = effectiveGenreId,
             quebecOnly = effectiveQuebec,
+            selectedProviderId = providerId,
+            selectedMood = effectiveMood,
+            selectedDecade = decadeFilter,
+            selectedYearFilter = yearFilter,
+            selectedCountryCode = countryCode,
+            selectedLanguageCode = languageCode,
+            selectedMinRating = minRating,
+            unwatchedOnly = unwatchedOnly,
             loadingMore = append,
             hasMore = if (append) prevUi.hasMore else true,
         )
@@ -1263,17 +1615,8 @@ class CouchPlayController(
             }
         }
 
-        if (mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS) {
-            discoverRequestSeq++
-            discoverJob?.cancel()
-            _discoverLoading.value = false
-            _discoverUiState.value = _discoverUiState.value.copy(loadingMore = false, hasMore = false)
-            ensureBrandLogosLoaded()
-            return
-        }
-
         val prefsSnapshot = activeProfileState.value.preferences
-        val discoverCacheKey = "${prefsSnapshot.tmdbLanguageTag()}|${prefsSnapshot.uiLanguage}|${prefsSnapshot.isCategoryEnabled(ContentCategory.ANIMATION)}|${mediaFilter.name}|${sortOption.name}|${effectiveGenreId ?: "all"}|$effectiveQuebec"
+        val discoverCacheKey = "${prefsSnapshot.tmdbLanguageTag()}|${prefsSnapshot.uiLanguage}|${prefsSnapshot.isCategoryEnabled(ContentCategory.ANIMATION)}|${effectiveMediaFilter.name}|${effectiveSort.name}|${effectiveGenreId ?: "all"}|$effectiveQuebec|${providerId ?: "all"}|${effectiveMood?.id ?: "none"}|${yearFilter?.cacheKey ?: decadeFilter?.id ?: "any"}|${countryCode ?: "any"}|${languageCode ?: "any"}|${minRating ?: "any"}"
         if (!append && page == 1) {
             val cached = discoverPage1Cache[discoverCacheKey]
             val now = currentTimeMillis()
@@ -1304,13 +1647,20 @@ class CouchPlayController(
                 val baseUrl = store.cloudBaseUrl.value
                 val paged = runCatching {
                     tmdbCatalog.loadDiscoverCatalogPaged(
-                        mediaFilter = mediaFilter,
-                        sortOption = sortOption,
+                        mediaFilter = effectiveMediaFilter,
+                        sortOption = effectiveSort,
                         genreId = effectiveGenreId,
                         page = page,
                         cloudBaseUrl = baseUrl,
                         prefs = prefs,
                         quebecOnly = effectiveQuebec,
+                        providerId = providerId,
+                        moodFilter = effectiveMood,
+                        decadeFilter = decadeFilter,
+                        yearFilter = yearFilter,
+                        countryCode = countryCode,
+                        languageCode = languageCode,
+                        minRating = minRating,
                     )
                 }.getOrDefault(TmdbCatalogProvider.PagedMediaResult(emptyList(), hasMore = false))
                 if (discoverRequestSeq == reqSeq) {
@@ -1348,8 +1698,7 @@ class CouchPlayController(
 
     fun loadNextDiscoverPage() {
         val ui = _discoverUiState.value
-        if (ui.mediaFilter == DiscoverMediaFilter.NETWORKS_STUDIOS ||
-            _discoverLoading.value ||
+        if (_discoverLoading.value ||
             ui.loadingMore ||
             !ui.hasMore
         ) return
@@ -1358,6 +1707,14 @@ class CouchPlayController(
             sortOption = ui.sortOption,
             genreId = ui.selectedGenreId,
             quebecOnly = ui.quebecOnly,
+            providerId = ui.selectedProviderId,
+            moodFilter = ui.selectedMood,
+            decadeFilter = ui.selectedDecade,
+            yearFilter = ui.selectedYearFilter,
+            countryCode = ui.selectedCountryCode,
+            languageCode = ui.selectedLanguageCode,
+            minRating = ui.selectedMinRating,
+            unwatchedOnly = ui.unwatchedOnly,
             page = activeDiscoverPage + 1,
             append = true,
         )
@@ -2026,7 +2383,12 @@ class CouchPlayController(
         }
     }
 
-    fun openDetail(item: MediaItem) {
+    fun closeSettingsToPreviousTab() {
+        val target = if (lastNonSettingsTab == NavTab.SETTINGS) NavTab.HOME else lastNonSettingsTab
+        selectTab(target)
+    }
+
+    fun openDetail(item: MediaItem, pushToBackStack: Boolean = true) {
         if (item.isLiveEvent) {
             scope.launch {
                 val streams = fetchLiveEventStreams(item)
@@ -2043,10 +2405,16 @@ class CouchPlayController(
             return
         }
         val cur = _destination.value
-        if (cur !is AppDestination.Detail) {
-            destinationBackStack.addLast(cur)
+        if (pushToBackStack) {
+            val isSameDetail = cur is AppDestination.Detail && cur.item.canonicalKey() == item.canonicalKey()
+            if (!isSameDetail) {
+                if (destinationBackStack.size >= 20) destinationBackStack.removeFirst()
+                destinationBackStack.addLast(cur)
+            }
         }
         detailLoadJob?.cancel()
+        detailExtrasJob?.cancel()
+        detailRatingsJob?.cancel()
         detailSeasonsJob?.cancel()
         detailStreamsJob?.cancel()
         val prefsSnapshot = activeProfileState.value.preferences
@@ -2055,6 +2423,7 @@ class CouchPlayController(
             (currentTimeMillis() - it.cachedAtMs) < DETAIL_CACHE_TTL_MS
         }?.value
         _detailState.value = cachedDetail ?: MediaDetail(item = item)
+        _detailMultiRatings.value = null
         _detailReturnFocusTarget.value = null
         _loadedStreams.value = emptyList()
         _detailTorBoxChecked.value = false
@@ -2113,6 +2482,46 @@ class CouchPlayController(
                     resolved
                 } finally {
                     _detailLoading.value = false
+                }
+            }
+
+            // Non-blocking background load for TMDB Cast/Directors, Movie Franchise Collection,
+            // "More like this", and Multi-Source Ratings (IMDb, RT, Metacritic, TMDB).
+            val targetKey = loaded.item.canonicalKey()
+            detailExtrasJob?.cancel()
+            detailExtrasJob = scope.launch {
+                val extras = runCatching {
+                    tmdbCatalog.loadDetailExtras(loaded.item, cloudBaseUrl.value, prefs)
+                }.getOrNull()
+                if (extras != null && _detailState.value?.item?.canonicalKey() == targetKey) {
+                    val curDetail = _detailState.value ?: loaded
+                    val updated = curDetail.copy(
+                        item = curDetail.item.copy(tmdbId = curDetail.item.tmdbId ?: extras.tmdbId),
+                        castMembers = extras.castMembers.ifEmpty { curDetail.castMembers },
+                        collection = extras.collection ?: curDetail.collection,
+                        similarItems = extras.similarItems.ifEmpty { curDetail.similarItems },
+                    )
+                    _detailState.value = updated
+                    detailCache[detailCacheKey] = TimedCacheEntry(updated, currentTimeMillis())
+                }
+                val tmdbForRatings = extras?.tmdbId
+                    ?: loaded.item.tmdbId
+                    ?: loaded.item.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
+                if (!tmdbForRatings.isNullOrBlank()) {
+                    detailRatingsJob?.cancel()
+                    detailRatingsJob = scope.launch {
+                        val ratings = runCatching {
+                            cloudClient.fetchMultiSourceRatings(
+                                rawBaseUrl = cloudBaseUrl.value,
+                                mediaType = loaded.item.type,
+                                tmdbId = tmdbForRatings,
+                                imdbIdHint = loaded.item.imdbId,
+                            )
+                        }.getOrNull()
+                        if (ratings != null && _detailState.value?.item?.canonicalKey() == targetKey) {
+                            _detailMultiRatings.value = ratings
+                        }
+                    }
                 }
             }
 
@@ -2185,6 +2594,46 @@ class CouchPlayController(
                     }
                 } finally {
                     _streamsLoading.value = false
+                }
+            }
+        }
+    }
+
+    fun openPerson(member: CastMember) {
+        openPersonById(member.id, member.name, member.profileUrl, pushToBackStack = true)
+    }
+
+    fun openPersonById(
+        personId: Int,
+        name: String,
+        profileUrl: String? = null,
+        pushToBackStack: Boolean = true,
+    ) {
+        if (personId <= 0) return
+        val cur = _destination.value
+        if (pushToBackStack) {
+            val isSame = cur is AppDestination.Person && cur.personId == personId
+            if (!isSame) {
+                if (destinationBackStack.size >= 20) destinationBackStack.removeFirst()
+                destinationBackStack.addLast(cur)
+            }
+        }
+        personLoadJob?.cancel()
+        _personFilmography.value = null
+        _personLoading.value = true
+        _destination.value = AppDestination.Person(personId, name, profileUrl)
+        personLoadJob = scope.launch {
+            try {
+                val prefs = activeProfileState.value.preferences
+                val loaded = runCatching {
+                    tmdbCatalog.loadPersonFilmography(personId, cloudBaseUrl.value, prefs)
+                }.getOrNull()
+                if ((_destination.value as? AppDestination.Person)?.personId == personId) {
+                    _personFilmography.value = loaded
+                }
+            } finally {
+                if ((_destination.value as? AppDestination.Person)?.personId == personId) {
+                    _personLoading.value = false
                 }
             }
         }
@@ -2585,10 +3034,24 @@ class CouchPlayController(
         } else {
             candidateStreams
         }
-        var rawBest = StreamMetadataParser.pickBestStreamForPreferredQuality(
+        val titleMemKey = resolvedItem.tmdbId?.takeIf { it.isNotBlank() }?.let { "tmdb:$it" } ?: resolvedItem.canonicalKey()
+        val rememberedTrack = if (!resolvedItem.isLiveEvent) {
+            activeProfileState.value.playerSettings.showTrackMemory[titleMemKey]
+        } else null
+        val rememberedMatch = rememberedTrack?.let { mem ->
+            val byId = mem.preferredStreamId?.takeIf { it.isNotBlank() }?.let { sid ->
+                hwCandidateStreams.firstOrNull { it.id == sid }
+            }
+            byId ?: mem.preferredServerGroupKey?.takeIf { it.isNotBlank() }?.let { grp ->
+                hwCandidateStreams.firstOrNull { it.serverGroupKey.equals(grp, ignoreCase = true) }
+            }
+        }
+        val effectiveLangForPick = rememberedTrack?.audioLang?.takeIf { it.isNotBlank() } ?: preferredLang
+        val effectiveQualityForPick = rememberedTrack?.preferredQuality?.takeIf { it.isNotBlank() } ?: effectivePreferredQ
+        var rawBest = rememberedMatch ?: StreamMetadataParser.pickBestStreamForPreferredQuality(
             streams = hwCandidateStreams,
-            preferredQuality = effectivePreferredQ,
-            preferredLanguage = preferredLang,
+            preferredQuality = effectiveQualityForPick,
+            preferredLanguage = effectiveLangForPick,
         )
         // Optional TorBox 4K -> 1080p/720p transcode fallback ONLY when a title genuinely returns ONLY 4K streams
         // and the user or 1080p hardware device (e.g. Chromecast HD) requested 1080p or 720p.
@@ -2649,6 +3112,7 @@ class CouchPlayController(
         ) return
 
         val firstPlayable = maybeProxyStream(rawBest)
+        rememberShowStreamPreference(resolvedItem, firstPlayable)
 
         val fetchedSubs = runCatching {
             sourceManager.loadExternalSubtitles(sources, resolvedItem, resolvedSeason, resolvedEpisode)
@@ -2682,6 +3146,8 @@ class CouchPlayController(
             episodeTitle = resolvedEpTitle,
             startPositionMs = savedPos,
         )
+        ensureCastMembersForActivePlayer(resolvedItem, resolvedDetail)
+        fetchSegmentsForActivePlayer(resolvedItem, resolvedDetail, firstPlayable, resolvedSeason, resolvedEpisode)
     }
 
     fun startPlaybackWithStream(
@@ -2694,6 +3160,9 @@ class CouchPlayController(
         episodeTitle: String,
         startPositionMs: Long? = null,
     ) {
+        if (!item.isLiveEvent && !stream.isLive) {
+            rememberShowStreamPreference(item, stream)
+        }
         if (!stream.isDirectPlayable) {
             _statusBanner.value = if (isUiFrench()) {
                 "Les flux magnet/torrent nécessitent un module Debrid HTTP."
@@ -2747,6 +3216,7 @@ class CouchPlayController(
                     SubtitleLanguageFilter.filterAndSortExternalSubtitles(stream.externalSubtitles + external)
                 }
                 if (reqId != null && !isLaunchStillCurrent(reqId)) return@launch
+
                 val effectiveStream = maybeProxyStream(stream)
                 val pos = if (stream.isLive) 0L else {
                     startPositionMs ?: store.getProgressForItem(item, season, episode)?.let {
@@ -2773,6 +3243,8 @@ class CouchPlayController(
                     episodeTitle = episodeTitle,
                     startPositionMs = pos,
                 )
+                ensureCastMembersForActivePlayer(item, resolvedDetail)
+                fetchSegmentsForActivePlayer(item, resolvedDetail, effectiveStream, season, episode)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -2814,6 +3286,41 @@ class CouchPlayController(
         )
     }
 
+    private fun fetchSegmentsForActivePlayer(
+        item: MediaItem,
+        detail: MediaDetail?,
+        stream: StreamSource,
+        season: Int,
+        episode: Int,
+    ) {
+        playerSegmentsJob?.cancel()
+        _playerSegments.value = emptyList()
+        if (stream.isLive || item.isLiveEvent) return
+        val segTmdbId = item.tmdbId
+            ?: detail?.item?.tmdbId
+            ?: item.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
+        if (segTmdbId.isNullOrBlank()) return
+        playerSegmentsJob = scope.launch {
+            val fetched = runCatching {
+                cloudClient.fetchMediaSegments(
+                    rawBaseUrl = cloudBaseUrl.value,
+                    mediaType = item.type,
+                    tmdbId = segTmdbId,
+                    season = season,
+                    episode = episode,
+                )
+            }.getOrDefault(emptyList())
+            val activePlayer = _destination.value as? AppDestination.Player
+            if (activePlayer != null &&
+                activePlayer.item.canonicalKey() == item.canonicalKey() &&
+                activePlayer.season == season &&
+                activePlayer.episode == episode
+            ) {
+                _playerSegments.value = fetched
+            }
+        }
+    }
+
     fun navigateBack(): Boolean {
         if (_playbackLaunch.value != null) {
             cancelPlaybackLaunch()
@@ -2827,7 +3334,11 @@ class CouchPlayController(
         }
         return when (val cur = _destination.value) {
             is AppDestination.Player -> {
-                _destination.value = AppDestination.Detail(cur.item)
+                if (_watchPartySession.value != null) {
+                    endOrLeaveWatchParty()
+                } else {
+                    _destination.value = AppDestination.Detail(cur.item)
+                }
                 true
             }
             is AppDestination.Trailer -> {
@@ -2846,11 +3357,30 @@ class CouchPlayController(
                 _destination.value = AppDestination.Detail(cur.detail.item)
                 true
             }
+            is AppDestination.Person -> {
+                personLoadJob?.cancel()
+                val prev = destinationBackStack.removeLastOrNull() ?: AppDestination.Browse
+                when (prev) {
+                    is AppDestination.Detail -> openDetail(prev.item, pushToBackStack = false)
+                    is AppDestination.Person -> openPersonById(prev.personId, prev.name, prev.profileUrl, pushToBackStack = false)
+                    else -> {
+                        _destination.value = prev
+                        browseViewState.triggerFocusRestoreFor(pageKeyForDestination(prev))
+                    }
+                }
+                true
+            }
             is AppDestination.Detail -> {
                 clearDetachedDetailState()
                 val prev = destinationBackStack.removeLastOrNull() ?: AppDestination.Browse
-                _destination.value = prev
-                browseViewState.triggerFocusRestoreFor(pageKeyForDestination(prev))
+                when (prev) {
+                    is AppDestination.Detail -> openDetail(prev.item, pushToBackStack = false)
+                    is AppDestination.Person -> openPersonById(prev.personId, prev.name, prev.profileUrl, pushToBackStack = false)
+                    else -> {
+                        _destination.value = prev
+                        browseViewState.triggerFocusRestoreFor(pageKeyForDestination(prev))
+                    }
+                }
                 true
             }
             is AppDestination.CategoryGrid -> {
@@ -2868,7 +3398,10 @@ class CouchPlayController(
                 true
             }
             AppDestination.Browse -> {
-                if (_selectedTab.value != NavTab.HOME) {
+                if (_selectedTab.value == NavTab.SETTINGS) {
+                    closeSettingsToPreviousTab()
+                    true
+                } else if (_selectedTab.value != NavTab.HOME) {
                     _selectedTab.value = NavTab.HOME
                     browseViewState.triggerFocusRestoreFor(pageKeyForDestination(AppDestination.Browse))
                     true
@@ -2898,7 +3431,10 @@ class CouchPlayController(
         val existing = store.getProgressForItem(item, season, episode)
         val activeRewatchRows = allItemProgress.filter { it.isRewatch && !it.completed }
         val activeRewatchStart = activeRewatchRows.maxOfOrNull { it.rewatchStartedAtMs } ?: 0L
-        val inRewatchSession = (existing?.isRewatch == true && !existing.completed) || activeRewatchStart > 0L
+        val activelyRewatchingCompleted = existing?.completed == true && !reachedThreshold && clampedPos >= 5_000L
+        val inRewatchSession = (existing?.isRewatch == true && !existing.completed) ||
+            activeRewatchStart > 0L ||
+            activelyRewatchingCompleted
         val effectiveRewatchStart = if (inRewatchSession) {
             existing?.rewatchStartedAtMs?.takeIf { it > 0L } ?: activeRewatchStart.takeIf { it > 0L } ?: currentTimeMillis()
         } else {
@@ -3757,6 +4293,7 @@ class CouchPlayController(
                 notifications = res.notifications,
                 pendingRequests = res.pendingRequests,
                 users = res.users,
+                announcements = res.announcements,
                 feedbackUnreadCount = res.feedbackUnreadCount,
                 feedbackOpenCount = res.feedbackOpenCount,
                 errorMessage = "",
@@ -4679,10 +5216,353 @@ class CouchPlayController(
         }
     }
 
+    fun setAccentColorHex(hex: String) {
+        val cur = activeProfileState.value.preferences
+        if (cur.accentColorHex.equals(hex, ignoreCase = true)) return
+        scope.launch {
+            store.updateUserPreferences(
+                cur.copy(
+                    accentColorHex = hex,
+                    updatedAtMs = currentTimeMillis(),
+                ),
+            )
+            scheduleCloudBackup()
+        }
+    }
+
+    fun changeMyUsername(
+        newUsername: String,
+        onResult: (dev.couchplay.shared.data.cloud.UpdateUsernameResult) -> Unit,
+    ) {
+        val trimmed = newUsername.trim()
+        val isFr = activeProfileState.value.preferences.uiLanguage.equals("fr", ignoreCase = true)
+        val regex = Regex("^[A-Za-z0-9_.]{3,24}$")
+        if (!regex.matches(trimmed)) {
+            onResult(
+                dev.couchplay.shared.data.cloud.UpdateUsernameResult(
+                    success = false,
+                    error = if (isFr) {
+                        "3 à 24 caractères (lettres, chiffres, _ ou . uniquement)."
+                    } else {
+                        "3–24 characters (letters, numbers, underscore, or dot only)."
+                    },
+                ),
+            )
+            return
+        }
+        val profile = activeProfileState.value.profile
+        val base = cloudBaseUrl.value
+        val token = resolveCloudTokenForProfile(profile.id)
+        scope.launch {
+            if (base.isNotBlank() && token.isNotBlank()) {
+                val res = cloudClient.updateMyUsername(base, token, trimmed)
+                if (res.success) {
+                    store.updateProfileIdentity(
+                        profileId = profile.id,
+                        name = res.username.ifBlank { trimmed },
+                        usernameChangedAt = res.usernameChangedAt ?: currentTimeMillis(),
+                    )
+                    _statusBanner.value = if (isFr) "Nom d'utilisateur mis à jour" else "Username updated"
+                }
+                onResult(res)
+            } else {
+                // Local/offline profile fallback with local 14-day cooldown check for non-admin
+                val now = currentTimeMillis()
+                val cooldownMs = 14L * 24L * 60L * 60L * 1000L
+                val lastChanged = profile.usernameChangedAt
+                if (!profile.isAdmin && !profile.isOwner && lastChanged != null && now - lastChanged < cooldownMs) {
+                    val nextAt = lastChanged + cooldownMs
+                    val days = (((nextAt - now) + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(1)
+                    onResult(
+                        dev.couchplay.shared.data.cloud.UpdateUsernameResult(
+                            success = false,
+                            nextAllowedAt = nextAt,
+                            remainingDays = days,
+                            cooldownActive = true,
+                            error = if (isFr) {
+                                "Vous pourrez changer votre nom dans $days jour(s)."
+                            } else {
+                                "You can change your username again in $days day(s)."
+                            },
+                        ),
+                    )
+                    return@launch
+                }
+                store.updateProfileIdentity(
+                    profileId = profile.id,
+                    name = trimmed,
+                    usernameChangedAt = now,
+                )
+                _statusBanner.value = if (isFr) "Nom d'utilisateur mis à jour" else "Username updated"
+                onResult(
+                    dev.couchplay.shared.data.cloud.UpdateUsernameResult(
+                        success = true,
+                        username = trimmed,
+                        usernameChangedAt = now,
+                        nextAllowedAt = if (profile.isAdmin || profile.isOwner) null else now + cooldownMs,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun adminRenameUser(userId: String, newUsername: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(loading = true, errorMessage = "", statusMessage = "")
+        scope.launch {
+            val res = cloudClient.adminRenameUser(baseUrl, adminToken, userId, newUsername)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(loading = false, errorMessage = res.error)
+                return@launch
+            }
+            val updated = res.user
+            _adminUi.value = _adminUi.value.copy(
+                loading = false,
+                users = if (updated != null) {
+                    _adminUi.value.users.map { if (it.id == updated.id) updated else it }
+                } else {
+                    _adminUi.value.users
+                },
+                statusMessage = "Renamed user to ${updated?.username ?: newUsername.trim()}",
+                errorMessage = "",
+            )
+        }
+    }
+
+    fun adminSetUserCanHostWatchParty(userId: String, canHost: Boolean) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        // Optimistic UI update so the switch feels instant
+        _adminUi.value = _adminUi.value.copy(
+            users = _adminUi.value.users.map { u ->
+                if (u.id == userId) u.copy(canHostWatchParty = canHost) else u
+            },
+            errorMessage = "",
+        )
+        scope.launch {
+            val res = cloudClient.adminUpdateUserPermissions(baseUrl, adminToken, userId, canHost)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(
+                    users = _adminUi.value.users.map { u ->
+                        if (u.id == userId) u.copy(canHostWatchParty = !canHost) else u
+                    },
+                    errorMessage = res.error,
+                )
+                return@launch
+            }
+            val updated = res.user
+            if (updated != null) {
+                _adminUi.value = _adminUi.value.copy(
+                    users = _adminUi.value.users.map { if (it.id == updated.id) updated else it },
+                )
+            }
+        }
+    }
+
+    fun adminSendAnnouncement(title: String, message: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        _adminUi.value = _adminUi.value.copy(announcementsLoading = true, errorMessage = "", statusMessage = "")
+        scope.launch {
+            val res = cloudClient.adminCreateAnnouncement(baseUrl, adminToken, title, message)
+            if (!res.success || res.announcement == null) {
+                _adminUi.value = _adminUi.value.copy(
+                    announcementsLoading = false,
+                    errorMessage = res.error.ifBlank { "Failed to send announcement." },
+                )
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                announcementsLoading = false,
+                announcements = listOf(res.announcement) + _adminUi.value.announcements,
+                statusMessage = "Announcement sent to all users.",
+                errorMessage = "",
+            )
+            refreshAppNotifications()
+        }
+    }
+
+    fun adminDeleteAnnouncement(announcementId: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        scope.launch {
+            val res = cloudClient.adminDeleteAnnouncement(baseUrl, adminToken, announcementId)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(errorMessage = res.error)
+                return@launch
+            }
+            _adminUi.value = _adminUi.value.copy(
+                announcements = _adminUi.value.announcements.filterNot { it.id == announcementId },
+            )
+            refreshAppNotifications()
+        }
+    }
+
     fun updatePlayerSettings(settings: PlayerSettings) {
         scope.launch {
             store.updatePlayerSettings(settings)
             scheduleCloudBackup()
+        }
+    }
+
+    /**
+     * Ensures Pause X-Ray cast members are populated on the active Player destination
+     * even when playback started directly from Home / Continue Watching without visiting DetailScreen.
+     */
+    private fun ensureCastMembersForActivePlayer(item: MediaItem, detail: MediaDetail?) {
+        if (item.isLiveEvent) return
+        if (!detail?.castMembers.isNullOrEmpty()) return
+        val targetKey = item.canonicalKey()
+        val prefs = activeProfileState.value.preferences
+        scope.launch {
+            val extras = runCatching {
+                tmdbCatalog.loadDetailExtras(item, cloudBaseUrl.value, prefs)
+            }.getOrNull() ?: return@launch
+            if (extras.castMembers.isEmpty()) return@launch
+            val cur = _destination.value as? AppDestination.Player ?: return@launch
+            if (cur.item.canonicalKey() != targetKey) return@launch
+            val baseDetail = cur.detail ?: MediaDetail(item = cur.item)
+            _destination.value = cur.copy(
+                detail = baseDetail.copy(
+                    castMembers = extras.castMembers,
+                    collection = extras.collection ?: baseDetail.collection,
+                    similarItems = extras.similarItems.ifEmpty { baseDetail.similarItems },
+                ),
+            )
+        }
+    }
+
+    private fun normalizeRememberedLang(raw: String?, fallbackLabel: String? = null): String? {
+        val candidate = listOfNotNull(raw, fallbackLabel)
+            .map { it.trim().lowercase() }
+            .firstOrNull { it.isNotBlank() }
+            ?: return null
+        return when {
+            candidate == "fr" || candidate.startsWith("fr-") || candidate.startsWith("fr_") ||
+                candidate == "fre" || candidate == "fra" ||
+                candidate.contains("french") || candidate.contains("français") || candidate.contains("francais") ||
+                candidate.contains("vf") || candidate.contains("vff") || candidate.contains("vfq") -> "fr"
+            candidate == "en" || candidate.startsWith("en-") || candidate.startsWith("en_") ||
+                candidate == "eng" || candidate.contains("english") || candidate.contains("anglais") ||
+                candidate.contains("vo") -> "en"
+            else -> raw?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    /**
+     * Returns effective PlayerSettings for a title: starts from global default audio & subtitle
+     * language, then applies any saved per-title Audio/Subtitle override (shared across all episodes of a show).
+     */
+    fun effectivePlayerSettingsFor(item: MediaItem): PlayerSettings {
+        val base = activeProfileState.value.playerSettings
+        if (item.isLiveEvent) return base
+        val key = item.tmdbId?.takeIf { it.isNotBlank() }?.let { "tmdb:$it" } ?: item.canonicalKey()
+        val mem = base.showTrackMemory[key] ?: return base
+        return base.copy(
+            preferredAudioLang = mem.audioLang?.takeIf { it.isNotBlank() } ?: base.preferredAudioLang,
+            preferredSubLang = when {
+                mem.subtitlesOff -> "off"
+                !mem.subtitleLang.isNullOrBlank() -> mem.subtitleLang
+                else -> base.preferredSubLang
+            },
+        )
+    }
+
+    fun rememberShowAudioPreference(item: MediaItem, audioLang: String?, labelHint: String? = null) {
+        if (item.isLiveEvent) return
+        val cleanLang = normalizeRememberedLang(audioLang, labelHint) ?: return
+        val key = item.tmdbId?.takeIf { it.isNotBlank() }?.let { "tmdb:$it" } ?: item.canonicalKey()
+        val cur = activeProfileState.value.playerSettings
+        val existing = cur.showTrackMemory[key] ?: ShowTrackPreference()
+        val updated = existing.copy(audioLang = cleanLang, audioLabelHint = labelHint?.trim())
+        if (updated == existing) return
+        val nextMap = LinkedHashMap(cur.showTrackMemory).apply {
+            put(key, updated)
+            while (size > 80) {
+                keys.firstOrNull()?.let { remove(it) }
+            }
+        }
+        updatePlayerSettings(cur.copy(showTrackMemory = nextMap))
+    }
+
+    fun rememberShowSubtitlePreference(item: MediaItem, subtitleLang: String?, subtitlesOff: Boolean) {
+        if (item.isLiveEvent) return
+        val key = item.tmdbId?.takeIf { it.isNotBlank() }?.let { "tmdb:$it" } ?: item.canonicalKey()
+        val cur = activeProfileState.value.playerSettings
+        val existing = cur.showTrackMemory[key] ?: ShowTrackPreference()
+        val cleanLang = if (subtitlesOff) null else normalizeRememberedLang(subtitleLang)
+        val updated = existing.copy(
+            subtitleLang = cleanLang,
+            subtitlesOff = subtitlesOff,
+        )
+        if (updated == existing) return
+        val nextMap = LinkedHashMap(cur.showTrackMemory).apply {
+            put(key, updated)
+            while (size > 80) {
+                keys.firstOrNull()?.let { remove(it) }
+            }
+        }
+        updatePlayerSettings(cur.copy(showTrackMemory = nextMap))
+    }
+
+    fun rememberShowStreamPreference(item: MediaItem, stream: StreamSource) {
+        if (item.isLiveEvent || stream.isLive) return
+        val key = item.tmdbId?.takeIf { it.isNotBlank() }?.let { "tmdb:$it" } ?: item.canonicalKey()
+        val cur = activeProfileState.value.playerSettings
+        val existing = cur.showTrackMemory[key] ?: ShowTrackPreference()
+        val normQ = StreamMetadataParser.normalizeQuality(stream.qualityTag).ifBlank { null }
+        val updated = existing.copy(
+            preferredStreamId = stream.id.takeIf { it.isNotBlank() } ?: existing.preferredStreamId,
+            preferredServerGroupKey = stream.serverGroupKey.takeIf { it.isNotBlank() } ?: existing.preferredServerGroupKey,
+            preferredQuality = normQ ?: existing.preferredQuality,
+        )
+        if (updated == existing) return
+        val nextMap = LinkedHashMap(cur.showTrackMemory).apply {
+            put(key, updated)
+            while (size > 80) {
+                keys.firstOrNull()?.let { remove(it) }
+            }
+        }
+        updatePlayerSettings(cur.copy(showTrackMemory = nextMap))
+    }
+
+    /**
+     * Re-queries external subtitle addons for the currently playing movie/episode and merges any
+     * newly discovered EN/FR subtitle tracks live into the active Player destination.
+     */
+    fun searchExternalSubtitlesForActivePlayer() {
+        val playerDest = _destination.value as? AppDestination.Player ?: return
+        if (playerDest.stream.isLive || playerDest.item.isLiveEvent || _searchingExternalSubs.value) return
+        scope.launch {
+            _searchingExternalSubs.value = true
+            try {
+                val sources = activeProfileState.value.sources
+                val fetched = runCatching {
+                    sourceManager.loadExternalSubtitles(sources, playerDest.item, playerDest.season, playerDest.episode)
+                }.getOrDefault(emptyList())
+                val merged = SubtitleLanguageFilter.filterAndSortExternalSubtitles(
+                    playerDest.externalSubtitles + fetched,
+                )
+                val currentDest = _destination.value as? AppDestination.Player
+                if (currentDest != null && currentDest.item.canonicalKey() == playerDest.item.canonicalKey()) {
+                    _destination.value = currentDest.copy(externalSubtitles = merged)
+                }
+                val addedCount = (merged.size - playerDest.externalSubtitles.size).coerceAtLeast(0)
+                _statusBanner.value = if (addedCount > 0) {
+                    if (isUiFrench()) "$addedCount sous-titre(s) externe(s) trouvé(s)" else "Found $addedCount external subtitle(s)"
+                } else if (merged.isEmpty()) {
+                    if (isUiFrench()) "Aucun sous-titre externe trouvé" else "No external subtitles found"
+                } else {
+                    if (isUiFrench()) "${merged.size} sous-titre(s) externe(s) disponible(s)" else "${merged.size} external subtitle(s) available"
+                }
+            } finally {
+                _searchingExternalSubs.value = false
+            }
         }
     }
 
@@ -4834,8 +5714,669 @@ class CouchPlayController(
         }
     }
 
-    fun markNotificationRead(id: String) = simklManager.markNotificationRead(id)
-    fun markAllNotificationsRead() = simklManager.markAllNotificationsRead()
+    fun updateNotificationPreferences(newPrefs: NotificationPreferences) {
+        val cur = activeProfileState.value.preferences
+        updateUserPreferences(
+            cur.copy(
+                notificationPreferences = newPrefs,
+                updatedAtMs = currentTimeMillis(),
+            ),
+        )
+        refreshAppNotifications(force = true)
+    }
+
+    fun canCurrentProfileHostWatchParty(): Boolean {
+        val p = activeProfileState.value.profile
+        return p.isAdmin || p.isOwner || p.canHostWatchParty
+    }
+
+    fun startWatchParty(
+        item: MediaItem,
+        detail: MediaDetail? = null,
+        season: Int = 0,
+        episode: Int = 0,
+        episodeTitle: String = "",
+        allowGuestControls: Boolean = false,
+        allowAccountMembers: Boolean = false,
+        onResult: (dev.couchplay.shared.data.cloud.WatchPartyCreateResult) -> Unit,
+    ) {
+        if (!canCurrentProfileHostWatchParty()) {
+            onResult(
+                dev.couchplay.shared.data.cloud.WatchPartyCreateResult(
+                    success = false,
+                    error = if (isUiFrench()) {
+                        "Vous n'avez pas la permission d'héberger une soirée cinéma."
+                    } else {
+                        "You do not have permission to host Watch Parties."
+                    },
+                ),
+            )
+            return
+        }
+        val profile = activeProfileState.value.profile
+        val base = cloudBaseUrl.value.ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL }
+        val token = resolveCloudTokenForProfile(profile.id)
+        if (token.isBlank()) {
+            onResult(
+                dev.couchplay.shared.data.cloud.WatchPartyCreateResult(
+                    success = false,
+                    error = if (isUiFrench()) "Connexion cloud requise." else "Cloud sign-in required.",
+                ),
+            )
+            return
+        }
+
+        scope.launch {
+            val activePlayer = _destination.value as? AppDestination.Player
+            val resolvedStream: StreamSource? = if (activePlayer != null && activePlayer.item.canonicalKey() == item.canonicalKey()) {
+                activePlayer.stream
+            } else {
+                val streams = runCatching {
+                    val preferredLang = activeProfileState.value.preferences.contentLanguage
+                    val raw = sourceManager.loadStreams(
+                        configs = activeProfileState.value.sources,
+                        item = item,
+                        season = season,
+                        episode = episode,
+                    )
+                    TorBoxProvider.rankStreams(raw, preferredLanguage = preferredLang)
+                }.getOrDefault(emptyList())
+                streams.firstOrNull { !it.url.isNullOrBlank() }
+            }
+
+            val streamUrl = resolvedStream?.url?.trim().orEmpty()
+            if (streamUrl.isBlank()) {
+                onResult(
+                    dev.couchplay.shared.data.cloud.WatchPartyCreateResult(
+                        success = false,
+                        error = if (isUiFrench()) {
+                            "Aucun flux disponible pour démarrer la soirée cinéma."
+                        } else {
+                            "No playable stream found to start Watch Party."
+                        },
+                    ),
+                )
+                return@launch
+            }
+
+            val res = watchPartyClient.createRoom(
+                rawBaseUrl = base,
+                sessionToken = token,
+                mediaType = if (item.type == MediaType.SERIES) "SERIES" else "MOVIE",
+                tmdbId = item.tmdbId.orEmpty(),
+                imdbId = item.imdbId.orEmpty(),
+                season = season,
+                episode = episode,
+                title = item.title,
+                episodeTitle = episodeTitle,
+                posterUrl = item.posterUrl.orEmpty(),
+                backdropUrl = item.backdropUrl.orEmpty(),
+                streamUrl = streamUrl,
+                streamTitle = resolvedStream?.title.orEmpty(),
+                allowGuestControls = allowGuestControls,
+                allowAccountMembers = allowAccountMembers,
+                positionSec = (watchPartyLastPosMs / 1000.0).coerceAtLeast(0.0),
+            )
+            if (!res.success || res.roomCode.isBlank()) {
+                onResult(res)
+                return@launch
+            }
+
+            val session = dev.couchplay.shared.data.cloud.WatchPartySession(
+                roomCode = res.roomCode,
+                wsToken = res.wsToken,
+                isHost = true,
+                isGuest = false,
+                displayName = profile.name,
+                hostName = profile.name,
+                title = item.title,
+                episodeTitle = episodeTitle,
+                mediaType = if (item.type == MediaType.SERIES) "SERIES" else "MOVIE",
+                tmdbId = item.tmdbId.orEmpty(),
+                imdbId = item.imdbId.orEmpty(),
+                season = season,
+                episode = episode,
+                posterUrl = item.posterUrl.orEmpty(),
+                backdropUrl = item.backdropUrl.orEmpty(),
+                streamUrl = streamUrl,
+                streamTitle = resolvedStream?.title.orEmpty(),
+                allowGuestControls = res.allowGuestControls,
+                allowAccountMembers = res.allowAccountMembers,
+                expiresAt = res.expiresAt,
+                participants = listOf(
+                    dev.couchplay.shared.data.cloud.WatchPartyParticipant(
+                        id = profile.id,
+                        name = profile.name,
+                        isHost = true,
+                        isGuest = false,
+                    ),
+                ),
+            )
+            _watchPartySession.value = session
+            connectWatchPartySocket(base, session)
+
+            if (activePlayer == null || activePlayer.item.canonicalKey() != item.canonicalKey()) {
+                _destination.value = AppDestination.Player(
+                    item = item,
+                    detail = detail,
+                    stream = resolvedStream!!,
+                    allStreams = listOf(resolvedStream),
+                    externalSubtitles = emptyList(),
+                    season = season,
+                    episode = episode,
+                    episodeTitle = episodeTitle,
+                    startPositionMs = 0L,
+                )
+                ensureCastMembersForActivePlayer(item, detail)
+            }
+            onResult(res)
+        }
+    }
+
+    fun joinWatchPartyAsGuest(
+        roomCode: String,
+        guestName: String,
+        onResult: (dev.couchplay.shared.data.cloud.WatchPartyJoinResult) -> Unit,
+    ) {
+        val base = cloudBaseUrl.value.ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL }
+        scope.launch {
+            val res = watchPartyClient.joinRoom(
+                rawBaseUrl = base,
+                roomCode = roomCode,
+                guestName = guestName,
+                memberSessionToken = null,
+            )
+            if (!res.success || res.session == null) {
+                onResult(res)
+                return@launch
+            }
+            activateJoinedWatchParty(base, res.session)
+            onResult(res)
+        }
+    }
+
+    fun joinWatchPartyAsMember(
+        roomCode: String,
+        onResult: (dev.couchplay.shared.data.cloud.WatchPartyJoinResult) -> Unit = {},
+    ) {
+        val profile = activeProfileState.value.profile
+        val base = cloudBaseUrl.value.ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL }
+        val token = resolveCloudTokenForProfile(profile.id)
+        scope.launch {
+            val res = watchPartyClient.joinRoom(
+                rawBaseUrl = base,
+                roomCode = roomCode,
+                guestName = profile.name,
+                memberSessionToken = token.takeIf { it.isNotBlank() },
+            )
+            if (!res.success || res.session == null) {
+                _statusBanner.value = res.error.ifBlank { "Could not join Watch Party." }
+                onResult(res)
+                return@launch
+            }
+            activateJoinedWatchParty(base, res.session)
+            onResult(res)
+        }
+    }
+
+    private fun activateJoinedWatchParty(
+        base: String,
+        session: dev.couchplay.shared.data.cloud.WatchPartySession,
+    ) {
+        _watchPartySession.value = session
+        connectWatchPartySocket(base, session)
+
+        val mediaType = if (session.mediaType.equals("SERIES", ignoreCase = true)) MediaType.SERIES else MediaType.MOVIE
+        val item = MediaItem(
+            id = session.imdbId.ifBlank { session.tmdbId.ifBlank { "wp_${session.roomCode}" } },
+            type = mediaType,
+            title = session.title.ifBlank { "Watch Party" },
+            posterUrl = session.posterUrl.takeIf { it.isNotBlank() },
+            backdropUrl = session.backdropUrl.takeIf { it.isNotBlank() },
+            imdbId = session.imdbId.takeIf { it.isNotBlank() },
+            tmdbId = session.tmdbId.takeIf { it.isNotBlank() },
+            sourceId = "watch_party",
+        )
+        val stream = StreamSource(
+            id = "wp_stream_${session.roomCode}",
+            title = session.streamTitle.ifBlank { "Watch Party Stream" },
+            url = session.streamUrl,
+            providerId = "watch_party",
+            providerName = "Watch Party",
+        )
+        _destination.value = AppDestination.Player(
+            item = item,
+            detail = null,
+            stream = stream,
+            allStreams = listOf(stream),
+            externalSubtitles = emptyList(),
+            season = session.season,
+            episode = session.episode,
+            episodeTitle = session.episodeTitle,
+            startPositionMs = (session.remotePositionSec * 1000.0).toLong().coerceAtLeast(0L),
+        )
+    }
+
+    private fun connectWatchPartySocket(
+        base: String,
+        session: dev.couchplay.shared.data.cloud.WatchPartySession,
+    ) {
+        watchPartyHeartbeatJob?.cancel()
+        scope.launch {
+            watchPartySocket?.close()
+            watchPartySocket = null
+            val conn = watchPartyClient.connectRoomWebSocket(
+                scope = scope,
+                rawBaseUrl = base,
+                roomCode = session.roomCode,
+                wsToken = session.wsToken,
+                onStateMessage = { participants, bufferingBy, clearBuffering, allowGuestControls, isPlaying, posSec, forceSeek, actorName ->
+                    val cur = _watchPartySession.value ?: return@connectRoomWebSocket
+                    val nextBuf = if (clearBuffering) null else (bufferingBy ?: cur.bufferingBy)
+                    val nextPos = posSec ?: cur.remotePositionSec
+                    val nextPlaying = isPlaying ?: cur.remoteIsPlaying
+                    _watchPartySession.value = cur.copy(
+                        connected = true,
+                        participants = participants ?: cur.participants,
+                        bufferingBy = nextBuf,
+                        allowGuestControls = allowGuestControls ?: cur.allowGuestControls,
+                        remoteIsPlaying = nextPlaying,
+                        remotePositionSec = nextPos,
+                        lastRemoteSyncMs = currentTimeMillis(),
+                    )
+                    if (isPlaying != null || posSec != null) {
+                        val localPosSec = watchPartyLastPosMs / 1000.0
+                        val driftSec = kotlin.math.abs(nextPos - localPosSec)
+                        val shouldSeek = forceSeek || driftSec > 1.5
+                        if (shouldSeek || (isPlaying != null && isPlaying != watchPartyLastPlaying)) {
+                            _watchPartyRemoteCommands.tryEmit(
+                                dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand.ApplySync(
+                                    isPlaying = nextPlaying,
+                                    positionSec = nextPos,
+                                    forceSeek = shouldSeek,
+                                    actorName = actorName,
+                                ),
+                            )
+                        }
+                    }
+                },
+                onRoomEnded = { reason ->
+                    _watchPartyRemoteCommands.tryEmit(
+                        dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand.RoomEnded(reason),
+                    )
+                    scope.launch {
+                        cleanupWatchPartyLocal(showEndedMessage = true)
+                    }
+                },
+                onDisconnected = {
+                    val cur = _watchPartySession.value
+                    if (cur != null) {
+                        _watchPartySession.value = cur.copy(connected = false)
+                    }
+                },
+            )
+            watchPartySocket = conn
+            if (conn != null) {
+                _watchPartySession.value = _watchPartySession.value?.copy(connected = true)
+                if (session.isHost) {
+                    watchPartyHeartbeatJob = scope.launch {
+                        while (_watchPartySession.value?.isHost == true) {
+                            kotlinx.coroutines.delay(6_000L)
+                            val activeSock = watchPartySocket ?: break
+                            activeSock.sendHeartbeat(
+                                isPlaying = watchPartyLastPlaying,
+                                positionSec = (watchPartyLastPosMs / 1000.0).coerceAtLeast(0.0),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun onWatchPartyLocalPlaybackState(isPlaying: Boolean, positionMs: Long) {
+        val session = _watchPartySession.value ?: return
+        val prevPos = watchPartyLastPosMs
+        val prevPlaying = watchPartyLastPlaying
+        watchPartyLastPosMs = positionMs
+        watchPartyLastPlaying = isPlaying
+
+        if (!session.canControlPlayback) return
+        val now = currentTimeMillis()
+        val seeked = kotlin.math.abs(positionMs - prevPos) > 2_500L
+        val playStateChanged = isPlaying != prevPlaying
+        if ((playStateChanged || seeked) && (now - watchPartyLastEmitMs) >= 350L) {
+            watchPartyLastEmitMs = now
+            scope.launch {
+                watchPartySocket?.sendSync(isPlaying, (positionMs / 1000.0).coerceAtLeast(0.0))
+            }
+        }
+    }
+
+    fun onWatchPartyLocalBuffering(isBuffering: Boolean) {
+        if (_watchPartySession.value == null) return
+        scope.launch {
+            watchPartySocket?.sendBuffering(isBuffering)
+        }
+    }
+
+    fun toggleWatchPartyGuestControls(allow: Boolean) {
+        val cur = _watchPartySession.value ?: return
+        if (!cur.isHost) return
+        _watchPartySession.value = cur.copy(allowGuestControls = allow)
+        scope.launch {
+            watchPartySocket?.sendGuestControlsToggle(allow)
+        }
+    }
+
+    fun endOrLeaveWatchParty() {
+        val cur = _watchPartySession.value ?: return
+        val base = cloudBaseUrl.value.ifBlank { CloudAccountClient.DEFAULT_CLOUD_BASE_URL }
+        scope.launch {
+            if (cur.isHost) {
+                val token = resolveCloudTokenForProfile(activeProfileState.value.profile.id)
+                if (token.isNotBlank()) {
+                    watchPartyClient.endRoom(base, token, cur.roomCode)
+                }
+            }
+            cleanupWatchPartyLocal(showEndedMessage = false)
+        }
+    }
+
+    private suspend fun cleanupWatchPartyLocal(showEndedMessage: Boolean) {
+        val wasGuest = _watchPartySession.value?.isGuest == true
+        watchPartyHeartbeatJob?.cancel()
+        watchPartyHeartbeatJob = null
+        watchPartySocket?.close()
+        watchPartySocket = null
+        _watchPartySession.value = null
+        if (_destination.value is AppDestination.Player) {
+            _destination.value = AppDestination.Browse
+        }
+        if (showEndedMessage) {
+            _statusBanner.value = if (isUiFrench()) {
+                "La soirée cinéma est terminée."
+            } else {
+                "Watch Party ended."
+            }
+        }
+        if (wasGuest) {
+            // Ensure guest returns strictly to Login/Onboarding with zero retained tokens
+            _onboardingUi.value = _onboardingUi.value.copy(active = true, step = OnboardingUiState.STEP_ACCESS)
+        }
+    }
+
+    /**
+     * Hook for Watch Together invites/status updates (fully wired in Prompt 5).
+     * Silent dot-only notification (no sound, no pop-ups), deduplicated by ID.
+     */
+    fun enqueueWatchPartyNotification(
+        id: String,
+        title: String,
+        subtitle: String,
+        body: String = "",
+        mediaItem: MediaItem? = null,
+    ) {
+        val item = AppNotificationItem(
+            id = id,
+            category = AppNotificationCategory.WATCH_PARTY,
+            title = title,
+            subtitle = subtitle,
+            body = body,
+            badgeLabel = "Watch Party",
+            posterUrl = mediaItem?.posterUrl,
+            mediaItem = mediaItem,
+            createdAtMs = currentTimeMillis(),
+            isReleased = true,
+        )
+        val existing = _watchPartyNotifications.value.filterNot { it.id == id }
+        _watchPartyNotifications.value = listOf(item) + existing.take(19)
+        if (_destination.value !is AppDestination.Player) {
+            refreshAppNotifications(force = true)
+        }
+    }
+
+    /**
+     * Rebuilds the unified, per-profile deduplicated Notification Center feed (instant, silent dot-only;
+     * no sound, no pop-ups, completely paused during active video playback):
+     * 1. New Episodes — strictly from Simkl / currently watching shows
+     * 2. New Film Releases — strictly from Simkl watchlist movies
+     * 3. Watch Party — ready hook for Prompt 5
+     * 4. Fun Picks — strictly once a day (1 top-rated unwatched pick matching watched genres)
+     * 5. From Admin — updates on the user's submitted feedback reports
+     */
+    fun refreshAppNotifications(force: Boolean = false) {
+        if (_destination.value is AppDestination.Player) return
+        val now = currentTimeMillis()
+        if (!force && (now - lastAppNotifRefreshMs) < 30_000L) return
+        lastAppNotifRefreshMs = now
+
+        appNotificationsJob?.cancel()
+        appNotificationsJob = scope.launch {
+            val isFr = isUiFrench()
+            val combined = LinkedHashMap<String, AppNotificationItem>()
+
+            // 1. New Episodes (TV) & New Film Releases (Movies) — strictly from Simkl / currently watching
+            simklReleaseNotifications.value.forEach { rel ->
+                val isMovie = rel.mediaItem.type == MediaType.MOVIE
+                combined[rel.id] = AppNotificationItem(
+                    id = rel.id,
+                    category = if (isMovie) {
+                        AppNotificationCategory.NEW_FILM_RELEASE
+                    } else {
+                        AppNotificationCategory.NEW_EPISODE
+                    },
+                    title = rel.title,
+                    subtitle = rel.subtitle,
+                    body = rel.airDateLabel,
+                    badgeLabel = if (rel.isReleased) {
+                        if (isFr) "DISPO" else "OUT"
+                    } else {
+                        if (isFr) "BIENTÔT" else "SOON"
+                    },
+                    posterUrl = rel.mediaItem.backdropUrl ?: rel.mediaItem.posterUrl,
+                    mediaItem = rel.mediaItem,
+                    createdAtMs = now,
+                    isReleased = rel.isReleased,
+                )
+            }
+
+            // 2. Watch Party Invites / Activity
+            _watchPartyNotifications.value.forEach { wp ->
+                combined[wp.id] = wp
+            }
+
+            // 3. New Film Releases — strictly from Simkl Plan-to-Watch / currently watching movies
+            val todayIso = dev.couchplay.shared.platform.localDateIsoToday()
+            val simklMovies = simklPlanToWatch.value.movies
+                .filter { it.type == MediaType.MOVIE && !it.isUnreleased }
+                .distinctBy { it.canonicalKey() }
+                .take(8)
+            simklMovies.forEach { movie ->
+                val releaseIso = movie.releaseDate?.take(10)
+                val isRecent = releaseIso != null &&
+                    releaseIso <= todayIso &&
+                    releaseIso.take(4).toIntOrNull() == todayIso.take(4).toIntOrNull()
+                if (isRecent) {
+                    val notifId = "film_release:${movie.canonicalKey()}:$releaseIso"
+                    combined[notifId] = AppNotificationItem(
+                        id = notifId,
+                        category = AppNotificationCategory.NEW_FILM_RELEASE,
+                        title = movie.title,
+                        subtitle = if (isFr) "Disponible en streaming" else "Now available to stream",
+                        body = releaseIso,
+                        badgeLabel = if (isFr) "Nouvelle sortie" else "Now Available",
+                        posterUrl = movie.posterUrl,
+                        mediaItem = movie,
+                        createdAtMs = now - 1_000L,
+                        isReleased = true,
+                    )
+                }
+            }
+
+            // 4. Fun Picks — strictly once per day (deterministic daily key)
+            val watchedIdx = combinedWatchedIndex()
+            val pickCandidate = _becauseYouWatchedRows.value
+                .flatMap { it.items }
+                .firstOrNull { !watchedIdx.isWatched(it) && (it.rating ?: 0.0) >= 7.2 }
+                ?: _homeRows.value
+                    .flatMap { it.items }
+                    .firstOrNull { !it.isLiveEvent && !watchedIdx.isWatched(it) && (it.rating ?: 0.0) >= 7.8 }
+            if (pickCandidate != null) {
+                val pickId = "fun_pick:$todayIso:${pickCandidate.canonicalKey()}"
+                combined[pickId] = AppNotificationItem(
+                    id = pickId,
+                    category = AppNotificationCategory.FUN_RECOMMENDATION,
+                    title = pickCandidate.title,
+                    subtitle = if (isFr) {
+                        "Recommandation du jour · ★ ${pickCandidate.rating?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: ""}".trim()
+                    } else {
+                        "Today's Fun Pick · ★ ${pickCandidate.rating?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: ""}".trim()
+                    },
+                    body = pickCandidate.genres.take(3).joinToString(" · "),
+                    badgeLabel = if (isFr) "Pour vous" else "For You",
+                    posterUrl = pickCandidate.posterUrl,
+                    mediaItem = pickCandidate,
+                    createdAtMs = now - 2_000L,
+                    isReleased = true,
+                )
+            }
+
+            // 5. Notifications from Admin (Admin Broadcast Announcements + Feedback Replies)
+            val base = cloudBaseUrl.value
+            val token = resolveCloudTokenForProfile(activeProfileState.value.profile.id)
+            if (base.isNotBlank() && token.isNotBlank()) {
+                val announcements = runCatching {
+                    cloudClient.fetchAnnouncements(base, token)
+                }.getOrDefault(emptyList())
+                announcements.forEach { ann ->
+                    val annId = "admin_announcement:${ann.id}"
+                    combined[annId] = AppNotificationItem(
+                        id = annId,
+                        category = AppNotificationCategory.ADMIN_UPDATE,
+                        title = ann.title,
+                        subtitle = if (isFr) "Annonce de l'Admin" else "From Admin",
+                        body = ann.message,
+                        badgeLabel = "Admin",
+                        createdAtMs = ann.createdAt.takeIf { it > 0L } ?: now,
+                        isReleased = true,
+                    )
+                }
+
+                // 3b. Active friend-open Watch Parties (creator toggled "Allow Andromeda friends to join")
+                val activeParties = runCatching {
+                    watchPartyClient.fetchActiveRooms(base, token)
+                }.getOrDefault(emptyList())
+                activeParties.forEach { room ->
+                    val wpId = "wp_active:${room.roomCode}"
+                    val epSuffix = if (room.mediaType.equals("SERIES", ignoreCase = true) && room.season > 0 && room.episode > 0) {
+                        " · S${room.season}E${room.episode}"
+                    } else {
+                        ""
+                    }
+                    combined[wpId] = AppNotificationItem(
+                        id = wpId,
+                        category = AppNotificationCategory.WATCH_PARTY,
+                        title = if (isFr) {
+                            "${room.hostName} a lancé une soirée cinéma"
+                        } else {
+                            "${room.hostName} started a Watch Party"
+                        },
+                        subtitle = "${room.title}$epSuffix",
+                        body = if (isFr) {
+                            "Code : ${room.roomCode} · Cliquez pour rejoindre"
+                        } else {
+                            "Room ${room.roomCode} · Click to join"
+                        },
+                        badgeLabel = room.roomCode,
+                        posterUrl = room.posterUrl.takeIf { it.isNotBlank() },
+                        createdAtMs = room.createdAt.takeIf { it > 0L } ?: now,
+                        isReleased = true,
+                    )
+                }
+
+                val reports = runCatching {
+                    cloudClient.fetchMyFeedbackUpdates(base, token)
+                }.getOrDefault(emptyList())
+                reports
+                    .filter { it.status == "resolved" || it.status == "in_progress" || it.adminNote.isNotBlank() }
+                    .forEach { rep ->
+                        val adminId = "admin_feedback:${rep.id}:${rep.status}:${rep.updatedAt}"
+                        val statusLabel = when (rep.status) {
+                            "resolved" -> if (isFr) "Résolu par l'Admin" else "Resolved by Admin"
+                            "in_progress" -> if (isFr) "En cours par l'Admin" else "In Progress"
+                            else -> if (isFr) "Message de l'Admin" else "Admin Update"
+                        }
+                        combined[adminId] = AppNotificationItem(
+                            id = adminId,
+                            category = AppNotificationCategory.ADMIN_UPDATE,
+                            title = rep.subject.ifBlank {
+                                if (isFr) "Mise à jour de votre signalement" else "Update on your report"
+                            },
+                            subtitle = statusLabel,
+                            body = rep.adminNote,
+                            badgeLabel = "Admin",
+                            createdAtMs = rep.updatedAt.takeIf { it > 0L } ?: now,
+                            isReleased = true,
+                        )
+                    }
+            }
+
+            _appNotifications.value = combined.values.sortedByDescending { it.createdAtMs }
+        }
+    }
+
+    fun markNotificationRead(id: String) {
+        simklManager.markNotificationRead(id)
+        val cur = activeProfileState.value.preferences
+        if (id !in cur.readAppNotificationIds) {
+            val nextSet = (cur.readAppNotificationIds + id).toList().takeLast(300).toSet()
+            scope.launch {
+                store.updateUserPreferences(
+                    cur.copy(
+                        readAppNotificationIds = nextSet,
+                        updatedAtMs = currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        simklManager.markAllNotificationsRead()
+        val cur = activeProfileState.value.preferences
+        val allIds = _appNotifications.value.map { it.id }.toSet()
+        if (allIds.isNotEmpty()) {
+            val nextSet = (cur.readAppNotificationIds + allIds).toList().takeLast(300).toSet()
+            scope.launch {
+                store.updateUserPreferences(
+                    cur.copy(
+                        readAppNotificationIds = nextSet,
+                        updatedAtMs = currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun clearNotifications(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        idSet.forEach { simklManager.markNotificationRead(it) }
+        _appNotifications.value = _appNotifications.value.filterNot { it.id in idSet }
+        val cur = activeProfileState.value.preferences
+        val nextRead = (cur.readAppNotificationIds + idSet).toList().takeLast(300).toSet()
+        val nextCleared = (cur.clearedAppNotificationIds + idSet).toList().takeLast(400).toSet()
+        scope.launch {
+            store.updateUserPreferences(
+                cur.copy(
+                    readAppNotificationIds = nextRead,
+                    clearedAppNotificationIds = nextCleared,
+                    updatedAtMs = currentTimeMillis(),
+                ),
+            )
+        }
+    }
 
     suspend fun resolveSimklForPrompt(
         item: MediaItem,

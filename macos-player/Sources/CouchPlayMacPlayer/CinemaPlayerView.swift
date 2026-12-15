@@ -522,7 +522,7 @@ final class CinemaRootView: NSView {
     private let livePillBtn = NSButton()
     private let ccBtn = HoverIconButton()
     private let audioBtn = HoverIconButton()
-    private let speedBtn = HoverIconButton()
+    private let qualityBtn = HoverIconButton()
     private let streamsBtn = HoverIconButton()
     private let episodesBtn = HoverIconButton()
     private let routePicker = AVRoutePickerView()
@@ -532,6 +532,7 @@ final class CinemaRootView: NSView {
     // In-window Popover
     private let popoverCard = makeGlassPanel(cornerRadius: 18)
     private let popoverTitleLabel = NSTextField(labelWithString: "")
+    private var subSizeHeaderLabel: NSTextField?
     private let popoverScroll = NSScrollView()
     private let popoverDocView = FlippedView()
     private let popoverStack = NSStackView()
@@ -555,10 +556,27 @@ final class CinemaRootView: NSView {
     private let simklSubLabel = NSTextField(labelWithString: "")
     private let simklActionBadge = NSTextField(labelWithString: "Mark Watched")
 
+    private let amberAccent = NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
     private let autoPlayCard = makeGlassPanel(cornerRadius: 18)
     private let autoPlayHeader = NSTextField(labelWithString: "")
+    private let autoPlayThumbView = NSImageView()
+    private let autoPlayEpLabel = NSTextField(labelWithString: "")
     private let autoPlayEpTitle = NSTextField(wrappingLabelWithString: "")
+    private var loadedAutoPlayThumbUrl: String = ""
+    private let autoPlayProgressBg = NSView()
+    private let autoPlayProgressFill = NSView()
+    private var autoPlayProgressWidth: NSLayoutConstraint!
     private var autoPlayBottomConstraint: NSLayoutConstraint!
+
+    private let skipSegmentPanel = makeGlassPanel(cornerRadius: 20)
+    private let skipSegmentIcon = NSImageView()
+    private let skipSegmentLabel = NSTextField(labelWithString: "")
+
+    private let castStripBanner = makeGlassPanel(cornerRadius: 16)
+    private let castStripHeader = NSTextField(labelWithString: "")
+    private let castStripRow = NSStackView()
+    private var renderedCastSignature: String = ""
+    private static let castPortraitCache = NSCache<NSString, NSImage>()
 
     private var popoverClickHandlers: [() -> Void] = []
 
@@ -837,7 +855,7 @@ final class CinemaRootView: NSView {
 
         configureSymbolButton(ccBtn, symbol: "captions.bubble", size: 15, action: #selector(onToggleSubs), toolTip: isFr ? "Sous-titres" : "Subtitles")
         configureSymbolButton(audioBtn, symbol: "waveform", size: 15, action: #selector(onToggleAudio), toolTip: isFr ? "Pistes audio" : "Audio Tracks")
-        configureSymbolButton(speedBtn, symbol: "gauge.with.needle", size: 15, action: #selector(onToggleSpeed), toolTip: isFr ? "Vitesse de lecture" : "Playback Speed")
+        configureSymbolButton(qualityBtn, symbol: "4k.tv", size: 15, action: #selector(onToggleQuality), toolTip: isFr ? "Qualité" : "Quality")
         configureSymbolButton(streamsBtn, symbol: "server.rack", size: 14.5, action: #selector(onToggleStreams), toolTip: isFr ? "Serveurs" : "Servers")
         configureSymbolButton(episodesBtn, symbol: "list.bullet.below.rectangle", size: 15, action: #selector(onToggleEpisodes), toolTip: isFr ? "Épisodes" : "Episodes")
 
@@ -859,7 +877,7 @@ final class CinemaRootView: NSView {
         timeTooltip.layer?.zPosition = 1600
 
         let rightGroup = NSStackView(views: [
-            ccBtn, audioBtn, speedBtn, streamsBtn, episodesBtn, routePicker, pipBtn, fsBtn
+            ccBtn, audioBtn, qualityBtn, streamsBtn, episodesBtn, routePicker, pipBtn, fsBtn
         ])
         rightGroup.orientation = .horizontal
         rightGroup.alignment = .centerY
@@ -963,7 +981,7 @@ final class CinemaRootView: NSView {
 
         popoverScrollHeightConstraint = popoverScroll.heightAnchor.constraint(equalToConstant: 180)
         NSLayoutConstraint.activate([
-            popoverCard.widthAnchor.constraint(equalToConstant: 360),
+            popoverCard.widthAnchor.constraint(equalToConstant: 410),
             popoverCard.trailingAnchor.constraint(equalTo: oscContainer.trailingAnchor),
             popoverCard.bottomAnchor.constraint(equalTo: oscContainer.topAnchor, constant: -10),
 
@@ -1052,6 +1070,64 @@ final class CinemaRootView: NSView {
         errorText.alignment = .center
 
         errorAutoTestBtn.isBordered = false
+
+        // Native macOS frosted glass Skip Intro / Skip Recap pill
+        skipSegmentIcon.contentTintColor = amberAccent
+        skipSegmentIcon.translatesAutoresizingMaskIntoConstraints = false
+        if let sym = NSImage(systemSymbolName: "forward.end.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .bold)) {
+            skipSegmentIcon.image = sym
+        }
+        skipSegmentLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        skipSegmentLabel.textColor = .white
+
+        let skipStack = NSStackView(views: [skipSegmentIcon, skipSegmentLabel])
+        skipStack.orientation = .horizontal
+        skipStack.alignment = .centerY
+        skipStack.spacing = 8
+        skipStack.translatesAutoresizingMaskIntoConstraints = false
+        skipSegmentPanel.addSubview(skipStack)
+        skipSegmentPanel.isHidden = true
+        skipSegmentPanel.translatesAutoresizingMaskIntoConstraints = false
+        skipSegmentPanel.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(onSkipSegmentClicked)))
+        addSubview(skipSegmentPanel)
+        NSLayoutConstraint.activate([
+            skipSegmentPanel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
+            skipSegmentPanel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -118),
+            skipSegmentPanel.heightAnchor.constraint(equalToConstant: 40),
+            skipSegmentIcon.widthAnchor.constraint(equalToConstant: 15),
+            skipSegmentIcon.heightAnchor.constraint(equalToConstant: 15),
+            skipStack.leadingAnchor.constraint(equalTo: skipSegmentPanel.leadingAnchor, constant: 16),
+            skipStack.trailingAnchor.constraint(equalTo: skipSegmentPanel.trailingAnchor, constant: -16),
+            skipStack.centerYAnchor.constraint(equalTo: skipSegmentPanel.centerYAnchor),
+        ])
+
+        // Native macOS frosted glass Pause X-Ray Cast Strip with circular actor portraits
+        castStripHeader.font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        castStripHeader.textColor = NSColor.white.withAlphaComponent(0.55)
+        castStripHeader.stringValue = isFr ? "DISTRIBUTION" : "CAST"
+        castStripRow.orientation = .horizontal
+        castStripRow.alignment = .centerY
+        castStripRow.spacing = 14
+        let castOuter = NSStackView(views: [castStripHeader, castStripRow])
+        castOuter.orientation = .vertical
+        castOuter.alignment = .leading
+        castOuter.spacing = 8
+        castOuter.translatesAutoresizingMaskIntoConstraints = false
+        castStripBanner.addSubview(castOuter)
+        castStripBanner.isHidden = true
+        castStripBanner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(castStripBanner)
+        NSLayoutConstraint.activate([
+            castOuter.leadingAnchor.constraint(equalTo: castStripBanner.leadingAnchor, constant: 16),
+            castOuter.trailingAnchor.constraint(equalTo: castStripBanner.trailingAnchor, constant: -16),
+            castOuter.topAnchor.constraint(equalTo: castStripBanner.topAnchor, constant: 10),
+            castOuter.bottomAnchor.constraint(equalTo: castStripBanner.bottomAnchor, constant: -10),
+            castStripBanner.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+            castStripBanner.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -118),
+            castStripBanner.widthAnchor.constraint(lessThanOrEqualToConstant: 820),
+        ])
+
         errorAutoTestBtn.wantsLayer = true
         errorAutoTestBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.77, blue: 0.09, alpha: 1.0).cgColor
         errorAutoTestBtn.layer?.cornerRadius = 14
@@ -1141,50 +1217,97 @@ final class CinemaRootView: NSView {
 
         autoPlayCard.isHidden = true
         autoPlayCard.translatesAutoresizingMaskIntoConstraints = false
-        autoPlayHeader.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-        autoPlayHeader.textColor = NSColor.white.withAlphaComponent(0.65)
+        autoPlayHeader.font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+        autoPlayHeader.textColor = amberAccent
+
+        autoPlayThumbView.wantsLayer = true
+        autoPlayThumbView.layer?.cornerRadius = 9
+        autoPlayThumbView.layer?.masksToBounds = true
+        autoPlayThumbView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        autoPlayThumbView.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        autoPlayThumbView.layer?.borderWidth = 0.75
+        autoPlayThumbView.imageScaling = .scaleProportionallyUpOrDown
+        autoPlayThumbView.translatesAutoresizingMaskIntoConstraints = false
+        autoPlayThumbView.isHidden = true
+        NSLayoutConstraint.activate([
+            autoPlayThumbView.widthAnchor.constraint(equalToConstant: 96),
+            autoPlayThumbView.heightAnchor.constraint(equalToConstant: 54),
+        ])
+
+        autoPlayEpLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        autoPlayEpLabel.textColor = NSColor.white.withAlphaComponent(0.6)
         autoPlayEpTitle.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
         autoPlayEpTitle.textColor = .white
+        autoPlayEpTitle.maximumNumberOfLines = 2
+        let apTextCol = NSStackView(views: [autoPlayEpLabel, autoPlayEpTitle])
+        apTextCol.orientation = .vertical
+        apTextCol.alignment = .leading
+        apTextCol.spacing = 2
+        let apMediaRow = NSStackView(views: [autoPlayThumbView, apTextCol])
+        apMediaRow.orientation = .horizontal
+        apMediaRow.alignment = .centerY
+        apMediaRow.spacing = 10
+
+        autoPlayProgressBg.wantsLayer = true
+        autoPlayProgressBg.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        autoPlayProgressBg.layer?.cornerRadius = 1.5
+        autoPlayProgressBg.translatesAutoresizingMaskIntoConstraints = false
+        autoPlayProgressFill.wantsLayer = true
+        autoPlayProgressFill.layer?.backgroundColor = amberAccent.cgColor
+        autoPlayProgressFill.layer?.cornerRadius = 1.5
+        autoPlayProgressFill.translatesAutoresizingMaskIntoConstraints = false
+        autoPlayProgressBg.addSubview(autoPlayProgressFill)
+        autoPlayProgressWidth = autoPlayProgressFill.widthAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([
+            autoPlayProgressBg.heightAnchor.constraint(equalToConstant: 3),
+            autoPlayProgressBg.widthAnchor.constraint(equalToConstant: 296),
+            autoPlayProgressFill.leadingAnchor.constraint(equalTo: autoPlayProgressBg.leadingAnchor),
+            autoPlayProgressFill.topAnchor.constraint(equalTo: autoPlayProgressBg.topAnchor),
+            autoPlayProgressFill.bottomAnchor.constraint(equalTo: autoPlayProgressBg.bottomAnchor),
+            autoPlayProgressWidth,
+        ])
 
         let isFr = vm.config.isFrench
         let playNextBtn = NSButton(title: isFr ? "Épisode suivant" : "Play Next", target: self, action: #selector(onAutoPlayNext))
         playNextBtn.isBordered = false
         playNextBtn.wantsLayer = true
-        playNextBtn.layer?.backgroundColor = NSColor.white.cgColor
-        playNextBtn.layer?.cornerRadius = 12
+        playNextBtn.layer?.backgroundColor = amberAccent.cgColor
+        playNextBtn.layer?.cornerRadius = 15
         playNextBtn.attributedTitle = NSAttributedString(
-            string: isFr ? "  Épisode suivant  " : "  Play Next  ",
-            attributes: [.foregroundColor: NSColor.black, .font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
+            string: isFr ? "   ▶  Épisode suivant   " : "   ▶  Play Next   ",
+            attributes: [.foregroundColor: NSColor.black, .font: NSFont.systemFont(ofSize: 12.5, weight: .bold)]
         )
-        playNextBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        playNextBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
         let cancelNextBtn = NSButton(title: isFr ? "Annuler" : "Cancel", target: self, action: #selector(onAutoPlayCancel))
         cancelNextBtn.isBordered = false
         cancelNextBtn.wantsLayer = true
-        cancelNextBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.16).cgColor
-        cancelNextBtn.layer?.cornerRadius = 12
+        cancelNextBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        cancelNextBtn.layer?.cornerRadius = 15
+        cancelNextBtn.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        cancelNextBtn.layer?.borderWidth = 0.75
         cancelNextBtn.attributedTitle = NSAttributedString(
-            string: isFr ? "  Annuler  " : "  Cancel  ",
+            string: isFr ? "   Annuler   " : "   Cancel   ",
             attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
         )
-        cancelNextBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        cancelNextBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
         let btnRow = NSStackView(views: [playNextBtn, cancelNextBtn])
         btnRow.orientation = .horizontal
         btnRow.spacing = 8
 
-        let apStack = NSStackView(views: [autoPlayHeader, autoPlayEpTitle, btnRow])
+        let apStack = NSStackView(views: [autoPlayHeader, apMediaRow, autoPlayProgressBg, btnRow])
         apStack.orientation = .vertical
         apStack.alignment = .leading
-        apStack.spacing = 8
+        apStack.spacing = 9
         apStack.translatesAutoresizingMaskIntoConstraints = false
         autoPlayCard.addSubview(apStack)
         addSubview(autoPlayCard)
-        autoPlayBottomConstraint = autoPlayCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -116)
+        autoPlayBottomConstraint = autoPlayCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -118)
         NSLayoutConstraint.activate([
             autoPlayCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
             autoPlayBottomConstraint,
-            autoPlayCard.widthAnchor.constraint(equalToConstant: 268),
+            autoPlayCard.widthAnchor.constraint(equalToConstant: 328),
             apStack.leadingAnchor.constraint(equalTo: autoPlayCard.leadingAnchor, constant: 16),
             apStack.trailingAnchor.constraint(equalTo: autoPlayCard.trailingAnchor, constant: -16),
             apStack.topAnchor.constraint(equalTo: autoPlayCard.topAnchor, constant: 14),
@@ -1316,8 +1439,8 @@ final class CinemaRootView: NSView {
         ccBtn.contentTintColor = (vm.activePopover == .subtitles || vm.selectedSubKey != "off") ? activeYellow : normalTint
         audioBtn.isHidden = false
         audioBtn.contentTintColor = (vm.activePopover == .audio) ? activeYellow : normalTint
-        speedBtn.isHidden = vm.isLiveStream
-        speedBtn.contentTintColor = (vm.activePopover == .speed || abs(vm.speed - 1.0) > 0.01) ? activeYellow : normalTint
+        qualityBtn.isHidden = vm.streams.isEmpty || vm.isLiveStream
+        qualityBtn.contentTintColor = (vm.activePopover == .quality) ? activeYellow : normalTint
         streamsBtn.isHidden = vm.streams.isEmpty
         streamsBtn.contentTintColor = (vm.activePopover == .streams) ? activeYellow : normalTint
         episodesBtn.isHidden = vm.episodes.isEmpty || vm.isLiveStream
@@ -1338,7 +1461,16 @@ final class CinemaRootView: NSView {
         if vm.currentSubtitleText.isEmpty {
             subContainer.isHidden = true
         } else {
-            subTextLabel.stringValue = vm.currentSubtitleText
+            let displaySub = vm.subOneLine
+                ? vm.currentSubtitleText
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: "  ·  ")
+                : vm.currentSubtitleText
+            subTextLabel.stringValue = displaySub
+            subTextLabel.maximumNumberOfLines = vm.subOneLine ? 1 : 0
             subTextLabel.font = NSFont.systemFont(ofSize: CGFloat(vm.subSize), weight: .semibold)
             subTextLabel.textColor = nsColorFromHex(vm.subColorHex)
             subContainer.layer?.backgroundColor = NSColor.black.withAlphaComponent(CGFloat(max(0, min(1, vm.subBgOpacity)))).cgColor
@@ -1374,6 +1506,28 @@ final class CinemaRootView: NSView {
         }
 
         let isFr = vm.config.isFrench
+
+        // Native macOS frosted glass Skip Intro / Skip Recap button (Spacebar or click)
+        let showSkip = !vm.isLiveStream && vm.skipSegmentEndMs > 0 && vm.errorMessage == nil && !vm.autoPlayVisible
+        skipSegmentPanel.isHidden = !showSkip
+        if showSkip {
+            skipSegmentLabel.stringValue = (vm.skipSegmentType == "recap")
+                ? (isFr ? "Passer le résumé" : "Skip Recap")
+                : (isFr ? "Passer l'intro" : "Skip Intro")
+        }
+
+        // Pause "X-Ray" Cast Strip with circular actor portraits (Desktop default ON, never on Live Sports or PiP)
+        let showCastStrip = !vm.isPlaying && !vm.isBuffering && !vm.isLiveStream && !vm.pipActive &&
+            vm.errorMessage == nil && !vm.autoPlayVisible && !vm.castStripActors.isEmpty
+        castStripBanner.isHidden = !showCastStrip
+        if showCastStrip {
+            let sig = vm.castStripActors.prefix(5).map { "\($0.name)|\($0.profileUrl)" }.joined(separator: ";")
+            if sig != renderedCastSignature {
+                renderedCastSignature = sig
+                rebuildCastStripViews(actors: Array(vm.castStripActors.prefix(5)))
+            }
+        }
+
         simklCard.isHidden = !vm.simklVisible
         if vm.simklVisible {
             simklTitleLabel.stringValue = vm.simklConfirmed ? vm.simklConfirmedMsg : vm.simklTitle
@@ -1389,7 +1543,117 @@ final class CinemaRootView: NSView {
             autoPlayHeader.stringValue = isFr
                 ? "SUIVANT DANS \(vm.autoPlaySecondsLeft) S"
                 : "UP NEXT IN \(vm.autoPlaySecondsLeft)S"
-            autoPlayEpTitle.stringValue = "\(vm.autoPlayEpLabel) · \(vm.autoPlayEpTitle)"
+            autoPlayEpLabel.stringValue = vm.autoPlayEpLabel
+            autoPlayEpTitle.stringValue = vm.autoPlayEpTitle
+            let thumbStr = vm.autoPlayThumbUrl
+            if !thumbStr.isEmpty, let url = URL(string: thumbStr) {
+                autoPlayThumbView.isHidden = false
+                if loadedAutoPlayThumbUrl != thumbStr {
+                    loadedAutoPlayThumbUrl = thumbStr
+                    let key = thumbStr as NSString
+                    if let cached = CinemaRootView.castPortraitCache.object(forKey: key) {
+                        autoPlayThumbView.image = cached
+                    } else {
+                        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+                            guard let data, let img = NSImage(data: data) else { return }
+                            CinemaRootView.castPortraitCache.setObject(img, forKey: key)
+                            DispatchQueue.main.async {
+                                if self?.loadedAutoPlayThumbUrl == thumbStr {
+                                    self?.autoPlayThumbView.image = img
+                                }
+                            }
+                        }.resume()
+                    }
+                }
+            } else {
+                autoPlayThumbView.isHidden = true
+            }
+            let total = max(1, vm.autoPlayTotalSeconds)
+            let frac = max(0.0, min(1.0, 1.0 - (Double(vm.autoPlaySecondsLeft) / Double(total))))
+            autoPlayProgressWidth.constant = CGFloat(frac) * 296.0
+        }
+    }
+
+    private func rebuildCastStripViews(actors: [PlayerViewModel.CastStripActor]) {
+        castStripRow.arrangedSubviews.forEach { view in
+            castStripRow.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for actor in actors {
+            let avatarContainer = NSView()
+            avatarContainer.wantsLayer = true
+            avatarContainer.layer?.cornerRadius = 17
+            avatarContainer.layer?.masksToBounds = true
+            avatarContainer.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            avatarContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+            avatarContainer.layer?.borderWidth = 0.75
+            avatarContainer.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                avatarContainer.widthAnchor.constraint(equalToConstant: 34),
+                avatarContainer.heightAnchor.constraint(equalToConstant: 34),
+            ])
+
+            let initial = NSTextField(labelWithString: String(actor.name.prefix(1)).uppercased())
+            initial.font = NSFont.systemFont(ofSize: 13, weight: .bold)
+            initial.textColor = NSColor.white.withAlphaComponent(0.75)
+            initial.alignment = .center
+            initial.translatesAutoresizingMaskIntoConstraints = false
+            avatarContainer.addSubview(initial)
+            NSLayoutConstraint.activate([
+                initial.centerXAnchor.constraint(equalTo: avatarContainer.centerXAnchor),
+                initial.centerYAnchor.constraint(equalTo: avatarContainer.centerYAnchor),
+            ])
+
+            let imgView = NSImageView()
+            imgView.imageScaling = .scaleProportionallyUpOrDown
+            imgView.translatesAutoresizingMaskIntoConstraints = false
+            avatarContainer.addSubview(imgView)
+            NSLayoutConstraint.activate([
+                imgView.leadingAnchor.constraint(equalTo: avatarContainer.leadingAnchor),
+                imgView.trailingAnchor.constraint(equalTo: avatarContainer.trailingAnchor),
+                imgView.topAnchor.constraint(equalTo: avatarContainer.topAnchor),
+                imgView.bottomAnchor.constraint(equalTo: avatarContainer.bottomAnchor),
+            ])
+
+            if !actor.profileUrl.isEmpty, let url = URL(string: actor.profileUrl) {
+                let cacheKey = actor.profileUrl as NSString
+                if let cached = CinemaRootView.castPortraitCache.object(forKey: cacheKey) {
+                    imgView.image = cached
+                    initial.isHidden = true
+                } else {
+                    URLSession.shared.dataTask(with: url) { data, _, _ in
+                        guard let data, let image = NSImage(data: data) else { return }
+                        CinemaRootView.castPortraitCache.setObject(image, forKey: cacheKey)
+                        DispatchQueue.main.async {
+                            imgView.image = image
+                            initial.isHidden = true
+                        }
+                    }.resume()
+                }
+            }
+
+            let nameLbl = NSTextField(labelWithString: actor.name)
+            nameLbl.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            nameLbl.textColor = .white
+            nameLbl.lineBreakMode = .byTruncatingTail
+
+            let roleLbl = NSTextField(labelWithString: actor.role)
+            roleLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+            roleLbl.textColor = NSColor.white.withAlphaComponent(0.62)
+            roleLbl.lineBreakMode = .byTruncatingTail
+            roleLbl.isHidden = actor.role.isEmpty
+
+            let textCol = NSStackView(views: [nameLbl, roleLbl])
+            textCol.orientation = .vertical
+            textCol.alignment = .leading
+            textCol.spacing = 1
+            textCol.widthAnchor.constraint(lessThanOrEqualToConstant: 112).isActive = true
+
+            let itemStack = NSStackView(views: [avatarContainer, textCol])
+            itemStack.orientation = .horizontal
+            itemStack.alignment = .centerY
+            itemStack.spacing = 8
+            castStripRow.addArrangedSubview(itemStack)
         }
     }
 
@@ -1410,7 +1674,7 @@ final class CinemaRootView: NSView {
 
         switch pop {
         case .subtitles:
-            popoverTitleLabel.stringValue = isFr ? "Sous-titres et style" : "Subtitles & Style"
+            popoverTitleLabel.stringValue = isFr ? "Sous-titres" : "Subtitles"
             let subEntries = vm.sortedSubtitleMenuEntries()
             let hasActiveSub = subEntries.contains { $0.isSelected }
             addPopoverChoice(title: isFr ? "Désactivés" : "Off", selected: vm.selectedSubKey == "off" || !hasActiveSub) { [weak self] in
@@ -1434,34 +1698,50 @@ final class CinemaRootView: NSView {
                 bump(24)
             }
 
-            addPopoverSectionLabel(isFr ? "TAILLE DES SOUS-TITRES" : "SUBTITLE SIZE")
-            bump(18)
-            addSegmentedRow(
-                items: [("S", Float(18)), ("M", Float(24)), ("L", Float(30)), ("XL", Float(36))],
-                isSelected: { sz in abs(self.vm.subSize - sz) <= 3.0 }
-            ) { sz in
-                self.vm.updateSubtitleStyle(size: sz)
+            addPopoverChoice(
+                title: isFr ? "🔍 Rechercher sous-titres externes" : "🔍 Search External Subtitles",
+                selected: false
+            ) { [weak self] in
+                self?.vm.requestSearchExternalSubtitles()
             }
-            bump(28)
+            bump(32)
 
-            addPopoverSectionLabel(isFr ? "COULEUR" : "COLOR")
-            bump(18)
-            addColorSwatchRow(hexes: ["#FFFFFF", "#FFD166", "#7FA6FF", "#FFF176"])
-            bump(24)
-
-            addPopoverSectionLabel(isFr ? "ARRIÈRE-PLAN" : "BACKGROUND")
+            let delaySecText = String(format: "%+.1fs", Double(vm.subDelayMs) / 1000.0)
+            addPopoverSectionLabel((isFr ? "DÉCALAGE SOUS-TITRES" : "SUBTITLE DELAY") + " (\(delaySecText))")
             bump(18)
             addSegmentedRow(
                 items: [
-                    (isFr ? "Aucun" : "None", Float(0.0)),
-                    (isFr ? "Léger" : "Soft", Float(0.35)),
-                    (isFr ? "Sombre" : "Dark", Float(0.75)),
+                    ("-0.5s", Int(-500)),
+                    ("-0.1s", Int(-100)),
+                    ("0.0s", Int(0)),
+                    ("+0.1s", Int(100)),
+                    ("+0.5s", Int(500)),
                 ],
-                isSelected: { op in abs(self.vm.subBgOpacity - op) < 0.14 }
-            ) { op in
-                self.vm.updateSubtitleStyle(bgOpacity: op)
+                isSelected: { delta in delta == 0 && self.vm.subDelayMs == 0 }
+            ) { delta in
+                let nextMs = (delta == 0) ? 0 : (self.vm.subDelayMs + delta)
+                self.vm.updateSubtitleStyle(delayMs: nextMs)
             }
-            bump(28)
+            bump(30)
+
+            let curSp = max(12.0, min(36.0, Double(vm.subSize)))
+            let sizePct = Int(((curSp / 18.0) * 100.0).rounded())
+            addPopoverSectionLabel(isFr ? "TAILLE SOUS-TITRES" : "SUBTITLE SIZE")
+            bump(18)
+            addSegmentedRow(
+                items: [
+                    ("A−", Int(-2)),
+                    ("\(sizePct)%", Int(0)),
+                    ("A+", Int(2)),
+                ],
+                isSelected: { delta in delta == 0 }
+            ) { delta in
+                let nextSize: Float = (delta == 0)
+                    ? 18.0
+                    : max(12.0, min(36.0, self.vm.subSize + Float(delta)))
+                self.vm.updateSubtitleStyle(size: nextSize)
+            }
+            bump(30)
 
         case .audio:
             popoverTitleLabel.stringValue = isFr ? "Pistes audio" : "Audio Tracks"
@@ -1479,74 +1759,61 @@ final class CinemaRootView: NSView {
                 }
             }
 
-        case .speed:
-            popoverTitleLabel.stringValue = isFr ? "Vitesse de lecture" : "Playback Speed"
-            for spd in [Float(0.75), 1.0, 1.25, 1.5, 2.0] {
-                let lbl = spd == 1.0 ? (isFr ? "1.0× Normale" : "1.0× Normal") : "\(spd == floor(spd) ? String(Int(spd)) : String(spd))×"
-                addPopoverChoice(title: lbl, selected: abs(vm.speed - spd) < 0.01) { [weak self] in
-                    self?.vm.setSpeed(spd)
-                    self?.vm.closePopover()
+        case .quality:
+            popoverTitleLabel.stringValue = isFr ? "Qualité" : "Quality"
+            let tierOrder = ["4K", "1080p", "720p", "480p"]
+            let activeFilter = vm.selectedQualityFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+            var foundAnyTier = false
+            for tier in tierOrder {
+                let matching = vm.streams.filter { $0.qualityTag.caseInsensitiveCompare(tier) == .orderedSame }
+                guard !matching.isEmpty else { continue }
+                foundAnyTier = true
+                let countTxt = isFr
+                    ? "\(matching.count) serveur\(matching.count > 1 ? "s" : "")"
+                    : "\(matching.count) server\(matching.count > 1 ? "s" : "")"
+                let isSel = activeFilter.caseInsensitiveCompare(tier) == .orderedSame
+                addPopoverChoice(title: "\(tier)  ·  \(countTxt)", selected: isSel) { [weak self] in
+                    self?.vm.selectQualityTier(tier)
                 }
                 bump(32)
             }
+            let allTxt = isFr ? "Toutes les qualités (\(vm.streams.count))" : "All Qualities (\(vm.streams.count))"
+            addPopoverChoice(title: allTxt, selected: activeFilter.isEmpty || !foundAnyTier) { [weak self] in
+                self?.vm.selectQualityTier("")
+            }
+            bump(32)
 
         case .streams:
-            popoverTitleLabel.stringValue = isFr ? "Qualité et serveurs" : "Quality & Servers"
-            if vm.streams.isEmpty {
+            let activeFilter = vm.selectedQualityFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+            let filteredStreams: [SessionStreamOption]
+            if !activeFilter.isEmpty {
+                let matched = vm.streams.filter { $0.qualityTag.caseInsensitiveCompare(activeFilter) == .orderedSame }
+                filteredStreams = matched.isEmpty ? vm.streams : matched
+            } else {
+                filteredStreams = vm.streams
+            }
+            popoverTitleLabel.stringValue = (!activeFilter.isEmpty && filteredStreams.count != vm.streams.count)
+                ? (isFr ? "Serveurs · \(activeFilter)" : "Servers · \(activeFilter)")
+                : (isFr ? "Serveurs" : "Servers")
+            if filteredStreams.isEmpty {
                 addPopoverInfoNote(isFr ? "Aucun autre serveur disponible." : "No alternate servers available.")
                 bump(24)
             } else {
-                // Quick Quality Switcher (4K / 1080p / 720p / 480p) preserving playback timestamp
-                let tierOrder = ["4K", "1080p", "720p", "480p"]
-                var tierPicks: [SessionStreamOption] = []
-                let currentStream = vm.streams.first(where: { $0.id == vm.currentStreamId })
-                let currentTier = currentStream?.qualityTag ?? ""
-                for tier in tierOrder {
-                    if let cur = currentStream, cur.qualityTag.caseInsensitiveCompare(tier) == .orderedSame {
-                        tierPicks.append(cur)
-                    } else if let best = vm.streams.first(where: { $0.qualityTag.caseInsensitiveCompare(tier) == .orderedSame }) {
-                        tierPicks.append(best)
-                    }
-                }
-                if !tierPicks.isEmpty {
-                    addPopoverSectionLabel(isFr ? "QUALITÉ" : "QUALITY")
-                    bump(18)
-                    for st in tierPicks {
-                        let q = st.qualityTag.isEmpty ? "Auto" : st.qualityTag
-                        let qLabel = st.sizeTag.isEmpty ? q : "\(q) · \(sanitizeRowLabel(st.sizeTag))"
-                        let isSelected = (st.id == vm.currentStreamId) ||
-                            (!currentTier.isEmpty && currentTier.caseInsensitiveCompare(q) == .orderedSame && st.id == tierPicks.first(where: { $0.qualityTag.caseInsensitiveCompare(q) == .orderedSame })?.id)
-                        addPopoverChoice(title: qLabel, selected: isSelected) { [weak self] in
-                            self?.vm.requestStreamSwitch(st)
-                        }
-                        bump(32)
-                    }
-                    addPopoverSectionLabel(isFr ? "TOUS LES SERVEURS" : "ALL SERVERS")
-                    bump(18)
-                }
-
-                if vm.streams.count > 1 {
+                if filteredStreams.count > 1 {
                     addPopoverChoice(title: isFr ? "⚡ Tester les serveurs automatiquement" : "⚡ Auto-Test Servers (Find Working)", selected: false) { [weak self] in
                         self?.vm.startAutoServerTest()
                     }
                     bump(32)
                 }
-                for (idx, st) in vm.streams.enumerated() {
+                for (idx, st) in filteredStreams.enumerated() {
                     let cleanTitle = sanitizeRowLabel(st.title.isEmpty ? st.providerName : st.title)
-                    let tags = [st.qualityTag, st.codecTag, st.sizeTag]
-                        .map { sanitizeRowLabel($0) }
-                        .filter { !$0.isEmpty }
-                        .joined(separator: " · ")
-                    var label: String
-                    if !tags.isEmpty && !cleanTitle.lowercased().contains(st.qualityTag.lowercased()) {
-                        label = "\(cleanTitle) · \(tags)"
-                    } else if !tags.isEmpty && !st.sizeTag.isEmpty && !cleanTitle.contains(st.sizeTag) {
-                        label = "\(cleanTitle) · \(st.sizeTag)"
-                    } else if !cleanTitle.isEmpty {
-                        label = cleanTitle
-                    } else {
-                        label = isFr ? "Serveur \(idx + 1)" : "Server \(idx + 1)"
-                    }
+                    let descHint = extractServerDetailHint(from: st)
+                    var parts: [String] = []
+                    if !cleanTitle.isEmpty { parts.append(cleanTitle) }
+                    if !descHint.isEmpty { parts.append(descHint) }
+                    var label = parts.isEmpty
+                        ? (isFr ? "Serveur \(idx + 1)" : "Server \(idx + 1)")
+                        : parts.joined(separator: " · ")
                     if vm.failedStreamIds.contains(st.id) && st.id != vm.currentStreamId {
                         label = "✗ \(label)"
                     }
@@ -1577,12 +1844,64 @@ final class CinemaRootView: NSView {
 
         popoverStack.layoutSubtreeIfNeeded()
         let fittingH = popoverStack.fittingSize.height
-        let finalH = min(300, max(44, max(estimatedH, fittingH) + 8))
+        let availableH = max(360, bounds.height - 175)
+        let capH: CGFloat = (pop == .streams || pop == .episodes) ? min(availableH, 460) : availableH
+        let finalH = min(capH, max(44, max(estimatedH, fittingH) + 12))
         popoverScrollHeightConstraint.constant = finalH
         popoverCard.needsLayout = true
         popoverCard.layoutSubtreeIfNeeded()
         popoverDocView.scroll(NSPoint(x: 0, y: 0))
         popoverScroll.reflectScrolledClipView(popoverScroll.contentView)
+    }
+
+    private func extractServerDetailHint(from st: SessionStreamOption) -> String {
+        var tokens: [String] = []
+        let baseLower = (st.title + " " + st.providerName).lowercased()
+        let q = sanitizeRowLabel(st.qualityTag)
+        if !q.isEmpty && !baseLower.contains(q.lowercased()) {
+            tokens.append(q)
+        }
+        let specs = sanitizeRowLabel(st.codecTag)
+        if !specs.isEmpty {
+            for part in specs.components(separatedBy: "·").map({ $0.trimmingCharacters(in: .whitespaces) }) where !part.isEmpty {
+                if !baseLower.contains(part.lowercased()) && !tokens.contains(where: { $0.caseInsensitiveCompare(part) == .orderedSame }) {
+                    tokens.append(part)
+                }
+            }
+        }
+        // Extract extra release details (REMUX / BluRay / WEB-DL / Atmos / MULTI / VFF / VFQ) from description if missing
+        let desc = st.description
+        if !desc.isEmpty {
+            let descUpper = desc.uppercased()
+            let knownBadges: [(String, String)] = [
+                ("REMUX", "REMUX"),
+                ("BLURAY", "BluRay"),
+                ("BLU-RAY", "BluRay"),
+                ("WEB-DL", "WEB-DL"),
+                ("WEBRIP", "WEBRip"),
+                ("DOLBY VISION", "DV"),
+                ("HDR10+", "HDR10+"),
+                ("HDR10", "HDR10"),
+                ("ATMOS", "Atmos"),
+                ("TRUEHD", "TrueHD"),
+                ("DTS-HD", "DTS-HD"),
+                ("MULTI", "MULTI"),
+                ("VFQ", "VFQ"),
+                ("VFF", "VFF"),
+            ]
+            for (needle, badge) in knownBadges {
+                if descUpper.contains(needle) &&
+                    !baseLower.contains(badge.lowercased()) &&
+                    !tokens.contains(where: { $0.caseInsensitiveCompare(badge) == .orderedSame }) {
+                    tokens.append(badge)
+                }
+            }
+        }
+        let sz = sanitizeRowLabel(st.sizeTag)
+        if !sz.isEmpty && !baseLower.contains(sz.lowercased()) {
+            tokens.append(sz)
+        }
+        return tokens.prefix(5).joined(separator: " · ")
     }
 
     private func sanitizeRowLabel(_ raw: String) -> String {
@@ -1697,6 +2016,7 @@ final class CinemaRootView: NSView {
     // MARK: - Actions
 
     @objc private func onBackClicked() { vm.requestBackClose() }
+    @objc private func onSkipSegmentClicked() { _ = vm.skipActiveSegmentIfAvailable() }
     @objc private func onPopoverItemClicked(_ sender: NSButton) {
         let idx = sender.tag
         if idx >= 0 && idx < popoverClickHandlers.count { popoverClickHandlers[idx]() }
@@ -1709,7 +2029,7 @@ final class CinemaRootView: NSView {
     @objc private func onVolumeChanged() { vm.setVolume(volumeSlider.floatValue) }
     @objc private func onToggleSubs() { vm.setPopover(.subtitles) }
     @objc private func onToggleAudio() { vm.setPopover(.audio) }
-    @objc private func onToggleSpeed() { vm.setPopover(.speed) }
+    @objc private func onToggleQuality() { vm.setPopover(.quality) }
     @objc private func onToggleStreams() { vm.setPopover(.streams) }
     @objc private func onAutoTestServers() { vm.startAutoServerTest() }
     @objc private func onToggleEpisodes() { vm.setPopover(.episodes) }

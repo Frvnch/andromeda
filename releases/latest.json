@@ -1,40 +1,44 @@
 {
-  "version": "1.2.3",
-  "versionCode": 14,
-  "pub_date": "2026-12-13T19:33:27Z",
-  "notes": "[feature] Smart AI Search, Episode Ratings heatmap, 30 profile avatars, and Rewatch mode\n[feature] Built-in Windows video player with floating controls and borderless fullscreen\n[feature] Full French localization across menus, player, titles, and synopses\n[option] Quebec Discover filters, VFQ-first French audio, and Live Sports favorites\n[performance] Faster Android TV & Chromecast scrolling, tab switching, and lower memory usage\n[performance] Smoother Live Sports with 10s live buffer and automatic server failover\n[ui] Redesigned Live Sports 16:9 cards, right-click actions, and dynamic Play / Resume buttons\n[fix] Android TV keyboard & focus fixes, Simkl watched sync, and Discover filter persistence",
+  "version": "1.3.0",
+  "versionCode": 15,
+  "pub_date": "2026-12-15T01:55:00Z",
+  "notes": "[feature] Watch Together rooms with real-time playback sync, host controls, and guest-only room code login\n[feature] Skip Intro, Skip Recap, credits-timed Auto-Play Next Episode, and Pause X-Ray cast portraits\n[feature] Multi-source IMDb, Rotten Tomatoes & TMDB ratings, TMDB Collections, Actor filmographies, and Notification Center\n[feature] Customizable Home page layout with drag-to-reorder on Desktop and custom rows\n[option] Pure OLED Black theme with Solar Amber default and 6 live accent color presets\n[option] Reorganized Settings tabs, username changes, Admin announcements & Watch Party host permissions\n[performance] Smoother Android TV navigation, faster startup, and automatic commentary/audio-description filtering\n[ui] Redesigned Discover pill filters, cleaner Detail headers, and native glass player overlays across Mac, Windows & TV\n[fix] Fixed Mac fullscreen player resize, Continue Watching rewatch sync, and Android TV Settings D-pad focus",
   "changes": [
     {
       "category": "feature",
-      "en": "Smart AI Search, Episode Ratings heatmap, 30 profile avatars, and Rewatch mode"
+      "en": "Watch Together rooms with real-time playback sync, host controls, and guest-only room code login"
     },
     {
       "category": "feature",
-      "en": "Built-in Windows video player with floating controls and borderless fullscreen"
+      "en": "Skip Intro, Skip Recap, credits-timed Auto-Play Next Episode, and Pause X-Ray cast portraits"
     },
     {
       "category": "feature",
-      "en": "Full French localization across menus, player, titles, and synopses"
+      "en": "Multi-source IMDb, Rotten Tomatoes & TMDB ratings, TMDB Collections, Actor filmographies, and Notification Center"
+    },
+    {
+      "category": "feature",
+      "en": "Customizable Home page layout with drag-to-reorder on Desktop and custom rows"
     },
     {
       "category": "option",
-      "en": "Quebec Discover filters, VFQ-first French audio, and Live Sports favorites"
+      "en": "Pure OLED Black theme with Solar Amber default and 6 live accent color presets"
+    },
+    {
+      "category": "option",
+      "en": "Reorganized Settings tabs, username changes, Admin announcements & Watch Party host permissions"
     },
     {
       "category": "performance",
-      "en": "Faster Android TV & Chromecast scrolling, tab switching, and lower memory usage"
-    },
-    {
-      "category": "performance",
-      "en": "Smoother Live Sports with 10s live buffer and automatic server failover"
+      "en": "Smoother Android TV navigation, faster startup, and automatic commentary/audio-description filtering"
     },
     {
       "category": "ui",
-      "en": "Redesigned Live Sports 16:9 cards, right-click actions, and dynamic Play / Resume buttons"
+      "en": "Redesigned Discover pill filters, cleaner Detail headers, and native glass player overlays across Mac, Windows & TV"
     },
     {
       "category": "fix",
-      "en": "Android TV keyboard & focus fixes, Simkl watched sync, and Discover filter persistence"
+      "en": "Fixed Mac fullscreen player resize, Continue Watching rewatch sync, and Android TV Settings D-pad focus"
     }
   ],
   "platforms": {
@@ -55,11 +59,11 @@
       "sizeBytes": 0
     },
     "androidTv": {
-      "version": "1.1.3",
-      "versionCode": 10,
+      "version": "1.3.0",
+      "versionCode": 15,
       "url": "",
       "downloadUrl": "",
-      "latestUrl": "https://github.com/Frvnch/andromeda/releases/latest/download/Andromeda-TV.apk",
+      "latestUrl": "",
       "sha256": "",
       "sizeBytes": 0
     }

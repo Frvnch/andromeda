@@ -32,7 +32,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Refresh
@@ -48,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +85,8 @@ import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.simkl.SimklReleaseNotification
 import dev.couchplay.shared.data.sources.DiscoveryFeedProvider
 import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.model.AppNotificationCategory
+import dev.couchplay.shared.model.AppNotificationItem
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.UserProfile
@@ -90,6 +95,8 @@ import dev.couchplay.shared.platform.localDateIsoToday
 import dev.couchplay.shared.ui.NavTab
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
+import kotlinx.coroutines.launch
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 
 private val TopNavRevealEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
@@ -307,6 +314,8 @@ fun TopNavBar(
     notificationsOpen: Boolean = false,
     onSelectTab: (NavTab) -> Unit,
     onToggleNotifications: () -> Unit = {},
+    onOpenFeedback: (() -> Unit)? = null,
+    feedbackActive: Boolean = false,
     onOpenProfileSwitcher: () -> Unit,
     topStartInset: Dp = 0.dp,
     downFocusRequester: FocusRequester? = null,
@@ -347,6 +356,7 @@ fun TopNavBar(
     }
 
     val isTv = LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
     val reduceAnimations = LocalReduceAnimations.current
     val effectiveTabsFocusController = navTabsFocusController ?: remember { RubberSegmentFocusController() }
     val currentSelectedTab by rememberUpdatedState(selectedTab)
@@ -394,18 +404,18 @@ fun TopNavBar(
                 val fadeBrush = if (isTv) {
                     // Lightweight 2-stop cached top gradient on Chromecast HD (zero per-frame allocations)
                     Brush.verticalGradient(
-                        0.0f to Color(0xF0090A0E),
-                        0.68f to Color(0xB8090A0E),
+                        0.0f to Color(0xF0000000),
+                        0.68f to Color(0xB8000000),
                         1.0f to Color.Transparent,
                         startY = 0f,
                         endY = totalFadeHeight,
                     )
                 } else {
                     Brush.verticalGradient(
-                        0.00f to Color(0xE0090A0E), // ~88% at very top edge
-                        0.32f to Color(0xB3090A0E), // ~70% behind wordmark & nav links
-                        0.58f to Color(0x6B090A0E), // ~42% smooth vignette shoulder
-                        0.80f to Color(0x26090A0E), // ~15% soft feather
+                        0.00f to Color(0xE0000000), // ~88% at very top edge
+                        0.32f to Color(0xB3000000), // ~70% behind wordmark & nav links
+                        0.58f to Color(0x6B000000), // ~42% smooth vignette shoulder
+                        0.80f to Color(0x26000000), // ~15% soft feather
                         1.00f to Color.Transparent, // 0% seamless vanish into hero artwork
                         startY = 0f,
                         endY = totalFadeHeight,
@@ -488,6 +498,18 @@ fun TopNavBar(
             }
 
             // Center: Inline Animated Navigation Tabs (Left from Home stops cleanly at Home)
+            // On Android TV, glide the amber thumb immediately on focus and debounce heavy tab mounts
+            // (260ms) so fast D-pad traversal across Home -> Discover -> Movies -> TV -> Library never
+            // stutters mounting/decoding intermediate screens. Pressing OK commits instantaneously.
+            var tvPreviewTab by remember { mutableStateOf(selectedTab) }
+            val tvTabSwitchScope = rememberCoroutineScope()
+            var tvTabDebounceJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+            LaunchedEffect(selectedTab) {
+                if (tvTabDebounceJob?.isActive != true) {
+                    tvPreviewTab = selectedTab
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -496,14 +518,36 @@ fun TopNavBar(
             ) {
                 RubberSegmentControl(
                     items = navItems,
-                    selected = selectedTab,
-                    onSelect = onSelectTab,
+                    selected = if (isTv) tvPreviewTab else selectedTab,
+                    onSelect = { tab ->
+                        if (isTv) {
+                            tvPreviewTab = tab
+                            tvTabDebounceJob?.cancel()
+                            if (tab != selectedTab) {
+                                tvTabDebounceJob = tvTabSwitchScope.launch {
+                                    kotlinx.coroutines.delay(260L)
+                                    onSelectTab(tab)
+                                }
+                            }
+                        } else {
+                            onSelectTab(tab)
+                        }
+                    },
+                    onItemActivated = if (isTv) {
+                        { tab ->
+                            tvTabDebounceJob?.cancel()
+                            tvPreviewTab = tab
+                            if (tab != selectedTab) onSelectTab(tab)
+                        }
+                    } else {
+                        null
+                    },
                     height = if (isTv) 38.dp else 40.dp,
                     cornerRadius = if (isTv) 19.dp else 20.dp,
                     trackTint = Color.Transparent,
-                    thumbColor = Color.White,
-                    activeContentColor = CouchColors.BgVoid,
-                    inactiveContentColor = Color(0xCCEEF1F8),
+                    thumbColor = accent.primary,
+                    activeContentColor = accent.onPrimary,
+                    inactiveContentColor = Color(0xCCE8E8ED),
                     horizontalItemPadding = when {
                         navItems.size >= 7 -> if (isTv) 9.dp else 11.dp
                         navItems.size >= 6 -> if (isTv) 11.dp else 13.dp
@@ -541,9 +585,18 @@ fun TopNavBar(
                     modifier = if (notificationsFocusRequester != null) Modifier.focusRequester(notificationsFocusRequester) else Modifier,
                 )
 
+                if (onOpenFeedback != null) {
+                    HeaderUtilityIcon(
+                        icon = Icons.Rounded.Feedback,
+                        contentDescription = strings.settingsTabFeedback,
+                        active = feedbackActive,
+                        onClick = onOpenFeedback,
+                    )
+                }
+
                 HeaderSettingsButton(
                     badgeCount = settingsBadgeCount,
-                    active = selectedTab == NavTab.SETTINGS,
+                    active = selectedTab == NavTab.SETTINGS && !feedbackActive,
                     onClick = { onSelectTab(NavTab.SETTINGS) },
                     modifier = if (settingsFocusRequester != null) Modifier.focusRequester(settingsFocusRequester) else Modifier,
                 )
@@ -568,17 +621,18 @@ private fun HeaderUtilityIcon(
     modifier: Modifier = Modifier,
 ) {
     val isTv = LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
         modifier = modifier.size(40.dp),
         shape = CircleShape,
-        containerColor = if (active) Color.White else Color.Transparent,
-        focusedContainerColor = Color.White,
+        containerColor = if (active) accent.primary else Color.Transparent,
+        focusedContainerColor = accent.primary,
         border = null,
         focusedBorder = if (isTv && active) {
-            BorderStroke(2.5.dp, CouchColors.AccentStarlight)
+            BorderStroke(2.5.dp, Color.White)
         } else {
-            BorderStroke(2.dp, Color.White)
+            BorderStroke(2.dp, accent.primary)
         },
         scaleOnFocus = 1.07f,
         showGlassSheen = false,
@@ -587,7 +641,7 @@ private fun HeaderUtilityIcon(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active || highlighted) CouchColors.BgVoid else Color(0xE8EEF1F8),
+            tint = if (active || highlighted) accent.onPrimary else Color(0xE8E8E8ED),
             modifier = Modifier.size(23.dp),
         )
     }
@@ -743,10 +797,11 @@ private fun ProfileAvatarButton(
 @Composable
 fun ReleaseNotificationsOverlay(
     simklConnected: Boolean,
-    notifications: List<SimklReleaseNotification>,
+    notifications: List<AppNotificationItem>,
     readIds: Set<String>,
-    onSelectNotification: (SimklReleaseNotification) -> Unit,
+    onSelectNotification: (AppNotificationItem) -> Unit,
     onMarkAllRead: () -> Unit,
+    onClearVisible: (List<String>) -> Unit = {},
     onRefresh: () -> Unit,
     onConnectSimkl: () -> Unit,
     onClose: () -> Unit,
@@ -757,14 +812,23 @@ fun ReleaseNotificationsOverlay(
     val strings = LocalAppStrings.current
     val closeFocus = remember { FocusRequester() }
     val firstItemFocus = remember { FocusRequester() }
-    val initialTarget = if (simklConnected && notifications.isNotEmpty()) firstItemFocus else closeFocus
+    var activeCategory by remember { mutableStateOf<AppNotificationCategory?>(null) }
+
+    val visibleNotifications = remember(notifications, activeCategory, readIds) {
+        val filtered = if (activeCategory == null) notifications else notifications.filter { it.category == activeCategory }
+        filtered.sortedWith(
+            compareByDescending<AppNotificationItem> { it.id !in readIds }
+                .thenByDescending { it.createdAtMs },
+        )
+    }
+    val initialTarget = if (visibleNotifications.isNotEmpty()) firstItemFocus else closeFocus
 
     TvDialogWrapper(
         onDismissRequest = onClose,
         overlayId = "notifications_drawer",
         returnFocusRequester = returnFocusRequester,
     ) {
-        TvModalFocusEffect(initialTarget, key = notifications.isNotEmpty())
+        TvModalFocusEffect(initialTarget, key = visibleNotifications.isNotEmpty())
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -775,7 +839,7 @@ fun ReleaseNotificationsOverlay(
             Column(
                 modifier = Modifier
                     .padding(top = if (isTv) 0.dp else 72.dp, start = 24.dp, end = 28.dp)
-                    .width(460.dp)
+                    .width(500.dp)
                     .liquidGlassSurface(
                         shape = RoundedCornerShape(22.dp),
                         tint = Color(0xF010121A),
@@ -801,7 +865,7 @@ fun ReleaseNotificationsOverlay(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = strings.navReleaseAlertsTitle,
+                            text = strings.notifCenterTitle,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
                         )
@@ -811,22 +875,26 @@ fun ReleaseNotificationsOverlay(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (simklConnected && notifications.isNotEmpty()) {
+                        if (visibleNotifications.isNotEmpty()) {
                             TvIconCircleButton(
                                 icon = Icons.Rounded.DoneAll,
                                 contentDescription = strings.navMarkAllReadDesc,
                                 sizeDp = 30,
                                 onClick = onMarkAllRead,
                             )
-                        }
-                        if (simklConnected) {
                             TvIconCircleButton(
-                                icon = Icons.Rounded.Refresh,
-                                contentDescription = strings.navRefreshReleasesDesc,
+                                icon = Icons.Rounded.DeleteSweep,
+                                contentDescription = if (strings.isFrench) "Effacer les notifications" else "Clear notifications",
                                 sizeDp = 30,
-                                onClick = onRefresh,
+                                onClick = { onClearVisible(visibleNotifications.map { it.id }) },
                             )
                         }
+                        TvIconCircleButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = strings.navRefreshReleasesDesc,
+                            sizeDp = 30,
+                            onClick = onRefresh,
+                        )
                         TvIconCircleButton(
                             icon = Icons.Rounded.Close,
                             contentDescription = strings.closeBtn,
@@ -837,53 +905,63 @@ fun ReleaseNotificationsOverlay(
                     }
                 }
 
+                // Category filter pills — clean 2-row x 3-column grid (zero horizontal dragging on Chromecast)
+                val categoryOptions: List<Pair<AppNotificationCategory?, String>> = listOf(
+                    null to strings.notifFilterAll,
+                    AppNotificationCategory.NEW_EPISODE to strings.notifCatNewEpisodes,
+                    AppNotificationCategory.NEW_FILM_RELEASE to strings.notifCatNewFilms,
+                    AppNotificationCategory.WATCH_PARTY to strings.notifCatWatchParty,
+                    AppNotificationCategory.FUN_RECOMMENDATION to strings.notifCatFunPicks,
+                    AppNotificationCategory.ADMIN_UPDATE to strings.notifCatAdmin,
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    categoryOptions.chunked(3).forEach { rowCats ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            rowCats.forEach { (cat, label) ->
+                                val selected = activeCategory == cat
+                                FocusableSurface(
+                                    onClick = { activeCategory = cat },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    containerColor = if (selected) Color(0x30FFFFFF) else Color(0x10FFFFFF),
+                                    focusedContainerColor = CouchColors.FocusWhite,
+                                    border = BorderStroke(0.75.dp, if (selected) Color(0x60FFFFFF) else Color(0x18FFFFFF)),
+                                    focusedBorder = BorderStroke(1.5.dp, Color.White),
+                                    scaleOnFocus = 1.03f,
+                                    showGlassSheen = false,
+                                    contentAlignment = Alignment.Center,
+                                ) { focused ->
+                                    Text(
+                                        text = label,
+                                        color = if (focused) CouchColors.BgVoid else if (selected) Color.White else CouchColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = Color(0x16FFFFFF))
 
                 when {
-                    !simklConnected -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = CouchColors.AccentStarlight,
-                                modifier = Modifier.size(28.dp),
-                            )
-                            Text(
-                                text = strings.navTrackDropsTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
-                            )
-                            Text(
-                                text = strings.navTrackDropsBody,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = CouchColors.TextSecondary,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            TvActionButton(
-                                label = strings.homeConnectSimklBtn,
-                                primary = true,
-                                compact = true,
-                                onClick = {
-                                    onClose()
-                                    onConnectSimkl()
-                                },
-                            )
-                        }
-                    }
-
-                    notifications.isEmpty() -> {
+                    visibleNotifications.isEmpty() -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = strings.navAllCaughtUpTitle,
@@ -891,10 +969,22 @@ fun ReleaseNotificationsOverlay(
                                 color = Color.White,
                             )
                             Text(
-                                text = strings.navAllCaughtUpBody,
+                                text = strings.notifEmptyAll,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CouchColors.TextSecondary,
                             )
+                            if (!simklConnected) {
+                                Spacer(Modifier.height(4.dp))
+                                TvActionButton(
+                                    label = strings.homeConnectSimklBtn,
+                                    primary = true,
+                                    compact = true,
+                                    onClick = {
+                                        onClose()
+                                        onConnectSimkl()
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -906,12 +996,19 @@ fun ReleaseNotificationsOverlay(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(
-                                items = notifications,
+                                items = visibleNotifications,
                                 key = { it.id },
-                                contentType = { "release_notification" },
+                                contentType = { "app_notification" },
                             ) { notif ->
-                                val isFirst = notif.id == notifications.firstOrNull()?.id
+                                val isFirst = notif.id == visibleNotifications.firstOrNull()?.id
                                 val unread = notif.id !in readIds && notif.isReleased
+                                val accentColor = when (notif.category) {
+                                    AppNotificationCategory.NEW_EPISODE -> Color(0xFF30D158)
+                                    AppNotificationCategory.NEW_FILM_RELEASE -> Color(0xFF64D2FF)
+                                    AppNotificationCategory.WATCH_PARTY -> Color(0xFFBF5AF2)
+                                    AppNotificationCategory.FUN_RECOMMENDATION -> Color(0xFFFFD60A)
+                                    AppNotificationCategory.ADMIN_UPDATE -> Color(0xFFFF9F0A)
+                                }
                                 FocusableSurface(
                                     onClick = { onSelectNotification(notif) },
                                     modifier = Modifier
@@ -937,12 +1034,13 @@ fun ReleaseNotificationsOverlay(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .width(74.dp)
+                                                .width(68.dp)
                                                 .height(44.dp)
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(CouchColors.SurfaceDark),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            val art = notif.mediaItem.backdropUrl ?: notif.mediaItem.posterUrl
+                                            val art = notif.posterUrl ?: notif.mediaItem?.backdropUrl ?: notif.mediaItem?.posterUrl
                                             val thumbModel = rememberOptimizedImageModel(art, tvWidthPx = 180, tvHeightPx = 104)
                                             if (thumbModel != null) {
                                                 AsyncImage(
@@ -950,6 +1048,13 @@ fun ReleaseNotificationsOverlay(
                                                     contentDescription = notif.title,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Notifications,
+                                                    contentDescription = null,
+                                                    tint = accentColor,
+                                                    modifier = Modifier.size(20.dp),
                                                 )
                                             }
                                         }
@@ -964,7 +1069,7 @@ fun ReleaseNotificationsOverlay(
                                                         modifier = Modifier
                                                             .size(7.dp)
                                                             .clip(CircleShape)
-                                                            .background(Color(0xFF30D158)),
+                                                            .background(accentColor),
                                                     )
                                                 }
                                                 Text(
@@ -975,58 +1080,39 @@ fun ReleaseNotificationsOverlay(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
-                                            val localizedAirDate = remember(
-                                                notif.airDateIso,
-                                                notif.isReleased,
-                                                notif.mediaItem.type,
-                                                strings.isFrench,
-                                            ) {
-                                                val iso = notif.airDateIso.take(10)
-                                                if (iso.length == 10) {
-                                                    val todayIso = localDateIsoToday()
-                                                    val formatted = DiscoveryFeedProvider.formatShortDate(iso, strings.isFrench)
-                                                    val isSeries = notif.mediaItem.type == MediaType.SERIES
-                                                    when {
-                                                        iso == todayIso -> if (isSeries) strings.simklAiredToday else strings.simklOutToday
-                                                        notif.isReleased -> "${if (isSeries) strings.outOnPrefix else strings.simklReleasedPrefix} $formatted"
-                                                        else -> "${if (isSeries) strings.simklAirsPrefix else strings.simklReleasesPrefix} $formatted"
-                                                    }
-                                                } else {
-                                                    notif.airDateLabel
-                                                }
+                                            val detailLine = listOf(notif.subtitle, notif.body)
+                                                .filter { it.isNotBlank() }
+                                                .joinToString(" · ")
+                                            if (detailLine.isNotBlank()) {
+                                                Text(
+                                                    text = detailLine,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                                                    color = subFg,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                             }
-                                            Text(
-                                                text = "${notif.subtitle} · $localizedAirDate",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                                                color = subFg,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
                                         }
 
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(
-                                                    when {
-                                                        highlighted -> CouchColors.BgVoid.copy(alpha = 0.14f)
-                                                        notif.isReleased -> Color(0x2A30D158)
-                                                        else -> Color(0x2AF5C518)
-                                                    },
+                                        if (notif.badgeLabel.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(
+                                                        if (highlighted) CouchColors.BgVoid.copy(alpha = 0.14f)
+                                                        else accentColor.copy(alpha = 0.22f),
+                                                    )
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = notif.badgeLabel,
+                                                    color = if (highlighted) CouchColors.BgVoid else accentColor,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
                                                 )
-                                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = if (notif.isReleased) strings.badgeOutUpper else strings.badgeSoonUpper,
-                                                color = when {
-                                                    highlighted -> CouchColors.BgVoid
-                                                    notif.isReleased -> Color(0xFF30D158)
-                                                    else -> CouchColors.AccentStarlight
-                                                },
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                            )
+                                            }
                                         }
                                     }
                                 }

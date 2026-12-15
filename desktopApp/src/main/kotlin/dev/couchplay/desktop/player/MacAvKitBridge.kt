@@ -38,6 +38,10 @@ interface NativePlayerListener {
     fun onClosed()
     fun onInfoOrError(message: String, isError: Boolean)
     fun onSubStyleChanged(fontSizeSp: Float, colorArgb: Long, bgOpacity: Float) {}
+    fun onSubExtrasChanged(oneLineSubtitles: Boolean, syncOffsetMs: Long) {}
+    fun onAudioTrackRemembered(lang: String?, label: String?) {}
+    fun onSubtitleTrackRemembered(lang: String?, subtitlesOff: Boolean) {}
+    fun onSearchExternalSubtitles() {}
     fun onRequestStreamSwitch(streamId: String, posMs: Long) {}
     fun onActiveStreamChanged(streamId: String) {}
     fun onRequestEpisodePlay(season: Int, episode: Int) {}

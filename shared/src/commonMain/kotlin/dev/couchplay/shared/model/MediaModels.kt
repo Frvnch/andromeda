@@ -84,6 +84,65 @@ data class TrailerInfo(
 )
 
 @Serializable
+enum class MediaSegmentType {
+    RECAP,
+    INTRO,
+    CREDITS,
+    PREVIEW,
+}
+
+@Serializable
+data class MediaSegment(
+    val type: MediaSegmentType,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+@Serializable
+data class MultiSourceRatings(
+    val fallback: Boolean = true,
+    val imdbScore: Double? = null,
+    val imdbVotes: Int? = null,
+    val rtCritics: Int? = null,
+    val rtAudience: Int? = null,
+    val metacriticScore: Int? = null,
+    val tmdbScore: Double? = null,
+) {
+    fun hasAnyExtraRating(): Boolean =
+        imdbScore != null || rtCritics != null || rtAudience != null || metacriticScore != null
+}
+
+@Serializable
+data class CastMember(
+    val id: Int,
+    val name: String,
+    val role: String = "",
+    val profileUrl: String? = null,
+    val isDirectorOrCreator: Boolean = false,
+)
+
+@Serializable
+data class MovieCollectionInfo(
+    val id: Int,
+    val name: String,
+    val parts: List<MediaItem> = emptyList(),
+)
+
+@Serializable
+data class PersonFilmography(
+    val id: Int,
+    val name: String,
+    val knownForDepartment: String = "",
+    val birthday: String? = null,
+    val placeOfBirth: String? = null,
+    val biography: String = "",
+    val profileUrl: String? = null,
+    val knownFor: List<MediaItem> = emptyList(),
+    val movies: List<MediaItem> = emptyList(),
+    val series: List<MediaItem> = emptyList(),
+)
+
+@Serializable
 data class MediaDetail(
     val item: MediaItem,
     val seasons: List<Season> = emptyList(),
@@ -91,6 +150,9 @@ data class MediaDetail(
     val director: String? = null,
     val certification: String? = null,
     val trailers: List<TrailerInfo> = emptyList(),
+    val castMembers: List<CastMember> = emptyList(),
+    val collection: MovieCollectionInfo? = null,
+    val similarItems: List<MediaItem> = emptyList(),
 )
 
 @Serializable

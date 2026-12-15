@@ -124,6 +124,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
@@ -139,6 +140,7 @@ import dev.couchplay.shared.model.ClassifiedSubtitle
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaSegment
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.SimklProfileConfig
@@ -153,15 +155,21 @@ import dev.couchplay.shared.ui.components.FocusTrappedOverlay
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.LocalReduceAnimations
+import dev.couchplay.shared.ui.components.PauseXRayCastStrip
 import dev.couchplay.shared.ui.components.PlayerHudControlId
 import dev.couchplay.shared.ui.components.PlayerHudFocusAction
 import dev.couchplay.shared.ui.components.PlayerSeekAccelerator
 import dev.couchplay.shared.ui.components.SegmentedPillRow
+import dev.couchplay.shared.ui.components.SkipSegmentOverlayPill
+import dev.couchplay.shared.ui.components.SubtitleDelayControlsRow
+import dev.couchplay.shared.ui.components.SubtitleTextNormalizer
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.WiseBatCubeLoader
+import dev.couchplay.shared.ui.components.activeSkippableSegment
 import dev.couchplay.shared.ui.components.blockFocusWhen
+import dev.couchplay.shared.ui.components.effectiveCreditsStartMs
 import dev.couchplay.shared.ui.components.liquidGlassSurface
 import dev.couchplay.shared.ui.components.resolvePlayerHudFocusAction
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
@@ -274,6 +282,12 @@ fun AndroidMedia3Player(
     playerSettings: PlayerSettings,
     preferredLanguage: String = "en",
     simklConfig: SimklProfileConfig,
+    segments: List<MediaSegment> = emptyList(),
+    searchingExternalSubtitles: Boolean = false,
+    onSearchExternalSubtitles: () -> Unit = {},
+    onRememberAudioTrack: (audioLang: String?, labelHint: String?) -> Unit = { _, _ -> },
+    onRememberSubtitleTrack: (subtitleLang: String?, subtitlesOff: Boolean) -> Unit = { _, _ -> },
+    onRememberStream: (StreamSource) -> Unit = {},
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
     onSwitchStream: (StreamSource, Long) -> Unit,
@@ -376,6 +390,8 @@ fun AndroidMedia3Player(
     val latestPlayerSettings by rememberUpdatedState(playerSettings)
     val latestPreferredLanguage by rememberUpdatedState(preferredLanguage)
     val latestAutoPlayDismissed by rememberUpdatedState(autoPlayDismissed)
+    val latestSegments by rememberUpdatedState(segments)
+    var cueDelayJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val latestOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
     val launchOverlayBlocking = focusTrapRegistry.hasRootBlockingOverlay
 
@@ -503,7 +519,7 @@ fun AndroidMedia3Player(
             .apply {
                 val allowedSubLangs = SubtitleLanguageFilter.preferredTextLanguagesFor(playerSettings.preferredSubLang)
                 val preferredAudioLangs = AudioLanguageFilter.preferredAudioLanguageCodes(
-                    preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
+                    playerSettings.preferredAudioLang.ifBlank { preferredLanguage },
                 )
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setPreferredAudioLanguages(*preferredAudioLangs.toTypedArray())
@@ -704,7 +720,7 @@ fun AndroidMedia3Player(
 
         exoPlayer.stop()
         val preferredAudioLangs = AudioLanguageFilter.preferredAudioLanguageCodes(
-            preferredLanguage.ifBlank { playerSettings.preferredAudioLang },
+            playerSettings.preferredAudioLang.ifBlank { preferredLanguage },
         )
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
@@ -801,8 +817,32 @@ fun AndroidMedia3Player(
                 }
             }
 
+            override fun onCues(cueGroup: CueGroup) {
+                val style = latestPlayerSettings.subtitleStyle
+                val sv = playerViewRef?.subtitleView ?: return
+                if (!style.oneLineSubtitles && style.syncOffsetMs == 0L) return
+                val transformed = if (style.oneLineSubtitles) {
+                    cueGroup.cues.mapNotNull { cue ->
+                        val text = cue.text?.toString().orEmpty()
+                        val flat = SubtitleTextNormalizer.flattenToOneLine(text)
+                        if (flat.isBlank()) null else cue.buildUpon().setText(flat).build()
+                    }
+                } else {
+                    cueGroup.cues
+                }
+                cueDelayJob?.cancel()
+                if (style.syncOffsetMs > 0L) {
+                    cueDelayJob = scope.launch {
+                        delay(style.syncOffsetMs.coerceAtMost(15_000L))
+                        sv.setCues(transformed)
+                    }
+                } else {
+                    sv.setCues(transformed)
+                }
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
-                val effectivePrefLang = latestPreferredLanguage.ifBlank { latestPlayerSettings.preferredAudioLang }
+                val effectivePrefLang = latestPlayerSettings.preferredAudioLang.ifBlank { latestPreferredLanguage }
                 audioTracks = extractAudioTracks(tracks, effectivePrefLang)
                 subtitleTracks = extractSubtitleTracks(tracks)
 
@@ -972,8 +1012,12 @@ fun AndroidMedia3Player(
                 latestOnSaveProgress(pos, dur, latestStream.url)
             }
 
+            val creditsStart = effectiveCreditsStartMs(latestSegments, dur)
+            if (autoPlayVisible && creditsStart != null && pos < creditsStart - 3_000L) {
+                autoPlayVisible = false
+            }
             if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed &&
-                !autoPlayVisible && dur > 120_000L && (dur - pos) in 1L..15_000L
+                !autoPlayVisible && creditsStart != null && pos >= creditsStart && pos < dur
             ) {
                 hudVisible = false
                 activeSheet = PlayerSheet.NONE
@@ -1492,10 +1536,16 @@ fun AndroidMedia3Player(
                 } else if (activeSheet == PlayerSheet.NONE && !autoPlayVisible && !hudVisible) {
                     when (code) {
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                            hudVisible = true
-                            hudInteractionTick++
-                            true
+                            val skipSeg = if (!isLiveStream) activeSkippableSegment(latestSegments, currentPosMs) else null
+                            if (skipSeg != null) {
+                                exoPlayer.seekTo(skipSeg.endMs)
+                                true
+                            } else {
+                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                hudVisible = true
+                                hudInteractionTick++
+                                true
+                            }
                         }
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
                             performAcceleratedSeek(-1)
@@ -1620,6 +1670,15 @@ fun AndroidMedia3Player(
                 WiseBatCubeLoader(size = 42.dp)
             }
         } else if (!isPlaying && !hudVisible && playerError == null && activeSheet == PlayerSheet.NONE && !autoPlayVisible) {
+            // Optional Android TV Pause X-Ray Cast Strip (gated by Player Settings, default OFF, zero blur)
+            if (!isLiveStream && playerSettings.showPauseCastStripOnTv && detail?.castMembers?.isNotEmpty() == true) {
+                PauseXRayCastStrip(
+                    castMembers = detail.castMembers,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 36.dp, bottom = 36.dp),
+                )
+            }
             // Video.js iconic centered Big Play Button when paused
             FocusableSurface(
                 onClick = { exoPlayer.play() },
@@ -1641,6 +1700,21 @@ fun AndroidMedia3Player(
                     modifier = Modifier.size(36.dp),
                 )
             }
+        }
+
+        // Floating Skip Intro / Skip Recap pill (1-press OK on Chromecast when HUD is hidden)
+        val activeSkipSegment = remember(segments, currentPosMs, isLiveStream) {
+            if (isLiveStream) null else activeSkippableSegment(segments, currentPosMs)
+        }
+        if (activeSkipSegment != null && activeSheet == PlayerSheet.NONE && !autoPlayVisible && playerError == null) {
+            SkipSegmentOverlayPill(
+                segment = activeSkipSegment,
+                isTv = true,
+                onSkip = { exoPlayer.seekTo(activeSkipSegment.endMs) },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 36.dp, bottom = if (hudVisible) 168.dp else 44.dp),
+            )
         }
 
         if (playerError != null && activeSheet == PlayerSheet.NONE) {
@@ -2031,14 +2105,6 @@ fun AndroidMedia3Player(
                                 onClick = { openPlayerSheet(PlayerSheet.AUDIO) },
                                 modifier = hudControlModifier(PlayerHudControlId.AUDIO),
                             )
-                            if (!isLiveStream) {
-                                HudIconCircle(
-                                    icon = Icons.Rounded.Speed,
-                                    contentDescription = strings.playerSpeed,
-                                    onClick = { openPlayerSheet(PlayerSheet.SPEED) },
-                                    modifier = hudControlModifier(PlayerHudControlId.SPEED),
-                                )
-                            }
                             if (allStreams.isNotEmpty() && !isLiveStream) {
                                 HudIconCircle(
                                     icon = Icons.Rounded.HighQuality,
@@ -2092,12 +2158,16 @@ fun AndroidMedia3Player(
                 detail = detail,
                 currentSeason = season,
                 currentEpisode = episode,
+                searchingExternalSubtitles = searchingExternalSubtitles,
+                onSearchExternalSubtitles = onSearchExternalSubtitles,
                 onSelectAudioTrack = { t ->
                     val group = exoPlayer.currentTracks.groups.getOrNull(t.groupIndex)?.mediaTrackGroup
                     if (group != null) {
                         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
                             .setOverrideForType(TrackSelectionOverride(group, t.trackIndex))
                             .build()
+                        val fmtLang = group.getFormat(t.trackIndex).language
+                        onRememberAudioTrack(fmtLang ?: t.label, t.label)
                     }
                     closePlayerSheet()
                 },
@@ -2108,6 +2178,7 @@ fun AndroidMedia3Player(
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                         .build()
                     subtitlesDisabled = true
+                    onRememberSubtitleTrack(null, true)
                 },
                 onSelectSubtitleTrack = { t ->
                     val group = exoPlayer.currentTracks.groups.getOrNull(t.groupIndex)?.mediaTrackGroup
@@ -2118,6 +2189,8 @@ fun AndroidMedia3Player(
                             .setOverrideForType(TrackSelectionOverride(group, t.trackIndex))
                             .build()
                         subtitlesDisabled = false
+                        val fmtLang = group.getFormat(t.trackIndex).language
+                        onRememberSubtitleTrack(fmtLang ?: t.label, false)
                     }
                 },
                 onUpdateSubtitleStyle = { nextStyle ->
@@ -2129,6 +2202,7 @@ fun AndroidMedia3Player(
                     closePlayerSheet()
                 },
                 onSelectStream = { s ->
+                    onRememberStream(s)
                     closePlayerSheet()
                     onSwitchStream(s, if (isLiveStream) 0L else exoPlayer.currentPosition)
                 },
@@ -2435,6 +2509,8 @@ private fun PlayerSideSheet(
     detail: MediaDetail?,
     currentSeason: Int,
     currentEpisode: Int,
+    searchingExternalSubtitles: Boolean = false,
+    onSearchExternalSubtitles: () -> Unit = {},
     onSelectAudioTrack: (TrackUiItem) -> Unit,
     onDisableSubtitles: () -> Unit,
     onSelectSubtitleTrack: (TrackUiItem) -> Unit,
@@ -2451,6 +2527,9 @@ private fun PlayerSideSheet(
     val sheetListState = rememberLazyListState()
 
     val playableStreams = remember(allStreams) { allStreams.filter { it.isDirectPlayable } }
+    var selectedQualityFilter by remember(currentStream.id) {
+        mutableStateOf(currentStream.qualityTag.trim())
+    }
     val serverGroups = remember(playableStreams, preferredLanguage) {
         StreamMetadataParser.groupStreamsByServer(playableStreams, preferredLanguage = preferredLanguage)
     }
@@ -2466,8 +2545,8 @@ private fun PlayerSideSheet(
         PlayerSheet.SUBTITLES -> true
         PlayerSheet.AUDIO -> audioTracks.isNotEmpty()
         PlayerSheet.SPEED -> true
-        PlayerSheet.QUALITY -> qualityVariants.isNotEmpty()
-        PlayerSheet.STREAMS -> serverGroups.isNotEmpty()
+        PlayerSheet.QUALITY -> playableStreams.isNotEmpty()
+        PlayerSheet.STREAMS -> playableStreams.isNotEmpty()
         PlayerSheet.EPISODES -> seasonEps.isNotEmpty()
         PlayerSheet.NONE -> false
     }
@@ -2534,11 +2613,18 @@ private fun PlayerSideSheet(
                 ) {
                     Text(
                         text = when (sheet) {
-                            PlayerSheet.SUBTITLES -> strings.playerSubtitlesAndStyle
+                            PlayerSheet.SUBTITLES -> strings.playerSubtitles
                             PlayerSheet.AUDIO -> strings.playerAudioTracks
                             PlayerSheet.SPEED -> strings.playerPlaybackSpeed
                             PlayerSheet.QUALITY -> strings.playerQuality
-                            PlayerSheet.STREAMS -> strings.playerServers
+                            PlayerSheet.STREAMS -> {
+                                val q = selectedQualityFilter.trim()
+                                if (q.isNotBlank() && playableStreams.any { it.qualityTag.equals(q, ignoreCase = true) }) {
+                                    "${strings.playerServers} · $q"
+                                } else {
+                                    strings.playerServers
+                                }
+                            }
                             PlayerSheet.EPISODES -> "${strings.seasonLabel} $currentSeason"
                             PlayerSheet.NONE -> ""
                         },
@@ -2594,96 +2680,59 @@ private fun PlayerSideSheet(
                                 }
                             }
                         item {
-                            Spacer(Modifier.height(6.dp))
-                            HorizontalDivider(color = Color(0x14FFFFFF))
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                strings.playerCaptionStyleHeading,
-                                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
-                                color = CouchColors.TextMuted,
+                            SheetChoiceRow(
+                                label = if (searchingExternalSubtitles) strings.playerSearchingSubsLabel else "🔍 ${strings.playerSearchExternalSubsBtn}",
+                                selected = false,
+                                onClick = { if (!searchingExternalSubtitles) onSearchExternalSubtitles() },
                             )
                         }
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(strings.playerSizeLabel, style = MaterialTheme.typography.titleMedium)
-                                SegmentedPillRow(
-                                    options = listOf(18f to "S", 24f to "M", 30f to "L", 36f to "XL"),
-                                    selected = when {
-                                        subtitleStyle.fontSizeSp <= 20f -> 18f
-                                        subtitleStyle.fontSizeSp <= 26f -> 24f
-                                        subtitleStyle.fontSizeSp <= 32f -> 30f
-                                        else -> 36f
-                                    },
-                                    onSelect = { sz ->
-                                        onUpdateSubtitleStyle(subtitleStyle.copy(fontSizeSp = sz))
-                                    },
+                            Spacer(Modifier.height(4.dp))
+                            HorizontalDivider(color = Color(0x14FFFFFF))
+                            Spacer(Modifier.height(6.dp))
+                            SubtitleDelayControlsRow(
+                                currentOffsetMs = subtitleStyle.syncOffsetMs,
+                                onChangeOffsetMs = { nextMs ->
+                                    onUpdateSubtitleStyle(subtitleStyle.copy(syncOffsetMs = nextMs))
+                                },
+                            )
+                        }
+                        item {
+                            val curSp = subtitleStyle.fontSizeSp.coerceIn(12f, 36f)
+                            val pct = ((curSp / 18f) * 100f).toInt()
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = strings.playerSubtitleSizeHeading,
+                                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.8.sp),
+                                    color = CouchColors.TextMuted,
                                 )
-                            }
-                        }
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(strings.playerColorLabel, style = MaterialTheme.typography.titleMedium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    TV_SUB_COLOR_SWATCHES.forEach { (argb, name) ->
-                                        val isSel = subtitleStyle.textColorArgb == argb
-                                        FocusableSurface(
-                                            onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(textColorArgb = argb)) },
-                                            modifier = Modifier.size(30.dp),
-                                            shape = CircleShape,
-                                            containerColor = Color(argb),
-                                            focusedContainerColor = Color(argb),
-                                            border = if (isSel) BorderStroke(2.dp, Color.White) else BorderStroke(0.75.dp, Color(0x33FFFFFF)),
-                                            focusedBorder = BorderStroke(2.5.dp, Color.White),
-                                        ) {
-                                            if (isSel) {
-                                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                    Icon(Icons.Rounded.Check, name, tint = CouchColors.BgVoid, modifier = Modifier.size(16.dp))
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(strings.playerBackgroundLabel, style = MaterialTheme.typography.titleMedium)
-                                SegmentedPillRow(
-                                    options = listOf(
-                                        0.0f to strings.playerBgNone,
-                                        0.35f to strings.playerBgSoft,
-                                        0.75f to strings.playerBgDark,
-                                    ),
-                                    selected = when {
-                                        subtitleStyle.bgOpacity < 0.15f -> 0.0f
-                                        subtitleStyle.bgOpacity < 0.55f -> 0.35f
-                                        else -> 0.75f
-                                    },
-                                    onSelect = { op ->
-                                        onUpdateSubtitleStyle(subtitleStyle.copy(bgOpacity = op))
-                                    },
-                                )
-                            }
-                        }
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(strings.playerEdgeAndPosition, style = MaterialTheme.typography.titleMedium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
                                     TvActionButton(
-                                        label = when (subtitleStyle.edgeType) {
-                                            1 -> strings.playerEdgeOutline
-                                            2 -> strings.playerEdgeShadow
-                                            else -> strings.playerEdgeNone
-                                        },
-                                        compact = true,
-                                        onClick = { onUpdateSubtitleStyle(subtitleStyle.copy(edgeType = (subtitleStyle.edgeType + 1) % 3)) },
-                                    )
-                                    TvActionButton(
-                                        label = if (subtitleStyle.bottomMarginPct < 0.12f) strings.playerBottomLow else strings.playerBottomRaised,
+                                        label = "A−",
                                         compact = true,
                                         onClick = {
-                                            val nextMargin = if (subtitleStyle.bottomMarginPct < 0.12f) 0.14f else 0.06f
-                                            onUpdateSubtitleStyle(subtitleStyle.copy(bottomMarginPct = nextMargin))
+                                            val next = (curSp - 2f).coerceIn(12f, 36f)
+                                            onUpdateSubtitleStyle(subtitleStyle.copy(fontSizeSp = next))
+                                        },
+                                    )
+                                    TvActionButton(
+                                        label = "$pct%",
+                                        primary = true,
+                                        compact = true,
+                                        onClick = {
+                                            onUpdateSubtitleStyle(subtitleStyle.copy(fontSizeSp = 18f))
+                                        },
+                                    )
+                                    TvActionButton(
+                                        label = "A+",
+                                        compact = true,
+                                        onClick = {
+                                            val next = (curSp + 2f).coerceIn(12f, 36f)
+                                            onUpdateSubtitleStyle(subtitleStyle.copy(fontSizeSp = next))
                                         },
                                     )
                                 }
@@ -2719,47 +2768,81 @@ private fun PlayerSideSheet(
                     }
 
                     PlayerSheet.QUALITY -> {
-                        val activeQualityId = qualityVariants.firstOrNull { it.id == currentStream.id }?.id
-                            ?: qualityVariants.firstOrNull()?.id
-                        items(qualityVariants, key = { "q_${it.id}" }) { st ->
-                            val label = StreamMetadataParser.formatQualityLabel(st)
+                        val tierOrder = listOf("4K", "1080p", "720p", "480p")
+                        val tiersPresent = tierOrder.filter { t -> playableStreams.any { it.qualityTag.equals(t, ignoreCase = true) } }
+                        items(tiersPresent, key = { "q_$it" }) { tier ->
+                            val matching = playableStreams.filter { it.qualityTag.equals(tier, ignoreCase = true) }
+                            val countTxt = if (strings.isFrench) {
+                                "${matching.size} serveur${if (matching.size > 1) "s" else ""}"
+                            } else {
+                                "${matching.size} server${if (matching.size > 1) "s" else ""}"
+                            }
+                            val isSel = selectedQualityFilter.equals(tier, ignoreCase = true)
                             SheetChoiceRow(
-                                label = label,
-                                selected = st.id == currentStream.id,
-                                modifier = if (st.id == activeQualityId) Modifier.focusRequester(activeItemFocus) else Modifier,
-                            ) { onSelectStream(st) }
+                                label = "$tier · $countTxt",
+                                selected = isSel,
+                                modifier = if (isSel) Modifier.focusRequester(activeItemFocus) else Modifier,
+                            ) {
+                                selectedQualityFilter = tier
+                                val curMatches = currentStream.qualityTag.equals(tier, ignoreCase = true)
+                                if (!curMatches) {
+                                    matching.firstOrNull()?.let { onSelectStream(it) }
+                                } else {
+                                    onClose()
+                                }
+                            }
+                        }
+                        item {
+                            val allSelected = selectedQualityFilter.isBlank() || tiersPresent.isEmpty()
+                            SheetChoiceRow(
+                                label = if (strings.isFrench) "Toutes les qualités (${playableStreams.size})" else "All Qualities (${playableStreams.size})",
+                                selected = allSelected,
+                            ) {
+                                selectedQualityFilter = ""
+                                onClose()
+                            }
                         }
                     }
 
                     PlayerSheet.STREAMS -> {
-                        if (playableStreams.size > 1) {
+                        val qFilter = selectedQualityFilter.trim()
+                        val filteredStreams = if (qFilter.isNotBlank()) {
+                            playableStreams.filter { it.qualityTag.equals(qFilter, ignoreCase = true) }.ifEmpty { playableStreams }
+                        } else {
+                            playableStreams
+                        }
+                        if (filteredStreams.size > 1) {
                             item {
                                 SheetChoiceRow(
                                     label = strings.playerAutoTestNextServer,
                                     selected = false,
                                 ) {
-                                    val next = playableStreams.firstOrNull { it.id != currentStream.id } ?: playableStreams.first()
+                                    val next = filteredStreams.firstOrNull { it.id != currentStream.id } ?: filteredStreams.first()
                                     onSelectStream(next)
                                 }
                             }
                         }
-                        val activeGroupKey = serverGroups.firstOrNull { g -> g.variants.any { it.id == currentStream.id } }?.groupKey
-                            ?: serverGroups.firstOrNull()?.groupKey
-                        items(serverGroups, key = { it.groupKey }) { group ->
-                            val chosen = group.bestVariantFor(currentStream.qualityTag.ifBlank { "1080p" })
+                        items(filteredStreams, key = { it.id }) { st ->
+                            val name = st.displayServerName.ifBlank { st.title }
+                                .replace("\r\n", " · ")
+                                .replace("\n", " · ")
+                                .trim()
                             val tags = listOfNotNull(
-                                strings.streamInstantTag.takeIf { group.isCached },
-                                group.audioLanguage.takeIf { it.isNotBlank() },
-                                group.audioChannels.takeIf { it.isNotBlank() },
-                                group.hdrTag.takeIf { it.isNotBlank() },
-                                group.forcedSubtitlesLabel.takeIf { it.isNotBlank() },
-                                group.seeders?.takeIf { !group.isCached }?.let { "$it ${strings.streamSeedersSuffix}" },
-                            ).joinToString(" · ")
+                                strings.streamInstantTag.takeIf { st.isCached },
+                                st.qualityTag.takeIf { it.isNotBlank() },
+                                st.hdrTag.takeIf { it.isNotBlank() },
+                                st.codecTag.takeIf { it.isNotBlank() },
+                                st.audioChannels.takeIf { it.isNotBlank() },
+                                st.audioLanguage.takeIf { it.isNotBlank() },
+                                st.sizeTag.takeIf { it.isNotBlank() },
+                                st.forcedSubtitlesLabel.takeIf { it.isNotBlank() },
+                            ).distinct().joinToString(" · ")
+                            val isSel = st.id == currentStream.id
                             SheetChoiceRow(
-                                label = if (tags.isNotBlank()) "${group.displayName} · $tags" else group.displayName,
-                                selected = group.variants.any { it.id == currentStream.id },
-                                modifier = if (group.groupKey == activeGroupKey) Modifier.focusRequester(activeItemFocus) else Modifier,
-                            ) { onSelectStream(chosen) }
+                                label = if (tags.isNotBlank()) "$name · $tags" else name,
+                                selected = isSel,
+                                modifier = if (isSel) Modifier.focusRequester(activeItemFocus) else Modifier,
+                            ) { onSelectStream(st) }
                         }
                     }
 
@@ -2932,12 +3015,22 @@ private fun collectRawAudioCandidates(tracks: Tracks): List<RawExoAudioCandidate
         for (tIdx in 0 until group.length) {
             if (!group.isTrackSupported(tIdx)) continue
             val fmt = group.getTrackFormat(tIdx)
+            val hasAuxRole = (fmt.roleFlags and (
+                C.ROLE_FLAG_DESCRIBES_VIDEO or
+                    C.ROLE_FLAG_COMMENTARY or
+                    C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND
+                )) != 0
+            val effectiveLabel = if (hasAuxRole) {
+                listOfNotNull(fmt.label, "Audio Description Commentary").joinToString(" ")
+            } else {
+                fmt.label
+            }
             out.add(
                 RawExoAudioCandidate(
                     groupIndex = gIdx,
                     trackIndex = tIdx,
                     language = fmt.language,
-                    label = fmt.label,
+                    label = effectiveLabel,
                     channelCount = fmt.channelCount,
                     codecs = fmt.codecs,
                     selected = group.isTrackSelected(tIdx),

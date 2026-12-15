@@ -57,6 +57,7 @@ import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 
 @Composable
 fun SimklDynamicIslandPill(
@@ -181,6 +182,7 @@ fun AutoPlayNextOverlay(
 ) {
     val reduceAnimations = LocalReduceAnimations.current
     val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
     val playNowFocus = remember { FocusRequester() }
     LaunchedEffect(visible) {
         if (visible) runCatching { playNowFocus.requestFocus() }
@@ -209,21 +211,19 @@ fun AutoPlayNextOverlay(
                 Column(
                     modifier = Modifier
                         .padding(end = 36.dp, bottom = 36.dp)
-                        .width(340.dp)
-                        .liquidGlassSurface(
-                            shape = RoundedCornerShape(18.dp),
-                            tint = Color(0xDC11131B),
-                            elevation = 18.dp,
-                        )
+                        .width(344.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xEE09090D))
+                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(18.dp))
                         .padding(16.dp),
                 ) {
             Text(
                 text = "${strings.simklUpNextPrefix} ${secondsRemaining}S",
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.1.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.0.sp,
                 ),
-                color = CouchColors.TextSecondary,
+                color = accent.primary,
             )
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -240,7 +240,8 @@ fun AutoPlayNextOverlay(
                         modifier = Modifier
                             .width(104.dp)
                             .height(58.dp)
-                            .clip(RoundedCornerShape(8.dp)),
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(0.75.dp, Color(0x22FFFFFF), RoundedCornerShape(10.dp)),
                     )
                     Spacer(Modifier.width(12.dp))
                 }
@@ -253,7 +254,7 @@ fun AutoPlayNextOverlay(
                     Text(
                         text = nextEpisode.title,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = CouchColors.TextPrimary,
+                        color = Color.White,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -270,13 +271,13 @@ fun AutoPlayNextOverlay(
                     .fillMaxWidth()
                     .height(3.dp)
                     .clip(RoundedCornerShape(1.5.dp))
-                    .background(Color.White.copy(alpha = 0.2f)),
+                    .background(Color.White.copy(alpha = 0.16f)),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(frac)
                         .height(3.dp)
-                        .background(Color.White),
+                        .background(accent.primary),
                 )
             }
             Spacer(Modifier.height(14.dp))

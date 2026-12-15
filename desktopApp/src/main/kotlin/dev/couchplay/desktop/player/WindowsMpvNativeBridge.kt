@@ -230,6 +230,7 @@ object WindowsMpvLibraryLoader {
  */
 internal class WindowsMpvEngine(
     private val preferredAudioLang: String,
+    private val preferredSubLang: String = "off",
     private val onFirstFrame: () -> Unit,
     private val onTick1s: (posMs: Long, durMs: Long, playing: Boolean) -> Unit,
     private val onEnded: (durMs: Long) -> Unit,
@@ -252,6 +253,7 @@ internal class WindowsMpvEngine(
     private var firstFrameNotified = false
     private var eofNotified = false
     private var autoSelectedAudioForCurrentFile = false
+    private var autoSelectedSubForCurrentFile = false
     private var isLiveProfile = false
     private var detectedLiveStream = false
     private var currentUrl = ""
@@ -1004,19 +1006,36 @@ internal class WindowsMpvEngine(
         style: SubtitleStyleConfig,
         useProperty: Boolean,
     ) {
-        val fontSize = (style.fontSizeSp * 1.9f).roundToInt().coerceIn(24, 96).toString()
+        val clampedSize = style.fontSizeSp.coerceIn(12f, 36f)
+        val fontSize = (clampedSize * 1.75f).roundToInt().coerceIn(18, 68).toString()
         val colorHex = String.format("#%06X", (style.textColorArgb and 0xFFFFFFL))
         val bgAlpha = (style.bgOpacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
         val bgColorHex = String.format("#%02X000000", bgAlpha)
-        if (useProperty) {
-            mpv.mpv_set_property_string(ctx, "sub-font-size", fontSize)
-            mpv.mpv_set_property_string(ctx, "sub-color", colorHex)
-            mpv.mpv_set_property_string(ctx, "sub-back-color", bgColorHex)
-        } else {
-            mpv.mpv_set_option_string(ctx, "sub-font-size", fontSize)
-            mpv.mpv_set_option_string(ctx, "sub-color", colorHex)
-            mpv.mpv_set_option_string(ctx, "sub-back-color", bgColorHex)
+        val delaySec = String.format(java.util.Locale.US, "%.2f", style.syncOffsetMs / 1000.0)
+        val subPos = (96 - (style.bottomMarginPct * 100f).roundToInt()).coerceIn(72, 90).toString()
+        val assOverride = if (style.oneLineSubtitles) "strip" else "yes"
+        val baseScale = clampedSize / 24f
+        val finalScale = (if (style.oneLineSubtitles) baseScale * 0.90f else baseScale).coerceIn(0.48f, 1.50f)
+        val subScale = String.format(java.util.Locale.US, "%.2f", finalScale)
+        val subMarginX = if (style.oneLineSubtitles) "14" else "40"
+
+        fun setMpv(name: String, value: String) {
+            if (useProperty) {
+                mpv.mpv_set_property_string(ctx, name, value)
+            } else {
+                mpv.mpv_set_option_string(ctx, name, value)
+            }
         }
+
+        setMpv("sub-align-y", "top")
+        setMpv("sub-font-size", fontSize)
+        setMpv("sub-color", colorHex)
+        setMpv("sub-back-color", bgColorHex)
+        setMpv("sub-delay", delaySec)
+        setMpv("sub-pos", subPos)
+        setMpv("sub-ass-override", assOverride)
+        setMpv("sub-scale", subScale)
+        setMpv("sub-margin-x", subMarginX)
     }
 
     private fun getPropLocked(mpv: LibMpv, ctx: Pointer, name: String): String? {
@@ -1246,6 +1265,28 @@ internal class WindowsMpvEngine(
                                 mpv.mpv_set_property_string(ctx, "aid", desired.id.toString())
                                 lastTrackListJson = ""
                                 tracksDirty = true
+                            }
+                        }
+
+                        // Automatically pre-select remembered subtitle language once tracks load
+                        if (!autoSelectedSubForCurrentFile && subTracks.isNotEmpty()) {
+                            autoSelectedSubForCurrentFile = true
+                            val prefSub = preferredSubLang.trim().lowercase()
+                            if (prefSub.isNotEmpty() && prefSub != "off" && prefSub != "none") {
+                                val wantFr = prefSub.startsWith("fr") || prefSub.contains("french") || prefSub.contains("français")
+                                val desiredSub = subTracks.firstOrNull { tr ->
+                                    val l = (tr.lang + " " + tr.displayLabel).lowercase()
+                                    if (wantFr) {
+                                        l.contains("fr") || l.contains("french") || l.contains("français")
+                                    } else {
+                                        l.contains("en") || l.contains("english") || l.contains("anglais")
+                                    }
+                                }
+                                if (desiredSub != null && !desiredSub.selected) {
+                                    mpv.mpv_set_property_string(ctx, "sid", desiredSub.id.toString())
+                                    lastTrackListJson = ""
+                                    tracksDirty = true
+                                }
                             }
                         }
                     }

@@ -1112,13 +1112,14 @@ fun LiveSportEventCard(
                                     if (event.isLiveNow) Color(0x99F5C518) else Color(0x33FFFFFF),
                                     RoundedCornerShape(6.dp),
                                 )
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = topTag,
                                 color = if (event.isLiveNow) CouchColors.AccentStarlight else CouchColors.TextPrimary,
                                 fontSize = 9.5.sp,
+                                lineHeight = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.4.sp,
                                 maxLines = 1,

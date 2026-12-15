@@ -234,7 +234,7 @@ class AniListProvider(
     }
 
     internal fun aniListSortClauseFor(sortOption: DiscoverSortOption): String = when (sortOption) {
-        DiscoverSortOption.MOST_POPULAR -> "[POPULARITY_DESC]"
+        DiscoverSortOption.MOST_POPULAR, DiscoverSortOption.SHORTEST_RUNTIME -> "[POPULARITY_DESC]"
         DiscoverSortOption.TOP_RATED -> "[SCORE_DESC]"
         DiscoverSortOption.TRENDING -> "[TRENDING_DESC]"
         DiscoverSortOption.NEWEST -> "[START_DATE_DESC]"

@@ -2,7 +2,11 @@ package dev.couchplay.shared.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.rounded.Groups
+import dev.couchplay.shared.data.cloud.WatchPartyJoinResult
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -104,11 +108,18 @@ fun OnboardingScreen(
     onContinueToSimklStep: () -> Unit = {},
     onConnectSimklWithKey: (clientId: String) -> Unit,
     onCancelSimklSignIn: () -> Unit,
+    onJoinWatchPartyGuest: (roomCode: String, guestName: String, onResult: (WatchPartyJoinResult) -> Unit) -> Unit = { _, _, _ -> },
     onFinish: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isTv = LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
+    var loginTabIsWatchParty by remember { mutableStateOf(false) }
+    var wpRoomCodeDraft by remember { mutableStateOf("") }
+    var wpGuestNameDraft by remember { mutableStateOf("") }
+    var wpJoining by remember { mutableStateOf(false) }
+    var wpError by remember { mutableStateOf<String?>(null) }
     val initialFocus = remember { FocusRequester() }
     val roleSelectorActiveFocus = remember { FocusRequester() }
     val firstFormFieldFocus = remember { FocusRequester() }
@@ -193,7 +204,7 @@ fun OnboardingScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xA606070B))
+                .background(Color(0xF2000000))
                 .padding(
                     horizontal = if (isAvatarStep) 28.dp else 32.dp,
                     vertical = if (isAvatarStep && isTv) 12.dp else if (isAvatarStep) 20.dp else 28.dp,
@@ -212,11 +223,9 @@ fun OnboardingScreen(
                         },
                     )
                     .fillMaxWidth()
-                    .liquidGlassSurface(
-                        shape = RoundedCornerShape(26.dp),
-                        tint = Color(0xE810131C),
-                        elevation = 28.dp,
-                    )
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(CouchColors.BgDeep)
+                    .border(1.dp, accent.border.copy(alpha = 0.35f), RoundedCornerShape(26.dp))
                     .then(if (isAvatarStep) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(
                         horizontal = if (isAvatarStep && isTv) 20.dp else if (isAvatarStep) 24.dp else 30.dp,
@@ -311,6 +320,148 @@ fun OnboardingScreen(
 
                 if (uiState.step == OnboardingUiState.STEP_ACCESS) {
                     val strings = LocalAppStrings.current
+
+                    // Top-level Login Mode Tabs: Sign In | Join a Watch Party (One-Time Guest Access)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TvActionButton(
+                            label = strings.loginTabSignIn,
+                            leadingIcon = Icons.Rounded.Key,
+                            primary = !loginTabIsWatchParty,
+                            compact = true,
+                            onClick = { loginTabIsWatchParty = false },
+                            modifier = Modifier.weight(1f),
+                        )
+                        TvActionButton(
+                            label = strings.loginTabJoinWatchParty,
+                            leadingIcon = Icons.Rounded.Groups,
+                            primary = loginTabIsWatchParty,
+                            compact = true,
+                            onClick = { loginTabIsWatchParty = true },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    if (loginTabIsWatchParty) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(CouchColors.SurfaceDark)
+                                .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(18.dp))
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(accent.soft)
+                                    .border(1.dp, accent.border, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = strings.wpGuestBadge,
+                                    color = accent.primary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = strings.wpRoomCodeLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CouchColors.TextSecondary,
+                                )
+                                TvTextField(
+                                    value = wpRoomCodeDraft,
+                                    onValueChange = { raw ->
+                                        wpRoomCodeDraft = raw.uppercase().replace(Regex("[^A-Z0-9]"), "").take(6)
+                                        wpError = null
+                                    },
+                                    placeholder = strings.wpRoomCodePlaceholder,
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = strings.wpGuestNameLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CouchColors.TextSecondary,
+                                )
+                                TvTextField(
+                                    value = wpGuestNameDraft,
+                                    onValueChange = {
+                                        wpGuestNameDraft = it.take(28)
+                                        wpError = null
+                                    },
+                                    placeholder = strings.wpGuestNamePlaceholder,
+                                )
+                            }
+
+                            wpError?.let { err ->
+                                Text(
+                                    text = err,
+                                    color = CouchColors.DangerCoral,
+                                    fontSize = 13.sp,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TvActionButton(
+                                    label = if (wpJoining) strings.wpJoiningBtn else strings.wpJoinBtn,
+                                    leadingIcon = Icons.Rounded.Groups,
+                                    primary = true,
+                                    onClick = {
+                                        if (wpJoining) return@TvActionButton
+                                        val code = wpRoomCodeDraft.trim()
+                                        val gName = wpGuestNameDraft.trim()
+                                        if (code.length != 6) {
+                                            wpError = if (strings.isFrench) {
+                                                "Entrez un code de salle de 6 caractères."
+                                            } else {
+                                                "Please enter a 6-character room code."
+                                            }
+                                            return@TvActionButton
+                                        }
+                                        if (gName.length < 2) {
+                                            wpError = if (strings.isFrench) {
+                                                "Entrez un prénom (2 caractères minimum)."
+                                            } else {
+                                                "Please enter a display name (at least 2 characters)."
+                                            }
+                                            return@TvActionButton
+                                        }
+                                        wpJoining = true
+                                        wpError = null
+                                        onJoinWatchPartyGuest(code, gName) { res ->
+                                            wpJoining = false
+                                            if (!res.success) {
+                                                wpError = res.error.ifBlank { "Could not join Watch Party." }
+                                            }
+                                        }
+                                    },
+                                )
+                                if (!uiState.isFirstLaunch && !uiState.loggedOut) {
+                                    TvActionButton(
+                                        label = strings.cancelBtn,
+                                        primary = false,
+                                        compact = true,
+                                        onClick = onCancel,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
                     if (savedProfiles.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
@@ -364,7 +515,8 @@ fun OnboardingScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0x1C8AB4F8))
+                            .background(accent.soft)
+                            .border(1.dp, accent.border.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -372,13 +524,13 @@ fun OnboardingScreen(
                         Icon(
                             imageVector = Icons.Rounded.Info,
                             contentDescription = null,
-                            tint = CouchColors.AccentStarlight,
+                            tint = accent.primary,
                             modifier = Modifier.padding(top = 1.dp).size(18.dp),
                         )
                         Text(
                             text = strings.onboardingInviteOnlyBanner,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                color = Color(0xFFE4ECFF),
+                                color = CouchColors.TextPrimary,
                                 fontWeight = FontWeight.Medium,
                             ),
                         )
@@ -628,7 +780,7 @@ fun OnboardingScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .groupedSurface(RoundedCornerShape(16.dp), Color(0xCC0A0D14))
+                                .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -713,6 +865,7 @@ fun OnboardingScreen(
                                 )
                             }
                         }
+                    }
                     }
                 } else if (uiState.step == OnboardingUiState.STEP_AVATAR) {
                     // Step 2 (First Login / No Avatar Set): Choose Your Character

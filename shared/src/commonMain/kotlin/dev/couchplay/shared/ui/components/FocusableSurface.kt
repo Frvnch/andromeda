@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -185,7 +186,7 @@ fun FocusableSurface(
     containerColor: Color = CouchColors.GlassDark,
     focusedContainerColor: Color = CouchColors.GlassElevated,
     border: BorderStroke? = null,
-    focusedBorder: BorderStroke = BorderStroke(2.dp, CouchColors.FocusWhite),
+    focusedBorder: BorderStroke = BorderStroke(2.dp, LocalAndromedaAccent.current.primary),
     scaleOnFocus: Float = 1.05f,
     showGlassSheen: Boolean = false,
     recomposeContentOnFocus: Boolean = true,

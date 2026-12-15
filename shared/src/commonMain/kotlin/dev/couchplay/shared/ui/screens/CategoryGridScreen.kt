@@ -244,5 +244,6 @@ fun discoverSortLabel(option: DiscoverSortOption, strings: AppStrings): String =
     DiscoverSortOption.TOP_RATED -> strings.sortTopRated
     DiscoverSortOption.TRENDING -> strings.sortTrending
     DiscoverSortOption.NEWEST -> strings.sortNewest
+    DiscoverSortOption.SHORTEST_RUNTIME -> strings.sortShortestRuntime
     DiscoverSortOption.TITLE_AZ -> strings.sortTitleAz
 }

@@ -44,7 +44,9 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -93,16 +95,23 @@ import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
 import dev.couchplay.shared.data.sources.TorBoxProvider
+import dev.couchplay.shared.model.CastMember
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaSegment
 import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleLanguageFilter
 import dev.couchplay.shared.model.SubtitleTrackOption
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
+import dev.couchplay.shared.ui.components.PauseXRayCastStrip
+import dev.couchplay.shared.ui.components.SkipSegmentOverlayPill
+import dev.couchplay.shared.ui.components.SubtitleDelayControlsRow
 import dev.couchplay.shared.ui.components.WiseBatCubeLoader
+import dev.couchplay.shared.ui.components.activeSkippableSegment
+import dev.couchplay.shared.ui.components.effectiveCreditsStartMs
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.Dispatchers
@@ -137,7 +146,7 @@ private enum class WinPlayerPopover {
     NONE,
     SUBTITLES,
     AUDIO,
-    SPEED,
+    QUALITY,
     SERVERS,
     EPISODES,
 }
@@ -219,6 +228,12 @@ internal fun WindowsEmbeddedPlayerScreen(
     playerSettings: PlayerSettings,
     preferredLanguage: String,
     simklConfig: SimklProfileConfig,
+    segments: List<MediaSegment> = emptyList(),
+    searchingExternalSubtitles: Boolean = false,
+    onSearchExternalSubtitles: () -> Unit = {},
+    onRememberAudioTrack: (audioLang: String?, labelHint: String?) -> Unit = { _, _ -> },
+    onRememberSubtitleTrack: (subtitleLang: String?, subtitlesOff: Boolean) -> Unit = { _, _ -> },
+    onRememberStream: (StreamSource) -> Unit = {},
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
     onSwitchStream: (StreamSource, Long) -> Unit,
@@ -233,7 +248,7 @@ internal fun WindowsEmbeddedPlayerScreen(
     val focusTrapRegistry = LocalFocusTrapRegistry.current
     val parentCompositionLocalContext = currentCompositionLocalContext
     val effectivePrefLang = remember(preferredLanguage, playerSettings.preferredAudioLang) {
-        preferredLanguage.ifBlank { playerSettings.preferredAudioLang }
+        playerSettings.preferredAudioLang.ifBlank { preferredLanguage }
     }
 
     // Strictly explicit live flag — never treat VOD movies/shows as live
@@ -248,6 +263,8 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     val fullscreenController = remember(hostWindow) { WindowsFullscreenController(hostWindow) }
     var isFullscreen by remember { mutableStateOf(fullscreenController.isFullscreen) }
+    val latestSegments by rememberUpdatedState(segments)
+    var activeSkipSegment by remember(item.canonicalKey(), season, episode) { mutableStateOf<MediaSegment?>(null) }
     var activePopover by remember(item.canonicalKey(), season, episode) {
         mutableStateOf(WinPlayerPopover.NONE)
     }
@@ -357,6 +374,7 @@ internal fun WindowsEmbeddedPlayerScreen(
         var wasPlaying = true
         WindowsMpvEngine(
             preferredAudioLang = effectivePrefLang,
+            preferredSubLang = playerSettings.preferredSubLang,
             onFirstFrame = {
                 scope.launch(Dispatchers.Main) { onFirstFrameRendered() }
             },
@@ -403,11 +421,20 @@ internal fun WindowsEmbeddedPlayerScreen(
                     }
                 }
 
+                val nextSkip = if (!initialIsLive) activeSkippableSegment(latestSegments, posMs) else null
+                if (activeSkipSegment != nextSkip) {
+                    scope.launch(Dispatchers.Main) { activeSkipSegment = nextSkip }
+                }
+                val creditsStart = effectiveCreditsStartMs(latestSegments, durMs)
+                if (autoPlayVisible && creditsStart != null && posMs < creditsStart - 3_000L) {
+                    scope.launch(Dispatchers.Main) { autoPlayVisible = false }
+                }
                 val upNext = latestNextEpisode
                 if (upNext != null && latestPlayerSettings.autoPlayNext && !autoPlayDismissed &&
-                    !autoPlayVisible && durMs > 120_000L && (durMs - posMs) in 1L..15_000L
+                    !autoPlayVisible && creditsStart != null && posMs >= creditsStart && posMs < durMs
                 ) {
                     scope.launch(Dispatchers.Main) {
+                        activePopover = WinPlayerPopover.NONE
                         autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
                         autoPlayVisible = true
                     }
@@ -592,7 +619,35 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     fun handleUnifiedKeyCode(keyCode: Int): Boolean {
         return when (keyCode) {
-            KeyEvent.VK_SPACE, KeyEvent.VK_K, WindowsMediaKeyBridge.VK_MEDIA_PLAY_PAUSE -> {
+            KeyEvent.VK_SPACE -> {
+                val skipSeg = if (!isLiveStream && !engine.state.value.isLiveStream && engine.state.value.playing) {
+                    activeSkippableSegment(latestSegments, engine.currentPositionMs())
+                } else {
+                    null
+                }
+                if (skipSeg != null) {
+                    engine.seekTo(skipSeg.endMs)
+                    activeSkipSegment = null
+                    showToast(
+                        icon = Icons.Rounded.SkipNext,
+                        label = if (skipSeg.type == dev.couchplay.shared.model.MediaSegmentType.RECAP) {
+                            latestStrings.playerSkipRecap
+                        } else {
+                            latestStrings.playerSkipIntro
+                        },
+                    )
+                    true
+                } else {
+                    val nowPlaying = engine.togglePlayPause()
+                    showToast(
+                        icon = if (nowPlaying) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        label = if (nowPlaying) latestStrings.playerPlay else latestStrings.playerPause,
+                    )
+                    wakeControls()
+                    true
+                }
+            }
+            KeyEvent.VK_K, WindowsMediaKeyBridge.VK_MEDIA_PLAY_PAUSE -> {
                 val nowPlaying = engine.togglePlayPause()
                 showToast(
                     icon = if (nowPlaying) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
@@ -887,6 +942,9 @@ internal fun WindowsEmbeddedPlayerScreen(
                     subtitleLabel = latestSubtitleLabel,
                     isLiveStream = isLiveStream,
                     isFullscreen = isFullscreen,
+                    activeSkipSegment = activeSkipSegment,
+                    castMembers = detail?.castMembers.orEmpty(),
+                    searchingExternalSubtitles = searchingExternalSubtitles,
                     showHudTarget = showHudTarget,
                     activePopover = activePopover,
                     serverSearchStatus = latestServerSearchStatus,
@@ -934,17 +992,27 @@ internal fun WindowsEmbeddedPlayerScreen(
                         wakeControls()
                     },
                     onToggleFullscreen = { toggleFullscreen() },
+                    onSkipSegment = { seg ->
+                        engine.seekTo(seg.endMs)
+                        activeSkipSegment = null
+                    },
+                    onSearchExternalSubtitles = onSearchExternalSubtitles,
                     onSelectAudio = { trackId ->
+                        val chosen = engine.state.value.audioTracks.firstOrNull { it.id == trackId }
                         engine.selectAudioTrack(trackId)
+                        onRememberAudioTrack(chosen?.lang?.ifBlank { chosen.displayLabel }, chosen?.displayLabel)
                         activePopover = WinPlayerPopover.NONE
                         wakeControls()
                     },
                     onSelectEmbeddedSub = { trackId ->
+                        val chosen = trackId?.let { id -> engine.state.value.subtitleTracks.firstOrNull { it.id == id } }
                         engine.selectEmbeddedSubtitleTrack(trackId)
+                        onRememberSubtitleTrack(chosen?.lang?.ifBlank { chosen.displayLabel }, trackId == null)
                         wakeControls()
                     },
                     onSelectExternalSub = { sub ->
                         engine.loadExternalSubtitle(sub)
+                        onRememberSubtitleTrack(sub.language.ifBlank { sub.label }, false)
                         wakeControls()
                     },
                     onSelectSpeed = { spd ->
@@ -966,6 +1034,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                             latestOnSaveProgress(curPos, curDur, latestActiveStream.url)
                         }
                         activePopover = WinPlayerPopover.NONE
+                        onRememberStream(chosen)
                         if (overlayState.errorMessage != null) {
                             latestOnSwitchStream(chosen, if (liveNow) 0L else curPos)
                         } else {
@@ -1182,6 +1251,9 @@ private fun WindowsFloatingPlayerHud(
     subtitleLabel: String,
     isLiveStream: Boolean,
     isFullscreen: Boolean,
+    activeSkipSegment: MediaSegment? = null,
+    castMembers: List<CastMember> = emptyList(),
+    searchingExternalSubtitles: Boolean = false,
     showHudTarget: Boolean,
     activePopover: WinPlayerPopover,
     serverSearchStatus: Pair<String, String>?,
@@ -1207,6 +1279,8 @@ private fun WindowsFloatingPlayerHud(
     onTogglePopover: (WinPlayerPopover) -> Unit,
     onClosePopover: () -> Unit,
     onToggleFullscreen: () -> Unit,
+    onSkipSegment: (MediaSegment) -> Unit = {},
+    onSearchExternalSubtitles: () -> Unit = {},
     onSelectAudio: (Int) -> Unit,
     onSelectEmbeddedSub: (Int?) -> Unit,
     onSelectExternalSub: (SubtitleTrackOption) -> Unit,
@@ -1358,6 +1432,40 @@ private fun WindowsFloatingPlayerHud(
             }
         }
 
+        // Pause "X-Ray" Cast Strip (Desktop default ON, zero blur, never on Live Sports)
+        if (!playbackState.playing &&
+            !playbackState.buffering &&
+            !isLiveStream &&
+            fatalErrorMessage == null &&
+            activePopover == WinPlayerPopover.NONE &&
+            !autoPlayVisible &&
+            castMembers.isNotEmpty()
+        ) {
+            PauseXRayCastStrip(
+                castMembers = castMembers,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 24.dp, bottom = if (hudAlpha > 0.01f) 118.dp else 28.dp),
+            )
+        }
+
+        // Floating Skip Intro / Skip Recap pill (Spacebar or click to skip)
+        if (activeSkipSegment != null &&
+            !isLiveStream &&
+            activePopover == WinPlayerPopover.NONE &&
+            !autoPlayVisible &&
+            fatalErrorMessage == null
+        ) {
+            SkipSegmentOverlayPill(
+                segment = activeSkipSegment,
+                isTv = false,
+                onSkip = { onSkipSegment(activeSkipSegment) },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 24.dp, bottom = if (hudAlpha > 0.01f) 118.dp else 32.dp),
+            )
+        }
+
         // Brief Action Feedback Toast Pill (Seek / Volume / Mute / Speed)
         if (toastFeedback != null) {
             Row(
@@ -1459,6 +1567,8 @@ private fun WindowsFloatingPlayerHud(
                 currentSeason = currentSeason,
                 currentEpisode = currentEpisode,
                 playerSettings = playerSettings,
+                searchingExternalSubtitles = searchingExternalSubtitles,
+                onSearchExternalSubtitles = onSearchExternalSubtitles,
                 onClose = onClosePopover,
                 onSelectAudio = onSelectAudio,
                 onSelectEmbeddedSub = onSelectEmbeddedSub,
@@ -1855,46 +1965,13 @@ private fun WindowsFloatingBottomCapsule(
                         onClick = { onTogglePopover(WinPlayerPopover.AUDIO) },
                     )
 
-                    if (!isLiveStream) {
-                        val speedActive = activePopover == WinPlayerPopover.SPEED || abs(playbackState.speed - 1.0f) > 0.01f
-                        if (abs(playbackState.speed - 1.0f) > 0.01f) {
-                            var spdHover by remember { mutableStateOf(false) }
-                            Box(
-                                modifier = Modifier
-                                    .height(30.dp)
-                                    .clip(RoundedCornerShape(15.dp))
-                                    .background(if (spdHover) Color(0x28FFFFFF) else Color.Transparent)
-                                    .pointerInput(Unit) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                when (awaitPointerEvent().type) {
-                                                    PointerEventType.Enter -> spdHover = true
-                                                    PointerEventType.Exit -> spdHover = false
-                                                    else -> Unit
-                                                }
-                                            }
-                                        }
-                                    }
-                                    .clickable { onTogglePopover(WinPlayerPopover.SPEED) }
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = formatSpeedLabel(playbackState.speed),
-                                    color = HudActiveGold,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    style = TextStyle(fontFeatureSettings = "tnum"),
-                                )
-                            }
-                        } else {
-                            WindowsHudIconButton(
-                                icon = Icons.Rounded.Speed,
-                                contentDescription = strings.playerSpeed,
-                                active = speedActive,
-                                onClick = { onTogglePopover(WinPlayerPopover.SPEED) },
-                            )
-                        }
+                    if (hasServers && !isLiveStream) {
+                        WindowsHudIconButton(
+                            icon = Icons.Rounded.HighQuality,
+                            contentDescription = if (strings.isFrench) "Qualité" else "Quality",
+                            active = activePopover == WinPlayerPopover.QUALITY,
+                            onClick = { onTogglePopover(WinPlayerPopover.QUALITY) },
+                        )
                     }
 
                     if (hasServers) {
@@ -2178,6 +2255,8 @@ private fun WindowsFloatingPopoverCard(
     currentSeason: Int,
     currentEpisode: Int,
     playerSettings: PlayerSettings,
+    searchingExternalSubtitles: Boolean = false,
+    onSearchExternalSubtitles: () -> Unit = {},
     onClose: () -> Unit,
     onSelectAudio: (Int) -> Unit,
     onSelectEmbeddedSub: (Int?) -> Unit,
@@ -2191,11 +2270,22 @@ private fun WindowsFloatingPopoverCard(
 ) {
     val strings = LocalAppStrings.current
     val multiSeason = remember(episodes) { episodes.map { it.season }.distinct().size > 1 }
+    val activeStreamObj = remember(streams, activeStreamId) { streams.firstOrNull { it.id == activeStreamId } }
+    var selectedQualityFilter by remember(activeStreamId) {
+        mutableStateOf(activeStreamObj?.qualityTag?.trim().orEmpty())
+    }
     val headerTitle = when (popover) {
-        WinPlayerPopover.SUBTITLES -> strings.playerSubtitlesAndStyle
+        WinPlayerPopover.SUBTITLES -> strings.playerSubtitles
         WinPlayerPopover.AUDIO -> strings.playerAudioTracks
-        WinPlayerPopover.SPEED -> strings.playerPlaybackSpeed
-        WinPlayerPopover.SERVERS -> if (isFrench) "Qualité et serveurs" else "Quality & Servers"
+        WinPlayerPopover.QUALITY -> if (isFrench) "Qualité" else "Quality"
+        WinPlayerPopover.SERVERS -> {
+            val q = selectedQualityFilter.trim()
+            if (q.isNotBlank() && streams.any { it.qualityTag.equals(q, ignoreCase = true) }) {
+                "${strings.playerServers} · $q"
+            } else {
+                strings.playerServers
+            }
+        }
         WinPlayerPopover.EPISODES -> if (!multiSeason && currentSeason > 0) {
             "${strings.playerEpisodes} · ${strings.seasonLabel} $currentSeason"
         } else {
@@ -2204,10 +2294,15 @@ private fun WindowsFloatingPopoverCard(
         WinPlayerPopover.NONE -> ""
     }
 
+    val popoverMaxHeight = when (popover) {
+        WinPlayerPopover.SERVERS, WinPlayerPopover.EPISODES -> 460.dp
+        else -> 640.dp
+    }
+
     Column(
         modifier = modifier
-            .width(348.dp)
-            .heightIn(max = 360.dp)
+            .width(400.dp)
+            .heightIn(max = popoverMaxHeight)
             .clip(RoundedCornerShape(18.dp))
             .background(HudPopoverSurface)
             .background(HudGlassSheen)
@@ -2287,98 +2382,72 @@ private fun WindowsFloatingPopoverCard(
                         }
                     }
 
-                    // Subtitle Size (S / M / L / XL — macOS parity)
+                    item {
+                        PopoverOptionRow(
+                            primary = if (searchingExternalSubtitles) strings.playerSearchingSubsLabel else "🔍 ${strings.playerSearchExternalSubsBtn}",
+                            secondary = null,
+                            selected = false,
+                            onClick = { if (!searchingExternalSubtitles) onSearchExternalSubtitles() },
+                        )
+                    }
+
+                    // Subtitle Delay + Stepped Subtitle Size Slider
                     item {
                         HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(vertical = 6.dp))
+                        SubtitleDelayControlsRow(
+                            currentOffsetMs = playerSettings.subtitleStyle.syncOffsetMs,
+                            onChangeOffsetMs = { nextMs ->
+                                onUpdateSettings(
+                                    playerSettings.copy(
+                                        subtitleStyle = playerSettings.subtitleStyle.copy(syncOffsetMs = nextMs),
+                                    ),
+                                )
+                            },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val curSp = playerSettings.subtitleStyle.fontSizeSp.coerceIn(12f, 36f)
+                        val pct = ((curSp / 18f) * 100f).roundToInt()
                         PopoverSectionHeader(strings.playerSubtitleSizeHeading)
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                         ) {
-                            listOf("S" to 18f, "M" to 24f, "L" to 30f, "XL" to 36f).forEach { (tag, sp) ->
-                                val isCur = abs(playerSettings.subtitleStyle.fontSizeSp - sp) <= 3f
-                                PopoverSegmentChip(
-                                    label = tag,
-                                    selected = isCur,
-                                    onClick = {
-                                        onUpdateSettings(
-                                            playerSettings.copy(
-                                                subtitleStyle = playerSettings.subtitleStyle.copy(fontSizeSp = sp),
-                                            ),
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    // Subtitle Color Swatches (macOS & Android TV parity)
-                    item {
-                        Spacer(Modifier.height(4.dp))
-                        PopoverSectionHeader(strings.playerColorLabel.uppercase())
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-                        ) {
-                            WIN_SUB_COLOR_SWATCHES.forEach { (argb, _) ->
-                                val isCur = (playerSettings.subtitleStyle.textColorArgb and 0xFFFFFFL) == (argb and 0xFFFFFFL)
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(argb))
-                                        .border(
-                                            BorderStroke(if (isCur) 2.dp else 0.75.dp, if (isCur) HudActiveGold else Color(0x44FFFFFF)),
-                                            CircleShape,
-                                        )
-                                        .clickable {
-                                            onUpdateSettings(
-                                                playerSettings.copy(
-                                                    subtitleStyle = playerSettings.subtitleStyle.copy(textColorArgb = argb),
-                                                ),
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (isCur) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = Color.Black,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Subtitle Background Opacity (None / Soft / Dark — macOS parity)
-                    item {
-                        Spacer(Modifier.height(4.dp))
-                        PopoverSectionHeader(strings.playerBackgroundLabel.uppercase())
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 4.dp),
-                        ) {
-                            listOf(
-                                strings.playerBgNone to 0.0f,
-                                strings.playerBgSoft to 0.35f,
-                                strings.playerBgDark to 0.75f,
-                            ).forEach { (label, op) ->
-                                val isCur = abs(playerSettings.subtitleStyle.bgOpacity - op) < 0.14f
-                                PopoverSegmentChip(
-                                    label = label,
-                                    selected = isCur,
-                                    onClick = {
-                                        onUpdateSettings(
-                                            playerSettings.copy(
-                                                subtitleStyle = playerSettings.subtitleStyle.copy(bgOpacity = op),
-                                            ),
-                                        )
-                                    },
-                                )
-                            }
+                            PopoverSegmentChip(
+                                label = "A−",
+                                selected = false,
+                                onClick = {
+                                    val next = (curSp - 2f).coerceIn(12f, 36f)
+                                    onUpdateSettings(
+                                        playerSettings.copy(
+                                            subtitleStyle = playerSettings.subtitleStyle.copy(fontSizeSp = next),
+                                        ),
+                                    )
+                                },
+                            )
+                            PopoverSegmentChip(
+                                label = "$pct%",
+                                selected = true,
+                                onClick = {
+                                    onUpdateSettings(
+                                        playerSettings.copy(
+                                            subtitleStyle = playerSettings.subtitleStyle.copy(fontSizeSp = 18f),
+                                        ),
+                                    )
+                                },
+                            )
+                            PopoverSegmentChip(
+                                label = "A+",
+                                selected = false,
+                                onClick = {
+                                    val next = (curSp + 2f).coerceIn(12f, 36f)
+                                    onUpdateSettings(
+                                        playerSettings.copy(
+                                            subtitleStyle = playerSettings.subtitleStyle.copy(fontSizeSp = next),
+                                        ),
+                                    )
+                                },
+                            )
                         }
                     }
                 }
@@ -2405,55 +2474,54 @@ private fun WindowsFloatingPopoverCard(
                     }
                 }
 
-                WinPlayerPopover.SPEED -> {
-                    items(WIN_PLAYBACK_SPEEDS) { spd ->
-                        val label = if (spd == 1.0f) {
-                            strings.playerSpeedNormal
+                WinPlayerPopover.QUALITY -> {
+                    val tierOrder = listOf("4K", "1080p", "720p", "480p")
+                    val tiersPresent = tierOrder.filter { t -> streams.any { it.qualityTag.equals(t, ignoreCase = true) } }
+                    items(tiersPresent, key = { "q_$it" }) { tier ->
+                        val matching = streams.filter { it.qualityTag.equals(tier, ignoreCase = true) }
+                        val countTxt = if (isFrench) {
+                            "${matching.count()} serveur${if (matching.size > 1) "s" else ""}"
                         } else {
-                            formatSpeedLabel(spd)
+                            "${matching.count()} server${if (matching.size > 1) "s" else ""}"
                         }
                         PopoverOptionRow(
-                            primary = label,
+                            primary = "$tier · $countTxt",
                             secondary = null,
-                            selected = abs(playbackState.speed - spd) < 0.02f,
-                            onClick = { onSelectSpeed(spd) },
+                            selected = selectedQualityFilter.equals(tier, ignoreCase = true),
+                            onClick = {
+                                selectedQualityFilter = tier
+                                val curMatches = activeStreamObj?.qualityTag.equals(tier, ignoreCase = true)
+                                if (!curMatches) {
+                                    val best = matching.firstOrNull { it.id !in failedStreamIds } ?: matching.firstOrNull()
+                                    if (best != null) onSwitchStream(best)
+                                } else {
+                                    onClose()
+                                }
+                            },
+                        )
+                    }
+                    item {
+                        PopoverOptionRow(
+                            primary = if (isFrench) "Toutes les qualités (${streams.size})" else "All Qualities (${streams.size})",
+                            secondary = null,
+                            selected = selectedQualityFilter.isBlank() || tiersPresent.isEmpty(),
+                            onClick = {
+                                selectedQualityFilter = ""
+                                onClose()
+                            },
                         )
                     }
                 }
 
                 WinPlayerPopover.SERVERS -> {
-                    val currentStream = streams.firstOrNull { it.id == activeStreamId }
-                    val tierOrder = listOf("4K", "1080p", "720p", "480p")
-                    val tierPicks = tierOrder.mapNotNull { tier ->
-                        if (currentStream != null && currentStream.qualityTag.equals(tier, ignoreCase = true)) {
-                            currentStream
-                        } else {
-                            streams.firstOrNull { it.qualityTag.equals(tier, ignoreCase = true) }
-                        }
+                    val q = selectedQualityFilter.trim()
+                    val filteredStreams = if (q.isNotBlank()) {
+                        streams.filter { it.qualityTag.equals(q, ignoreCase = true) }.ifEmpty { streams }
+                    } else {
+                        streams
                     }
 
-                    if (tierPicks.isNotEmpty()) {
-                        item {
-                            PopoverSectionHeader(if (isFrench) "QUALITÉ" else "QUALITY")
-                        }
-                        items(tierPicks, key = { "tier_${it.qualityTag}_${it.id}" }) { st ->
-                            val q = st.qualityTag.ifBlank { "Auto" }
-                            val label = if (st.sizeTag.isNotBlank()) "$q · ${st.sizeTag}" else q
-                            val selectedTier = st.id == activeStreamId ||
-                                (currentStream != null && currentStream.qualityTag.equals(q, ignoreCase = true))
-                            PopoverOptionRow(
-                                primary = label,
-                                secondary = null,
-                                selected = selectedTier,
-                                onClick = { onSwitchStream(st) },
-                            )
-                        }
-                        item {
-                            PopoverSectionHeader(if (isFrench) "TOUS LES SERVEURS" else "ALL SERVERS")
-                        }
-                    }
-
-                    if (streams.size > 1) {
+                    if (filteredStreams.size > 1) {
                         item {
                             PopoverOptionRow(
                                 primary = strings.playerAutoTestNextServer,
@@ -2465,7 +2533,7 @@ private fun WindowsFloatingPopoverCard(
                         }
                     }
 
-                    items(streams, key = { it.id }) { st ->
+                    items(filteredStreams, key = { it.id }) { st ->
                         val isFailed = st.id in failedStreamIds && st.id != activeStreamId
                         val name = st.displayServerName.ifBlank { st.title }
                             .replace("\r\n", " · ")
@@ -2474,12 +2542,15 @@ private fun WindowsFloatingPopoverCard(
                         val meta = listOfNotNull(
                             (if (isFrench) "Échec" else "Failed").takeIf { isFailed },
                             st.qualityTag.takeIf { it.isNotBlank() },
+                            st.hdrTag.takeIf { it.isNotBlank() },
+                            st.codecTag.takeIf { it.isNotBlank() },
+                            st.audioChannels.takeIf { it.isNotBlank() },
+                            st.audioLanguage.takeIf { it.isNotBlank() },
                             st.sizeTag.takeIf { it.isNotBlank() },
-                            st.providerName.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ")
+                        ).distinct().joinToString(" · ")
                         PopoverOptionRow(
                             primary = if (isFailed) "✗ $name" else name,
-                            secondary = meta.ifBlank { st.description.take(60) },
+                            secondary = meta.ifBlank { st.description.take(64) },
                             selected = st.id == activeStreamId,
                             onClick = { onSwitchStream(st) },
                         )
