@@ -146,27 +146,27 @@
   ];
 
   const FAV_SHOWS = [
-    { rank: "#1", title: "The Last of Us", meta: "★ 8.7 · 2023", poster: "https://image.tmdb.org/t/p/w500/uKvVjHNqB5VmOrdxqAt2F7J78ED.jpg" },
-    { rank: "#2", title: "Breaking Bad", meta: "★ 9.5 · 2008", poster: "https://image.tmdb.org/t/p/w500/ggFHVNu6YYI5L9pCfOacjizRGt.jpg" },
+    { rank: "#1", title: "Silo", meta: "★ 8.1 · 2023", poster: "https://images.metahub.space/poster/medium/tt14688458/img" },
+    { rank: "#2", title: "The Expanse", meta: "★ 8.5 · 2015", poster: "https://images.metahub.space/poster/medium/tt3230854/img" },
     { rank: "#3", title: "Money Heist", meta: "★ 8.2 · 2017", poster: "https://image.tmdb.org/t/p/w500/reEMJA1uzscCbkpeRJeTT2bjqUp.jpg" },
-    { rank: "#4", title: "Stranger Things", meta: "★ 8.6 · 2016", poster: "https://image.tmdb.org/t/p/w500/56v2KjBlU4XaOv9rVYEQypROD7P.jpg" },
-    { rank: "#5", title: "Game of Thrones", meta: "★ 9.2 · 2011", poster: "https://image.tmdb.org/t/p/w500/1XS1oqL89opfnbLl8WnZY1O1uJx.jpg" },
+    { rank: "#4", title: "For All Mankind", meta: "★ 8.1 · 2019", poster: "https://images.metahub.space/poster/medium/tt7772588/img" },
+    { rank: "#5", title: "Foundation", meta: "★ 7.6 · 2021", poster: "https://images.metahub.space/poster/medium/tt0804484/img" },
   ];
 
   const UPCOMING_MOVIES = [
-    { title: "Dune: Part Three", date: "Out Dec 18, 2026", poster: "https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg" },
-    { title: "Avengers: Doomsday", date: "Out Dec 18, 2026", poster: "https://image.tmdb.org/t/p/w500/qJ2tW6WMUDux911r6m7haRef0WH.jpg" },
-    { title: "The Odyssey", date: "Out Jul 17, 2026", poster: "https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg" },
-    { title: "Beyond the Spider-Verse", date: "Out Jun 18, 2027", poster: "https://image.tmdb.org/t/p/w500/8Vt6mWEReuy4Of61Lnj5Xj704m8.jpg" },
-    { title: "Star Wars: Starfighter", date: "Out May 28, 2027", poster: "https://image.tmdb.org/t/p/w500/d5NXSklXo0qyIYkgV94XAgMIckC.jpg" },
+    { title: "Avengers: Doomsday", date: "Out Dec 18, 2026", poster: "https://images.metahub.space/poster/medium/tt21357150/img" },
+    { title: "Dune: Part Three", date: "Out Dec 18, 2026", poster: "https://images.metahub.space/poster/medium/tt30253473/img" },
+    { title: "The Odyssey", date: "Out Jul 17, 2026", poster: "https://images.metahub.space/poster/medium/tt33764258/img" },
+    { title: "Beyond the Spider-Verse", date: "Out Jun 18, 2027", poster: "https://images.metahub.space/poster/medium/tt16360004/img" },
+    { title: "The Mandalorian & Grogu", date: "Out May 22, 2026", poster: "https://images.metahub.space/poster/medium/tt30825738/img" },
   ];
 
   const UPCOMING_TV = [
     { title: "The Last of Us · S3", date: "Coming 2027", poster: "https://image.tmdb.org/t/p/w500/uKvVjHNqB5VmOrdxqAt2F7J78ED.jpg" },
-    { title: "3 Body Problem · S2", date: "Coming 2027", poster: "https://image.tmdb.org/t/p/w500/gajva2L0rPYkEWjzgFlBXCAVBE5.jpg" },
+    { title: "3 Body Problem · S2", date: "Coming 2027", poster: "https://images.metahub.space/poster/medium/tt13016388/img" },
     { title: "Stranger Things · Final", date: "Coming 2026", poster: "https://image.tmdb.org/t/p/w500/56v2KjBlU4XaOv9rVYEQypROD7P.jpg" },
-    { title: "House of the Dragon · S3", date: "Coming 2026", poster: "https://image.tmdb.org/t/p/w500/1XS1oqL89opfnbLl8WnZY1O1uJx.jpg" },
-    { title: "Blade Runner 2099", date: "Coming 2026", poster: "https://image.tmdb.org/t/p/w500/oYuLEt3zVCKq57qu2F8dT7NIa6f.jpg" },
+    { title: "House of the Dragon · S3", date: "Coming 2026", poster: "https://images.metahub.space/poster/medium/tt11198330/img" },
+    { title: "Silo · S3", date: "Coming 2026", poster: "https://images.metahub.space/poster/medium/tt14688458/img" },
   ];
 
   const LIVE_SPORTS_DEMO = [
