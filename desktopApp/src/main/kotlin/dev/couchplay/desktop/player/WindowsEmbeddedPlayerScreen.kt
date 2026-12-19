@@ -286,10 +286,16 @@ internal fun WindowsEmbeddedPlayerScreen(
     // Plain non-Compose refs for background tick bookkeeping (0 Snapshot writes/sec while watching!)
     val trackingRefs = remember(item.canonicalKey(), season, episode) { WinPlaybackTrackingRefs() }
 
+    val activeEpisodeKey = "${item.canonicalKey()}:S${season}E${episode}"
+    // Bind progress saves strictly to the episode that started this session (never mutable next-episode callbacks).
+    val episodeSaveProgress = remember(activeEpisodeKey, stream.id) { onSaveProgress }
+    var mediaReadyForEpisode by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var episodeSwitchInProgress by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+
     val nextEpisode = remember(detail, season, episode) { findWindowsNextEpisode(detail, season, episode) }
-    var autoPlayDismissed by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
-    var autoPlayVisible by remember { mutableStateOf(false) }
-    var autoPlaySecondsLeft by remember { mutableIntStateOf(playerSettings.autoPlayCountdownSec) }
+    var autoPlayDismissed by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var autoPlayVisible by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var autoPlaySecondsLeft by remember(activeEpisodeKey, stream.id) { mutableIntStateOf(playerSettings.autoPlayCountdownSec) }
 
     val balancedStreams = remember(allStreams, stream.id, effectivePrefLang, initialIsLive) {
         val base = if (initialIsLive) {
@@ -376,19 +382,28 @@ internal fun WindowsEmbeddedPlayerScreen(
             preferredAudioLang = effectivePrefLang,
             preferredSubLang = playerSettings.preferredSubLang,
             onFirstFrame = {
-                scope.launch(Dispatchers.Main) { onFirstFrameRendered() }
+                scope.launch(Dispatchers.Main) {
+                    if (!episodeSwitchInProgress) {
+                        mediaReadyForEpisode = true
+                    }
+                    onFirstFrameRendered()
+                }
             },
             onTick1s = { posMs, durMs, playing ->
-                if (initialIsLive) return@WindowsMpvEngine
+                if (initialIsLive || episodeSwitchInProgress) return@WindowsMpvEngine
+                if (durMs > 0L && (playing || posMs > 0L)) {
+                    mediaReadyForEpisode = true
+                }
+                if (!mediaReadyForEpisode || durMs <= 0L) return@WindowsMpvEngine
                 val urlForSave = latestActiveStream.url
                 if (playing) {
                     trackingRefs.accumulatedPlayMs += 1_000L
                     tickSaveCounter++
                     if (tickSaveCounter % 10 == 0 && durMs > 0L) {
-                        latestOnSaveProgress(posMs, durMs, urlForSave)
+                        episodeSaveProgress(posMs, durMs, urlForSave)
                     }
                 } else if (wasPlaying && durMs > 0L) {
-                    latestOnSaveProgress(posMs, durMs, urlForSave)
+                    episodeSaveProgress(posMs, durMs, urlForSave)
                 }
                 wasPlaying = playing
 
@@ -398,7 +413,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                 ) {
                     trackingRefs.autoWatched90Triggered = true
                     trackingRefs.simklTriggered = true
-                    latestOnSaveProgress(posMs, durMs, urlForSave)
+                    episodeSaveProgress(posMs, durMs, urlForSave)
                 }
 
                 // Secondary Simkl completion check if threshold < 90%
@@ -441,13 +456,13 @@ internal fun WindowsEmbeddedPlayerScreen(
                 }
             },
             onEnded = { dur ->
-                if (initialIsLive) return@WindowsMpvEngine
-                if (dur > 0L) {
+                if (initialIsLive || episodeSwitchInProgress) return@WindowsMpvEngine
+                if (mediaReadyForEpisode && dur > 0L) {
                     trackingRefs.autoWatched90Triggered = true
-                    latestOnSaveProgress(dur, dur, latestActiveStream.url)
+                    episodeSaveProgress(dur, dur, latestActiveStream.url)
                 }
                 val upNext = latestNextEpisode
-                if (upNext != null && latestPlayerSettings.autoPlayNext && !autoPlayDismissed) {
+                if (mediaReadyForEpisode && upNext != null && latestPlayerSettings.autoPlayNext && !autoPlayDismissed) {
                     scope.launch(Dispatchers.Main) {
                         autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
                         autoPlayVisible = true
@@ -528,8 +543,8 @@ internal fun WindowsEmbeddedPlayerScreen(
         val st = engine.state.value
         val posMs = engine.currentPositionMs()
         val durMs = engine.currentDurationMs()
-        if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
-            latestOnSaveProgress(posMs, durMs, latestActiveStream.url)
+        if (!initialIsLive && !st.isLiveStream && mediaReadyForEpisode && durMs > 0L) {
+            episodeSaveProgress(posMs, durMs, latestActiveStream.url)
         }
         overlayHostRef[0]?.dispose()
         overlayHostRef[0] = null
@@ -660,8 +675,8 @@ internal fun WindowsEmbeddedPlayerScreen(
                 engine.setPaused(true)
                 val st = engine.state.value
                 val durMs = engine.currentDurationMs()
-                if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
-                    latestOnSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
+                if (!initialIsLive && !st.isLiveStream && mediaReadyForEpisode && durMs > 0L) {
+                    episodeSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
                 }
                 wakeControls()
                 true
@@ -808,8 +823,9 @@ internal fun WindowsEmbeddedPlayerScreen(
     }
 
     // Hide mouse cursor cleanly across Canvas, HostWindow, and Floating Overlay when HUD hides
-    LaunchedEffect(effectiveHudVisible, playbackState.firstFrameReady, hasFatalError) {
-        val shouldHide = !effectiveHudVisible && playbackState.firstFrameReady && !hasFatalError
+    // (always keep cursor visible while the Play Next Episode card is on screen so clicks land cleanly)
+    LaunchedEffect(effectiveHudVisible, autoPlayVisible, playbackState.firstFrameReady, hasFatalError) {
+        val shouldHide = !effectiveHudVisible && !autoPlayVisible && playbackState.firstFrameReady && !hasFatalError
         val targetCursor = if (shouldHide && hiddenCursor != null) hiddenCursor else Cursor.getDefaultCursor()
         overlayHostRef[0]?.setCursor(targetCursor)
         SwingUtilities.invokeLater {
@@ -903,19 +919,33 @@ internal fun WindowsEmbeddedPlayerScreen(
         }
     }
 
+    fun triggerWindowsEpisodeSwitch(ep: Episode) {
+        if (episodeSwitchInProgress) return
+        episodeSwitchInProgress = true
+        autoPlayVisible = false
+        autoPlayDismissed = true
+        activePopover = WinPlayerPopover.NONE
+        if (exitGuard.compareAndSet(false, true)) {
+            val durMs = engine.currentDurationMs()
+            if (!initialIsLive && mediaReadyForEpisode && durMs > 0L) {
+                episodeSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
+            }
+        }
+        engine.setPaused(true)
+        fullscreenController.restoreIfNeeded()
+        latestOnPlayEpisode(ep)
+    }
+
     // Auto-play next episode countdown
-    LaunchedEffect(autoPlayVisible) {
-        if (!autoPlayVisible || nextEpisode == null) return@LaunchedEffect
-        while (autoPlaySecondsLeft > 0 && autoPlayVisible) {
+    LaunchedEffect(autoPlayVisible, activeEpisodeKey, stream.id) {
+        val target = nextEpisode
+        if (!autoPlayVisible || target == null || episodeSwitchInProgress) return@LaunchedEffect
+        while (autoPlaySecondsLeft > 0 && autoPlayVisible && !episodeSwitchInProgress) {
             delay(1_000L)
             autoPlaySecondsLeft--
         }
-        if (autoPlayVisible) {
-            autoPlayVisible = false
-            val durMs = engine.currentDurationMs()
-            if (durMs > 0L) latestOnSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
-            fullscreenController.restoreIfNeeded()
-            latestOnPlayEpisode(nextEpisode)
+        if (autoPlayVisible && !episodeSwitchInProgress) {
+            triggerWindowsEpisodeSwitch(target)
         }
     }
 
@@ -1030,8 +1060,8 @@ internal fun WindowsEmbeddedPlayerScreen(
                         val liveNow = initialIsLive || st.isLiveStream
                         val curPos = engine.currentPositionMs()
                         val curDur = engine.currentDurationMs()
-                        if (!liveNow && curDur > 0L) {
-                            latestOnSaveProgress(curPos, curDur, latestActiveStream.url)
+                        if (!liveNow && mediaReadyForEpisode && curDur > 0L) {
+                            episodeSaveProgress(curPos, curDur, latestActiveStream.url)
                         }
                         activePopover = WinPlayerPopover.NONE
                         onRememberStream(chosen)
@@ -1043,12 +1073,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                     },
                     onAutoTestServers = { restartAutoServerSearch() },
                     onPlayEpisode = { ep ->
-                        val curDur = engine.currentDurationMs()
-                        if (curDur > 0L) latestOnSaveProgress(engine.currentPositionMs(), curDur, latestActiveStream.url)
-                        activePopover = WinPlayerPopover.NONE
-                        autoPlayVisible = false
-                        fullscreenController.restoreIfNeeded()
-                        latestOnPlayEpisode(ep)
+                        triggerWindowsEpisodeSwitch(ep)
                     },
                     onCancelAutoPlay = {
                         autoPlayDismissed = true
@@ -1108,8 +1133,8 @@ internal fun WindowsEmbeddedPlayerScreen(
             if (exitGuard.compareAndSet(false, true)) {
                 val st = engine.state.value
                 val durMs = engine.currentDurationMs()
-                if (!initialIsLive && !st.isLiveStream && durMs > 0L) {
-                    latestOnSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
+                if (!initialIsLive && !st.isLiveStream && mediaReadyForEpisode && durMs > 0L) {
+                    episodeSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
                 }
             }
             engine.dispose()

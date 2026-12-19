@@ -36,12 +36,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.ref }}
 
       - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "20"
           cache: "npm"
@@ -63,7 +63,7 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.ref }}
 
@@ -77,14 +77,14 @@ jobs:
           fi
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "17"
           cache: "gradle"
 
       - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "20"
 
@@ -127,7 +127,7 @@ jobs:
           echo "Verified macOS updater Ed25519 signature (public key: ${PUB_KEY})"
 
       - name: Upload macOS release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: andromeda-macos
           if-no-files-found: error
@@ -145,7 +145,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.ref }}
 
@@ -160,14 +160,14 @@ jobs:
           }
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "17"
           cache: "gradle"
 
       - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "20"
 
@@ -208,13 +208,24 @@ jobs:
           }
 
       - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: andromeda-windows
           if-no-files-found: error
           path: |
             dist/Andromeda-Windows-Setup.exe
             dist/Andromeda-Windows-Setup.exe.sig
+
+      - name: Stop Gradle daemon & clear cache locks before cache save
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path .\gradlew.bat) { .\gradlew.bat --stop }
+          Start-Sleep -Seconds 2
+          $gradleCaches = Join-Path $env:USERPROFILE ".gradle\caches"
+          if (Test-Path $gradleCaches) {
+            Get-ChildItem -Path $gradleCaches -Include "*.lock", "gc.properties" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          }
 
   # ---------------------------------------------------------------------------
   # 4. Build Android TV Signed Release APK (`Andromeda-TV.apk` permanent filename)
@@ -225,7 +236,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.ref }}
 
@@ -247,14 +258,14 @@ jobs:
           fi
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "17"
           cache: "gradle"
 
       - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "20"
 
@@ -322,7 +333,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/andromeda-release.jks"
 
       - name: Upload Android TV release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: andromeda-android-tv
           if-no-files-found: error
@@ -337,17 +348,17 @@ jobs:
     needs: [verify-cloud-api, build-macos, build-windows, build-android-tv]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.ref }}
 
       - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "20"
 
       - name: Download macOS, Windows & Android TV artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -473,7 +484,7 @@ jobs:
           echo "Verified live cloud manifest at ${BASE}/releases/latest.json (versionCode=${LIVE_CODE})"
 
       - name: Upload latest.json artifact for Download Website Pages deploy
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: andromeda-latest-manifest
           if-no-files-found: error
@@ -491,12 +502,12 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.ref }}
 
       - name: Download newly generated latest.json
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: andromeda-latest-manifest
           path: _manifest
@@ -508,10 +519,10 @@ jobs:
           cp _manifest/latest.json _site/latest.json
 
       - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
@@ -520,4 +531,4 @@ jobs:
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

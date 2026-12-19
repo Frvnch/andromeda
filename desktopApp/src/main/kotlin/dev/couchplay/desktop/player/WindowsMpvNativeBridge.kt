@@ -1268,7 +1268,7 @@ internal class WindowsMpvEngine(
                             }
                         }
 
-                        // Automatically pre-select remembered subtitle language once tracks load
+                        // Automatically apply remembered subtitle language or explicitly keep subtitles OFF by default
                         if (!autoSelectedSubForCurrentFile && subTracks.isNotEmpty()) {
                             autoSelectedSubForCurrentFile = true
                             val prefSub = preferredSubLang.trim().lowercase()
@@ -1282,11 +1282,23 @@ internal class WindowsMpvEngine(
                                         l.contains("en") || l.contains("english") || l.contains("anglais")
                                     }
                                 }
-                                if (desiredSub != null && !desiredSub.selected) {
-                                    mpv.mpv_set_property_string(ctx, "sid", desiredSub.id.toString())
+                                if (desiredSub != null) {
+                                    if (!desiredSub.selected) {
+                                        mpv.mpv_set_property_string(ctx, "sid", desiredSub.id.toString())
+                                        lastTrackListJson = ""
+                                        tracksDirty = true
+                                    }
+                                } else if (subTracks.any { it.selected }) {
+                                    // Next episode lacks a track in the remembered language -> leave subtitles safely OFF
+                                    mpv.mpv_set_property_string(ctx, "sid", "no")
                                     lastTrackListJson = ""
                                     tracksDirty = true
                                 }
+                            } else if (subTracks.any { it.selected }) {
+                                // Default OFF: disable any MKV default/forced subtitle track automatically enabled by mpv
+                                mpv.mpv_set_property_string(ctx, "sid", "no")
+                                lastTrackListJson = ""
+                                tracksDirty = true
                             }
                         }
                     }

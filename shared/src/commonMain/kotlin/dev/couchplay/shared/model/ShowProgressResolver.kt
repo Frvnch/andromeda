@@ -75,6 +75,7 @@ object ShowProgressResolver {
         allProgress: List<WatchProgress>,
         watchedIndex: WatchedIndex,
         todayIso: String = localDateIsoToday(),
+        simklConnected: Boolean = false,
     ): ShowProgressResolution {
         val item = detail.item
         val matchingProgress = allProgress
@@ -82,7 +83,8 @@ object ShowProgressResolver {
             .sortedByDescending { it.updatedAtMs }
 
         if (item.type == MediaType.MOVIE) {
-            val completedLocal = matchingProgress.any { it.completed || it.previouslyWatched }
+            // When Simkl is connected, Simkl (watchedIndex) is the sole source of truth for watched status.
+            val completedLocal = if (simklConnected) false else matchingProgress.any { it.completed || it.previouslyWatched }
             val activeRewatch = matchingProgress.firstOrNull { it.isRewatch && !it.completed }
             val isFullyWatched = !item.isUnreleased && (watchedIndex.isWatched(item) || completedLocal)
             if (activeRewatch != null) {
@@ -115,9 +117,11 @@ object ShowProgressResolver {
         val simklHistory = watchedIndex.showHistoryFor(item)
         val rawWatched = LinkedHashSet<EpisodeKey>()
         rawWatched.addAll(watchedIndex.watchedEpisodesFor(item))
-        for (wp in matchingProgress) {
-            if ((wp.completed || wp.previouslyWatched) && wp.season > 0 && wp.episode > 0) {
-                rawWatched.add(EpisodeKey(wp.season, wp.episode))
+        if (!simklConnected) {
+            for (wp in matchingProgress) {
+                if ((wp.completed || wp.previouslyWatched) && wp.season > 0 && wp.episode > 0) {
+                    rawWatched.add(EpisodeKey(wp.season, wp.episode))
+                }
             }
         }
 

@@ -127,6 +127,7 @@ fun DetailScreen(
     torBoxUnavailable: Boolean = false,
     preferredQuality: String = "1080p",
     preferredLanguage: String = "en",
+    simklConnected: Boolean = false,
     availableLanguages: AvailableLanguagesInfo = AvailableLanguagesInfo(),
     allProgress: List<WatchProgress> = emptyList(),
     getProgress: (String, Int, Int) -> WatchProgress?,
@@ -163,11 +164,12 @@ fun DetailScreen(
     val isOverlayBlocking = focusTrapRegistry.hasRootBlockingOverlay
     val item = detail.item
 
-    val progressResolution = remember(detail, allProgress, watchedIndex) {
+    val progressResolution = remember(detail, allProgress, watchedIndex, simklConnected) {
         ShowProgressResolver.resolve(
             detail = detail,
             allProgress = allProgress,
             watchedIndex = watchedIndex,
+            simklConnected = simklConnected,
         )
     }
 
@@ -738,7 +740,7 @@ fun DetailScreen(
                             val epProg = episodeProgressMap[EpisodeKey(ep.season, ep.episode)]
                                 ?: getProgress(item.canonicalKey(), ep.season, ep.episode)
                             val epWatched = EpisodeKey(ep.season, ep.episode) in progressResolution.watchedEpisodeKeys ||
-                                epProg?.completed == true
+                                (!simklConnected && epProg?.completed == true)
                             Box(modifier = Modifier.padding(horizontal = 48.dp, vertical = 5.dp)) {
                                 EpisodeRow(
                                     episode = ep,

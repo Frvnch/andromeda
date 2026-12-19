@@ -328,10 +328,20 @@ fun AndroidMedia3Player(
     var seekPreview by remember { mutableStateOf<SeekPreviewState?>(null) }
     val seekAccelerator = remember { PlayerSeekAccelerator() }
 
+    val activeEpisodeKey = "${item.canonicalKey()}:S${season}E${episode}"
+    val latestActiveEpisodeKey by rememberUpdatedState(activeEpisodeKey)
+    val loadedEpisodeKeyRef = remember { AtomicReference<String?>(null) }
+    val loadedSaveProgressRef = remember { AtomicReference(onSaveProgress) }
+
+    val initialSubsOff = remember(item.canonicalKey(), season, episode, playerSettings.preferredSubLang) {
+        val pref = playerSettings.preferredSubLang.trim()
+        pref.isBlank() || pref.equals("off", ignoreCase = true) || pref.equals("none", ignoreCase = true)
+    }
+
     var audioTracks by remember { mutableStateOf<List<TrackUiItem>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<TrackUiItem>>(emptyList()) }
-    var subtitlesDisabled by remember { mutableStateOf(false) }
-    var userExplicitlyDisabledSubtitles by remember { mutableStateOf(false) }
+    var subtitlesDisabled by remember(item.canonicalKey(), season, episode, initialSubsOff) { mutableStateOf(initialSubsOff) }
+    var userExplicitlyDisabledSubtitles by remember(item.canonicalKey(), season, episode, initialSubsOff) { mutableStateOf(initialSubsOff) }
     val autoAudioAppliedStreamRef = remember { AtomicReference<String?>(null) }
 
     // Automatically mark watched once playback reaches 90% of total duration (guarded per session).
@@ -340,9 +350,9 @@ fun AndroidMedia3Player(
     val nextEpisode = remember(detail, season, episode) {
         findNextEpisode(detail, season, episode)
     }
-    var autoPlayDismissed by remember(stream.id, season, episode) { mutableStateOf(false) }
-    var autoPlayVisible by remember { mutableStateOf(false) }
-    var autoPlaySecondsLeft by remember { mutableIntStateOf(playerSettings.autoPlayCountdownSec) }
+    var autoPlayDismissed by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var autoPlayVisible by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var autoPlaySecondsLeft by remember(activeEpisodeKey, stream.id) { mutableIntStateOf(playerSettings.autoPlayCountdownSec) }
     val rootFocus = remember { FocusRequester() }
     val hudFocusRequesters = remember {
         PlayerHudControlId.entries.associateWith { FocusRequester() }
@@ -524,6 +534,7 @@ fun AndroidMedia3Player(
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setPreferredAudioLanguages(*preferredAudioLangs.toTypedArray())
                     .setPreferredTextLanguages(*allowedSubLangs.toTypedArray())
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, initialSubsOff)
                     .build()
                 playbackParameters = PlaybackParameters(if (initialIsLive) 1.0f else playerSettings.defaultSpeed)
             }
@@ -722,6 +733,13 @@ fun AndroidMedia3Player(
         val preferredAudioLangs = AudioLanguageFilter.preferredAudioLanguageCodes(
             playerSettings.preferredAudioLang.ifBlank { preferredLanguage },
         )
+        // Clear loaded-episode guard BEFORE calling setMediaItem so stopping Episode N
+        // can never emit a stale tail timestamp against Episode N+1's save callback.
+        loadedEpisodeKeyRef.set(null)
+        currentPosMs = if (initialIsLive) 0L else startPositionMs.coerceAtLeast(0L)
+        durationMs = 0L
+        autoPlayVisible = false
+        loadedSaveProgressRef.set(onSaveProgress)
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .setPreferredAudioLanguages(*preferredAudioLangs.toTypedArray())
@@ -740,6 +758,7 @@ fun AndroidMedia3Player(
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 Log.i(PLAYER_LOG_TAG, "First video frame rendered stream=${latestStream.id}")
+                loadedEpisodeKeyRef.set(latestActiveEpisodeKey)
                 hasRenderedFirstFrame = true
                 connectedStreamUrlRef.set(latestStream.url)
                 latestOnFirstFrameRendered()
@@ -756,14 +775,17 @@ fun AndroidMedia3Player(
                         }
                     }
                 }
-                if (!latestIsLive && !playing && exoPlayer.duration > 0L) {
-                    latestOnSaveProgress(exoPlayer.currentPosition, exoPlayer.duration, latestStream.url)
+                if (!latestIsLive && !playing && exoPlayer.duration > 0L &&
+                    loadedEpisodeKeyRef.get() == latestActiveEpisodeKey
+                ) {
+                    loadedSaveProgressRef.get()(exoPlayer.currentPosition, exoPlayer.duration, latestStream.url)
                 }
             }
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = (state == Player.STATE_BUFFERING)
                 if (state == Player.STATE_READY) {
+                    loadedEpisodeKeyRef.set(latestActiveEpisodeKey)
                     connectedStreamUrlRef.set(latestStream.url)
                     if (latestIsLive) {
                         exoPlayer.playbackParameters = PlaybackParameters(1.0f)
@@ -806,10 +828,12 @@ fun AndroidMedia3Player(
                         }
                     } else {
                         val dur = exoPlayer.duration.coerceAtLeast(0L)
-                        if (dur > 0L) {
-                            latestOnSaveProgress(dur, dur, latestStream.url)
+                        if (dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
+                            loadedSaveProgressRef.get()(dur, dur, latestStream.url)
                         }
-                        if (nextEp != null && latestPlayerSettings.autoPlayNext && !latestAutoPlayDismissed) {
+                        if (loadedEpisodeKeyRef.get() == latestActiveEpisodeKey &&
+                            nextEp != null && latestPlayerSettings.autoPlayNext && !latestAutoPlayDismissed
+                        ) {
                             autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
                             autoPlayVisible = true
                         }
@@ -953,7 +977,10 @@ fun AndroidMedia3Player(
         onDispose {
             val pos = exoPlayer.currentPosition
             val dur = exoPlayer.duration
-            if (!latestIsLive && dur > 0L) latestOnSaveProgress(pos, dur, latestStream.url)
+            if (!latestIsLive && dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
+                loadedSaveProgressRef.get()(pos, dur, latestStream.url)
+            }
+            loadedEpisodeKeyRef.set(null)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -997,11 +1024,14 @@ fun AndroidMedia3Player(
                 continue
             }
 
+            // Never emit progress, 90% completion, or AutoPlay Next while transitioning between episodes
+            if (loadedEpisodeKeyRef.get() != activeEpisodeKey) continue
+
             if (currentPosMs != pos) currentPosMs = pos
             if (durationMs != dur) durationMs = dur
             if (exoPlayer.isPlaying) {
                 tickCount++
-                if (tickCount % 10 == 0 && dur > 0L) latestOnSaveProgress(pos, dur, latestStream.url)
+                if (tickCount % 10 == 0 && dur > 0L) loadedSaveProgressRef.get()(pos, dur, latestStream.url)
             }
 
             // Auto-mark watched (local + cloud + Simkl) once playback reaches 90% of total duration
@@ -1009,7 +1039,7 @@ fun AndroidMedia3Player(
                 dur >= 30_000L && (pos.toFloat() / dur.toFloat()) >= 0.90f
             ) {
                 autoWatchedTriggeredForSession = true
-                latestOnSaveProgress(pos, dur, latestStream.url)
+                loadedSaveProgressRef.get()(pos, dur, latestStream.url)
             }
 
             val creditsStart = effectiveCreditsStartMs(latestSegments, dur)
@@ -1078,7 +1108,9 @@ fun AndroidMedia3Player(
         val clampedTarget = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
         exoPlayer.seekTo(clampedTarget)
         currentPosMs = clampedTarget
-        if (dur > 0L) latestOnSaveProgress(clampedTarget, dur, latestStream.url)
+        if (dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
+            loadedSaveProgressRef.get()(clampedTarget, dur, latestStream.url)
+        }
         seekPreview = SeekPreviewState(
             icon = if (direction < 0) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
             deltaLabel = step.badgeLabel,
@@ -1151,8 +1183,8 @@ fun AndroidMedia3Player(
             exoPlayer.pause()
         }
         val dur = exoPlayer.duration.coerceAtLeast(0L)
-        if (!latestIsLive && dur > 0L) {
-            latestOnSaveProgress(exoPlayer.currentPosition.coerceAtLeast(0L), dur, latestStream.url)
+        if (!latestIsLive && dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
+            loadedSaveProgressRef.get()(exoPlayer.currentPosition.coerceAtLeast(0L), dur, latestStream.url)
         }
         hudVisible = true
         hudInteractionTick++

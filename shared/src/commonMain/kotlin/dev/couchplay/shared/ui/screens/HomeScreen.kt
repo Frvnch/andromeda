@@ -169,6 +169,7 @@ fun HomeScreen(
     onPlayTrailer: (MediaItem, String) -> Unit,
     onResumeProgress: (WatchProgress) -> Unit,
     onRemoveContinueWatching: (WatchProgress) -> Unit = {},
+    onRemoveSimklWatching: (SimklWatchingShow) -> Unit = {},
     onReshuffleRecommendations: () -> Unit = {},
     onUpdatePreferences: (UserPreferences) -> Unit = {},
     onOpenCategoryMore: (CategoryGridSpec) -> Unit = {},
@@ -176,10 +177,11 @@ fun HomeScreen(
     onOpenSimklSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val unifiedWatching = remember(continueWatching, simklWatchingShows, simklConnected) {
+    val unifiedWatching = remember(continueWatching, simklWatchingShows, simklConnected, preferences.dismissedContinueWatching) {
         val entries = ArrayList<HomeWatchingEntry>()
         val seenIds = HashSet<String>()
         val seenTitles = HashSet<String>()
+        val dismissed = preferences.dismissedContinueWatching
 
         continueWatching.forEach { wp ->
             entries.add(HomeWatchingEntry.Local(wp))
@@ -195,6 +197,13 @@ fun HomeScreen(
                 .filter { it.hasUnwatchedEpisodes }
                 .forEach { show ->
                     val media = show.toMediaItem()
+                    val normTitle = show.title.lowercase().replace(Regex("[^a-z0-9]"), "")
+                    val isDismissed = media.canonicalKey() in dismissed ||
+                        "simkl_${show.simklId}" in dismissed ||
+                        (!show.imdbId.isNullOrBlank() && show.imdbId in dismissed) ||
+                        (!show.tmdbId.isNullOrBlank() && "tmdb:${show.tmdbId}" in dismissed) ||
+                        (normTitle.length >= 3 && "title:$normTitle" in dismissed)
+                    if (isDismissed) return@forEach
                     val duplicate = media.canonicalKey() in seenIds ||
                         (!show.imdbId.isNullOrBlank() && show.imdbId in seenIds) ||
                         (!show.tmdbId.isNullOrBlank() && "tmdb:${show.tmdbId}" in seenIds) ||
@@ -437,7 +446,7 @@ fun HomeScreen(
                                                 viewStateStore.recordClickedCard(pageKey, cardKey)
                                                 onOpenDetail(entry.item)
                                             },
-                                            onRemove = null,
+                                            onRemove = { onRemoveSimklWatching(entry.show) },
                                         )
                                     }
                                 }

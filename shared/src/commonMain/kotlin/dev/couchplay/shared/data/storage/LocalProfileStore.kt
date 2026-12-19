@@ -324,17 +324,34 @@ class LocalProfileStore(
                         } else {
                             state.playerSettings
                         },
-                        preferences = if (forceOverwrite || snapshot.preferences.updatedAtMs > state.preferences.updatedAtMs) {
-                            snapshot.preferences
-                        } else {
-                            state.preferences
+                        preferences = run {
+                            val basePrefs = if (forceOverwrite || snapshot.preferences.updatedAtMs > state.preferences.updatedAtMs) {
+                                snapshot.preferences
+                            } else {
+                                state.preferences
+                            }
+                            // Always merge Continue Watching dismissal tombstones by latest timestamp so a removed
+                            // title never resurrects from stale cloud/local snapshots.
+                            val mergedDismissed = LinkedHashMap(state.preferences.dismissedContinueWatching)
+                            snapshot.preferences.dismissedContinueWatching.forEach { (k, ts) ->
+                                val prev = mergedDismissed[k] ?: 0L
+                                if (ts > prev) mergedDismissed[k] = ts
+                            }
+                            basePrefs.copy(dismissedContinueWatching = mergedDismissed)
                         },
-                        progress = if (forceOverwrite) {
-                            snapshot.progress.filterNot { isLiveSportsProgress(it) }
-                        } else if (snapshot.progress.isNotEmpty()) {
-                            mergeWatchProgressLists(state.progress, snapshot.progress)
-                        } else {
-                            state.progress.filterNot { isLiveSportsProgress(it) }
+                        progress = run {
+                            val mergedDismissed = LinkedHashMap(state.preferences.dismissedContinueWatching)
+                            snapshot.preferences.dismissedContinueWatching.forEach { (k, ts) ->
+                                val prev = mergedDismissed[k] ?: 0L
+                                if (ts > prev) mergedDismissed[k] = ts
+                            }
+                            if (forceOverwrite) {
+                                snapshot.progress.filterNot { isLiveSportsProgress(it) || isProgressDismissed(it, mergedDismissed) }
+                            } else if (snapshot.progress.isNotEmpty()) {
+                                mergeWatchProgressLists(state.progress, snapshot.progress, mergedDismissed)
+                            } else {
+                                state.progress.filterNot { isLiveSportsProgress(it) || isProgressDismissed(it, mergedDismissed) }
+                            }
                         },
                         simkl = if (forceOverwrite || snapshot.simkl.updatedAtMs > state.simkl.updatedAtMs) {
                             snapshot.simkl
@@ -573,13 +590,16 @@ class LocalProfileStore(
     }
 
     override fun getContinueWatching(): List<WatchProgress> {
-        val all = _activeProfileState.value.progress
+        val state = _activeProfileState.value
+        val all = state.progress
+        val dismissed = state.preferences.dismissedContinueWatching
         val seenSeries = HashSet<String>()
         val result = ArrayList<WatchProgress>()
         for (p in all.sortedByDescending { it.updatedAtMs }) {
             if (isLiveSportsProgress(p)) continue
             if (p.completed) continue
-            if (!p.isRewatch && p.positionMs < 5_000L) continue
+            if (!p.isRewatch && p.positionMs < MIN_CONTINUE_WATCHING_MS) continue
+            if (isProgressDismissed(p, dismissed)) continue
             if (p.mediaType == MediaType.SERIES) {
                 if (!seenSeries.add(p.canonicalId)) continue
             }
@@ -611,13 +631,28 @@ class LocalProfileStore(
     override fun getAllProgressForItem(item: MediaItem): List<WatchProgress> =
         _activeProfileState.value.progress.filter { ShowProgressResolver.matchesProgress(it, item) }
 
+    private fun isProgressDismissed(wp: WatchProgress, dismissed: Map<String, Long>): Boolean {
+        if (dismissed.isEmpty() || wp.completed) return false
+        val keys = buildList {
+            if (wp.canonicalId.isNotBlank()) add(wp.canonicalId)
+            wp.imdbId?.takeIf { it.isNotBlank() }?.let { add(it) }
+            wp.tmdbId?.takeIf { it.isNotBlank() }?.let { add("tmdb:$it") }
+            val normTitle = wp.title.lowercase().replace(Regex("[^a-z0-9]"), "")
+            if (normTitle.length >= 3) add("title:$normTitle")
+        }
+        val maxDismissedAt = keys.mapNotNull { dismissed[it] }.maxOrNull() ?: return false
+        return maxDismissedAt >= wp.updatedAtMs
+    }
+
     private fun mergeWatchProgressLists(
         local: List<WatchProgress>,
         remote: List<WatchProgress>,
+        dismissed: Map<String, Long> = emptyMap(),
     ): List<WatchProgress> {
         val merged = LinkedHashMap<String, WatchProgress>()
         for (wp in (local + remote)) {
             if (isLiveSportsProgress(wp)) continue
+            if (isProgressDismissed(wp, dismissed)) continue
             val key = wp.itemProgressKey()
             val prev = merged[key]
             if (prev == null) {
@@ -896,6 +931,8 @@ class LocalProfileStore(
                 "$cleanBase/$BUILTIN_TMDB_FR_CONFIG_SEGMENT"
             }
         }
+
+        const val MIN_CONTINUE_WATCHING_MS = 180_000L
 
         fun isLiveSportsCanonicalId(canonicalId: String): Boolean =
             canonicalId.startsWith("sports::", ignoreCase = true) ||

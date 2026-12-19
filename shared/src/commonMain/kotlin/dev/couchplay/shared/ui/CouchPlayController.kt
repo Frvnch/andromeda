@@ -2870,8 +2870,9 @@ class CouchPlayController(
         episode: Int,
         episodeTitle: String,
         startPositionMs: Long = 0L,
+        allowReplaceInFlight: Boolean = false,
     ) {
-        if (isPlaybackLaunchInFlight()) return
+        if (!allowReplaceInFlight && isPlaybackLaunchInFlight()) return
         val reqId = beginPlaybackLaunch(
             item = item,
             season = season,
@@ -3273,6 +3274,7 @@ class CouchPlayController(
             episode = ep.episode,
             episodeTitle = ep.title,
             startPositionMs = 0L,
+            allowReplaceInFlight = true,
         )
     }
 
@@ -3412,6 +3414,43 @@ class CouchPlayController(
         }
     }
 
+    private fun continueWatchingTombstoneKeys(
+        canonicalId: String,
+        imdbId: String?,
+        tmdbId: String?,
+        title: String,
+    ): List<String> = buildList {
+        if (canonicalId.isNotBlank()) add(canonicalId)
+        imdbId?.takeIf { it.isNotBlank() }?.let { add(it) }
+        tmdbId?.takeIf { it.isNotBlank() }?.let { add("tmdb:$it") }
+        val normTitle = title.lowercase().replace(Regex("[^a-z0-9]"), "")
+        if (normTitle.length >= 3) add("title:$normTitle")
+    }
+
+    private suspend fun recordContinueWatchingDismissal(keys: List<String>) {
+        if (keys.isEmpty()) return
+        val now = currentTimeMillis()
+        val curPrefs = activeProfileState.value.preferences
+        val updated = LinkedHashMap(curPrefs.dismissedContinueWatching)
+        keys.forEach { updated[it] = now }
+        // Keep map bounded to the 200 most recent dismissals
+        val trimmed = if (updated.size > 200) {
+            updated.entries.sortedByDescending { it.value }.take(200).associate { it.key to it.value }
+        } else {
+            updated
+        }
+        store.updateUserPreferences(curPrefs.copy(dismissedContinueWatching = trimmed))
+    }
+
+    private suspend fun clearContinueWatchingDismissal(keys: List<String>) {
+        if (keys.isEmpty()) return
+        val curPrefs = activeProfileState.value.preferences
+        if (keys.none { it in curPrefs.dismissedContinueWatching }) return
+        val updated = LinkedHashMap(curPrefs.dismissedContinueWatching)
+        keys.forEach { updated.remove(it) }
+        store.updateUserPreferences(curPrefs.copy(dismissedContinueWatching = updated))
+    }
+
     fun saveWatchProgress(
         item: MediaItem,
         season: Int,
@@ -3427,14 +3466,25 @@ class CouchPlayController(
         val clampedPos = positionMs.coerceIn(0L, durationMs)
         val pct = clampedPos.toFloat() / durationMs.toFloat()
         val reachedThreshold = durationMs >= 30_000L && pct >= 0.90f
+        val simklConnected = activeProfileState.value.simkl.connected
         val allItemProgress = store.getAllProgressForItem(item)
         val existing = store.getProgressForItem(item, season, episode)
         val activeRewatchRows = allItemProgress.filter { it.isRewatch && !it.completed }
         val activeRewatchStart = activeRewatchRows.maxOfOrNull { it.rewatchStartedAtMs } ?: 0L
-        val activelyRewatchingCompleted = existing?.completed == true && !reachedThreshold && clampedPos >= 5_000L
+        val activelyRewatchingCompleted = !simklConnected &&
+            existing?.completed == true &&
+            !reachedThreshold &&
+            clampedPos >= LocalProfileStore.MIN_CONTINUE_WATCHING_MS
         val inRewatchSession = (existing?.isRewatch == true && !existing.completed) ||
             activeRewatchStart > 0L ||
             activelyRewatchingCompleted
+
+        // Enforce 3-minute (180s) minimum playback threshold before adding/persisting Continue Watching.
+        // Exiting playback before 180s leaves Continue Watching completely untouched.
+        if (!reachedThreshold && !inRewatchSession && clampedPos < LocalProfileStore.MIN_CONTINUE_WATCHING_MS) {
+            return
+        }
+
         val effectiveRewatchStart = if (inRewatchSession) {
             existing?.rewatchStartedAtMs?.takeIf { it > 0L } ?: activeRewatchStart.takeIf { it > 0L } ?: currentTimeMillis()
         } else {
@@ -3443,20 +3493,33 @@ class CouchPlayController(
         val completed = if (inRewatchSession) {
             reachedThreshold
         } else {
-            reachedThreshold || (existing?.completed == true)
+            reachedThreshold || (!simklConnected && existing?.completed == true)
         }
-        val previouslyWatched = (existing?.previouslyWatched == true) ||
-            (existing?.completed == true) ||
+        val previouslyWatched = if (simklConnected) {
             inRewatchSession
+        } else {
+            (existing?.previouslyWatched == true) || (existing?.completed == true) || inRewatchSession
+        }
         val stillRewatchingThisRow = inRewatchSession && !reachedThreshold
         val canonicalKey = existing?.canonicalId ?: activeRewatchRows.firstOrNull()?.canonicalId ?: item.canonicalKey()
+        val tombstoneKeys = continueWatchingTombstoneKeys(
+            canonicalId = canonicalKey,
+            imdbId = item.imdbId ?: existing?.imdbId,
+            tmdbId = item.tmdbId ?: existing?.tmdbId,
+            title = item.title,
+        )
         scope.launch {
+            // Active playback past 3 minutes clears any prior Continue Watching dismissal for this title.
+            if (!reachedThreshold && clampedPos >= LocalProfileStore.MIN_CONTINUE_WATCHING_MS) {
+                clearContinueWatchingDismissal(tombstoneKeys)
+            }
+
             // If rewatching a TV show and user started a different episode than the queued rewatch seed,
             // retire the stale uncompleted seed row so Continue Watching tracks only the active episode.
             if (inRewatchSession && item.type == MediaType.SERIES && season > 0 && episode > 0) {
                 for (row in activeRewatchRows) {
                     if (row.season != season || row.episode != episode) {
-                        if (row.previouslyWatched) {
+                        if (!simklConnected && row.previouslyWatched) {
                             store.upsertProgress(
                                 row.copy(
                                     isRewatch = false,
@@ -3472,28 +3535,34 @@ class CouchPlayController(
                 }
             }
 
-            store.upsertProgress(
-                WatchProgress(
-                    canonicalId = canonicalKey,
-                    mediaType = item.type,
-                    title = item.title,
-                    episodeTitle = episodeTitle,
-                    season = season,
-                    episode = episode,
-                    posterUrl = item.posterUrl ?: existing?.posterUrl,
-                    backdropUrl = item.backdropUrl ?: existing?.backdropUrl,
-                    positionMs = clampedPos,
-                    durationMs = durationMs,
-                    completed = completed,
-                    isRewatch = stillRewatchingThisRow,
-                    rewatchStartedAtMs = effectiveRewatchStart,
-                    previouslyWatched = previouslyWatched,
-                    sourceId = item.sourceId,
-                    streamUrlHint = streamUrl,
-                    imdbId = item.imdbId ?: existing?.imdbId,
-                    tmdbId = item.tmdbId ?: existing?.tmdbId,
-                ),
-            )
+            // When Simkl is connected and the item reached 90% completion, do NOT write watched flags
+            // to Andromeda's backend — Simkl is the sole source of truth for watched status.
+            if (simklConnected && reachedThreshold) {
+                store.removeProgress(canonicalKey, season, episode)
+            } else {
+                store.upsertProgress(
+                    WatchProgress(
+                        canonicalId = canonicalKey,
+                        mediaType = item.type,
+                        title = item.title,
+                        episodeTitle = episodeTitle,
+                        season = season,
+                        episode = episode,
+                        posterUrl = item.posterUrl ?: existing?.posterUrl,
+                        backdropUrl = item.backdropUrl ?: existing?.backdropUrl,
+                        positionMs = clampedPos,
+                        durationMs = durationMs,
+                        completed = completed,
+                        isRewatch = stillRewatchingThisRow,
+                        rewatchStartedAtMs = effectiveRewatchStart,
+                        previouslyWatched = previouslyWatched,
+                        sourceId = item.sourceId,
+                        streamUrlHint = streamUrl,
+                        imdbId = item.imdbId ?: existing?.imdbId,
+                        tmdbId = item.tmdbId ?: existing?.tmdbId,
+                    ),
+                )
+            }
 
             // When an episode finishes (>= 90%) during an active TV show rewatch, advance the rewatch
             // session cleanly to the next aired regular episode (or complete the rewatch after the finale).
@@ -3527,7 +3596,9 @@ class CouchPlayController(
                     )
                 }
             }
-            scheduleCloudBackup()
+            if (!(simklConnected && reachedThreshold && !inRewatchSession)) {
+                scheduleCloudBackup()
+            }
         }
         if (reachedThreshold) {
             val sessionKey = "${playbackSessionSeq}:${item.canonicalKey()}:S${season}E${episode}"
@@ -3642,9 +3713,15 @@ class CouchPlayController(
         if (!simkl.connected) return
         val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle) ?: return
         simklManager.markWatched(candidate)
+        simklManager.syncWatchingNow()
     }
 
     fun combinedWatchedIndex(): WatchedIndex {
+        // When Simkl is connected, Simkl is the single source of truth for watched status.
+        // Never union-merge stale local/Andromeda watched flags so manual unchecks in Simkl are honored.
+        if (activeProfileState.value.simkl.connected) {
+            return simklCompletedIndex.value
+        }
         val progress = activeProfileState.value.progress.filterNot { LocalProfileStore.isLiveSportsProgress(it) }
         val localCompletedMovies = progress
             .filter { (it.completed || it.previouslyWatched) && it.mediaType == MediaType.MOVIE }
@@ -3675,7 +3752,7 @@ class CouchPlayController(
                     lastEpisode = maxEp?.episode ?: 0,
                 )
             }
-        return simklCompletedIndex.value + WatchedIndex.fromRecords(localCompletedMovies, localShowHistories)
+        return WatchedIndex.fromRecords(localCompletedMovies, localShowHistories)
     }
 
     fun getContinueWatching(): List<WatchProgress> = store.getContinueWatching()
@@ -3686,33 +3763,67 @@ class CouchPlayController(
 
     fun removeLocalFromCurrentlyWatching(wp: WatchProgress) {
         scope.launch {
+            val normTitle = SimklClient.normalizeTitle(wp.title)
+            val allMatching = activeProfileState.value.progress.filter { p ->
+                p.canonicalId == wp.canonicalId ||
+                    (!wp.imdbId.isNullOrBlank() && (p.imdbId == wp.imdbId || p.canonicalId == wp.imdbId)) ||
+                    (!wp.tmdbId.isNullOrBlank() && (p.tmdbId == wp.tmdbId || p.canonicalId == "tmdb:${wp.tmdbId}")) ||
+                    (normTitle.length >= 3 && SimklClient.normalizeTitle(p.title) == normTitle)
+            }
             if (wp.isRewatch) {
                 store.clearRewatch(wp.canonicalId)
             } else {
+                allMatching.map { it.canonicalId }.distinct().forEach { cid ->
+                    store.removeProgress(cid)
+                }
                 store.removeProgress(wp.canonicalId)
+            }
+            recordContinueWatchingDismissal(
+                continueWatchingTombstoneKeys(wp.canonicalId, wp.imdbId, wp.tmdbId, wp.title),
+            )
+            // If Simkl is connected and also lists this show in Currently Watching, dismiss it there too
+            // so it cannot immediately reappear from Simkl re-hydration.
+            if (activeProfileState.value.simkl.connected) {
+                val matchingSimkl = simklWatchingShows.value.firstOrNull { show ->
+                    (!show.imdbId.isNullOrBlank() && (show.imdbId == wp.imdbId || show.imdbId == wp.canonicalId)) ||
+                        (!show.tmdbId.isNullOrBlank() && (show.tmdbId == wp.tmdbId || "tmdb:${show.tmdbId}" == wp.canonicalId)) ||
+                        (normTitle.length >= 3 && show.normalizedTitle == normTitle)
+                }
+                if (matchingSimkl != null) {
+                    simklManager.removeFromCurrentlyWatching(matchingSimkl)
+                }
             }
             scheduleCloudBackup()
             _statusBanner.value = if (isUiFrench()) {
-                "« ${wp.title} » retiré de En cours de lecture"
+                "« ${wp.title} » retiré de Reprendre la lecture"
             } else {
-                "Removed \"${wp.title}\" from Currently Watching"
+                "Removed \"${wp.title}\" from Continue Watching"
             }
         }
     }
 
     fun removeSimklFromCurrentlyWatching(show: SimklWatchingShow) {
         scope.launch {
-            val matchingLocal = store.getContinueWatching().filter { wp ->
+            val matchingLocal = activeProfileState.value.progress.filter { wp ->
                 (!show.imdbId.isNullOrBlank() && (wp.imdbId == show.imdbId || wp.canonicalId == show.imdbId)) ||
                     wp.canonicalId == "simkl_${show.simklId}" ||
                     (!show.tmdbId.isNullOrBlank() && (wp.tmdbId == show.tmdbId || wp.canonicalId == "tmdb:${show.tmdbId}")) ||
-                    SimklClient.normalizeTitle(wp.title) == show.normalizedTitle
+                    (show.normalizedTitle.length >= 3 && SimklClient.normalizeTitle(wp.title) == show.normalizedTitle)
             }
-            matchingLocal.forEach { wp -> store.removeProgress(wp.canonicalId) }
+            matchingLocal.map { it.canonicalId }.distinct().forEach { cid -> store.removeProgress(cid) }
+            recordContinueWatchingDismissal(
+                continueWatchingTombstoneKeys(
+                    canonicalId = show.toMediaItem().canonicalKey(),
+                    imdbId = show.imdbId,
+                    tmdbId = show.tmdbId,
+                    title = show.title,
+                ) + listOf("simkl_${show.simklId}"),
+            )
             val synced = simklManager.removeFromCurrentlyWatching(show)
+            scheduleCloudBackup()
             val fr = isUiFrench()
             _statusBanner.value = if (synced) {
-                if (fr) "« ${show.title} » retiré de En cours de lecture" else "Removed \"${show.title}\" from Currently Watching"
+                if (fr) "« ${show.title} » retiré de Reprendre la lecture" else "Removed \"${show.title}\" from Continue Watching"
             } else {
                 if (fr) "« ${show.title} » retiré localement (Simkl hors ligne)" else "Removed \"${show.title}\" locally (Simkl offline)"
             }
@@ -5460,15 +5571,18 @@ class CouchPlayController(
      */
     fun effectivePlayerSettingsFor(item: MediaItem): PlayerSettings {
         val base = activeProfileState.value.playerSettings
-        if (item.isLiveEvent) return base
+        if (item.isLiveEvent) return base.copy(preferredSubLang = "off")
         val key = item.tmdbId?.takeIf { it.isNotBlank() }?.let { "tmdb:$it" } ?: item.canonicalKey()
-        val mem = base.showTrackMemory[key] ?: return base
+        val mem = base.showTrackMemory[key]
         return base.copy(
-            preferredAudioLang = mem.audioLang?.takeIf { it.isNotBlank() } ?: base.preferredAudioLang,
+            preferredAudioLang = mem?.audioLang?.takeIf { it.isNotBlank() } ?: base.preferredAudioLang,
+            // Always start playback with subtitles OFF unless the user explicitly turned them ON
+            // for this show/movie (which carries over across subsequent episodes or resumes).
             preferredSubLang = when {
+                mem == null -> "off"
                 mem.subtitlesOff -> "off"
                 !mem.subtitleLang.isNullOrBlank() -> mem.subtitleLang
-                else -> base.preferredSubLang
+                else -> "off"
             },
         )
     }
@@ -6405,6 +6519,45 @@ class CouchPlayController(
     ) {
         if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return
         scope.launch {
+            val simklConnected = activeProfileState.value.simkl.connected
+            val fr = isUiFrench()
+            if (simklConnected) {
+                // Simkl-only watched writes when connected: never write watched flags to Andromeda's backend
+                // so Simkl remains the sole source of truth and manual unchecks in Simkl are always honored.
+                if (markWatched) {
+                    val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle)
+                    if (candidate != null) {
+                        val res = simklManager.markWatched(candidate)
+                        if (res.status == SimklMarkStatus.OK || res.status == SimklMarkStatus.QUEUED_OFFLINE) {
+                            simklManager.syncWatchingNow()
+                            _statusBanner.value = if (fr) {
+                                "« ${item.title} » marqué comme vu (synchronisé Simkl)"
+                            } else {
+                                "Marked \"${item.title}\" as watched (synced to Simkl)"
+                            }
+                            return@launch
+                        }
+                    }
+                    _statusBanner.value = if (fr) {
+                        "Impossible de synchroniser « ${item.title} » sur Simkl"
+                    } else {
+                        "Could not sync \"${item.title}\" to Simkl"
+                    }
+                } else {
+                    val synced = simklManager.unmarkWatched(item)
+                    if (synced) {
+                        simklManager.syncWatchingNow()
+                    }
+                    _statusBanner.value = if (synced) {
+                        if (fr) "« ${item.title} » marqué comme non vu (synchronisé Simkl)" else "Marked \"${item.title}\" as unwatched (synced to Simkl)"
+                    } else {
+                        if (fr) "« ${item.title} » marqué comme non vu" else "Marked \"${item.title}\" as unwatched"
+                    }
+                }
+                return@launch
+            }
+
+            // Disconnected fallback: persist watched/unwatched status directly in Andromeda local + cloud storage.
             if (markWatched) {
                 store.upsertProgress(
                     WatchProgress(
@@ -6424,23 +6577,7 @@ class CouchPlayController(
                     ),
                 )
                 scheduleCloudBackup()
-                val simklConnected = activeProfileState.value.simkl.connected
-                if (simklConnected) {
-                    val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle)
-                    if (candidate != null) {
-                        val res = simklManager.markWatched(candidate)
-                        if (res.status == SimklMarkStatus.OK || res.status == SimklMarkStatus.QUEUED_OFFLINE) {
-                            simklManager.syncWatchingNow()
-                            _statusBanner.value = if (isUiFrench()) {
-                                "« ${item.title} » marqué comme vu (synchronisé Simkl)"
-                            } else {
-                                "Marked \"${item.title}\" as watched (synced to Simkl)"
-                            }
-                            return@launch
-                        }
-                    }
-                }
-                _statusBanner.value = if (isUiFrench()) {
+                _statusBanner.value = if (fr) {
                     "« ${item.title} » marqué comme vu"
                 } else {
                     "Marked \"${item.title}\" as watched"
@@ -6448,13 +6585,10 @@ class CouchPlayController(
             } else {
                 store.removeProgress(item.canonicalKey())
                 scheduleCloudBackup()
-                val simklConnected = activeProfileState.value.simkl.connected
-                val synced = if (simklConnected) simklManager.unmarkWatched(item) else false
-                val fr = isUiFrench()
-                _statusBanner.value = if (synced) {
-                    if (fr) "« ${item.title} » marqué comme non vu (synchronisé Simkl)" else "Marked \"${item.title}\" as unwatched (synced to Simkl)"
+                _statusBanner.value = if (fr) {
+                    "« ${item.title} » marqué comme non vu"
                 } else {
-                    if (fr) "« ${item.title} » marqué comme non vu" else "Marked \"${item.title}\" as unwatched"
+                    "Marked \"${item.title}\" as unwatched"
                 }
             }
         }

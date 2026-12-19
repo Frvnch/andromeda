@@ -1399,6 +1399,7 @@ final class MpvEngine {
         }
         stateLock.unlock()
 
+        var forceSubOff = false
         if shouldAutoPickSub {
             let prefSub = preferredSubLang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if !prefSub.isEmpty && prefSub != "off" && prefSub != "none" {
@@ -1409,12 +1410,20 @@ final class MpvEngine {
                         setPropString("sid", "\(bestSub.id)")
                     }
                     autoPickedSubId = bestSub.id
+                } else {
+                    // Next episode lacks a track in the remembered language -> leave subtitles safely OFF
+                    setPropString("sid", "no")
+                    forceSubOff = true
                 }
+            } else {
+                // Default OFF: disable any MKV default/forced subtitle track automatically enabled by mpv
+                setPropString("sid", "no")
+                forceSubOff = true
             }
         }
 
         let subOut: [TrackOption] = sortedSubs.enumerated().map { idx, cand in
-            let isSel = autoPickedSubId != nil ? (cand.id == autoPickedSubId) : cand.selected
+            let isSel = forceSubOff ? false : (autoPickedSubId != nil ? (cand.id == autoPickedSubId) : cand.selected)
             return TrackOption(
                 id: cand.id,
                 label: subLabels[idx],

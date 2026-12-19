@@ -111,6 +111,8 @@ data class UserPreferences(
     val favoriteSportsTeamIds: Set<String> = emptySet(),
     /** Selected vibrant UI accent hex (Solar Amber default; Crimson, Violet, Emerald, Amber, Cyan, White). */
     val accentColorHex: String = "#F59E0B",
+    /** Cloud-synced tombstones for titles explicitly removed from Continue Watching (key -> dismissedAtMs). */
+    val dismissedContinueWatching: Map<String, Long> = emptyMap(),
     val updatedAtMs: Long = currentTimeMillis(),
 ) {
     fun isCategoryEnabled(category: ContentCategory): Boolean = category in enabledCategories
@@ -274,7 +276,7 @@ data class SubtitleStyleConfig(
 data class PlayerSettings(
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
     val preferredAudioLang: String = "eng",
-    val preferredSubLang: String = "eng",
+    val preferredSubLang: String = "off",
     val defaultSpeed: Float = 1.0f,
     val autoPlayNext: Boolean = true,
     val autoPlayCountdownSec: Int = 10,

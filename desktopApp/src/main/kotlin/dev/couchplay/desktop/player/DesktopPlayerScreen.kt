@@ -118,53 +118,88 @@ fun DesktopPlayerScreen(
     val strings = LocalAppStrings.current
     val isLiveStream = item.isLiveEvent || stream.isLive
 
-    var currentPosMs by remember { mutableLongStateOf(if (isLiveStream) 0L else startPositionMs) }
-    var durationMs by remember { mutableLongStateOf(0L) }
+    val activeEpisodeKey = "${item.canonicalKey()}:S${season}E${episode}"
+    // Bind progress saves strictly to the episode that started this session (never mutable next-episode callbacks).
+    val episodeSaveProgress = remember(activeEpisodeKey, stream.id) { onSaveProgress }
+    val latestDetail by rememberUpdatedState(detail)
+    val latestOnPlayEpisode by rememberUpdatedState(onPlayEpisode)
+
+    var currentPosMs by remember(activeEpisodeKey, stream.id) { mutableLongStateOf(if (isLiveStream) 0L else startPositionMs) }
+    var durationMs by remember(activeEpisodeKey, stream.id) { mutableLongStateOf(0L) }
+    var mediaReadyForEpisode by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var episodeSwitchInProgress by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var exitProgressSaved by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
     var activeStreamUrl by remember(stream.id, stream.url) { mutableStateOf(stream.url) }
     var embedFailedMsg by remember { mutableStateOf<String?>(null) }
 
     var simklTriggered by remember(stream.id, season, episode) { mutableStateOf(false) }
     var autoWatched90Triggered by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
     var simklCandidate by remember(stream.id, season, episode) { mutableStateOf<SimklCandidate?>(null) }
-    var simklPillVisible by remember { mutableStateOf(false) }
-    var simklCountdownFrac by remember { mutableFloatStateOf(1f) }
-    var simklConfirmed by remember { mutableStateOf(false) }
-    var simklConfirmedMsg by remember { mutableStateOf("") }
+    var simklPillVisible by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var simklCountdownFrac by remember(activeEpisodeKey, stream.id) { mutableFloatStateOf(1f) }
+    var simklConfirmed by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var simklConfirmedMsg by remember(activeEpisodeKey, stream.id) { mutableStateOf("") }
 
     val nextEpisode = remember(detail, season, episode) { findNextEpisode(detail, season, episode) }
+    val latestNextEpisode by rememberUpdatedState(nextEpisode)
     val latestSegments by rememberUpdatedState(segments)
     var activeSkipSegment by remember(stream.id, season, episode) { mutableStateOf<MediaSegment?>(null) }
-    var autoPlayDismissed by remember(stream.id, season, episode) { mutableStateOf(false) }
-    var autoPlayVisible by remember { mutableStateOf(false) }
-    var autoPlaySecondsLeft by remember { mutableIntStateOf(playerSettings.autoPlayCountdownSec) }
+    var autoPlayDismissed by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var autoPlayVisible by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
+    var autoPlaySecondsLeft by remember(activeEpisodeKey, stream.id) { mutableIntStateOf(playerSettings.autoPlayCountdownSec) }
     var accumulatedPlayMs by remember(stream.id, season, episode) { mutableLongStateOf(0L) }
 
-    val listener = remember(stream.id, season, episode) {
+    var sessionRef by remember(activeEpisodeKey, stream.id) { mutableStateOf<EmbeddedMacPlayerSession?>(null) }
+
+    fun triggerEpisodeSwitch(ep: Episode) {
+        if (episodeSwitchInProgress) return
+        episodeSwitchInProgress = true
+        autoPlayVisible = false
+        autoPlayDismissed = true
+        simklPillVisible = false
+        if (!exitProgressSaved && !isLiveStream && mediaReadyForEpisode && durationMs > 0L) {
+            exitProgressSaved = true
+            episodeSaveProgress(currentPosMs, durationMs, activeStreamUrl)
+        }
+        currentPosMs = 0L
+        durationMs = 0L
+        sessionRef?.sendHideAutoPlayNext()
+        sessionRef?.detach()
+        latestOnPlayEpisode(ep)
+    }
+
+    val listener = remember(activeEpisodeKey, stream.id) {
         var tickSaveCounter = 0
         var wasPlaying = true
         object : NativePlayerListener {
             override fun onReady(audioTracks: List<NativeTrackInfo>, subTracks: List<NativeTrackInfo>) {
+                if (episodeSwitchInProgress) return
+                mediaReadyForEpisode = true
                 onFirstFrameRendered()
             }
 
             override fun onTick(posMs: Long, durMs: Long, playing: Boolean) {
+                if (episodeSwitchInProgress) return
                 currentPosMs = posMs
                 durationMs = durMs
+                if (durMs > 0L && (playing || posMs > 0L)) {
+                    mediaReadyForEpisode = true
+                }
                 if (playing) {
                     onFirstFrameRendered()
                 }
                 // Live streams completely bypass VOD progress saves, 90% auto-watched, Simkl, and AutoPlay Next.
-                if (isLiveStream) return
+                if (isLiveStream || !mediaReadyForEpisode || durMs <= 0L) return
 
                 if (playing) {
                     accumulatedPlayMs += 1000L
                     tickSaveCounter++
                     if (tickSaveCounter % 10 == 0 && durMs > 0L) {
-                        onSaveProgress(posMs, durMs, activeStreamUrl)
+                        episodeSaveProgress(posMs, durMs, activeStreamUrl)
                     }
                 } else if (wasPlaying && durMs > 0L) {
                     // Persist exact playback timestamp immediately upon pause
-                    onSaveProgress(posMs, durMs, activeStreamUrl)
+                    episodeSaveProgress(posMs, durMs, activeStreamUrl)
                 }
                 wasPlaying = playing
 
@@ -174,7 +209,7 @@ fun DesktopPlayerScreen(
                 ) {
                     autoWatched90Triggered = true
                     simklTriggered = true
-                    onSaveProgress(posMs, durMs, activeStreamUrl)
+                    episodeSaveProgress(posMs, durMs, activeStreamUrl)
                 }
 
                 if (simklConfig.enabled && simklConfig.connected && !simklTriggered && !autoWatched90Triggered &&
@@ -209,7 +244,8 @@ fun DesktopPlayerScreen(
                 if (autoPlayVisible && creditsStart != null && posMs < creditsStart - 3_000L) {
                     autoPlayVisible = false
                 }
-                if (nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed &&
+                val upNext = latestNextEpisode
+                if (upNext != null && playerSettings.autoPlayNext && !autoPlayDismissed &&
                     !autoPlayVisible && creditsStart != null && posMs >= creditsStart && posMs < durMs
                 ) {
                     simklPillVisible = false
@@ -219,15 +255,23 @@ fun DesktopPlayerScreen(
             }
 
             override fun onEnded() {
-                if (!isLiveStream && durationMs > 0L) onSaveProgress(durationMs, durationMs, activeStreamUrl)
-                if (!isLiveStream && nextEpisode != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
+                if (episodeSwitchInProgress) return
+                if (!isLiveStream && mediaReadyForEpisode && durationMs > 0L) {
+                    autoWatched90Triggered = true
+                    episodeSaveProgress(durationMs, durationMs, activeStreamUrl)
+                }
+                val upNext = latestNextEpisode
+                if (!isLiveStream && mediaReadyForEpisode && upNext != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
                     autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
                     autoPlayVisible = true
                 }
             }
 
             override fun onClosed() {
-                if (!isLiveStream && durationMs > 0L) onSaveProgress(currentPosMs, durationMs, activeStreamUrl)
+                if (!exitProgressSaved && !isLiveStream && mediaReadyForEpisode && durationMs > 0L) {
+                    exitProgressSaved = true
+                    episodeSaveProgress(currentPosMs, durationMs, activeStreamUrl)
+                }
                 onExit()
             }
 
@@ -287,11 +331,13 @@ fun DesktopPlayerScreen(
             }
 
             override fun onRequestEpisodePlay(season: Int, episode: Int) {
-                val ep = detail?.seasons
+                val ep = latestDetail?.seasons
                     ?.firstOrNull { it.number == season }
                     ?.episodes
                     ?.firstOrNull { it.episode == episode }
-                if (ep != null) onPlayEpisode(ep)
+                    ?: latestNextEpisode?.takeIf { it.season == season && it.episode == episode }
+                    ?: latestNextEpisode
+                if (ep != null) triggerEpisodeSwitch(ep)
             }
 
             override fun onSimklConfirm() {
@@ -310,7 +356,9 @@ fun DesktopPlayerScreen(
         }
     }
 
-    val session = remember(stream.id, season, episode) { EmbeddedMacPlayerSession(scope, listener) }
+    val session = remember(activeEpisodeKey, stream.id) {
+        EmbeddedMacPlayerSession(scope, listener).also { sessionRef = it }
+    }
 
     LaunchedEffect(playerSettings.subtitleStyle) {
         session.sendSubtitleStyle(playerSettings.subtitleStyle)
@@ -382,15 +430,15 @@ fun DesktopPlayerScreen(
         }
     }
 
-    LaunchedEffect(autoPlayVisible) {
-        if (!autoPlayVisible || nextEpisode == null) return@LaunchedEffect
-        while (autoPlaySecondsLeft > 0 && autoPlayVisible) {
+    LaunchedEffect(autoPlayVisible, activeEpisodeKey, stream.id) {
+        val target = nextEpisode
+        if (!autoPlayVisible || target == null || episodeSwitchInProgress) return@LaunchedEffect
+        while (autoPlaySecondsLeft > 0 && autoPlayVisible && !episodeSwitchInProgress) {
             delay(1000L)
             autoPlaySecondsLeft--
         }
-        if (autoPlayVisible) {
-            autoPlayVisible = false
-            onPlayEpisode(nextEpisode)
+        if (autoPlayVisible && !episodeSwitchInProgress) {
+            triggerEpisodeSwitch(target)
         }
     }
 
@@ -440,8 +488,13 @@ fun DesktopPlayerScreen(
             onFirstFrameRendered()
         }
         onDispose {
-            if (!isLiveStream && durationMs > 0L) onSaveProgress(currentPosMs, durationMs, stream.url)
-            session.detach()
+            if (!exitProgressSaved && !isLiveStream && mediaReadyForEpisode && durationMs > 0L) {
+                exitProgressSaved = true
+                episodeSaveProgress(currentPosMs, durationMs, activeStreamUrl)
+            }
+            if (!episodeSwitchInProgress) {
+                session.detach()
+            }
         }
     }
 
