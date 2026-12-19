@@ -337,9 +337,19 @@ class CouchPlayController(
         _watchPartyRemoteCommands
     private var watchPartySocket: dev.couchplay.shared.data.cloud.WatchPartyClient.RoomSocketConnection? = null
     private var watchPartyHeartbeatJob: Job? = null
+    private var watchPartyPingJob: Job? = null
+    private var watchPartyDriftJob: Job? = null
+    private var watchPartyReconnectJob: Job? = null
+    private var watchPartyActiveBaseUrl: String = ""
     private var watchPartyLastPosMs: Long = 0L
     private var watchPartyLastPlaying: Boolean = true
     private var watchPartyLastEmitMs: Long = 0L
+    private var watchPartyClockOffsetMs: Long = 0L
+    private var watchPartyHasRttClockSample: Boolean = false
+    private var watchPartyLastRevision: Long = 0L
+    private var watchPartyApplyingRemoteUntilMs: Long = 0L
+    private var watchPartyMediaReady: Boolean = false
+    private var watchPartyClosing: Boolean = false
     val tmdbCatalog = TmdbCatalogProvider(cloudClient = cloudClient)
     val aniListProvider = AniListProvider()
     val liveSportsProvider = LiveSportsProvider()
@@ -5936,6 +5946,12 @@ class CouchPlayController(
                 return@launch
             }
 
+            val nowLocal = currentTimeMillis()
+            val startPosMs = if (activePlayer != null && activePlayer.item.canonicalKey() == item.canonicalKey()) {
+                watchPartyLastPosMs.coerceAtLeast(0L)
+            } else {
+                0L
+            }
             val session = dev.couchplay.shared.data.cloud.WatchPartySession(
                 roomCode = res.roomCode,
                 wsToken = res.wsToken,
@@ -5965,7 +5981,21 @@ class CouchPlayController(
                         isGuest = false,
                     ),
                 ),
+                remoteIsPlaying = true,
+                remotePositionSec = (startPosMs / 1000.0).coerceAtLeast(0.0),
+                lastRemoteSyncMs = nowLocal,
+                playbackRate = 1.0,
+                revision = 1L,
+                updatedBy = profile.id,
+                remoteUpdatedAtMs = nowLocal,
+                serverClockOffsetMs = 0L,
             )
+            watchPartyClosing = false
+            watchPartyLastRevision = 1L
+            watchPartyHasRttClockSample = false
+            watchPartyClockOffsetMs = 0L
+            watchPartyActiveBaseUrl = base
+            watchPartyMediaReady = (activePlayer != null && activePlayer.item.canonicalKey() == item.canonicalKey())
             _watchPartySession.value = session
             connectWatchPartySocket(base, session)
 
@@ -6037,6 +6067,16 @@ class CouchPlayController(
         base: String,
         session: dev.couchplay.shared.data.cloud.WatchPartySession,
     ) {
+        val nowLocal = currentTimeMillis()
+        watchPartyClosing = false
+        watchPartyActiveBaseUrl = base
+        watchPartyClockOffsetMs = session.serverClockOffsetMs
+        watchPartyHasRttClockSample = false
+        watchPartyLastRevision = session.revision
+        watchPartyMediaReady = false
+        val projectedStartMs = (session.projectedPositionSec(nowLocal) * 1000.0).toLong().coerceAtLeast(0L)
+        watchPartyLastPosMs = projectedStartMs
+        watchPartyLastPlaying = session.remoteIsPlaying && session.bufferingBy.isNullOrBlank()
         _watchPartySession.value = session
         connectWatchPartySocket(base, session)
 
@@ -6067,8 +6107,29 @@ class CouchPlayController(
             season = session.season,
             episode = session.episode,
             episodeTitle = session.episodeTitle,
-            startPositionMs = (session.remotePositionSec * 1000.0).toLong().coerceAtLeast(0L),
+            startPositionMs = projectedStartMs,
         )
+    }
+
+    private fun recordWatchPartyClockSample(serverNowMs: Long, clientSentAtMs: Long?) {
+        if (serverNowMs <= 0L) return
+        val localNow = currentTimeMillis()
+        if (clientSentAtMs != null && clientSentAtMs > 0L && localNow >= clientSentAtMs) {
+            val midpoint = (clientSentAtMs + localNow) / 2L
+            val sampleOffset = serverNowMs - midpoint
+            watchPartyClockOffsetMs = if (!watchPartyHasRttClockSample) {
+                sampleOffset
+            } else {
+                (watchPartyClockOffsetMs * 3L + sampleOffset) / 4L
+            }
+            watchPartyHasRttClockSample = true
+        } else if (!watchPartyHasRttClockSample) {
+            watchPartyClockOffsetMs = serverNowMs - localNow
+        }
+        val cur = _watchPartySession.value ?: return
+        if (cur.serverClockOffsetMs != watchPartyClockOffsetMs) {
+            _watchPartySession.value = cur.copy(serverClockOffsetMs = watchPartyClockOffsetMs)
+        }
     }
 
     private fun connectWatchPartySocket(
@@ -6076,39 +6137,90 @@ class CouchPlayController(
         session: dev.couchplay.shared.data.cloud.WatchPartySession,
     ) {
         watchPartyHeartbeatJob?.cancel()
+        watchPartyPingJob?.cancel()
+        watchPartyDriftJob?.cancel()
+        watchPartyReconnectJob?.cancel()
         scope.launch {
             watchPartySocket?.close()
             watchPartySocket = null
+            if (watchPartyClosing || _watchPartySession.value?.roomCode != session.roomCode) return@launch
             val conn = watchPartyClient.connectRoomWebSocket(
                 scope = scope,
                 rawBaseUrl = base,
                 roomCode = session.roomCode,
                 wsToken = session.wsToken,
-                onStateMessage = { participants, bufferingBy, clearBuffering, allowGuestControls, isPlaying, posSec, forceSeek, actorName ->
+                onClockSample = { serverNowMs, clientSentAtMs ->
+                    recordWatchPartyClockSample(serverNowMs, clientSentAtMs)
+                },
+                onSyncAck = { rev, updatedAtMs, serverNowMs ->
+                    if (rev > watchPartyLastRevision) {
+                        watchPartyLastRevision = rev
+                    }
                     val cur = _watchPartySession.value ?: return@connectRoomWebSocket
-                    val nextBuf = if (clearBuffering) null else (bufferingBy ?: cur.bufferingBy)
-                    val nextPos = posSec ?: cur.remotePositionSec
-                    val nextPlaying = isPlaying ?: cur.remoteIsPlaying
+                    _watchPartySession.value = cur.copy(
+                        revision = if (rev > cur.revision) rev else cur.revision,
+                        remoteUpdatedAtMs = if (updatedAtMs > 0L) updatedAtMs else cur.remoteUpdatedAtMs,
+                        serverClockOffsetMs = if (serverNowMs > 0L) watchPartyClockOffsetMs else cur.serverClockOffsetMs,
+                    )
+                },
+                onStateMessage = { msg ->
+                    val cur = _watchPartySession.value ?: return@connectRoomWebSocket
+                    val localNow = currentTimeMillis()
+                    val msgRev = msg.revision ?: 0L
+                    if (msg.type == "sync" && msgRev > 0L && msgRev < watchPartyLastRevision) {
+                        return@connectRoomWebSocket
+                    }
+                    if (msgRev > watchPartyLastRevision || msg.type == "state") {
+                        if (msgRev > 0L) watchPartyLastRevision = msgRev
+                    }
+
+                    val nextBuf = if (msg.clearBuffering) null else (msg.bufferingBy ?: cur.bufferingBy)
+                    val nextRate = msg.playbackRate?.takeIf { it > 0.0 } ?: cur.playbackRate
+                    val nextPlaying = (msg.isPlaying ?: cur.remoteIsPlaying) && nextBuf.isNullOrBlank()
+                    val nextUpdatedAtMs = msg.updatedAtMs?.takeIf { it > 0L }
+                        ?: msg.serverNowMs?.takeIf { it > 0L }
+                        ?: (localNow + watchPartyClockOffsetMs)
+                    val rawPosSec = msg.positionSec ?: cur.remotePositionSec
+                    val projectedSec = if (nextPlaying && nextUpdatedAtMs > 0L && msg.type != "buffering") {
+                        val elapsed = ((localNow + watchPartyClockOffsetMs - nextUpdatedAtMs) / 1000.0).coerceAtLeast(0.0)
+                        (rawPosSec + elapsed * nextRate).coerceAtLeast(0.0)
+                    } else {
+                        rawPosSec.coerceAtLeast(0.0)
+                    }
+
                     _watchPartySession.value = cur.copy(
                         connected = true,
-                        participants = participants ?: cur.participants,
+                        participants = msg.participants ?: cur.participants,
                         bufferingBy = nextBuf,
-                        allowGuestControls = allowGuestControls ?: cur.allowGuestControls,
-                        remoteIsPlaying = nextPlaying,
-                        remotePositionSec = nextPos,
-                        lastRemoteSyncMs = currentTimeMillis(),
+                        allowGuestControls = msg.allowGuestControls ?: cur.allowGuestControls,
+                        remoteIsPlaying = msg.isPlaying ?: cur.remoteIsPlaying,
+                        remotePositionSec = rawPosSec.coerceAtLeast(0.0),
+                        lastRemoteSyncMs = localNow,
+                        playbackRate = nextRate,
+                        revision = if (msgRev > 0L) msgRev else cur.revision,
+                        updatedBy = msg.updatedBy ?: cur.updatedBy,
+                        remoteUpdatedAtMs = nextUpdatedAtMs,
+                        serverClockOffsetMs = watchPartyClockOffsetMs,
                     )
-                    if (isPlaying != null || posSec != null) {
+
+                    if (msg.isPlaying != null || msg.positionSec != null) {
                         val localPosSec = watchPartyLastPosMs / 1000.0
-                        val driftSec = kotlin.math.abs(nextPos - localPosSec)
-                        val shouldSeek = forceSeek || driftSec > 1.5
-                        if (shouldSeek || (isPlaying != null && isPlaying != watchPartyLastPlaying)) {
+                        val driftSec = kotlin.math.abs(projectedSec - localPosSec)
+                        val shouldSeek = msg.forceSeek || driftSec > 1.75
+                        val playStateDiffers = msg.isPlaying != null && nextPlaying != watchPartyLastPlaying
+                        if (shouldSeek || playStateDiffers) {
+                            watchPartyApplyingRemoteUntilMs = localNow + 1_200L
+                            watchPartyLastPosMs = (projectedSec * 1000.0).toLong().coerceAtLeast(0L)
+                            watchPartyLastPlaying = nextPlaying
                             _watchPartyRemoteCommands.tryEmit(
                                 dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand.ApplySync(
                                     isPlaying = nextPlaying,
-                                    positionSec = nextPos,
+                                    positionSec = projectedSec,
                                     forceSeek = shouldSeek,
-                                    actorName = actorName,
+                                    actorName = msg.actorName,
+                                    revision = if (msgRev > 0L) msgRev else cur.revision,
+                                    updatedAtMs = nextUpdatedAtMs,
+                                    playbackRate = nextRate,
                                 ),
                             )
                         }
@@ -6124,23 +6236,76 @@ class CouchPlayController(
                 },
                 onDisconnected = {
                     val cur = _watchPartySession.value
-                    if (cur != null) {
+                    if (cur != null && !watchPartyClosing) {
                         _watchPartySession.value = cur.copy(connected = false)
+                        watchPartyReconnectJob?.cancel()
+                        watchPartyReconnectJob = scope.launch {
+                            kotlinx.coroutines.delay(2_500L)
+                            val active = _watchPartySession.value
+                            if (active != null && !watchPartyClosing && active.roomCode == cur.roomCode) {
+                                connectWatchPartySocket(watchPartyActiveBaseUrl.ifBlank { base }, active)
+                            }
+                        }
                     }
                 },
             )
             watchPartySocket = conn
-            if (conn != null) {
+            if (conn != null && !watchPartyClosing && _watchPartySession.value?.roomCode == session.roomCode) {
                 _watchPartySession.value = _watchPartySession.value?.copy(connected = true)
-                if (session.isHost) {
-                    watchPartyHeartbeatJob = scope.launch {
-                        while (_watchPartySession.value?.isHost == true) {
-                            kotlinx.coroutines.delay(6_000L)
-                            val activeSock = watchPartySocket ?: break
-                            activeSock.sendHeartbeat(
-                                isPlaying = watchPartyLastPlaying,
-                                positionSec = (watchPartyLastPosMs / 1000.0).coerceAtLeast(0.0),
+                // Initial RTT clock offset calibration
+                conn.sendPing(currentTimeMillis())
+
+                watchPartyPingJob = scope.launch {
+                    while (!watchPartyClosing && _watchPartySession.value?.roomCode == session.roomCode) {
+                        kotlinx.coroutines.delay(20_000L)
+                        val activeSock = watchPartySocket ?: break
+                        activeSock.sendPing(currentTimeMillis())
+                    }
+                }
+
+                // ~5s periodic heartbeat (for host) & drift correction check (for non-host participants)
+                watchPartyDriftJob = scope.launch {
+                    while (!watchPartyClosing && _watchPartySession.value?.roomCode == session.roomCode) {
+                        kotlinx.coroutines.delay(5_000L)
+                        val active = _watchPartySession.value ?: break
+                        val activeSock = watchPartySocket ?: break
+                        if (!watchPartyMediaReady) continue
+                        val localNow = currentTimeMillis()
+                        if (active.isHost) {
+                            val posSec = (watchPartyLastPosMs / 1000.0).coerceAtLeast(0.0)
+                            val effectivePlaying = watchPartyLastPlaying && active.bufferingBy.isNullOrBlank()
+                            _watchPartySession.value = active.copy(
+                                remoteIsPlaying = watchPartyLastPlaying,
+                                remotePositionSec = posSec,
+                                remoteUpdatedAtMs = localNow + watchPartyClockOffsetMs,
                             )
+                            activeSock.sendHeartbeat(
+                                isPlaying = effectivePlaying,
+                                positionSec = posSec,
+                                playbackRate = active.playbackRate,
+                            )
+                        } else if (localNow >= watchPartyApplyingRemoteUntilMs && active.remoteUpdatedAtMs > 0L) {
+                            val expectedPlaying = active.remoteIsPlaying && active.bufferingBy.isNullOrBlank()
+                            val expectedSec = active.projectedPositionSec(localNow)
+                            val localSec = watchPartyLastPosMs / 1000.0
+                            val driftSec = kotlin.math.abs(expectedSec - localSec)
+                            val needsSeek = driftSec > 1.75
+                            val needsPlayToggle = expectedPlaying != watchPartyLastPlaying
+                            if (needsSeek || needsPlayToggle) {
+                                watchPartyApplyingRemoteUntilMs = localNow + 1_200L
+                                watchPartyLastPosMs = (expectedSec * 1000.0).toLong().coerceAtLeast(0L)
+                                watchPartyLastPlaying = expectedPlaying
+                                _watchPartyRemoteCommands.tryEmit(
+                                    dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand.ApplySync(
+                                        isPlaying = expectedPlaying,
+                                        positionSec = expectedSec,
+                                        forceSeek = needsSeek,
+                                        revision = active.revision,
+                                        updatedAtMs = active.remoteUpdatedAtMs,
+                                        playbackRate = active.playbackRate,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -6148,27 +6313,87 @@ class CouchPlayController(
         }
     }
 
+    fun onWatchPartyMediaReady() {
+        val session = _watchPartySession.value ?: return
+        watchPartyMediaReady = true
+        scope.launch {
+            watchPartySocket?.requestState()
+        }
+        if (!session.isHost || session.remoteUpdatedAtMs > 0L) {
+            val nowLocal = currentTimeMillis()
+            val targetSec = session.projectedPositionSec(nowLocal)
+            val targetPlaying = session.remoteIsPlaying && session.bufferingBy.isNullOrBlank()
+            watchPartyApplyingRemoteUntilMs = nowLocal + 1_200L
+            watchPartyLastPosMs = (targetSec * 1000.0).toLong().coerceAtLeast(0L)
+            watchPartyLastPlaying = targetPlaying
+            _watchPartyRemoteCommands.tryEmit(
+                dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand.ApplySync(
+                    isPlaying = targetPlaying,
+                    positionSec = targetSec,
+                    forceSeek = true,
+                    revision = session.revision,
+                    updatedAtMs = session.remoteUpdatedAtMs,
+                    playbackRate = session.playbackRate,
+                ),
+            )
+        }
+    }
+
+    fun onWatchPartyUserAction(isPlaying: Boolean, positionMs: Long, isSeek: Boolean) {
+        val session = _watchPartySession.value ?: return
+        val now = currentTimeMillis()
+        if (now < watchPartyApplyingRemoteUntilMs) return
+        val clampedPosMs = positionMs.coerceAtLeast(0L)
+        watchPartyLastPosMs = clampedPosMs
+        watchPartyLastPlaying = isPlaying
+        if (!session.canControlPlayback) return
+        val posSec = clampedPosMs / 1000.0
+        watchPartyLastEmitMs = now
+        _watchPartySession.value = session.copy(
+            remoteIsPlaying = isPlaying,
+            remotePositionSec = posSec,
+            remoteUpdatedAtMs = now + watchPartyClockOffsetMs,
+            bufferingBy = if (isPlaying) null else session.bufferingBy,
+        )
+        scope.launch {
+            watchPartySocket?.sendSync(
+                isPlaying = isPlaying,
+                positionSec = posSec,
+                playbackRate = session.playbackRate,
+            )
+        }
+    }
+
     fun onWatchPartyLocalPlaybackState(isPlaying: Boolean, positionMs: Long) {
         val session = _watchPartySession.value ?: return
+        val now = currentTimeMillis()
         val prevPos = watchPartyLastPosMs
         val prevPlaying = watchPartyLastPlaying
-        watchPartyLastPosMs = positionMs
+        watchPartyLastPosMs = positionMs.coerceAtLeast(0L)
         watchPartyLastPlaying = isPlaying
 
+        // Suppress duplicate re-broadcasts while applying a remote sync command
+        if (now < watchPartyApplyingRemoteUntilMs) return
         if (!session.canControlPlayback) return
-        val now = currentTimeMillis()
-        val seeked = kotlin.math.abs(positionMs - prevPos) > 2_500L
+        val seeked = kotlin.math.abs(positionMs - prevPos) > 2_000L
         val playStateChanged = isPlaying != prevPlaying
-        if ((playStateChanged || seeked) && (now - watchPartyLastEmitMs) >= 350L) {
+        if ((playStateChanged || seeked) && (now - watchPartyLastEmitMs) >= 300L) {
             watchPartyLastEmitMs = now
+            val posSec = (positionMs / 1000.0).coerceAtLeast(0.0)
+            _watchPartySession.value = session.copy(
+                remoteIsPlaying = isPlaying,
+                remotePositionSec = posSec,
+                remoteUpdatedAtMs = now + watchPartyClockOffsetMs,
+            )
             scope.launch {
-                watchPartySocket?.sendSync(isPlaying, (positionMs / 1000.0).coerceAtLeast(0.0))
+                watchPartySocket?.sendSync(isPlaying, posSec, session.playbackRate)
             }
         }
     }
 
     fun onWatchPartyLocalBuffering(isBuffering: Boolean) {
         if (_watchPartySession.value == null) return
+        if (currentTimeMillis() < watchPartyApplyingRemoteUntilMs) return
         scope.launch {
             watchPartySocket?.sendBuffering(isBuffering)
         }
@@ -6199,8 +6424,18 @@ class CouchPlayController(
 
     private suspend fun cleanupWatchPartyLocal(showEndedMessage: Boolean) {
         val wasGuest = _watchPartySession.value?.isGuest == true
+        watchPartyClosing = true
         watchPartyHeartbeatJob?.cancel()
         watchPartyHeartbeatJob = null
+        watchPartyPingJob?.cancel()
+        watchPartyPingJob = null
+        watchPartyDriftJob?.cancel()
+        watchPartyDriftJob = null
+        watchPartyReconnectJob?.cancel()
+        watchPartyReconnectJob = null
+        watchPartyMediaReady = false
+        watchPartyLastRevision = 0L
+        watchPartyApplyingRemoteUntilMs = 0L
         watchPartySocket?.close()
         watchPartySocket = null
         _watchPartySession.value = null

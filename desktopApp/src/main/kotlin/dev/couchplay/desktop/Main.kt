@@ -25,6 +25,7 @@ import com.sun.jna.ptr.IntByReference
 import dev.couchplay.desktop.player.DesktopPlayerScreen
 import dev.couchplay.desktop.player.DesktopTrailerScreen
 import dev.couchplay.desktop.player.MacEmbeddedNativeBridge
+import dev.couchplay.desktop.player.WindowsWakeLock
 import dev.couchplay.desktop.updater.DesktopAppUpdater
 import dev.couchplay.shared.data.simkl.SimklMarkStatus
 import dev.couchplay.shared.platform.DesktopFileStore
@@ -87,6 +88,7 @@ fun main(args: Array<String>) {
             DesktopAppUpdater(
                 onRequestAppShutdownForRelaunch = {
                     javax.swing.SwingUtilities.invokeLater {
+                        WindowsWakeLock.release()
                         if (MacEmbeddedNativeBridge.ensureLoaded()) {
                             MacEmbeddedNativeBridge.nativeDetach()
                         }
@@ -122,6 +124,7 @@ fun main(args: Array<String>) {
 
         Window(
             onCloseRequest = {
+                WindowsWakeLock.release()
                 if (MacEmbeddedNativeBridge.ensureLoaded()) {
                     MacEmbeddedNativeBridge.nativeDetach()
                 }
@@ -184,6 +187,7 @@ fun main(args: Array<String>) {
                 playerContent = { dest ->
                     val playerSegments by controller.playerSegments.collectAsState()
                     val searchingExternalSubs by controller.searchingExternalSubs.collectAsState()
+                    val watchPartySession by controller.watchPartySession.collectAsState()
                     val effectivePlayerSettings = remember(profileState.playerSettings, dest.item) {
                         controller.effectivePlayerSettingsFor(dest.item)
                     }
@@ -203,6 +207,18 @@ fun main(args: Array<String>) {
                         simklConfig = profileState.simkl,
                         segments = playerSegments,
                         searchingExternalSubtitles = searchingExternalSubs,
+                        watchPartySession = watchPartySession,
+                        watchPartyRemoteCommands = controller.watchPartyRemoteCommands,
+                        onWatchPartyMediaReady = { controller.onWatchPartyMediaReady() },
+                        onWatchPartyUserAction = { playing, posMs, isSeek ->
+                            controller.onWatchPartyUserAction(playing, posMs, isSeek)
+                        },
+                        onWatchPartyLocalPlaybackState = { playing, posMs ->
+                            controller.onWatchPartyLocalPlaybackState(playing, posMs)
+                        },
+                        onWatchPartyLocalBuffering = { buf -> controller.onWatchPartyLocalBuffering(buf) },
+                        onWatchPartyToggleGuestControls = { allow -> controller.toggleWatchPartyGuestControls(allow) },
+                        onWatchPartyEndOrLeave = { controller.endOrLeaveWatchParty() },
                         onSearchExternalSubtitles = { controller.searchExternalSubtitlesForActivePlayer() },
                         onRememberAudioTrack = { lang, label -> controller.rememberShowAudioPreference(dest.item, lang, label) },
                         onRememberSubtitleTrack = { lang, isOff -> controller.rememberShowSubtitlePreference(dest.item, lang, isOff) },

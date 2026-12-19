@@ -1,5 +1,6 @@
 package dev.couchplay.desktop.player
 
+import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.model.CastMember
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.StreamSource
@@ -337,6 +338,21 @@ class EmbeddedMacPlayerSession(
             }
             "simklConfirm" -> scope.launch(Dispatchers.Main) { listener.onSimklConfirm() }
             "autoPlayCancel" -> scope.launch(Dispatchers.Main) { listener.onAutoPlayCancel() }
+            "watchPartyUserAction" -> {
+                val playing = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull ?: true
+                val posMs = obj["posMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                val isSeek = obj["isSeek"]?.jsonPrimitive?.booleanOrNull ?: false
+                scope.launch(Dispatchers.Main) { listener.onWatchPartyUserAction(playing, posMs, isSeek) }
+            }
+            "watchPartyBuffering" -> {
+                val buf = obj["buffering"]?.jsonPrimitive?.booleanOrNull ?: false
+                scope.launch(Dispatchers.Main) { listener.onWatchPartyBuffering(buf) }
+            }
+            "watchPartyEndOrLeave" -> scope.launch(Dispatchers.Main) { listener.onWatchPartyEndOrLeave() }
+            "watchPartyToggleGuestControls" -> {
+                val allow = obj["allow"]?.jsonPrimitive?.booleanOrNull ?: false
+                scope.launch(Dispatchers.Main) { listener.onWatchPartyToggleGuestControls(allow) }
+            }
             "info" -> {
                 val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: ""
                 if (msg.isNotBlank()) scope.launch(Dispatchers.Main) { listener.onInfoOrError(msg, false) }
@@ -453,6 +469,57 @@ class EmbeddedMacPlayerSession(
     fun sendHideAutoPlayNext() {
         if (!MacEmbeddedNativeBridge.ensureLoaded()) return
         MacEmbeddedNativeBridge.nativeSendCommand(buildJsonObject { put("cmd", "hideAutoPlayNext") }.toString())
+    }
+
+    fun sendWatchPartyState(session: WatchPartySession?) {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return
+        val payload = if (session == null) {
+            buildJsonObject {
+                put("cmd", "watchPartyState")
+                put("active", false)
+            }
+        } else {
+            buildJsonObject {
+                put("cmd", "watchPartyState")
+                put("active", true)
+                put("roomCode", session.roomCode)
+                put("connected", session.connected)
+                put("isHost", session.isHost)
+                put("canControl", session.canControlPlayback)
+                put("allowGuestControls", session.allowGuestControls)
+                put("bufferingBy", session.bufferingBy.orEmpty())
+                putJsonArray("participants") {
+                    session.participants.forEach { p ->
+                        addJsonObject {
+                            put("id", p.id)
+                            put("name", p.name)
+                            put("isHost", p.isHost)
+                            put("isGuest", p.isGuest)
+                            put("isBuffering", p.isBuffering)
+                        }
+                    }
+                }
+            }
+        }
+        MacEmbeddedNativeBridge.nativeSendCommand(payload.toString())
+    }
+
+    fun sendWatchPartyApplySync(
+        isPlaying: Boolean,
+        positionSec: Double,
+        forceSeek: Boolean,
+        actorName: String? = null,
+    ) {
+        if (!MacEmbeddedNativeBridge.ensureLoaded()) return
+        MacEmbeddedNativeBridge.nativeSendCommand(
+            buildJsonObject {
+                put("cmd", "watchPartyApplySync")
+                put("isPlaying", isPlaying)
+                put("positionSec", positionSec.coerceAtLeast(0.0))
+                put("forceSeek", forceSeek)
+                put("actorName", actorName.orEmpty())
+            }.toString(),
+        )
     }
 
     fun detach() {

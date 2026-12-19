@@ -201,6 +201,7 @@ enum PlayerPopover: Equatable {
     case quality
     case streams
     case episodes
+    case watchParty
 }
 
 private struct ProbedAudioStream {
@@ -291,7 +292,31 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     var skipSegmentEndMs: Int64 = 0
     var castStripActors: [CastStripActor] = []
     private var didAutoSelectExternalSub: Bool = false
+    private var lastEnabledSubKey: String? = nil
     var currentSubtitleText: String = ""
+
+    // Watch Party (Authoritative Sync + HUD State)
+    struct WatchPartyParticipantEntry: Equatable {
+        let id: String
+        let name: String
+        let isHost: Bool
+        let isGuest: Bool
+        let isBuffering: Bool
+    }
+    var wpActive: Bool = false
+    var wpRoomCode: String = ""
+    var wpConnected: Bool = false
+    var wpIsHost: Bool = false
+    var wpCanControl: Bool = true
+    var wpAllowGuestControls: Bool = false
+    var wpBufferingBy: String = ""
+    var wpParticipants: [WatchPartyParticipantEntry] = []
+    private var isApplyingRemoteSync: Bool = false
+    private var wpRemoteGuardWorkItem: DispatchWorkItem?
+    private var lastReportedBuffering: Bool = false
+
+    // macOS Display Sleep Assertion (ProcessInfo activity, zero extra IOKit link flags)
+    private var displaySleepActivity: NSObjectProtocol?
 
     // In-window Overlays
     var simklVisible: Bool = false
@@ -414,8 +439,31 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         }
     }
 
+    deinit {
+        if let token = displaySleepActivity {
+            ProcessInfo.processInfo.endActivity(token)
+            displaySleepActivity = nil
+        }
+    }
+
+    private func updateDisplaySleepAssertion() {
+        let shouldHold = !isCleanedUp && isPlaying && errorMessage == nil
+        if shouldHold {
+            if displaySleepActivity == nil {
+                displaySleepActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled, .userInitiated],
+                    reason: "Andromeda active video playback"
+                )
+            }
+        } else if let token = displaySleepActivity {
+            ProcessInfo.processInfo.endActivity(token)
+            displaySleepActivity = nil
+        }
+    }
+
     func start() {
         setupRemoteMediaCommands()
+        updateDisplaySleepAssertion()
         if !config.subUrl.isEmpty,
            externalSubtitles.contains(where: { $0.url == config.subUrl }) {
             loadExternalSubtitles(urlStr: config.subUrl)
@@ -525,6 +573,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         isBuffering = false
         isPlaying = false
         statusNote = nil
+        updateDisplaySleepAssertion()
         let total = max(1, streams.count)
         errorMessage = total > 1
             ? "Tested \(failedStreamIds.count)/\(total) servers — \(reason)"
@@ -614,6 +663,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             self.isBuffering = false
             self.errorMessage = nil
             self.isPlaying = true
+            self.updateDisplaySleepAssertion()
             self.scheduleHudHide()
             if !self.readyEmitted {
                 self.readyEmitted = true
@@ -701,6 +751,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         engine.onPauseChanged = { [weak self] paused in
             guard let self, !self.isCleanedUp else { return }
             self.isPlaying = !paused
+            self.updateDisplaySleepAssertion()
             if self.isPlaying {
                 self.scheduleHudHide()
             } else {
@@ -720,7 +771,12 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
         engine.onBufferingChanged = { [weak self] buffering in
             guard let self, !self.isCleanedUp else { return }
-            self.isBuffering = buffering && self.errorMessage == nil
+            let effective = buffering && self.errorMessage == nil
+            self.isBuffering = effective
+            if self.readyEmitted && self.wpActive && !self.isApplyingRemoteSync && effective != self.lastReportedBuffering {
+                self.lastReportedBuffering = effective
+                self.emitJson(["type": "watchPartyBuffering", "buffering": effective])
+            }
             self.notifyState()
         }
 
@@ -869,23 +925,58 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
     func scheduleHudHide() {
         hideHudWorkItem?.cancel()
-        guard isPlaying, activePopover == nil else { return }
+        guard isPlaying, activePopover == nil, !autoPlayVisible else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.isPlaying, self.activePopover == nil else { return }
+            guard let self, self.isPlaying, self.activePopover == nil, !self.autoPlayVisible else { return }
             self.hudVisible = false
             self.onHudVisibilityChanged?(false)
             self.notifyState()
         }
         hideHudWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8, execute: work)
+    }
+
+    private func guardWatchPartyControlAllowed() -> Bool {
+        if !wpActive || wpCanControl { return true }
+        showToast(
+            symbol: "person.2.fill",
+            text: config.isFrench ? "Lecture synchronisée avec l'hôte" : "Playback synced to host"
+        )
+        revealHud(autoHide: true)
+        return false
+    }
+
+    private func emitWatchPartyUserAction(isPlaying: Bool, isSeek: Bool) {
+        guard wpActive && !isApplyingRemoteSync else { return }
+        emitJson([
+            "type": "watchPartyUserAction",
+            "isPlaying": isPlaying,
+            "posMs": Int64(max(0.0, positionSec) * 1000.0),
+            "isSeek": isSeek,
+        ])
+    }
+
+    func requestWatchPartyEndOrLeave() {
+        closePopover()
+        emitJson(["type": "watchPartyEndOrLeave"])
+    }
+
+    func requestWatchPartyToggleGuestControls(_ allow: Bool) {
+        wpAllowGuestControls = allow
+        emitJson(["type": "watchPartyToggleGuestControls", "allow": allow])
+        onPopoverChanged?()
+        notifyState()
     }
 
     func pausePlayback() {
+        if !guardWatchPartyControlAllowed() { return }
         if let mpv = mpvEngine {
             if isPlaying {
                 isPlaying = false
                 mpv.setPaused(true)
             }
+            emitWatchPartyUserAction(isPlaying: false, isSeek: false)
+            updateDisplaySleepAssertion()
             showToast(symbol: "pause.fill", text: config.isFrench ? "En pause" : "Paused")
             revealHud(autoHide: false)
             updateNowPlayingInfo()
@@ -896,6 +987,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             player.pause()
             isPlaying = false
         }
+        emitWatchPartyUserAction(isPlaying: false, isSeek: false)
+        updateDisplaySleepAssertion()
         showToast(symbol: "pause.fill", text: config.isFrench ? "En pause" : "Paused")
         revealHud(autoHide: false)
         updateNowPlayingInfo()
@@ -903,12 +996,15 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func playPlayback() {
+        if !guardWatchPartyControlAllowed() { return }
         if let mpv = mpvEngine {
             if endedEmitted {
                 endedEmitted = false
                 isPlaying = true
                 isBuffering = true
                 mpv.replayFromStart()
+                emitWatchPartyUserAction(isPlaying: true, isSeek: false)
+                updateDisplaySleepAssertion()
                 showToast(symbol: "play.fill", text: config.isFrench ? "Relecture" : "Replaying")
                 revealHud(autoHide: true)
                 updateNowPlayingInfo()
@@ -919,6 +1015,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 isPlaying = true
                 mpv.setPaused(false)
             }
+            emitWatchPartyUserAction(isPlaying: true, isSeek: false)
+            updateDisplaySleepAssertion()
             showToast(symbol: "play.fill", text: config.isFrench ? "Lecture" : "Playing")
             revealHud(autoHide: true)
             updateNowPlayingInfo()
@@ -928,6 +1026,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         player.play()
         if abs(speed - 1.0) > 0.01 { player.rate = speed }
         isPlaying = true
+        emitWatchPartyUserAction(isPlaying: true, isSeek: false)
+        updateDisplaySleepAssertion()
         showToast(symbol: "play.fill", text: config.isFrench ? "Lecture" : "Playing")
         revealHud(autoHide: true)
         updateNowPlayingInfo()
@@ -1026,12 +1126,15 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func togglePlayPause() {
+        if !guardWatchPartyControlAllowed() { return }
         if let mpv = mpvEngine {
             if endedEmitted {
                 endedEmitted = false
                 isPlaying = true
                 isBuffering = true
                 mpv.replayFromStart()
+                emitWatchPartyUserAction(isPlaying: true, isSeek: false)
+                updateDisplaySleepAssertion()
                 showToast(symbol: "play.fill", text: config.isFrench ? "Relecture" : "Replaying")
                 revealHud(autoHide: true)
                 updateNowPlayingInfo()
@@ -1041,6 +1144,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             let nextPlaying = !isPlaying
             isPlaying = nextPlaying
             mpv.setPaused(!nextPlaying)
+            emitWatchPartyUserAction(isPlaying: nextPlaying, isSeek: false)
+            updateDisplaySleepAssertion()
             showToast(
                 symbol: nextPlaying ? "play.fill" : "pause.fill",
                 text: nextPlaying ? (config.isFrench ? "Lecture" : "Playing") : (config.isFrench ? "En pause" : "Paused")
@@ -1053,12 +1158,16 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         if player.rate > 0.01 {
             player.pause()
             isPlaying = false
+            emitWatchPartyUserAction(isPlaying: false, isSeek: false)
+            updateDisplaySleepAssertion()
             showToast(symbol: "pause.fill", text: config.isFrench ? "En pause" : "Paused")
             revealHud(autoHide: false)
         } else {
             player.play()
             if abs(speed - 1.0) > 0.01 { player.rate = speed }
             isPlaying = true
+            emitWatchPartyUserAction(isPlaying: true, isSeek: false)
+            updateDisplaySleepAssertion()
             showToast(symbol: "play.fill", text: config.isFrench ? "Lecture" : "Playing")
             revealHud(autoHide: true)
         }
@@ -1125,7 +1234,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         )
     }
 
-    func seekTo(seconds: Double) {
+    func seekTo(seconds: Double, isUserInitiated: Bool = true) {
+        if isUserInitiated && !guardWatchPartyControlAllowed() { return }
         if isLiveStream {
             let safeEdge = safeLiveEdgeSec
             if safeEdge > 5.0 && seconds >= safeEdge - 3.0 {
@@ -1151,6 +1261,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         }
         let clamped = max(0, durationSec > 0 ? min(durationSec, seconds) : seconds)
         positionSec = clamped
+        if isUserInitiated {
+            emitWatchPartyUserAction(isPlaying: isPlaying, isSeek: true)
+        }
         revealHud()
 
         if let mpv = mpvEngine {
@@ -1210,7 +1323,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         notifyState()
     }
 
-    func setVolume(_ val: Float) {
+    func setVolume(_ val: Float, showFeedback: Bool = false) {
         volume = max(0, min(1, val))
         isMuted = volume <= 0.01
         if let mpv = mpvEngine {
@@ -1220,7 +1333,62 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             player.volume = volume
             player.isMuted = isMuted
         }
+        if showFeedback {
+            let pct = Int((volume * 100.0).rounded())
+            let sym: String = isMuted
+                ? "speaker.slash.fill"
+                : (pct < 50 ? "speaker.wave.1.fill" : "speaker.wave.2.fill")
+            showToast(symbol: sym, text: "\(pct)%")
+        }
         notifyState()
+    }
+
+    func toggleSubtitles() {
+        if selectedSubKey != "off" {
+            lastEnabledSubKey = selectedSubKey
+            disableSubtitles()
+            return
+        }
+        let entries = sortedSubtitleMenuEntries()
+        guard !entries.isEmpty else {
+            showToast(
+                symbol: "captions.bubble",
+                text: config.isFrench ? "Aucun sous-titre disponible" : "No subtitles available"
+            )
+            return
+        }
+        if let last = lastEnabledSubKey {
+            if last.hasPrefix("emb:"), let id = Int(last.dropFirst(4)),
+               embeddedSubTracks.contains(where: { $0.id == id }) {
+                selectEmbeddedSubtitle(index: id)
+                return
+            }
+            if last.hasPrefix("ext:") {
+                let url = String(last.dropFirst(4))
+                if let sub = externalSubtitles.first(where: { $0.url == url }) {
+                    selectExternalSubtitle(sub)
+                    return
+                }
+            }
+        }
+        let pref = config.preferredSubLang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let langHint = (!pref.isEmpty && pref != "off" && pref != "none") ? pref : config.preferredAudioLang.lowercased()
+        let wantFr = langHint.hasPrefix("fr") || langHint.contains("french") || langHint.contains("français")
+        let desired: AllowedSubtitleLanguage = wantFr ? .french : .english
+        let picked = entries.first(where: { entry in
+            switch entry.source {
+            case .embedded(let tr):
+                return (tr.subtitleClass ?? classifySubtitleTrack(language: nil, label: tr.label))?.language == desired
+            case .external(let sub):
+                return classifySubtitleTrack(language: sub.language, label: sub.label)?.language == desired
+            }
+        }) ?? entries.first
+        if let picked {
+            switch picked.source {
+            case .embedded(let tr): selectEmbeddedSubtitle(index: tr.id)
+            case .external(let sub): selectExternalSubtitle(sub)
+            }
+        }
     }
 
     func toggleMute() {
@@ -1435,6 +1603,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
     func selectExternalSubtitle(_ sub: SessionSubOption, remember: Bool = true) {
         selectedSubKey = "ext:\(sub.url)"
+        lastEnabledSubKey = selectedSubKey
         selectedEmbeddedSubOrdinal = nil
         stopSubtitleExtraction()
         cues = []
@@ -1458,6 +1627,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
     func selectEmbeddedSubtitle(index: Int) {
         selectedSubKey = "emb:\(index)"
+        lastEnabledSubKey = selectedSubKey
         stopSubtitleExtraction()
         cues = []
         currentSubtitleText = ""
@@ -1602,6 +1772,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 player.pause()
             }
             isPlaying = false
+            updateDisplaySleepAssertion()
         case "play":
             if let mpv = mpvEngine {
                 mpv.setPaused(false)
@@ -1610,9 +1781,71 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 if abs(speed - 1.0) > 0.01 { player.rate = speed }
             }
             isPlaying = true
+            updateDisplaySleepAssertion()
         case "seek":
             if let posMs = (obj["posMs"] as? NSNumber)?.int64Value {
-                seekTo(seconds: Double(posMs) / 1000.0)
+                seekTo(seconds: Double(posMs) / 1000.0, isUserInitiated: false)
+            }
+        case "watchPartyState":
+            let active = (obj["active"] as? Bool) ?? false
+            wpActive = active
+            if active {
+                wpRoomCode = obj["roomCode"] as? String ?? ""
+                wpConnected = (obj["connected"] as? Bool) ?? false
+                wpIsHost = (obj["isHost"] as? Bool) ?? false
+                wpCanControl = (obj["canControl"] as? Bool) ?? true
+                wpAllowGuestControls = (obj["allowGuestControls"] as? Bool) ?? false
+                wpBufferingBy = obj["bufferingBy"] as? String ?? ""
+                if let arr = obj["participants"] as? [[String: Any]] {
+                    wpParticipants = arr.map { p in
+                        WatchPartyParticipantEntry(
+                            id: p["id"] as? String ?? "",
+                            name: p["name"] as? String ?? "Guest",
+                            isHost: (p["isHost"] as? Bool) ?? false,
+                            isGuest: (p["isGuest"] as? Bool) ?? false,
+                            isBuffering: (p["isBuffering"] as? Bool) ?? false
+                        )
+                    }
+                }
+            } else {
+                wpRoomCode = ""
+                wpConnected = false
+                wpBufferingBy = ""
+                wpParticipants = []
+                if activePopover == .watchParty { closePopover() }
+            }
+            if activePopover == .watchParty { onPopoverChanged?() }
+        case "watchPartyApplySync":
+            let targetPlaying = (obj["isPlaying"] as? Bool) ?? isPlaying
+            let targetSec = (obj["positionSec"] as? NSNumber)?.doubleValue ?? positionSec
+            let forceSeek = (obj["forceSeek"] as? Bool) ?? false
+            let actor = (obj["actorName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            isApplyingRemoteSync = true
+            wpRemoteGuardWorkItem?.cancel()
+            let guardWork = DispatchWorkItem { [weak self] in
+                self?.isApplyingRemoteSync = false
+            }
+            wpRemoteGuardWorkItem = guardWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: guardWork)
+
+            if forceSeek {
+                seekTo(seconds: targetSec, isUserInitiated: false)
+            }
+            isPlaying = targetPlaying
+            if let mpv = mpvEngine {
+                mpv.setPaused(!targetPlaying)
+            } else if targetPlaying {
+                player.play()
+                if abs(speed - 1.0) > 0.01 { player.rate = speed }
+            } else {
+                player.pause()
+            }
+            updateDisplaySleepAssertion()
+            updateNowPlayingInfo()
+            if !actor.isEmpty {
+                let stateLbl = targetPlaying ? (config.isFrench ? "Lecture" : "Playing") : (config.isFrench ? "En pause" : "Paused")
+                showToast(symbol: "person.2.fill", text: "\(actor) · \(stateLbl)")
             }
         case "speed":
             if let spd = (obj["value"] as? NSNumber)?.floatValue { setSpeed(spd) }
@@ -2470,11 +2703,13 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 case .playing:
                     self.isPlaying = true
                     self.isBuffering = false
+                    self.updateDisplaySleepAssertion()
                     self.scheduleHudHide()
                 case .waitingToPlayAtSpecifiedRate:
                     self.isBuffering = (self.errorMessage == nil)
                 case .paused:
                     self.isPlaying = false
+                    self.updateDisplaySleepAssertion()
                     if self.player.currentItem?.status == .readyToPlay || self.errorMessage != nil {
                         self.isBuffering = false
                     }
@@ -2820,6 +3055,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             isPlaying = false
             isBuffering = false
             statusNote = nil
+            updateDisplaySleepAssertion()
             emitJson(["type": "ended"])
             notifyState()
         }
@@ -2852,6 +3088,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         hideHudWorkItem?.cancel()
         toastWorkItem?.cancel()
         seekDebounceWorkItem?.cancel()
+        wpRemoteGuardWorkItem?.cancel()
+        updateDisplaySleepAssertion()
         mpvEngine?.destroy()
         mpvEngine = nil
         teardownAvPlayerObservers()

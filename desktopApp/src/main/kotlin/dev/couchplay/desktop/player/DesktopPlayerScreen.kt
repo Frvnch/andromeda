@@ -24,6 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand
+import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
 import dev.couchplay.shared.model.Episode
@@ -67,6 +69,14 @@ fun DesktopPlayerScreen(
     simklConfig: SimklProfileConfig,
     segments: List<MediaSegment> = emptyList(),
     searchingExternalSubtitles: Boolean = false,
+    watchPartySession: WatchPartySession? = null,
+    watchPartyRemoteCommands: kotlinx.coroutines.flow.SharedFlow<WatchPartyRemoteCommand>? = null,
+    onWatchPartyMediaReady: () -> Unit = {},
+    onWatchPartyUserAction: (isPlaying: Boolean, positionMs: Long, isSeek: Boolean) -> Unit = { _, _, _ -> },
+    onWatchPartyLocalPlaybackState: (isPlaying: Boolean, positionMs: Long) -> Unit = { _, _ -> },
+    onWatchPartyLocalBuffering: (isBuffering: Boolean) -> Unit = {},
+    onWatchPartyToggleGuestControls: (allow: Boolean) -> Unit = {},
+    onWatchPartyEndOrLeave: () -> Unit = {},
     onSearchExternalSubtitles: () -> Unit = {},
     onRememberAudioTrack: (audioLang: String?, labelHint: String?) -> Unit = { _, _ -> },
     onRememberSubtitleTrack: (subtitleLang: String?, subtitlesOff: Boolean) -> Unit = { _, _ -> },
@@ -98,6 +108,14 @@ fun DesktopPlayerScreen(
             simklConfig = simklConfig,
             segments = segments,
             searchingExternalSubtitles = searchingExternalSubtitles,
+            watchPartySession = watchPartySession,
+            watchPartyRemoteCommands = watchPartyRemoteCommands,
+            onWatchPartyMediaReady = onWatchPartyMediaReady,
+            onWatchPartyUserAction = onWatchPartyUserAction,
+            onWatchPartyLocalPlaybackState = onWatchPartyLocalPlaybackState,
+            onWatchPartyLocalBuffering = onWatchPartyLocalBuffering,
+            onWatchPartyToggleGuestControls = onWatchPartyToggleGuestControls,
+            onWatchPartyEndOrLeave = onWatchPartyEndOrLeave,
             onSearchExternalSubtitles = onSearchExternalSubtitles,
             onRememberAudioTrack = onRememberAudioTrack,
             onRememberSubtitleTrack = onRememberSubtitleTrack,
@@ -123,6 +141,13 @@ fun DesktopPlayerScreen(
     val episodeSaveProgress = remember(activeEpisodeKey, stream.id) { onSaveProgress }
     val latestDetail by rememberUpdatedState(detail)
     val latestOnPlayEpisode by rememberUpdatedState(onPlayEpisode)
+    val latestWatchPartySession by rememberUpdatedState(watchPartySession)
+    val latestOnWatchPartyMediaReady by rememberUpdatedState(onWatchPartyMediaReady)
+    val latestOnWatchPartyUserAction by rememberUpdatedState(onWatchPartyUserAction)
+    val latestOnWatchPartyLocalPlaybackState by rememberUpdatedState(onWatchPartyLocalPlaybackState)
+    val latestOnWatchPartyLocalBuffering by rememberUpdatedState(onWatchPartyLocalBuffering)
+    val latestOnWatchPartyToggleGuestControls by rememberUpdatedState(onWatchPartyToggleGuestControls)
+    val latestOnWatchPartyEndOrLeave by rememberUpdatedState(onWatchPartyEndOrLeave)
 
     var currentPosMs by remember(activeEpisodeKey, stream.id) { mutableLongStateOf(if (isLiveStream) 0L else startPositionMs) }
     var durationMs by remember(activeEpisodeKey, stream.id) { mutableLongStateOf(0L) }
@@ -176,6 +201,9 @@ fun DesktopPlayerScreen(
                 if (episodeSwitchInProgress) return
                 mediaReadyForEpisode = true
                 onFirstFrameRendered()
+                if (latestWatchPartySession != null) {
+                    latestOnWatchPartyMediaReady()
+                }
             }
 
             override fun onTick(posMs: Long, durMs: Long, playing: Boolean) {
@@ -187,6 +215,9 @@ fun DesktopPlayerScreen(
                 }
                 if (playing) {
                     onFirstFrameRendered()
+                }
+                if (latestWatchPartySession != null) {
+                    latestOnWatchPartyLocalPlaybackState(playing, posMs)
                 }
                 // Live streams completely bypass VOD progress saves, 90% auto-watched, Simkl, and AutoPlay Next.
                 if (isLiveStream || !mediaReadyForEpisode || durMs <= 0L) return
@@ -353,11 +384,48 @@ fun DesktopPlayerScreen(
                 autoPlayDismissed = true
                 autoPlayVisible = false
             }
+
+            override fun onWatchPartyUserAction(isPlaying: Boolean, posMs: Long, isSeek: Boolean) {
+                latestOnWatchPartyUserAction(isPlaying, posMs, isSeek)
+            }
+
+            override fun onWatchPartyBuffering(isBuffering: Boolean) {
+                latestOnWatchPartyLocalBuffering(isBuffering)
+            }
+
+            override fun onWatchPartyEndOrLeave() {
+                latestOnWatchPartyEndOrLeave()
+            }
+
+            override fun onWatchPartyToggleGuestControls(allow: Boolean) {
+                latestOnWatchPartyToggleGuestControls(allow)
+            }
         }
     }
 
     val session = remember(activeEpisodeKey, stream.id) {
         EmbeddedMacPlayerSession(scope, listener).also { sessionRef = it }
+    }
+
+    LaunchedEffect(watchPartySession, session) {
+        session.sendWatchPartyState(watchPartySession)
+    }
+
+    LaunchedEffect(watchPartyRemoteCommands, session) {
+        val flow = watchPartyRemoteCommands ?: return@LaunchedEffect
+        flow.collect { cmd ->
+            when (cmd) {
+                is WatchPartyRemoteCommand.ApplySync -> {
+                    session.sendWatchPartyApplySync(
+                        isPlaying = cmd.isPlaying,
+                        positionSec = cmd.positionSec,
+                        forceSeek = cmd.forceSeek,
+                        actorName = cmd.actorName,
+                    )
+                }
+                is WatchPartyRemoteCommand.RoomEnded -> Unit
+            }
+        }
     }
 
     LaunchedEffect(playerSettings.subtitleStyle) {

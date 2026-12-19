@@ -525,9 +525,20 @@ final class CinemaRootView: NSView {
     private let qualityBtn = HoverIconButton()
     private let streamsBtn = HoverIconButton()
     private let episodesBtn = HoverIconButton()
+    private let watchPartyBtn = HoverIconButton()
     private let routePicker = AVRoutePickerView()
     private let pipBtn = HoverIconButton()
     private let fsBtn = HoverIconButton()
+
+    // Watch Party Top-Right Pill & Standalone Buffering Notice
+    private let wpHudPill = makeGlassPanel(cornerRadius: 17)
+    private let wpStatusDot = NSView()
+    private let wpRoomBtn = NSButton()
+    private let wpCopyBtn = NSButton()
+    private let wpLeaveBtn = NSButton()
+    private let wpBufferPill = makeGlassPanel(cornerRadius: 14)
+    private let wpBufferLabel = NSTextField(labelWithString: "")
+    private var wpCopyResetWork: DispatchWorkItem?
 
     // In-window Popover
     private let popoverCard = makeGlassPanel(cornerRadius: 18)
@@ -655,11 +666,79 @@ final class CinemaRootView: NSView {
 
             titleLabel.leadingAnchor.constraint(equalTo: backButtonPill.trailingAnchor, constant: 12),
             titleLabel.topAnchor.constraint(equalTo: topGradientView.topAnchor, constant: 13),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: topGradientView.trailingAnchor, constant: -240),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: topGradientView.trailingAnchor, constant: -360),
 
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 1),
-            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: topGradientView.trailingAnchor, constant: -240),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: topGradientView.trailingAnchor, constant: -360),
+        ])
+
+        // Watch Party Room Code Pill inside topGradientView (top-right)
+        let isFrWp = vm.config.isFrench
+        wpHudPill.isHidden = true
+        wpHudPill.translatesAutoresizingMaskIntoConstraints = false
+        wpHudPill.layer?.zPosition = 1700
+        wpStatusDot.wantsLayer = true
+        wpStatusDot.layer?.cornerRadius = 4
+        wpStatusDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
+        wpStatusDot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            wpStatusDot.widthAnchor.constraint(equalToConstant: 8),
+            wpStatusDot.heightAnchor.constraint(equalToConstant: 8),
+        ])
+        wpRoomBtn.isBordered = false
+        wpRoomBtn.target = self
+        wpRoomBtn.action = #selector(onToggleWatchParty)
+        wpRoomBtn.toolTip = isFrWp ? "Soirée cinéma" : "Watch Party"
+
+        wpCopyBtn.isBordered = false
+        wpCopyBtn.wantsLayer = true
+        wpCopyBtn.layer?.cornerRadius = 11
+        wpCopyBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        wpCopyBtn.target = self
+        wpCopyBtn.action = #selector(onCopyWatchPartyCode)
+        wpCopyBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        wpLeaveBtn.isBordered = false
+        wpLeaveBtn.wantsLayer = true
+        wpLeaveBtn.layer?.cornerRadius = 11
+        wpLeaveBtn.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.24).cgColor
+        wpLeaveBtn.target = self
+        wpLeaveBtn.action = #selector(onWatchPartyEndOrLeave)
+        wpLeaveBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        let wpRow = NSStackView(views: [wpStatusDot, wpRoomBtn, wpCopyBtn, wpLeaveBtn])
+        wpRow.orientation = .horizontal
+        wpRow.alignment = .centerY
+        wpRow.spacing = 8
+        wpRow.translatesAutoresizingMaskIntoConstraints = false
+        wpHudPill.addSubview(wpRow)
+        topGradientView.addSubview(wpHudPill)
+        NSLayoutConstraint.activate([
+            wpHudPill.trailingAnchor.constraint(equalTo: topGradientView.trailingAnchor, constant: -22),
+            wpHudPill.topAnchor.constraint(equalTo: topGradientView.topAnchor, constant: 14),
+            wpHudPill.heightAnchor.constraint(equalToConstant: 34),
+            wpRow.leadingAnchor.constraint(equalTo: wpHudPill.leadingAnchor, constant: 12),
+            wpRow.trailingAnchor.constraint(equalTo: wpHudPill.trailingAnchor, constant: -10),
+            wpRow.centerYAnchor.constraint(equalTo: wpHudPill.centerYAnchor),
+        ])
+
+        // Standalone buffering pill (shown even when HUD is auto-hidden)
+        wpBufferPill.isHidden = true
+        wpBufferPill.translatesAutoresizingMaskIntoConstraints = false
+        wpBufferPill.layer?.zPosition = 1750
+        wpBufferLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        wpBufferLabel.textColor = .white
+        wpBufferLabel.translatesAutoresizingMaskIntoConstraints = false
+        wpBufferPill.addSubview(wpBufferLabel)
+        addSubview(wpBufferPill)
+        NSLayoutConstraint.activate([
+            wpBufferPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
+            wpBufferPill.topAnchor.constraint(equalTo: topAnchor, constant: 56),
+            wpBufferLabel.leadingAnchor.constraint(equalTo: wpBufferPill.leadingAnchor, constant: 12),
+            wpBufferLabel.trailingAnchor.constraint(equalTo: wpBufferPill.trailingAnchor, constant: -12),
+            wpBufferLabel.topAnchor.constraint(equalTo: wpBufferPill.topAnchor, constant: 5),
+            wpBufferLabel.bottomAnchor.constraint(equalTo: wpBufferPill.bottomAnchor, constant: -5),
         ])
 
         // 3. Video.js Iconic Centered Big Play Button (visible when paused)
@@ -858,6 +937,8 @@ final class CinemaRootView: NSView {
         configureSymbolButton(qualityBtn, symbol: "4k.tv", size: 15, action: #selector(onToggleQuality), toolTip: isFr ? "Qualité" : "Quality")
         configureSymbolButton(streamsBtn, symbol: "server.rack", size: 14.5, action: #selector(onToggleStreams), toolTip: isFr ? "Serveurs" : "Servers")
         configureSymbolButton(episodesBtn, symbol: "list.bullet.below.rectangle", size: 15, action: #selector(onToggleEpisodes), toolTip: isFr ? "Épisodes" : "Episodes")
+        configureSymbolButton(watchPartyBtn, symbol: "person.2.fill", size: 14.5, action: #selector(onToggleWatchParty), toolTip: isFr ? "Soirée cinéma" : "Watch Party")
+        watchPartyBtn.isHidden = true
 
         routePicker.player = vm.player
         routePicker.isRoutePickerButtonBordered = false
@@ -877,7 +958,7 @@ final class CinemaRootView: NSView {
         timeTooltip.layer?.zPosition = 1600
 
         let rightGroup = NSStackView(views: [
-            ccBtn, audioBtn, qualityBtn, streamsBtn, episodesBtn, routePicker, pipBtn, fsBtn
+            ccBtn, audioBtn, qualityBtn, streamsBtn, episodesBtn, watchPartyBtn, routePicker, pipBtn, fsBtn
         ])
         rightGroup.orientation = .horizontal
         rightGroup.alignment = .centerY
@@ -1340,6 +1421,7 @@ final class CinemaRootView: NSView {
         if !simklCard.isHidden && simklCard.frame.contains(pt) { return }
         if !autoPlayCard.isHidden && autoPlayCard.frame.contains(pt) { return }
         if !topGradientView.isHidden && backButtonPill.frame.contains(convert(pt, to: topGradientView)) { return }
+        if !topGradientView.isHidden && !wpHudPill.isHidden && wpHudPill.frame.contains(convert(pt, to: topGradientView)) { return }
         if !bigPlayPill.isHidden && bigPlayPill.frame.contains(pt) { return }
         if !errorCard.isHidden && errorCard.frame.contains(pt) { return }
 
@@ -1445,6 +1527,50 @@ final class CinemaRootView: NSView {
         streamsBtn.contentTintColor = (vm.activePopover == .streams) ? activeYellow : normalTint
         episodesBtn.isHidden = vm.episodes.isEmpty || vm.isLiveStream
         episodesBtn.contentTintColor = (vm.activePopover == .episodes) ? activeYellow : normalTint
+        watchPartyBtn.isHidden = !vm.wpActive
+        watchPartyBtn.contentTintColor = (vm.activePopover == .watchParty) ? activeYellow : normalTint
+
+        let isFrWp = vm.config.isFrench
+        wpHudPill.isHidden = !vm.wpActive
+        if vm.wpActive {
+            wpStatusDot.layer?.backgroundColor = (vm.wpConnected ? NSColor.systemGreen : amberAccent).cgColor
+            let roomPrefix = isFrWp ? "Salle :" : "Room:"
+            let count = max(1, vm.wpParticipants.count)
+            wpRoomBtn.attributedTitle = NSAttributedString(
+                string: "\(roomPrefix) \(vm.wpRoomCode)  (\(count))",
+                attributes: [
+                    .foregroundColor: NSColor.white,
+                    .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .bold),
+                ]
+            )
+            if wpCopyResetWork == nil {
+                wpCopyBtn.attributedTitle = NSAttributedString(
+                    string: isFrWp ? "  Copier le code  " : "  Copy Code  ",
+                    attributes: [
+                        .foregroundColor: NSColor.white,
+                        .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                    ]
+                )
+            }
+            let endLabel = vm.wpIsHost
+                ? (isFrWp ? "  Terminer  " : "  End  ")
+                : (isFrWp ? "  Quitter  " : "  Leave  ")
+            wpLeaveBtn.attributedTitle = NSAttributedString(
+                string: endLabel,
+                attributes: [
+                    .foregroundColor: NSColor(calibratedRed: 1.0, green: 0.36, blue: 0.34, alpha: 1.0),
+                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                ]
+            )
+        }
+        if vm.wpActive && !vm.wpBufferingBy.isEmpty {
+            wpBufferLabel.stringValue = isFrWp
+                ? "En attente de \(vm.wpBufferingBy)..."
+                : "Waiting for \(vm.wpBufferingBy) to buffer..."
+            wpBufferPill.isHidden = false
+        } else {
+            wpBufferPill.isHidden = true
+        }
         routePicker.isHidden = vm.isMpvActive
         pipBtn.isHidden = vm.isMpvActive || !vm.pipSupported
         pipBtn.contentTintColor = vm.pipActive ? activeYellow : normalTint
@@ -1840,6 +1966,49 @@ final class CinemaRootView: NSView {
                 }
                 bump(32)
             }
+
+        case .watchParty:
+            popoverTitleLabel.stringValue = isFr ? "Soirée cinéma" : "Watch Party"
+            let roomPrefix = isFr ? "Salle :" : "Room:"
+            addPopoverSectionLabel("\(roomPrefix) \(vm.wpRoomCode)")
+            bump(18)
+            addPopoverChoice(
+                title: isFr ? "Copier le code (\(vm.wpRoomCode))" : "Copy Code (\(vm.wpRoomCode))",
+                selected: false
+            ) { [weak self] in
+                self?.onCopyWatchPartyCode()
+            }
+            bump(32)
+            if vm.wpIsHost {
+                addPopoverChoice(
+                    title: isFr ? "Autoriser les invités à mettre en pause / avancer" : "Allow guests to pause / seek",
+                    selected: vm.wpAllowGuestControls
+                ) { [weak self] in
+                    guard let self else { return }
+                    self.vm.requestWatchPartyToggleGuestControls(!self.vm.wpAllowGuestControls)
+                }
+                bump(32)
+            }
+            addPopoverChoice(
+                title: vm.wpIsHost
+                    ? (isFr ? "Terminer la soirée" : "End Watch Party")
+                    : (isFr ? "Quitter la soirée" : "Leave Party"),
+                selected: false
+            ) { [weak self] in
+                self?.vm.requestWatchPartyEndOrLeave()
+            }
+            bump(32)
+            addPopoverSectionLabel(isFr ? "PARTICIPANTS (\(max(1, vm.wpParticipants.count)))" : "PARTICIPANTS (\(max(1, vm.wpParticipants.count)))")
+            bump(18)
+            for p in vm.wpParticipants {
+                var tags: [String] = []
+                if p.isHost { tags.append(isFr ? "Hôte" : "Host") }
+                else if p.isGuest { tags.append(isFr ? "Invité" : "Guest") }
+                if p.isBuffering { tags.append(isFr ? "Chargement…" : "Buffering…") }
+                let rowTitle = tags.isEmpty ? p.name : "\(p.name) · \(tags.joined(separator: " · "))"
+                addPopoverInfoNote(rowTitle)
+                bump(22)
+            }
         }
 
         popoverStack.layoutSubtreeIfNeeded()
@@ -2033,6 +2202,35 @@ final class CinemaRootView: NSView {
     @objc private func onToggleStreams() { vm.setPopover(.streams) }
     @objc private func onAutoTestServers() { vm.startAutoServerTest() }
     @objc private func onToggleEpisodes() { vm.setPopover(.episodes) }
+    @objc private func onToggleWatchParty() { vm.setPopover(.watchParty) }
+    @objc private func onWatchPartyEndOrLeave() { vm.requestWatchPartyEndOrLeave() }
+    @objc private func onCopyWatchPartyCode() {
+        guard !vm.wpRoomCode.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(vm.wpRoomCode, forType: .string)
+        let isFr = vm.config.isFrench
+        wpCopyResetWork?.cancel()
+        wpCopyBtn.attributedTitle = NSAttributedString(
+            string: isFr ? "  Copié !  " : "  Copied!  ",
+            attributes: [
+                .foregroundColor: NSColor.systemGreen,
+                .font: NSFont.systemFont(ofSize: 11, weight: .bold),
+            ]
+        )
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.wpCopyResetWork = nil
+            self.wpCopyBtn.attributedTitle = NSAttributedString(
+                string: isFr ? "  Copier le code  " : "  Copy Code  ",
+                attributes: [
+                    .foregroundColor: NSColor.white,
+                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                ]
+            )
+        }
+        wpCopyResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+    }
     @objc private func onClosePopover() { vm.closePopover() }
     @objc private func onTogglePiP() { vm.togglePiP() }
     @objc private func onToggleFs() { vm.toggleFullscreen() }

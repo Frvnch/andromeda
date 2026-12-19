@@ -179,11 +179,13 @@ final class EmbeddedHostController {
 
             let vm = PlayerViewModel(config: cfg)
             vm.window = win
+            vm.isFullscreen = win.styleMask.contains(.fullScreen)
             vm.eventSink = { [weak self] jsonStr in
                 self?.fire(self?.eventCallback, json: jsonStr)
             }
             vm.onHudVisibilityChanged = { [weak self] visible in
                 self?.setTrafficLights(visible: visible)
+                self?.setCursorHidden(!visible)
             }
             vm.onRequestClose = { [weak self] in
                 self?.detachInternal(emitClosed: true)
@@ -217,12 +219,16 @@ final class EmbeddedHostController {
             let nc = NotificationCenter.default
             self.windowResizeObservers = [
                 nc.addObserver(forName: NSWindow.didResizeNotification, object: win, queue: .main) { _ in syncCinemaBounds() },
-                nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: win, queue: .main) { _ in
+                nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: win, queue: .main) { [weak self] _ in
+                    self?.activeVm?.isFullscreen = true
                     syncCinemaBounds()
+                    self?.activeVm?.onStateChanged?()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { syncCinemaBounds() }
                 },
-                nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: win, queue: .main) { _ in
+                nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: win, queue: .main) { [weak self] _ in
+                    self?.activeVm?.isFullscreen = false
                     syncCinemaBounds()
+                    self?.activeVm?.onStateChanged?()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { syncCinemaBounds() }
                 },
             ]
@@ -230,6 +236,7 @@ final class EmbeddedHostController {
             self.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .keyDown]) { [weak self] ev in
                 guard let self, let curVm = self.activeVm else { return ev }
                 if ev.type == .mouseMoved {
+                    NSCursor.setHiddenUntilMouseMoves(false)
                     curVm.revealHud()
                     return ev
                 }
@@ -296,6 +303,7 @@ final class EmbeddedHostController {
         }
         windowResizeObservers.removeAll()
         setTrafficLights(visible: true)
+        NSCursor.setHiddenUntilMouseMoves(false)
 
         let cb = eventCallback
         if let vm = activeVm {
@@ -320,24 +328,51 @@ final class EmbeddedHostController {
         eventCallback = nil
     }
 
+    private func setCursorHidden(_ hidden: Bool) {
+        if !hidden {
+            NSCursor.setHiddenUntilMouseMoves(false)
+            return
+        }
+        guard NSApp.isActive,
+              let win = hostWindow,
+              win.isKeyWindow,
+              let vm = activeVm,
+              vm.isPlaying,
+              vm.activePopover == nil,
+              !vm.autoPlayVisible,
+              win.frame.contains(NSEvent.mouseLocation) else {
+            return
+        }
+        NSCursor.setHiddenUntilMouseMoves(true)
+    }
+
     private func handlePlayerKey(_ ev: NSEvent, vm: PlayerViewModel) -> Bool {
+        if let fr = hostWindow?.firstResponder, (fr is NSTextView || fr is NSTextField) {
+            return false
+        }
+        let mods = ev.modifierFlags.intersection([.command, .control, .option])
+        if !mods.isEmpty && ev.keyCode != 103 {
+            return false
+        }
         switch ev.keyCode {
         case 49: // Space (Skip Intro/Recap when active, otherwise Play/Pause)
             if vm.skipActiveSegmentIfAvailable() { return true }
             vm.togglePlayPause()
             return true
-        case 123: vm.seekRelative(seconds: -10); return true // Left
-        case 124: vm.seekRelative(seconds: 10); return true // Right
-        case 126: vm.setVolume(vm.volume + 0.1); return true // Up
-        case 125: vm.setVolume(vm.volume - 0.1); return true // Down
-        case 3: vm.toggleFullscreen(); return true // f
+        case 40: vm.togglePlayPause(); return true // k
+        case 123, 38: vm.seekRelative(seconds: -10); return true // Left / j
+        case 124, 37: vm.seekRelative(seconds: 10); return true // Right / l
+        case 126: vm.setVolume(vm.volume + 0.05, showFeedback: true); return true // Up
+        case 125: vm.setVolume(vm.volume - 0.05, showFeedback: true); return true // Down
+        case 3, 103: vm.toggleFullscreen(); return true // f / F11
         case 46: vm.toggleMute(); return true // m
+        case 8: vm.toggleSubtitles(); return true // c
         case 53: // Esc
             if vm.activePopover != nil {
                 vm.closePopover()
                 return true
             }
-            if vm.isFullscreen {
+            if vm.isFullscreen || (hostWindow?.styleMask.contains(.fullScreen) == true) {
                 vm.toggleFullscreen()
                 return true
             }

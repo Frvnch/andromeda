@@ -1,6 +1,7 @@
 package dev.couchplay.shared.data.cloud
 
 import dev.couchplay.shared.platform.createPlatformHttpClient
+import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.platform.urlEncode
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -153,6 +154,15 @@ class WatchPartyClient(
                         ?: "Could not join Watch Party (HTTP ${resp.status.value})",
                 )
             }
+            val nowLocal = currentTimeMillis()
+            val serverNowMs = obj["serverNowMs"]?.jsonPrimitive?.longOrNull ?: 0L
+            val clockOffsetMs = if (serverNowMs > 0L) serverNowMs - nowLocal else 0L
+            val posSec = obj["positionSeconds"]?.jsonPrimitive?.doubleOrNull
+                ?: obj["positionSec"]?.jsonPrimitive?.doubleOrNull
+                ?: 0.0
+            val updatedAtMs = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull
+                ?: obj["updatedAt"]?.jsonPrimitive?.longOrNull
+                ?: serverNowMs
             val session = WatchPartySession(
                 roomCode = obj["roomCode"]?.jsonPrimitive?.contentOrNull ?: cleanCode,
                 wsToken = obj["wsToken"]?.jsonPrimitive?.contentOrNull.orEmpty(),
@@ -174,6 +184,15 @@ class WatchPartyClient(
                 allowGuestControls = obj["allowGuestControls"]?.jsonPrimitive?.booleanOrNull ?: false,
                 allowAccountMembers = obj["allowAccountMembers"]?.jsonPrimitive?.booleanOrNull ?: false,
                 expiresAt = obj["expiresAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                bufferingBy = obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull,
+                remoteIsPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull ?: true,
+                remotePositionSec = posSec.coerceAtLeast(0.0),
+                lastRemoteSyncMs = nowLocal,
+                playbackRate = obj["playbackRate"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: 1.0,
+                revision = obj["revision"]?.jsonPrimitive?.longOrNull ?: 0L,
+                updatedBy = obj["updatedBy"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                remoteUpdatedAtMs = updatedAtMs,
+                serverClockOffsetMs = clockOffsetMs,
             )
             WatchPartyJoinResult(true, session = session)
         } catch (t: Throwable) {
@@ -221,26 +240,66 @@ class WatchPartyClient(
         }
     }
 
+    data class WatchPartySocketMessage(
+        val type: String,
+        val participants: List<WatchPartyParticipant>? = null,
+        val bufferingBy: String? = null,
+        val clearBuffering: Boolean = false,
+        val allowGuestControls: Boolean? = null,
+        val isPlaying: Boolean? = null,
+        val positionSec: Double? = null,
+        val forceSeek: Boolean = false,
+        val actorName: String? = null,
+        val updatedAtMs: Long? = null,
+        val serverNowMs: Long? = null,
+        val playbackRate: Double? = null,
+        val revision: Long? = null,
+        val updatedBy: String? = null,
+    )
+
     inner class RoomSocketConnection(
         private val ws: DefaultClientWebSocketSession,
         private val listenerJob: Job,
     ) {
-        suspend fun sendSync(isPlaying: Boolean, positionSec: Double) {
+        suspend fun sendSync(isPlaying: Boolean, positionSec: Double, playbackRate: Double = 1.0) {
+            val clamped = positionSec.coerceAtLeast(0.0)
             sendJson(
                 buildJsonObject {
                     put("type", "sync")
                     put("isPlaying", isPlaying)
-                    put("positionSec", positionSec.coerceAtLeast(0.0))
+                    put("positionSec", clamped)
+                    put("positionSeconds", clamped)
+                    put("playbackRate", playbackRate.coerceAtLeast(0.25))
                 }.toString(),
             )
         }
 
-        suspend fun sendHeartbeat(isPlaying: Boolean, positionSec: Double) {
+        suspend fun sendHeartbeat(isPlaying: Boolean, positionSec: Double, playbackRate: Double = 1.0) {
+            val clamped = positionSec.coerceAtLeast(0.0)
             sendJson(
                 buildJsonObject {
                     put("type", "heartbeat")
                     put("isPlaying", isPlaying)
-                    put("positionSec", positionSec.coerceAtLeast(0.0))
+                    put("positionSec", clamped)
+                    put("positionSeconds", clamped)
+                    put("playbackRate", playbackRate.coerceAtLeast(0.25))
+                }.toString(),
+            )
+        }
+
+        suspend fun sendPing(clientSentAtMs: Long = currentTimeMillis()) {
+            sendJson(
+                buildJsonObject {
+                    put("type", "ping")
+                    put("clientSentAtMs", clientSentAtMs)
+                }.toString(),
+            )
+        }
+
+        suspend fun requestState() {
+            sendJson(
+                buildJsonObject {
+                    put("type", "request_state")
                 }.toString(),
             )
         }
@@ -277,16 +336,9 @@ class WatchPartyClient(
         rawBaseUrl: String,
         roomCode: String,
         wsToken: String,
-        onStateMessage: (
-            participants: List<WatchPartyParticipant>?,
-            bufferingBy: String?,
-            clearBuffering: Boolean,
-            allowGuestControls: Boolean?,
-            isPlaying: Boolean?,
-            positionSec: Double?,
-            forceSeek: Boolean,
-            actorName: String?,
-        ) -> Unit,
+        onStateMessage: (WatchPartySocketMessage) -> Unit,
+        onClockSample: (serverNowMs: Long, clientSentAtMs: Long?) -> Unit = { _, _ -> },
+        onSyncAck: (revision: Long, updatedAtMs: Long, serverNowMs: Long) -> Unit = { _, _, _ -> },
         onRoomEnded: (String) -> Unit,
         onDisconnected: () -> Unit,
     ): RoomSocketConnection? = withContext(Dispatchers.Default) {
@@ -309,80 +361,141 @@ class WatchPartyClient(
                         val participants = obj["participants"]?.jsonArray?.mapNotNull { el ->
                             runCatching { json.decodeFromJsonElement<WatchPartyParticipant>(el) }.getOrNull()
                         }
+                        val posSec = obj["positionSeconds"]?.jsonPrimitive?.doubleOrNull
+                            ?: obj["positionSec"]?.jsonPrimitive?.doubleOrNull
+                        val updatedAtMs = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull
+                            ?: obj["updatedAt"]?.jsonPrimitive?.longOrNull
+                        val serverNowMs = obj["serverNowMs"]?.jsonPrimitive?.longOrNull
+                            ?: obj["serverNow"]?.jsonPrimitive?.longOrNull
+                        val playbackRate = obj["playbackRate"]?.jsonPrimitive?.doubleOrNull
+                        val revision = obj["revision"]?.jsonPrimitive?.longOrNull
+                        val updatedBy = obj["updatedBy"]?.jsonPrimitive?.contentOrNull
                         when (type) {
+                            "pong" -> {
+                                if (serverNowMs != null && serverNowMs > 0L) {
+                                    onClockSample(serverNowMs, obj["clientSentAtMs"]?.jsonPrimitive?.longOrNull)
+                                }
+                            }
+                            "sync_ack" -> {
+                                if (serverNowMs != null && serverNowMs > 0L) {
+                                    onClockSample(serverNowMs, null)
+                                }
+                                onSyncAck(
+                                    revision ?: 0L,
+                                    updatedAtMs ?: serverNowMs ?: 0L,
+                                    serverNowMs ?: 0L,
+                                )
+                            }
                             "state" -> {
+                                if (serverNowMs != null && serverNowMs > 0L) onClockSample(serverNowMs, null)
+                                val bufBy = obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull
                                 onStateMessage(
-                                    participants,
-                                    obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull,
-                                    obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull == null,
-                                    obj["allowGuestControls"]?.jsonPrimitive?.booleanOrNull,
-                                    obj["isPlaying"]?.jsonPrimitive?.booleanOrNull,
-                                    obj["positionSec"]?.jsonPrimitive?.doubleOrNull,
-                                    true,
-                                    null,
+                                    WatchPartySocketMessage(
+                                        type = type,
+                                        participants = participants,
+                                        bufferingBy = bufBy,
+                                        clearBuffering = bufBy == null,
+                                        allowGuestControls = obj["allowGuestControls"]?.jsonPrimitive?.booleanOrNull,
+                                        isPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull,
+                                        positionSec = posSec,
+                                        forceSeek = true,
+                                        updatedAtMs = updatedAtMs,
+                                        serverNowMs = serverNowMs,
+                                        playbackRate = playbackRate,
+                                        revision = revision,
+                                        updatedBy = updatedBy,
+                                    ),
                                 )
                             }
                             "sync" -> {
+                                if (serverNowMs != null && serverNowMs > 0L) onClockSample(serverNowMs, null)
+                                val bufBy = obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull
                                 onStateMessage(
-                                    null,
-                                    obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull,
-                                    obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull == null,
-                                    null,
-                                    obj["isPlaying"]?.jsonPrimitive?.booleanOrNull,
-                                    obj["positionSec"]?.jsonPrimitive?.doubleOrNull,
-                                    true,
-                                    obj["actorName"]?.jsonPrimitive?.contentOrNull,
+                                    WatchPartySocketMessage(
+                                        type = type,
+                                        bufferingBy = bufBy,
+                                        clearBuffering = bufBy == null,
+                                        isPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull,
+                                        positionSec = posSec,
+                                        forceSeek = true,
+                                        actorName = obj["actorName"]?.jsonPrimitive?.contentOrNull,
+                                        updatedAtMs = updatedAtMs,
+                                        serverNowMs = serverNowMs,
+                                        playbackRate = playbackRate,
+                                        revision = revision,
+                                        updatedBy = updatedBy,
+                                    ),
                                 )
                             }
                             "heartbeat" -> {
+                                if (serverNowMs != null && serverNowMs > 0L) onClockSample(serverNowMs, null)
+                                val bufBy = obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull
                                 onStateMessage(
-                                    null,
-                                    obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull,
-                                    obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull == null,
-                                    null,
-                                    obj["isPlaying"]?.jsonPrimitive?.booleanOrNull,
-                                    obj["positionSec"]?.jsonPrimitive?.doubleOrNull,
-                                    false,
-                                    null,
+                                    WatchPartySocketMessage(
+                                        type = type,
+                                        bufferingBy = bufBy,
+                                        clearBuffering = bufBy == null,
+                                        isPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull,
+                                        positionSec = posSec,
+                                        forceSeek = false,
+                                        updatedAtMs = updatedAtMs,
+                                        serverNowMs = serverNowMs,
+                                        playbackRate = playbackRate,
+                                        revision = revision,
+                                        updatedBy = updatedBy,
+                                    ),
                                 )
                             }
                             "participants" -> {
-                                onStateMessage(participants, null, false, null, null, null, false, null)
+                                onStateMessage(
+                                    WatchPartySocketMessage(
+                                        type = type,
+                                        participants = participants,
+                                    ),
+                                )
                             }
                             "settings" -> {
                                 onStateMessage(
-                                    null,
-                                    null,
-                                    false,
-                                    obj["allowGuestControls"]?.jsonPrimitive?.booleanOrNull,
-                                    null,
-                                    null,
-                                    false,
-                                    null,
+                                    WatchPartySocketMessage(
+                                        type = type,
+                                        allowGuestControls = obj["allowGuestControls"]?.jsonPrimitive?.booleanOrNull,
+                                    ),
                                 )
                             }
                             "buffering" -> {
+                                if (serverNowMs != null && serverNowMs > 0L) onClockSample(serverNowMs, null)
                                 onStateMessage(
-                                    participants,
-                                    obj["bufferingBy"]?.jsonPrimitive?.contentOrNull,
-                                    false,
-                                    null,
-                                    false,
-                                    obj["positionSec"]?.jsonPrimitive?.doubleOrNull,
-                                    false,
-                                    null,
+                                    WatchPartySocketMessage(
+                                        type = type,
+                                        participants = participants,
+                                        bufferingBy = obj["bufferingBy"]?.jsonPrimitive?.contentOrNull,
+                                        isPlaying = false,
+                                        positionSec = posSec,
+                                        forceSeek = false,
+                                        updatedAtMs = updatedAtMs,
+                                        serverNowMs = serverNowMs,
+                                        playbackRate = playbackRate,
+                                        revision = revision,
+                                        updatedBy = updatedBy,
+                                    ),
                                 )
                             }
                             "buffering_resolved" -> {
+                                if (serverNowMs != null && serverNowMs > 0L) onClockSample(serverNowMs, null)
                                 onStateMessage(
-                                    participants,
-                                    null,
-                                    true,
-                                    null,
-                                    obj["isPlaying"]?.jsonPrimitive?.booleanOrNull,
-                                    obj["positionSec"]?.jsonPrimitive?.doubleOrNull,
-                                    false,
-                                    null,
+                                    WatchPartySocketMessage(
+                                        type = type,
+                                        participants = participants,
+                                        clearBuffering = true,
+                                        isPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull,
+                                        positionSec = posSec,
+                                        forceSeek = false,
+                                        updatedAtMs = updatedAtMs,
+                                        serverNowMs = serverNowMs,
+                                        playbackRate = playbackRate,
+                                        revision = revision,
+                                        updatedBy = updatedBy,
+                                    ),
                                 )
                             }
                             "room_ended" -> {

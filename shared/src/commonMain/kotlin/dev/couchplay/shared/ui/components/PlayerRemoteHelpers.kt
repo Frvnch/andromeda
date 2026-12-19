@@ -19,6 +19,7 @@ enum class PlayerHudControlId(val tag: String) {
     QUALITY("quality"),
     SERVERS("servers"),
     EPISODES("episodes"),
+    WATCH_PARTY("watch-party"),
     EXIT("exit"),
 }
 

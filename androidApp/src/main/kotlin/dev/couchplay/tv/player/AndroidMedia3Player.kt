@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
@@ -134,6 +135,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand
+import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.model.AudioLanguageFilter
 import dev.couchplay.shared.model.ClassifiedSubtitle
@@ -166,7 +169,12 @@ import dev.couchplay.shared.ui.components.SubtitleTextNormalizer
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
+import dev.couchplay.shared.ui.components.WatchPartyBufferingBadge
+import dev.couchplay.shared.ui.components.WatchPartyPlayerHudPill
 import dev.couchplay.shared.ui.components.WiseBatCubeLoader
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.text.font.FontFamily
 import dev.couchplay.shared.ui.components.activeSkippableSegment
 import dev.couchplay.shared.ui.components.blockFocusWhen
 import dev.couchplay.shared.ui.components.effectiveCreditsStartMs
@@ -242,6 +250,7 @@ private enum class PlayerSheet {
     QUALITY,
     STREAMS,
     EPISODES,
+    WATCH_PARTY,
 }
 
 private data class TrackUiItem(
@@ -284,6 +293,14 @@ fun AndroidMedia3Player(
     simklConfig: SimklProfileConfig,
     segments: List<MediaSegment> = emptyList(),
     searchingExternalSubtitles: Boolean = false,
+    watchPartySession: WatchPartySession? = null,
+    watchPartyRemoteCommands: kotlinx.coroutines.flow.SharedFlow<WatchPartyRemoteCommand>? = null,
+    onWatchPartyMediaReady: () -> Unit = {},
+    onWatchPartyUserAction: (isPlaying: Boolean, positionMs: Long, isSeek: Boolean) -> Unit = { _, _, _ -> },
+    onWatchPartyLocalPlaybackState: (isPlaying: Boolean, positionMs: Long) -> Unit = { _, _ -> },
+    onWatchPartyLocalBuffering: (isBuffering: Boolean) -> Unit = {},
+    onWatchPartyToggleGuestControls: (allow: Boolean) -> Unit = {},
+    onWatchPartyEndOrLeave: () -> Unit = {},
     onSearchExternalSubtitles: () -> Unit = {},
     onRememberAudioTrack: (audioLang: String?, labelHint: String?) -> Unit = { _, _ -> },
     onRememberSubtitleTrack: (subtitleLang: String?, subtitlesOff: Boolean) -> Unit = { _, _ -> },
@@ -398,6 +415,15 @@ fun AndroidMedia3Player(
     val latestOnSwitchStream by rememberUpdatedState(onSwitchStream)
     val latestNextEpisode by rememberUpdatedState(nextEpisode)
     val latestPlayerSettings by rememberUpdatedState(playerSettings)
+    val latestWatchPartySession by rememberUpdatedState(watchPartySession)
+    val latestOnWatchPartyMediaReady by rememberUpdatedState(onWatchPartyMediaReady)
+    val latestOnWatchPartyUserAction by rememberUpdatedState(onWatchPartyUserAction)
+    val latestOnWatchPartyLocalPlaybackState by rememberUpdatedState(onWatchPartyLocalPlaybackState)
+    val latestOnWatchPartyLocalBuffering by rememberUpdatedState(onWatchPartyLocalBuffering)
+    val latestOnWatchPartyToggleGuestControls by rememberUpdatedState(onWatchPartyToggleGuestControls)
+    val latestOnWatchPartyEndOrLeave by rememberUpdatedState(onWatchPartyEndOrLeave)
+    val isApplyingRemoteSyncRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val wpMediaReadyReportedRef = remember(activeEpisodeKey, stream.id) { java.util.concurrent.atomic.AtomicBoolean(false) }
     val latestPreferredLanguage by rememberUpdatedState(preferredLanguage)
     val latestAutoPlayDismissed by rememberUpdatedState(autoPlayDismissed)
     val latestSegments by rememberUpdatedState(segments)
@@ -766,6 +792,9 @@ fun AndroidMedia3Player(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+                    latestOnWatchPartyLocalPlaybackState(playing, exoPlayer.currentPosition.coerceAtLeast(0L))
+                }
                 if (playing && exoPlayer.playbackState == Player.STATE_READY) {
                     scope.launch {
                         delay(120L)
@@ -784,9 +813,17 @@ fun AndroidMedia3Player(
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = (state == Player.STATE_BUFFERING)
+                if (hasRenderedFirstFrame && latestWatchPartySession != null && !isApplyingRemoteSyncRef.get() &&
+                    (state == Player.STATE_BUFFERING || state == Player.STATE_READY)
+                ) {
+                    latestOnWatchPartyLocalBuffering(state == Player.STATE_BUFFERING)
+                }
                 if (state == Player.STATE_READY) {
                     loadedEpisodeKeyRef.set(latestActiveEpisodeKey)
                     connectedStreamUrlRef.set(latestStream.url)
+                    if (latestWatchPartySession != null && wpMediaReadyReportedRef.compareAndSet(false, true)) {
+                        latestOnWatchPartyMediaReady()
+                    }
                     if (latestIsLive) {
                         exoPlayer.playbackParameters = PlaybackParameters(1.0f)
                         currentSpeed = 1.0f
@@ -986,6 +1023,34 @@ fun AndroidMedia3Player(
         }
     }
 
+    LaunchedEffect(watchPartyRemoteCommands, exoPlayer) {
+        val flow = watchPartyRemoteCommands ?: return@LaunchedEffect
+        flow.collect { cmd ->
+            when (cmd) {
+                is WatchPartyRemoteCommand.ApplySync -> {
+                    isApplyingRemoteSyncRef.set(true)
+                    if (cmd.forceSeek) {
+                        val targetMs = (cmd.positionSec * 1000.0).toLong().coerceAtLeast(0L)
+                        exoPlayer.seekTo(targetMs)
+                        currentPosMs = targetMs
+                    }
+                    exoPlayer.playWhenReady = cmd.isPlaying
+                    if (cmd.isPlaying) {
+                        exoPlayer.play()
+                    } else {
+                        exoPlayer.pause()
+                    }
+                    isPlaying = cmd.isPlaying
+                    scope.launch {
+                        delay(550L)
+                        isApplyingRemoteSyncRef.set(false)
+                    }
+                }
+                is WatchPartyRemoteCommand.RoomEnded -> Unit
+            }
+        }
+    }
+
     LaunchedEffect(exoPlayer, stream.url, season, episode) {
         var tickCount = 0
         while (true) {
@@ -1029,6 +1094,9 @@ fun AndroidMedia3Player(
 
             if (currentPosMs != pos) currentPosMs = pos
             if (durationMs != dur) durationMs = dur
+            if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+                latestOnWatchPartyLocalPlaybackState(exoPlayer.isPlaying, pos)
+            }
             if (exoPlayer.isPlaying) {
                 tickCount++
                 if (tickCount % 10 == 0 && dur > 0L) loadedSaveProgressRef.get()(pos, dur, latestStream.url)
@@ -1102,12 +1170,19 @@ fun AndroidMedia3Player(
             )
             return
         }
+        val wp = latestWatchPartySession
+        if (wp != null && !wp.canControlPlayback) {
+            return
+        }
         val step = seekAccelerator.nextStep(direction)
         val dur = exoPlayer.duration.coerceAtLeast(0L)
         val rawTarget = (exoPlayer.currentPosition + step.stepDeltaMs).coerceAtLeast(0L)
         val clampedTarget = if (dur > 0L) rawTarget.coerceAtMost(dur) else rawTarget
         exoPlayer.seekTo(clampedTarget)
         currentPosMs = clampedTarget
+        if (wp != null && !isApplyingRemoteSyncRef.get()) {
+            latestOnWatchPartyUserAction(exoPlayer.isPlaying, clampedTarget, true)
+        }
         if (dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
             loadedSaveProgressRef.get()(clampedTarget, dur, latestStream.url)
         }
@@ -1126,6 +1201,7 @@ fun AndroidMedia3Player(
         PlayerSheet.QUALITY -> PlayerHudControlId.QUALITY
         PlayerSheet.STREAMS -> PlayerHudControlId.SERVERS
         PlayerSheet.EPISODES -> PlayerHudControlId.EPISODES
+        PlayerSheet.WATCH_PARTY -> PlayerHudControlId.WATCH_PARTY
         PlayerSheet.NONE -> PlayerHudControlId.PLAY_PAUSE
     }
 
@@ -1178,9 +1254,28 @@ fun AndroidMedia3Player(
         runCatching { session.setPlaybackState(stateObj) }
     }
 
+    fun userTogglePlayPauseTv() {
+        val wp = latestWatchPartySession
+        if (wp != null && !wp.canControlPlayback) {
+            hudVisible = true
+            hudInteractionTick++
+            return
+        }
+        val nextPlaying = !exoPlayer.isPlaying
+        if (nextPlaying) exoPlayer.play() else exoPlayer.pause()
+        if (wp != null && !isApplyingRemoteSyncRef.get()) {
+            latestOnWatchPartyUserAction(nextPlaying, exoPlayer.currentPosition.coerceAtLeast(0L), false)
+        }
+    }
+
     fun pauseAndPersistFromHardwareControl() {
+        val wp = latestWatchPartySession
+        if (wp != null && !wp.canControlPlayback) return
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
+        }
+        if (wp != null && !isApplyingRemoteSyncRef.get()) {
+            latestOnWatchPartyUserAction(false, exoPlayer.currentPosition.coerceAtLeast(0L), false)
         }
         val dur = exoPlayer.duration.coerceAtLeast(0L)
         if (!latestIsLive && dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
@@ -1545,8 +1640,11 @@ fun AndroidMedia3Player(
                 } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_HEADSETHOOK) {
                     if (exoPlayer.isPlaying) {
                         pauseAndPersistFromHardwareControl()
-                    } else {
+                    } else if (latestWatchPartySession == null || latestWatchPartySession?.canControlPlayback == true) {
                         exoPlayer.play()
+                        if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+                            latestOnWatchPartyUserAction(true, exoPlayer.currentPosition.coerceAtLeast(0L), false)
+                        }
                         hudVisible = true
                         hudInteractionTick++
                     }
@@ -1555,9 +1653,14 @@ fun AndroidMedia3Player(
                     pauseAndPersistFromHardwareControl()
                     true
                 } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY) {
-                    exoPlayer.play()
-                    hudVisible = true
-                    hudInteractionTick++
+                    if (latestWatchPartySession == null || latestWatchPartySession?.canControlPlayback == true) {
+                        exoPlayer.play()
+                        if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+                            latestOnWatchPartyUserAction(true, exoPlayer.currentPosition.coerceAtLeast(0L), false)
+                        }
+                        hudVisible = true
+                        hudInteractionTick++
+                    }
                     true
                 } else if (code == KeyEvent.KEYCODE_MEDIA_REWIND && activeSheet == PlayerSheet.NONE) {
                     performAcceleratedSeek(-1)
@@ -1570,10 +1673,15 @@ fun AndroidMedia3Player(
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                             val skipSeg = if (!isLiveStream) activeSkippableSegment(latestSegments, currentPosMs) else null
                             if (skipSeg != null) {
-                                exoPlayer.seekTo(skipSeg.endMs)
+                                if (latestWatchPartySession == null || latestWatchPartySession?.canControlPlayback == true) {
+                                    exoPlayer.seekTo(skipSeg.endMs)
+                                    if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+                                        latestOnWatchPartyUserAction(exoPlayer.isPlaying, skipSeg.endMs, true)
+                                    }
+                                }
                                 true
                             } else {
-                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                userTogglePlayPauseTv()
                                 hudVisible = true
                                 hudInteractionTick++
                                 true
@@ -1713,7 +1821,7 @@ fun AndroidMedia3Player(
             }
             // Video.js iconic centered Big Play Button when paused
             FocusableSurface(
-                onClick = { exoPlayer.play() },
+                onClick = { userTogglePlayPauseTv() },
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(74.dp),
@@ -1742,7 +1850,14 @@ fun AndroidMedia3Player(
             SkipSegmentOverlayPill(
                 segment = activeSkipSegment,
                 isTv = true,
-                onSkip = { exoPlayer.seekTo(activeSkipSegment.endMs) },
+                onSkip = {
+                    if (latestWatchPartySession == null || latestWatchPartySession?.canControlPlayback == true) {
+                        exoPlayer.seekTo(activeSkipSegment.endMs)
+                        if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+                            latestOnWatchPartyUserAction(exoPlayer.isPlaying, activeSkipSegment.endMs, true)
+                        }
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 36.dp, bottom = if (hudVisible) 168.dp else 44.dp),
@@ -1881,7 +1996,17 @@ fun AndroidMedia3Player(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Keep HUD mounted while a player submenu is open (merely dimmed & focus-blocked) so every
+        // Watch Party buffering badge visible even when HUD is auto-hidden on TV
+        watchPartySession?.bufferingBy?.takeIf { it.isNotBlank() && !hudVisible }?.let { bufName ->
+            WatchPartyBufferingBadge(
+                name = bufName,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 26.dp, end = 42.dp),
+            )
+        }
+
+        // Mount HUD with Watch Party Room Code pill (D-pad accessible) inside the top bar
         // trigger button's FocusRequester stays attached for instant exact-button focus restoration.
         AnimatedVisibility(
             visible = hudVisible && !autoPlayVisible && playerError == null,
@@ -1893,8 +2018,8 @@ fun AndroidMedia3Player(
                 .blockFocusWhen(overlayBlocksBackground),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Top gradient title block
-                Column(
+                // Top gradient title block + Watch Party Room Code HUD pill
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .fillMaxWidth()
@@ -1905,7 +2030,12 @@ fun AndroidMedia3Player(
                             ),
                         )
                         .padding(horizontal = 42.dp, vertical = 26.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
                 ) {
+                    Column(
+                        modifier = Modifier.weight(1f, fill = false),
+                    ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1964,6 +2094,18 @@ fun AndroidMedia3Player(
                                 )
                             }
                         }
+                    }
+                    }
+
+                    watchPartySession?.let { wp ->
+                        WatchPartyPlayerHudPill(
+                            session = wp,
+                            onEndOrLeave = { latestOnWatchPartyEndOrLeave() },
+                            onOpenDrawer = { openPlayerSheet(PlayerSheet.WATCH_PARTY) },
+                            showBufferingNotice = true,
+                            downFocusRequester = if (hasSeekableTimeline) scrubBarFocus else hudPlayFocus,
+                            modifier = Modifier.padding(start = 16.dp),
+                        )
                     }
                 }
 
@@ -2042,7 +2184,7 @@ fun AndroidMedia3Player(
                                     accentColor = if (isLiveStream) Color(0xFFE50914) else accentColor,
                                     onSeekBackward = { performAcceleratedSeek(-1) },
                                     onSeekForward = { performAcceleratedSeek(+1) },
-                                    onTogglePlayPause = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                    onTogglePlayPause = { userTogglePlayPauseTv() },
                                     modifier = Modifier
                                         .weight(1f)
                                         .then(hudControlModifier(PlayerHudControlId.SEEKBAR))
@@ -2096,7 +2238,7 @@ fun AndroidMedia3Player(
                             HudPrimaryPlayButton(
                                 isPlaying = isPlaying,
                                 accentColor = accentColor,
-                                onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                onClick = { userTogglePlayPauseTv() },
                                 modifier = hudControlModifier(PlayerHudControlId.PLAY_PAUSE),
                             )
                             if (hasSeekableTimeline) {
@@ -2161,6 +2303,14 @@ fun AndroidMedia3Player(
                                     modifier = hudControlModifier(PlayerHudControlId.EPISODES),
                                 )
                             }
+                            if (watchPartySession != null) {
+                                HudIconCircle(
+                                    icon = Icons.Rounded.Groups,
+                                    contentDescription = strings.wpDrawerTitle,
+                                    onClick = { openPlayerSheet(PlayerSheet.WATCH_PARTY) },
+                                    modifier = hudControlModifier(PlayerHudControlId.WATCH_PARTY),
+                                )
+                            }
                             HudIconCircle(
                                 icon = Icons.Rounded.Close,
                                 contentDescription = strings.playerExit,
@@ -2191,6 +2341,9 @@ fun AndroidMedia3Player(
                 currentSeason = season,
                 currentEpisode = episode,
                 searchingExternalSubtitles = searchingExternalSubtitles,
+                watchPartySession = watchPartySession,
+                onWatchPartyToggleGuestControls = { allow -> latestOnWatchPartyToggleGuestControls(allow) },
+                onWatchPartyEndOrLeave = { latestOnWatchPartyEndOrLeave() },
                 onSearchExternalSubtitles = onSearchExternalSubtitles,
                 onSelectAudioTrack = { t ->
                     val group = exoPlayer.currentTracks.groups.getOrNull(t.groupIndex)?.mediaTrackGroup
@@ -2542,6 +2695,9 @@ private fun PlayerSideSheet(
     currentSeason: Int,
     currentEpisode: Int,
     searchingExternalSubtitles: Boolean = false,
+    watchPartySession: WatchPartySession? = null,
+    onWatchPartyToggleGuestControls: (Boolean) -> Unit = {},
+    onWatchPartyEndOrLeave: () -> Unit = {},
     onSearchExternalSubtitles: () -> Unit = {},
     onSelectAudioTrack: (TrackUiItem) -> Unit,
     onDisableSubtitles: () -> Unit,
@@ -2580,6 +2736,7 @@ private fun PlayerSideSheet(
         PlayerSheet.QUALITY -> playableStreams.isNotEmpty()
         PlayerSheet.STREAMS -> playableStreams.isNotEmpty()
         PlayerSheet.EPISODES -> seasonEps.isNotEmpty()
+        PlayerSheet.WATCH_PARTY -> watchPartySession != null
         PlayerSheet.NONE -> false
     }
 
@@ -2597,6 +2754,7 @@ private fun PlayerSideSheet(
             if (idx >= 0) idx + offset else 0
         }
         PlayerSheet.EPISODES -> seasonEps.indexOfFirst { it.episode == currentEpisode }.coerceAtLeast(0)
+        PlayerSheet.WATCH_PARTY -> 0
         PlayerSheet.NONE -> 0
     }
 
@@ -2658,6 +2816,7 @@ private fun PlayerSideSheet(
                                 }
                             }
                             PlayerSheet.EPISODES -> "${strings.seasonLabel} $currentSeason"
+                            PlayerSheet.WATCH_PARTY -> strings.wpDrawerTitle
                             PlayerSheet.NONE -> ""
                         },
                         style = MaterialTheme.typography.titleLarge,
@@ -2887,6 +3046,87 @@ private fun PlayerSideSheet(
                                 selected = ep.episode == currentEpisode,
                                 modifier = if (ep.id == activeEpId) Modifier.focusRequester(activeItemFocus) else Modifier,
                             ) { onSelectEpisode(ep) }
+                        }
+                    }
+
+                    PlayerSheet.WATCH_PARTY -> {
+                        val wp = watchPartySession
+                        if (wp != null) {
+                            item {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0x18FFFFFF))
+                                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(14.dp))
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "${strings.wpRoomPrefix} ${wp.roomCode}",
+                                        color = Color.White,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    TvActionButton(
+                                        label = if (wp.isHost) strings.wpEndPartyBtn else strings.wpLeavePartyBtn,
+                                        compact = true,
+                                        modifier = Modifier.focusRequester(activeItemFocus),
+                                        onClick = {
+                                            onClose()
+                                            onWatchPartyEndOrLeave()
+                                        },
+                                    )
+                                }
+                            }
+                            if (wp.isHost) {
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = strings.wpAllowGuestControlsLabel,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                        )
+                                        Switch(
+                                            checked = wp.allowGuestControls,
+                                            onCheckedChange = onWatchPartyToggleGuestControls,
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = CouchColors.BgVoid,
+                                                checkedTrackColor = Color.White,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            item {
+                                Text(
+                                    text = "${strings.wpParticipantsLabel} (${wp.participants.size.coerceAtLeast(1)})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = CouchColors.TextSecondary,
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                )
+                            }
+                            items(wp.participants, key = { it.id.ifBlank { it.name } }) { p ->
+                                val role = when {
+                                    p.isHost -> if (strings.isFrench) "Hôte" else "Host"
+                                    p.isGuest -> if (strings.isFrench) "Invité" else "Guest"
+                                    else -> ""
+                                }
+                                val label = if (role.isNotBlank()) "${p.name} · $role" else p.name
+                                SheetChoiceRow(
+                                    label = label,
+                                    selected = p.isHost,
+                                    onClick = {},
+                                )
+                            }
                         }
                     }
 

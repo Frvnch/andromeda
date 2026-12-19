@@ -117,7 +117,6 @@ import dev.couchplay.shared.ui.screens.SearchScreen
 import dev.couchplay.shared.ui.screens.SettingsScreen
 import dev.couchplay.shared.ui.screens.SimklScreen
 import dev.couchplay.shared.ui.theme.CouchColors
-import dev.couchplay.shared.ui.components.WatchPartyPlayerHudPill
 import dev.couchplay.shared.ui.theme.CouchPlayTheme
 import kotlinx.coroutines.delay
 
@@ -304,18 +303,8 @@ fun CouchPlayApp(
                 val activeWp = watchPartySession
                 val isGuestPartyPlayer = activeWp?.isGuest == true && destination is AppDestination.Player
                 if (isGuestPartyPlayer) {
-                    // Zero-Catalog Guest Lockout: strictly Player-Only + subtle Watch Party HUD pill.
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        playerContent(destination as AppDestination.Player)
-                        WatchPartyPlayerHudPill(
-                            session = activeWp!!,
-                            onEndOrLeave = { controller.endOrLeaveWatchParty() },
-                            onNotifyCopied = { code -> controller.showStatusMessage("Room code copied: $code") },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 18.dp, end = 22.dp),
-                        )
-                    }
+                    // Zero-Catalog Guest Lockout: strictly Player-Only (Watch Party HUD pill is rendered inside each native player HUD).
+                    playerContent(destination as AppDestination.Player)
                 } else if (isAuthenticated && (!isTvDevice || !onboardingUi.active)) {
                     Box(
                         modifier = Modifier
@@ -324,19 +313,7 @@ fun CouchPlayApp(
                     ) {
                         when (val dest = destination) {
                             is AppDestination.Player -> {
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    playerContent(dest)
-                                    activeWp?.let { wp ->
-                                        WatchPartyPlayerHudPill(
-                                            session = wp,
-                                            onEndOrLeave = { controller.endOrLeaveWatchParty() },
-                                            onNotifyCopied = { code -> controller.showStatusMessage("Room code copied: $code") },
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(top = 18.dp, end = 22.dp),
-                                        )
-                                    }
-                                }
+                                playerContent(dest)
                             }
 
                             is AppDestination.Trailer -> trailerContent(dest)

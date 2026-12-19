@@ -16,6 +16,9 @@ export interface WatchPartyRoomState {
   isPlaying: boolean;
   positionSec: number;
   updatedAt: number;
+  playbackRate?: number;
+  revision?: number;
+  updatedBy?: string;
   allowGuestControls: boolean;
   allowAccountMembers: boolean;
   expiresAt: number;
@@ -100,11 +103,23 @@ export class WatchPartyRoom {
 
   private currentProjectedPositionSec(state: WatchPartyRoomState, nowMs: number): number {
     if (!state.isPlaying || state.bufferingPauseBy) return state.positionSec;
+    const rate =
+      typeof state.playbackRate === "number" && Number.isFinite(state.playbackRate) && state.playbackRate > 0
+        ? state.playbackRate
+        : 1.0;
     const elapsedSec = Math.max(0, (nowMs - state.updatedAt) / 1000);
-    return state.positionSec + elapsedSec;
+    return state.positionSec + elapsedSec * rate;
   }
 
   private buildStateSnapshot(state: WatchPartyRoomState, nowMs: number) {
+    const projectedPos = this.currentProjectedPositionSec(state, nowMs);
+    const effectivePlaying = state.isPlaying && !state.bufferingPauseBy;
+    const playbackRate =
+      typeof state.playbackRate === "number" && Number.isFinite(state.playbackRate) && state.playbackRate > 0
+        ? state.playbackRate
+        : 1.0;
+    const revision = typeof state.revision === "number" && Number.isFinite(state.revision) ? state.revision : 1;
+    const updatedBy = state.updatedBy ?? state.hostUserId;
     return {
       type: "state",
       roomCode: state.roomCode,
@@ -115,9 +130,15 @@ export class WatchPartyRoom {
       tmdbId: state.tmdbId,
       season: state.season,
       episode: state.episode,
-      isPlaying: state.isPlaying && !state.bufferingPauseBy,
-      positionSec: this.currentProjectedPositionSec(state, nowMs),
+      isPlaying: effectivePlaying,
+      positionSec: projectedPos,
+      positionSeconds: projectedPos,
       updatedAt: nowMs,
+      updatedAtMs: nowMs,
+      serverNowMs: nowMs,
+      playbackRate,
+      revision,
+      updatedBy,
       allowGuestControls: state.allowGuestControls,
       allowAccountMembers: state.allowAccountMembers,
       bufferingPauseBy: state.bufferingPauseBy,
@@ -142,13 +163,25 @@ export class WatchPartyRoom {
     // ── Internal: Fetch Current Room State ──────────────────────────────────
     if (request.method === "GET" && path === "/state") {
       const state = await this.loadState();
-      if (!state || state.ended || Date.now() >= state.expiresAt) {
+      const now = Date.now();
+      if (!state || state.ended || now >= state.expiresAt) {
         return Response.json({ ok: false, error: "Room expired or ended." }, { status: 404 });
       }
+      const snapshot = this.buildStateSnapshot(state, now);
       return Response.json({
         ok: true,
         room: state,
-        participants: this.listParticipants(),
+        participants: snapshot.participants,
+        isPlaying: snapshot.isPlaying,
+        positionSec: snapshot.positionSec,
+        positionSeconds: snapshot.positionSeconds,
+        updatedAtMs: snapshot.updatedAtMs,
+        serverNowMs: snapshot.serverNowMs,
+        playbackRate: snapshot.playbackRate,
+        revision: snapshot.revision,
+        updatedBy: snapshot.updatedBy,
+        allowGuestControls: snapshot.allowGuestControls,
+        bufferingPauseBy: snapshot.bufferingPauseBy,
       });
     }
 
@@ -249,7 +282,19 @@ export class WatchPartyRoom {
     const type = typeof msg.type === "string" ? msg.type : "";
 
     if (type === "ping") {
-      ws.send(JSON.stringify({ type: "pong", serverNow: now }));
+      ws.send(
+        JSON.stringify({
+          type: "pong",
+          serverNow: now,
+          serverNowMs: now,
+          clientSentAtMs: typeof msg.clientSentAtMs === "number" ? msg.clientSentAtMs : null,
+        })
+      );
+      return;
+    }
+
+    if (type === "request_state") {
+      ws.send(JSON.stringify(this.buildStateSnapshot(state, now)));
       return;
     }
 
@@ -259,17 +304,34 @@ export class WatchPartyRoom {
       if (!canControl) return;
 
       const nextPlaying = typeof msg.isPlaying === "boolean" ? msg.isPlaying : state.isPlaying;
+      const rawPos =
+        typeof msg.positionSeconds === "number"
+          ? msg.positionSeconds
+          : typeof msg.positionSec === "number"
+            ? msg.positionSec
+            : undefined;
       const nextPos =
-        typeof msg.positionSec === "number" && Number.isFinite(msg.positionSec) && msg.positionSec >= 0
-          ? msg.positionSec
+        typeof rawPos === "number" && Number.isFinite(rawPos) && rawPos >= 0
+          ? rawPos
           : this.currentProjectedPositionSec(state, now);
+      const nextRate =
+        typeof msg.playbackRate === "number" && Number.isFinite(msg.playbackRate) && msg.playbackRate > 0
+          ? msg.playbackRate
+          : (state.playbackRate ?? 1.0);
 
       state.isPlaying = nextPlaying;
       state.positionSec = nextPos;
+      state.playbackRate = nextRate;
       state.updatedAt = now;
-      if (type === "sync" && nextPlaying) {
-        state.bufferingPauseBy = null;
-        state.bufferingPauseUntil = 0;
+      state.updatedBy = att.id;
+      if (type === "sync") {
+        state.revision = (state.revision ?? 0) + 1;
+        if (nextPlaying) {
+          state.bufferingPauseBy = null;
+          state.bufferingPauseUntil = 0;
+        }
+      } else if (typeof state.revision !== "number") {
+        state.revision = 1;
       }
       await this.saveState(state);
 
@@ -278,11 +340,25 @@ export class WatchPartyRoom {
           type,
           isPlaying: state.isPlaying && !state.bufferingPauseBy,
           positionSec: state.positionSec,
+          positionSeconds: state.positionSec,
           updatedAt: now,
+          updatedAtMs: now,
+          serverNowMs: now,
+          playbackRate: state.playbackRate,
+          revision: state.revision,
+          updatedBy: att.id,
           actorName: att.name,
           bufferingPauseBy: state.bufferingPauseBy,
         },
         ws
+      );
+      ws.send(
+        JSON.stringify({
+          type: "sync_ack",
+          revision: state.revision,
+          updatedAtMs: now,
+          serverNowMs: now,
+        })
       );
       return;
     }
@@ -310,6 +386,8 @@ export class WatchPartyRoom {
       if (state.isPlaying && !state.bufferingPauseBy) {
         state.positionSec = this.currentProjectedPositionSec(state, now);
         state.updatedAt = now;
+        state.updatedBy = att.id;
+        state.revision = (state.revision ?? 0) + 1;
         state.bufferingPauseBy = att.name;
         state.bufferingPauseUntil = now + BUFFER_SAFETY_CAP_MS;
         await this.saveState(state);
@@ -319,7 +397,13 @@ export class WatchPartyRoom {
           bufferingBy: att.name,
           isPlaying: false,
           positionSec: state.positionSec,
+          positionSeconds: state.positionSec,
           updatedAt: now,
+          updatedAtMs: now,
+          serverNowMs: now,
+          playbackRate: state.playbackRate ?? 1.0,
+          revision: state.revision,
+          updatedBy: att.id,
           participants: this.listParticipants(),
         });
       } else {
@@ -337,12 +421,20 @@ export class WatchPartyRoom {
         state.bufferingPauseBy = null;
         state.bufferingPauseUntil = 0;
         state.updatedAt = now;
+        state.updatedBy = att.id;
+        state.revision = (state.revision ?? 0) + 1;
         await this.saveState(state);
         this.broadcast({
           type: "buffering_resolved",
           isPlaying: state.isPlaying,
           positionSec: state.positionSec,
+          positionSeconds: state.positionSec,
           updatedAt: now,
+          updatedAtMs: now,
+          serverNowMs: now,
+          playbackRate: state.playbackRate ?? 1.0,
+          revision: state.revision,
+          updatedBy: att.id,
           participants: this.listParticipants(),
         });
       } else {
@@ -362,12 +454,20 @@ export class WatchPartyRoom {
         state.bufferingPauseBy = null;
         state.bufferingPauseUntil = 0;
         state.updatedAt = now;
+        state.updatedBy = att.id;
+        state.revision = (state.revision ?? 0) + 1;
         await this.saveState(state);
         this.broadcast({
           type: "buffering_resolved",
           isPlaying: state.isPlaying,
           positionSec: state.positionSec,
+          positionSeconds: state.positionSec,
           updatedAt: now,
+          updatedAtMs: now,
+          serverNowMs: now,
+          playbackRate: state.playbackRate ?? 1.0,
+          revision: state.revision,
+          updatedBy: att.id,
           participants: this.listParticipants(),
         });
       } else {
@@ -415,12 +515,20 @@ export class WatchPartyRoom {
       state.bufferingPauseBy = null;
       state.bufferingPauseUntil = 0;
       state.updatedAt = now;
+      state.updatedBy = "server";
+      state.revision = (state.revision ?? 0) + 1;
       await this.saveState(state);
       this.broadcast({
         type: "buffering_resolved",
         isPlaying: state.isPlaying,
         positionSec: state.positionSec,
+        positionSeconds: state.positionSec,
         updatedAt: now,
+        updatedAtMs: now,
+        serverNowMs: now,
+        playbackRate: state.playbackRate ?? 1.0,
+        revision: state.revision,
+        updatedBy: "server",
         participants: this.listParticipants(),
       });
       await this.ctx.storage.setAlarm(state.expiresAt);

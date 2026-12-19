@@ -198,6 +198,7 @@ class MainActivity : ComponentActivity() {
                     playerContent = { dest ->
                         val playerSegments by controller.playerSegments.collectAsState()
                         val searchingExternalSubs by controller.searchingExternalSubs.collectAsState()
+                        val watchPartySession by controller.watchPartySession.collectAsState()
                         val effectivePlayerSettings = remember(profileState.playerSettings, dest.item) {
                             controller.effectivePlayerSettingsFor(dest.item)
                         }
@@ -216,6 +217,18 @@ class MainActivity : ComponentActivity() {
                             simklConfig = profileState.simkl,
                             segments = playerSegments,
                             searchingExternalSubtitles = searchingExternalSubs,
+                            watchPartySession = watchPartySession,
+                            watchPartyRemoteCommands = controller.watchPartyRemoteCommands,
+                            onWatchPartyMediaReady = { controller.onWatchPartyMediaReady() },
+                            onWatchPartyUserAction = { playing, posMs, isSeek ->
+                                controller.onWatchPartyUserAction(playing, posMs, isSeek)
+                            },
+                            onWatchPartyLocalPlaybackState = { playing, posMs ->
+                                controller.onWatchPartyLocalPlaybackState(playing, posMs)
+                            },
+                            onWatchPartyLocalBuffering = { buf -> controller.onWatchPartyLocalBuffering(buf) },
+                            onWatchPartyToggleGuestControls = { allow -> controller.toggleWatchPartyGuestControls(allow) },
+                            onWatchPartyEndOrLeave = { controller.endOrLeaveWatchParty() },
                             onSearchExternalSubtitles = { controller.searchExternalSubtitlesForActivePlayer() },
                             onRememberAudioTrack = { lang, label -> controller.rememberShowAudioPreference(dest.item, lang, label) },
                             onRememberSubtitleTrack = { lang, isOff -> controller.rememberShowSubtitlePreference(dest.item, lang, isOff) },

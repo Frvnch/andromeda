@@ -42,6 +42,8 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -79,9 +81,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent as ComposeKeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -92,6 +102,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand
+import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
 import dev.couchplay.shared.data.sources.TorBoxProvider
@@ -109,6 +121,8 @@ import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.PauseXRayCastStrip
 import dev.couchplay.shared.ui.components.SkipSegmentOverlayPill
 import dev.couchplay.shared.ui.components.SubtitleDelayControlsRow
+import dev.couchplay.shared.ui.components.WatchPartyBufferingBadge
+import dev.couchplay.shared.ui.components.WatchPartyPlayerHudPill
 import dev.couchplay.shared.ui.components.WiseBatCubeLoader
 import dev.couchplay.shared.ui.components.activeSkippableSegment
 import dev.couchplay.shared.ui.components.effectiveCreditsStartMs
@@ -149,6 +163,7 @@ private enum class WinPlayerPopover {
     QUALITY,
     SERVERS,
     EPISODES,
+    WATCH_PARTY,
 }
 
 private data class WinToastFeedback(
@@ -230,6 +245,14 @@ internal fun WindowsEmbeddedPlayerScreen(
     simklConfig: SimklProfileConfig,
     segments: List<MediaSegment> = emptyList(),
     searchingExternalSubtitles: Boolean = false,
+    watchPartySession: WatchPartySession? = null,
+    watchPartyRemoteCommands: kotlinx.coroutines.flow.SharedFlow<WatchPartyRemoteCommand>? = null,
+    onWatchPartyMediaReady: () -> Unit = {},
+    onWatchPartyUserAction: (isPlaying: Boolean, positionMs: Long, isSeek: Boolean) -> Unit = { _, _, _ -> },
+    onWatchPartyLocalPlaybackState: (isPlaying: Boolean, positionMs: Long) -> Unit = { _, _ -> },
+    onWatchPartyLocalBuffering: (isBuffering: Boolean) -> Unit = {},
+    onWatchPartyToggleGuestControls: (allow: Boolean) -> Unit = {},
+    onWatchPartyEndOrLeave: () -> Unit = {},
     onSearchExternalSubtitles: () -> Unit = {},
     onRememberAudioTrack: (audioLang: String?, labelHint: String?) -> Unit = { _, _ -> },
     onRememberSubtitleTrack: (subtitleLang: String?, subtitlesOff: Boolean) -> Unit = { _, _ -> },
@@ -373,6 +396,18 @@ internal fun WindowsEmbeddedPlayerScreen(
     val latestOnSwitchStream by rememberUpdatedState(onSwitchStream)
     val latestOnPlayEpisode by rememberUpdatedState(onPlayEpisode)
     val latestOnExit by rememberUpdatedState(onExit)
+    val latestWatchPartySession by rememberUpdatedState(watchPartySession)
+    val latestOnWatchPartyMediaReady by rememberUpdatedState(onWatchPartyMediaReady)
+    val latestOnWatchPartyUserAction by rememberUpdatedState(onWatchPartyUserAction)
+    val latestOnWatchPartyLocalPlaybackState by rememberUpdatedState(onWatchPartyLocalPlaybackState)
+    val latestOnWatchPartyLocalBuffering by rememberUpdatedState(onWatchPartyLocalBuffering)
+    val latestOnWatchPartyToggleGuestControls by rememberUpdatedState(onWatchPartyToggleGuestControls)
+    val latestOnWatchPartyEndOrLeave by rememberUpdatedState(onWatchPartyEndOrLeave)
+
+    val isApplyingRemoteSyncRef = remember { AtomicBoolean(false) }
+    val wpMediaReadyReportedRef = remember(activeEpisodeKey, stream.id) { AtomicBoolean(false) }
+    var lastEnabledEmbeddedSubId by remember(activeEpisodeKey, stream.id) { mutableStateOf<Int?>(null) }
+    var lastEnabledExternalSub by remember(activeEpisodeKey, stream.id) { mutableStateOf<SubtitleTrackOption?>(null) }
 
     // Single libmpv engine per media item / episode — server switches reuse the locked HWND cleanly
     val engine = remember(item.canonicalKey(), season, episode, stream.id) {
@@ -390,7 +425,11 @@ internal fun WindowsEmbeddedPlayerScreen(
                 }
             },
             onTick1s = { posMs, durMs, playing ->
-                if (initialIsLive || episodeSwitchInProgress) return@WindowsMpvEngine
+                if (episodeSwitchInProgress) return@WindowsMpvEngine
+                if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+                    latestOnWatchPartyLocalPlaybackState(playing, posMs)
+                }
+                if (initialIsLive) return@WindowsMpvEngine
                 if (durMs > 0L && (playing || posMs > 0L)) {
                     mediaReadyForEpisode = true
                 }
@@ -540,6 +579,7 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     fun saveAndExit() {
         if (!exitGuard.compareAndSet(false, true)) return
+        WindowsWakeLock.release()
         val st = engine.state.value
         val posMs = engine.currentPositionMs()
         val durMs = engine.currentDurationMs()
@@ -632,6 +672,102 @@ internal fun WindowsEmbeddedPlayerScreen(
         }
     }
 
+    fun isTextInputFocused(): Boolean {
+        val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+        return owner is javax.swing.text.JTextComponent
+    }
+
+    fun guardWatchPartyControlAllowed(): Boolean {
+        val wp = latestWatchPartySession ?: return true
+        if (wp.canControlPlayback) return true
+        showToast(Icons.Rounded.Groups, latestStrings.wpGuestControlsHint)
+        wakeControls()
+        return false
+    }
+
+    fun userTogglePlayPause(): Boolean? {
+        if (!guardWatchPartyControlAllowed()) return null
+        val nowPlaying = engine.togglePlayPause()
+        if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+            latestOnWatchPartyUserAction(nowPlaying, engine.currentPositionMs(), false)
+        }
+        return nowPlaying
+    }
+
+    fun userSeekBy(deltaSeconds: Double) {
+        if (!guardWatchPartyControlAllowed()) return
+        val cur = engine.currentPositionMs()
+        val dur = engine.currentDurationMs()
+        val target = (cur + (deltaSeconds * 1000.0).toLong()).let {
+            if (dur > 0L) it.coerceIn(0L, dur) else it.coerceAtLeast(0L)
+        }
+        if (isLiveStream || engine.state.value.isLiveStream) engine.seekLiveBy(deltaSeconds) else engine.seekBy(deltaSeconds)
+        if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+            latestOnWatchPartyUserAction(engine.state.value.playing, target, true)
+        }
+    }
+
+    fun userSeekTo(targetMs: Long) {
+        if (!guardWatchPartyControlAllowed()) return
+        val clamped = targetMs.coerceAtLeast(0L)
+        engine.seekTo(clamped)
+        if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+            latestOnWatchPartyUserAction(engine.state.value.playing, clamped, true)
+        }
+    }
+
+    fun toggleSubtitles() {
+        val st = engine.state.value
+        val activeEmb = st.subtitleTracks.firstOrNull { it.selected && !it.external }
+        val activeExtId = st.activeExternalSubId
+        if (activeEmb != null || activeExtId != null) {
+            if (activeEmb != null) lastEnabledEmbeddedSubId = activeEmb.id
+            if (activeExtId != null) {
+                latestExternalSubs.firstOrNull { it.id == activeExtId }?.let { lastEnabledExternalSub = it }
+            }
+            engine.selectEmbeddedSubtitleTrack(null)
+            onRememberSubtitleTrack(null, true)
+            showToast(
+                Icons.Rounded.Subtitles,
+                if (latestStrings.isFrench) "Sous-titres désactivés" else "Subtitles Off",
+            )
+            wakeControls()
+            return
+        }
+
+        val restoreEmb = lastEnabledEmbeddedSubId?.let { id -> st.subtitleTracks.firstOrNull { !it.external && it.id == id } }
+        val restoreExt = lastEnabledExternalSub?.let { ext -> latestExternalSubs.firstOrNull { it.id == ext.id } }
+        val pref = latestPlayerSettings.preferredSubLang.trim().lowercase()
+        val matchLang = if (pref.isNotBlank() && pref != "off" && pref != "none") pref else effectivePrefLang.trim().lowercase()
+        val wantFr = matchLang.startsWith("fr") || matchLang.contains("french") || matchLang.contains("français")
+
+        val chosenEmb = restoreEmb
+            ?: st.subtitleTracks.firstOrNull { !it.external && ((wantFr && it.lang.lowercase().startsWith("fr")) || (!wantFr && it.lang.lowercase().startsWith("en"))) }
+            ?: st.subtitleTracks.firstOrNull { !it.external }
+        val chosenExt = restoreExt
+            ?: latestExternalSubs.firstOrNull { (wantFr && it.language.lowercase().startsWith("fr")) || (!wantFr && it.language.lowercase().startsWith("en")) }
+            ?: latestExternalSubs.firstOrNull()
+
+        when {
+            chosenEmb != null -> {
+                lastEnabledEmbeddedSubId = chosenEmb.id
+                engine.selectEmbeddedSubtitleTrack(chosenEmb.id)
+                onRememberSubtitleTrack(chosenEmb.lang.ifBlank { chosenEmb.displayLabel }, false)
+                showToast(Icons.Rounded.Subtitles, chosenEmb.displayLabel)
+            }
+            chosenExt != null -> {
+                lastEnabledExternalSub = chosenExt
+                engine.loadExternalSubtitle(chosenExt)
+                onRememberSubtitleTrack(chosenExt.language.ifBlank { chosenExt.label }, false)
+                showToast(Icons.Rounded.Subtitles, chosenExt.label.ifBlank { chosenExt.language.uppercase() })
+            }
+            else -> {
+                showToast(Icons.Rounded.Subtitles, latestStrings.playerNoSubtitlesAvailable)
+            }
+        }
+        wakeControls()
+    }
+
     fun handleUnifiedKeyCode(keyCode: Int): Boolean {
         return when (keyCode) {
             KeyEvent.VK_SPACE -> {
@@ -641,19 +777,21 @@ internal fun WindowsEmbeddedPlayerScreen(
                     null
                 }
                 if (skipSeg != null) {
-                    engine.seekTo(skipSeg.endMs)
-                    activeSkipSegment = null
-                    showToast(
-                        icon = Icons.Rounded.SkipNext,
-                        label = if (skipSeg.type == dev.couchplay.shared.model.MediaSegmentType.RECAP) {
-                            latestStrings.playerSkipRecap
-                        } else {
-                            latestStrings.playerSkipIntro
-                        },
-                    )
+                    if (guardWatchPartyControlAllowed()) {
+                        userSeekTo(skipSeg.endMs)
+                        activeSkipSegment = null
+                        showToast(
+                            icon = Icons.Rounded.SkipNext,
+                            label = if (skipSeg.type == dev.couchplay.shared.model.MediaSegmentType.RECAP) {
+                                latestStrings.playerSkipRecap
+                            } else {
+                                latestStrings.playerSkipIntro
+                            },
+                        )
+                    }
                     true
                 } else {
-                    val nowPlaying = engine.togglePlayPause()
+                    val nowPlaying = userTogglePlayPause() ?: return true
                     showToast(
                         icon = if (nowPlaying) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                         label = if (nowPlaying) latestStrings.playerPlay else latestStrings.playerPause,
@@ -663,7 +801,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                 }
             }
             KeyEvent.VK_K, WindowsMediaKeyBridge.VK_MEDIA_PLAY_PAUSE -> {
-                val nowPlaying = engine.togglePlayPause()
+                val nowPlaying = userTogglePlayPause() ?: return true
                 showToast(
                     icon = if (nowPlaying) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                     label = if (nowPlaying) latestStrings.playerPlay else latestStrings.playerPause,
@@ -672,23 +810,30 @@ internal fun WindowsEmbeddedPlayerScreen(
                 true
             }
             WindowsMediaKeyBridge.VK_MEDIA_STOP -> {
-                engine.setPaused(true)
-                val st = engine.state.value
-                val durMs = engine.currentDurationMs()
-                if (!initialIsLive && !st.isLiveStream && mediaReadyForEpisode && durMs > 0L) {
-                    episodeSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
+                if (guardWatchPartyControlAllowed()) {
+                    engine.setPaused(true)
+                    if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+                        latestOnWatchPartyUserAction(false, engine.currentPositionMs(), false)
+                    }
+                    val st = engine.state.value
+                    val durMs = engine.currentDurationMs()
+                    if (!initialIsLive && !st.isLiveStream && mediaReadyForEpisode && durMs > 0L) {
+                        episodeSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
+                    }
                 }
                 wakeControls()
                 true
             }
-            KeyEvent.VK_LEFT -> {
-                if (isLiveStream || engine.state.value.isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
+            KeyEvent.VK_LEFT, KeyEvent.VK_J -> {
+                if (!guardWatchPartyControlAllowed()) return true
+                userSeekBy(-10.0)
                 showToast(Icons.Rounded.Replay10, "-10s")
                 wakeControls()
                 true
             }
-            KeyEvent.VK_RIGHT -> {
-                if (isLiveStream || engine.state.value.isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
+            KeyEvent.VK_RIGHT, KeyEvent.VK_L -> {
+                if (!guardWatchPartyControlAllowed()) return true
+                userSeekBy(10.0)
                 showToast(Icons.Rounded.Forward10, "+10s")
                 wakeControls()
                 true
@@ -724,7 +869,11 @@ internal fun WindowsEmbeddedPlayerScreen(
                 wakeControls()
                 true
             }
-            KeyEvent.VK_F -> {
+            KeyEvent.VK_C -> {
+                toggleSubtitles()
+                true
+            }
+            KeyEvent.VK_F, KeyEvent.VK_F11 -> {
                 toggleFullscreen()
                 true
             }
@@ -745,10 +894,17 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     fun handleComposeKeyEvent(ev: ComposeKeyEvent): Boolean {
         if (ev.type != KeyEventType.KeyDown) return false
+        if (isTextInputFocused()) return false
+        val hasMod = ev.isCtrlPressed || ev.isMetaPressed || ev.isAltPressed
+        if (hasMod && ev.key != Key.F11) return false
         val awtCode = when (ev.key) {
             Key.Spacebar -> KeyEvent.VK_SPACE
             Key.K -> KeyEvent.VK_K
+            Key.J -> KeyEvent.VK_J
+            Key.L -> KeyEvent.VK_L
+            Key.C -> KeyEvent.VK_C
             Key.F -> KeyEvent.VK_F
+            Key.F11 -> KeyEvent.VK_F11
             Key.M -> KeyEvent.VK_M
             Key.DirectionLeft -> KeyEvent.VK_LEFT
             Key.DirectionRight -> KeyEvent.VK_RIGHT
@@ -803,9 +959,56 @@ internal fun WindowsEmbeddedPlayerScreen(
         (playbackState.buffering && playbackState.firstFrameReady && !hasFatalError) ||
         toastFeedback != null ||
         (autoPlayVisible && nextEpisode != null) ||
+        !watchPartySession?.bufferingBy.isNullOrBlank() ||
         hasFatalError
 
     val shouldOverlayWindowBeVisible = effectiveHudVisible || hasNonHudOverlay
+
+    // Keep Windows display awake strictly while video is actively playing
+    LaunchedEffect(playbackState.playing, fatalErrorMessage) {
+        WindowsWakeLock.setActive(playbackState.playing && fatalErrorMessage == null)
+    }
+
+    // Watch Party: report media-ready once per playback load for authoritative late-joiner catch-up
+    LaunchedEffect(playbackState.firstFrameReady, watchPartySession?.roomCode) {
+        if (playbackState.firstFrameReady && watchPartySession != null && wpMediaReadyReportedRef.compareAndSet(false, true)) {
+            latestOnWatchPartyMediaReady()
+        }
+    }
+
+    // Watch Party: report local buffering transitions cleanly (excluding remote-sync seeks)
+    LaunchedEffect(playbackState.buffering, playbackState.firstFrameReady, watchPartySession?.roomCode) {
+        if (playbackState.firstFrameReady && watchPartySession != null && !isApplyingRemoteSyncRef.get()) {
+            latestOnWatchPartyLocalBuffering(playbackState.buffering)
+        }
+    }
+
+    // Watch Party: apply authoritative remote play/pause/seek commands without re-broadcasting loops
+    LaunchedEffect(watchPartyRemoteCommands, engine) {
+        val flow = watchPartyRemoteCommands ?: return@LaunchedEffect
+        flow.collect { cmd ->
+            when (cmd) {
+                is WatchPartyRemoteCommand.ApplySync -> {
+                    isApplyingRemoteSyncRef.set(true)
+                    if (cmd.forceSeek) {
+                        engine.seekTo((cmd.positionSec * 1000.0).toLong().coerceAtLeast(0L))
+                    }
+                    engine.setPaused(!cmd.isPlaying)
+                    if (!cmd.actorName.isNullOrBlank()) {
+                        showToast(
+                            Icons.Rounded.Groups,
+                            "${cmd.actorName} · ${if (cmd.isPlaying) latestStrings.playerPlay else latestStrings.playerPause}",
+                        )
+                    }
+                    scope.launch {
+                        delay(550L)
+                        isApplyingRemoteSyncRef.set(false)
+                    }
+                }
+                is WatchPartyRemoteCommand.RoomEnded -> Unit
+            }
+        }
+    }
 
     // Sync HUD visibility into libmpv poll loop so hidden HUD skips timeline emissions completely
     LaunchedEffect(effectiveHudVisible, engine) {
@@ -922,6 +1125,7 @@ internal fun WindowsEmbeddedPlayerScreen(
     fun triggerWindowsEpisodeSwitch(ep: Episode) {
         if (episodeSwitchInProgress) return
         episodeSwitchInProgress = true
+        WindowsWakeLock.release()
         autoPlayVisible = false
         autoPlayDismissed = true
         activePopover = WinPlayerPopover.NONE
@@ -975,6 +1179,12 @@ internal fun WindowsEmbeddedPlayerScreen(
                     activeSkipSegment = activeSkipSegment,
                     castMembers = detail?.castMembers.orEmpty(),
                     searchingExternalSubtitles = searchingExternalSubtitles,
+                    watchPartySession = latestWatchPartySession,
+                    onWatchPartyEndOrLeave = { latestOnWatchPartyEndOrLeave() },
+                    onWatchPartyToggleGuestControls = { allow -> latestOnWatchPartyToggleGuestControls(allow) },
+                    onNotifyCopied = { code ->
+                        showToast(Icons.Rounded.ContentCopy, "${latestStrings.wpCopiedFeedback} $code")
+                    },
                     showHudTarget = showHudTarget,
                     activePopover = activePopover,
                     serverSearchStatus = latestServerSearchStatus,
@@ -999,18 +1209,21 @@ internal fun WindowsEmbeddedPlayerScreen(
                         if (prevCanvasClick > 0L && now - prevCanvasClick <= 340L) {
                             // Second click of a double-click started while overlay was hidden:
                             // undo the first click's pause toggle and enter/exit fullscreen cleanly.
-                            engine.togglePlayPause()
+                            userTogglePlayPause()
                             toggleFullscreen()
                         } else {
                             wakeControls()
                             if (activePopover != WinPlayerPopover.NONE) {
                                 activePopover = WinPlayerPopover.NONE
                             } else {
-                                engine.togglePlayPause()
+                                userTogglePlayPause()
                             }
                         }
                     },
                     onVideoDoubleClick = { toggleFullscreen() },
+                    onTogglePlayPause = { userTogglePlayPause() },
+                    onSeekBy = { delta -> userSeekBy(delta) },
+                    onSeekTo = { targetMs -> userSeekTo(targetMs) },
                     onBack = { saveAndExit() },
                     onScrubbingChanged = { active -> scrubbing = active },
                     onTogglePopover = { target ->
@@ -1023,8 +1236,10 @@ internal fun WindowsEmbeddedPlayerScreen(
                     },
                     onToggleFullscreen = { toggleFullscreen() },
                     onSkipSegment = { seg ->
-                        engine.seekTo(seg.endMs)
-                        activeSkipSegment = null
+                        if (guardWatchPartyControlAllowed()) {
+                            userSeekTo(seg.endMs)
+                            activeSkipSegment = null
+                        }
                     },
                     onSearchExternalSubtitles = onSearchExternalSubtitles,
                     onSelectAudio = { trackId ->
@@ -1120,6 +1335,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             }
         }
         onDispose {
+            WindowsWakeLock.release()
             focusTrapRegistry.activePlayerBackHandler = null
             overlayHostRef[0]?.dispose()
             overlayHostRef[0] = null
@@ -1250,6 +1466,9 @@ internal fun WindowsEmbeddedPlayerScreen(
                     canvas.addKeyListener(object : KeyAdapter() {
                         override fun keyPressed(e: KeyEvent) {
                             val code = e.keyCode
+                            val hasMod = e.isControlDown || e.isMetaDown || e.isAltDown
+                            if (hasMod && code != KeyEvent.VK_F11) return
+                            if (isTextInputFocused()) return
                             SwingUtilities.invokeLater {
                                 handleUnifiedKeyCode(code)
                             }
@@ -1279,6 +1498,10 @@ private fun WindowsFloatingPlayerHud(
     activeSkipSegment: MediaSegment? = null,
     castMembers: List<CastMember> = emptyList(),
     searchingExternalSubtitles: Boolean = false,
+    watchPartySession: WatchPartySession? = null,
+    onWatchPartyEndOrLeave: () -> Unit = {},
+    onWatchPartyToggleGuestControls: (Boolean) -> Unit = {},
+    onNotifyCopied: (String) -> Unit = {},
     showHudTarget: Boolean,
     activePopover: WinPlayerPopover,
     serverSearchStatus: Pair<String, String>?,
@@ -1299,6 +1522,9 @@ private fun WindowsFloatingPlayerHud(
     onWakeControls: () -> Unit,
     onVideoSingleClick: () -> Unit,
     onVideoDoubleClick: () -> Unit,
+    onTogglePlayPause: () -> Unit = {},
+    onSeekBy: (Double) -> Unit = {},
+    onSeekTo: (Long) -> Unit = {},
     onBack: () -> Unit,
     onScrubbingChanged: (Boolean) -> Unit,
     onTogglePopover: (WinPlayerPopover) -> Unit,
@@ -1444,7 +1670,7 @@ private fun WindowsFloatingPlayerHud(
                     }
                     .clickable {
                         onWakeControls()
-                        engine.togglePlayPause()
+                        onTogglePlayPause()
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1519,7 +1745,17 @@ private fun WindowsFloatingPlayerHud(
             }
         }
 
-        // 3. Minimal Floating Top Bar (Sleek top-edge fade + Back circle + Title / Episode label ONLY)
+        // Standalone Watch Party buffering indicator (visible even when HUD fades out)
+        watchPartySession?.bufferingBy?.takeIf { it.isNotBlank() && hudAlpha <= 0.01f }?.let { bufName ->
+            WatchPartyBufferingBadge(
+                name = bufName,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 18.dp, end = 24.dp),
+            )
+        }
+
+        // 3. Minimal Floating Top Bar (Sleek top-edge fade + Back circle + Title / Episode label + Watch Party pill)
         if (hudAlpha > 0.01f) {
             Box(
                 modifier = Modifier
@@ -1531,35 +1767,52 @@ private fun WindowsFloatingPlayerHud(
                     .padding(horizontal = 24.dp, vertical = 18.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    WindowsFloatingBackButton(
-                        contentDescription = strings.backBtn,
-                        onClick = onBack,
-                    )
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.weight(1f, fill = false),
                     ) {
-                        Text(
-                            text = title,
-                            color = Color.White,
-                            fontSize = 16.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        WindowsFloatingBackButton(
+                            contentDescription = strings.backBtn,
+                            onClick = onBack,
                         )
-                        if (subtitleLabel.isNotBlank()) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                            modifier = Modifier.weight(1f, fill = false),
+                        ) {
                             Text(
-                                text = subtitleLabel,
-                                color = Color(0xB3FFFFFF),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
+                                text = title,
+                                color = Color.White,
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (subtitleLabel.isNotBlank()) {
+                                Text(
+                                    text = subtitleLabel,
+                                    color = Color(0xB3FFFFFF),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
+                    }
+
+                    watchPartySession?.let { wp ->
+                        WatchPartyPlayerHudPill(
+                            session = wp,
+                            onEndOrLeave = onWatchPartyEndOrLeave,
+                            onNotifyCopied = onNotifyCopied,
+                            onOpenDrawer = { onTogglePopover(WinPlayerPopover.WATCH_PARTY) },
+                            showBufferingNotice = true,
+                        )
                     }
                 }
             }
@@ -1593,6 +1846,10 @@ private fun WindowsFloatingPlayerHud(
                 currentEpisode = currentEpisode,
                 playerSettings = playerSettings,
                 searchingExternalSubtitles = searchingExternalSubtitles,
+                watchPartySession = watchPartySession,
+                onWatchPartyToggleGuestControls = onWatchPartyToggleGuestControls,
+                onWatchPartyEndOrLeave = onWatchPartyEndOrLeave,
+                onNotifyCopied = onNotifyCopied,
                 onSearchExternalSubtitles = onSearchExternalSubtitles,
                 onClose = onClosePopover,
                 onSelectAudio = onSelectAudio,
@@ -1636,8 +1893,12 @@ private fun WindowsFloatingPlayerHud(
                     activePopover = activePopover,
                     hasServers = streams.isNotEmpty(),
                     hasEpisodes = episodes.isNotEmpty() && !isLiveStream,
+                    hasWatchParty = watchPartySession != null,
                     onScrubbingChanged = onScrubbingChanged,
                     onWakeControls = onWakeControls,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSeekBy = onSeekBy,
+                    onSeekTo = onSeekTo,
                     onTogglePopover = onTogglePopover,
                     onToggleFullscreen = onToggleFullscreen,
                     modifier = Modifier
@@ -1662,8 +1923,12 @@ private fun WindowsFloatingBottomCapsule(
     activePopover: WinPlayerPopover,
     hasServers: Boolean,
     hasEpisodes: Boolean,
+    hasWatchParty: Boolean = false,
     onScrubbingChanged: (Boolean) -> Unit,
     onWakeControls: () -> Unit,
+    onTogglePlayPause: () -> Unit = {},
+    onSeekBy: (Double) -> Unit = {},
+    onSeekTo: (Long) -> Unit = {},
     onTogglePopover: (WinPlayerPopover) -> Unit,
     onToggleFullscreen: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1785,7 +2050,7 @@ private fun WindowsFloatingBottomCapsule(
                             engine.seekLiveToFraction(frac)
                         } else if (durMs > 0L) {
                             val target = (frac.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
-                            engine.seekTo(target)
+                            onSeekTo(target)
                         }
                         scrubbingLocal = false
                         onScrubbingChanged(false)
@@ -1809,7 +2074,7 @@ private fun WindowsFloatingBottomCapsule(
                     Surface(
                         onClick = {
                             onWakeControls()
-                            engine.togglePlayPause()
+                            onTogglePlayPause()
                         },
                         shape = CircleShape,
                         color = Color.White,
@@ -1832,7 +2097,7 @@ private fun WindowsFloatingBottomCapsule(
                             iconSizeDp = 19,
                             onClick = {
                                 onWakeControls()
-                                if (isLiveStream) engine.seekLiveBy(-10.0) else engine.seekBy(-10.0)
+                                onSeekBy(-10.0)
                             },
                         )
                         WindowsHudIconButton(
@@ -1841,7 +2106,7 @@ private fun WindowsFloatingBottomCapsule(
                             iconSizeDp = 19,
                             onClick = {
                                 onWakeControls()
-                                if (isLiveStream) engine.seekLiveBy(10.0) else engine.seekBy(10.0)
+                                onSeekBy(10.0)
                             },
                         )
                     }
@@ -2014,6 +2279,15 @@ private fun WindowsFloatingBottomCapsule(
                             contentDescription = strings.playerEpisodes,
                             active = activePopover == WinPlayerPopover.EPISODES,
                             onClick = { onTogglePopover(WinPlayerPopover.EPISODES) },
+                        )
+                    }
+
+                    if (hasWatchParty) {
+                        WindowsHudIconButton(
+                            icon = Icons.Rounded.Groups,
+                            contentDescription = strings.wpDrawerTitle,
+                            active = activePopover == WinPlayerPopover.WATCH_PARTY,
+                            onClick = { onTogglePopover(WinPlayerPopover.WATCH_PARTY) },
                         )
                     }
 
@@ -2281,6 +2555,10 @@ private fun WindowsFloatingPopoverCard(
     currentEpisode: Int,
     playerSettings: PlayerSettings,
     searchingExternalSubtitles: Boolean = false,
+    watchPartySession: WatchPartySession? = null,
+    onWatchPartyToggleGuestControls: (Boolean) -> Unit = {},
+    onWatchPartyEndOrLeave: () -> Unit = {},
+    onNotifyCopied: (String) -> Unit = {},
     onSearchExternalSubtitles: () -> Unit = {},
     onClose: () -> Unit,
     onSelectAudio: (Int) -> Unit,
@@ -2316,6 +2594,7 @@ private fun WindowsFloatingPopoverCard(
         } else {
             strings.playerEpisodes
         }
+        WinPlayerPopover.WATCH_PARTY -> strings.wpDrawerTitle
         WinPlayerPopover.NONE -> ""
     }
 
@@ -2595,6 +2874,128 @@ private fun WindowsFloatingPopoverCard(
                             selected = ep.season == currentSeason && ep.episode == currentEpisode,
                             onClick = { onPlayEpisode(ep) },
                         )
+                    }
+                }
+
+                WinPlayerPopover.WATCH_PARTY -> {
+                    val wp = watchPartySession
+                    if (wp != null) {
+                        item {
+                            val clipboard = LocalClipboardManager.current
+                            var copiedLocal by remember(wp.roomCode) { mutableStateOf(false) }
+                            LaunchedEffect(copiedLocal) {
+                                if (copiedLocal) {
+                                    delay(2_000L)
+                                    copiedLocal = false
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0x16FFFFFF))
+                                    .border(BorderStroke(0.75.dp, Color(0x28FFFFFF)), RoundedCornerShape(12.dp))
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "${strings.wpRoomPrefix} ${wp.roomCode}",
+                                    color = Color.White,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(wp.roomCode))
+                                            copiedLocal = true
+                                            onNotifyCopied(wp.roomCode)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (copiedLocal) Color(0xFF1F9D55) else HudActiveGold,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (copiedLocal) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                                contentDescription = null,
+                                                tint = if (copiedLocal) Color.White else Color(0xFF090A0E),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = if (copiedLocal) strings.wpCopiedFeedback else strings.wpCopyCodeBtn,
+                                                color = if (copiedLocal) Color.White else Color(0xFF090A0E),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = onWatchPartyEndOrLeave,
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0x33FF453A),
+                                        border = BorderStroke(1.dp, Color(0x66FF453A)),
+                                    ) {
+                                        Text(
+                                            text = if (wp.isHost) strings.wpEndPartyBtn else strings.wpLeavePartyBtn,
+                                            color = CouchColors.DangerCoral,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (wp.isHost) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = strings.wpAllowGuestControlsLabel,
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    )
+                                    Switch(
+                                        checked = wp.allowGuestControls,
+                                        onCheckedChange = onWatchPartyToggleGuestControls,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color(0xFF090A0E),
+                                            checkedTrackColor = HudActiveGold,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            PopoverSectionHeader("${strings.wpParticipantsLabel} (${wp.participants.size.coerceAtLeast(1)})")
+                        }
+                        items(wp.participants, key = { it.id.ifBlank { it.name } }) { p ->
+                            val roleTag = buildString {
+                                if (p.isHost) append(if (isFrench) "Hôte" else "Host")
+                                else if (p.isGuest) append(if (isFrench) "Invité" else "Guest")
+                                if (p.isBuffering) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append(if (isFrench) "Chargement…" else "Buffering…")
+                                }
+                            }.takeIf { it.isNotBlank() }
+                            PopoverOptionRow(
+                                primary = p.name,
+                                secondary = roleTag,
+                                selected = p.isHost,
+                                onClick = {},
+                            )
+                        }
                     }
                 }
 

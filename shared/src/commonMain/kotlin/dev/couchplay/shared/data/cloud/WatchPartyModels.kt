@@ -55,9 +55,25 @@ data class WatchPartySession(
     val remoteIsPlaying: Boolean = true,
     val remotePositionSec: Double = 0.0,
     val lastRemoteSyncMs: Long = 0L,
+    val playbackRate: Double = 1.0,
+    val revision: Long = 0L,
+    val updatedBy: String = "",
+    val remoteUpdatedAtMs: Long = 0L,
+    val serverClockOffsetMs: Long = 0L,
 ) {
     val canControlPlayback: Boolean
         get() = isHost || allowGuestControls
+
+    fun projectedPositionSec(localNowMs: Long): Double {
+        val base = remotePositionSec.coerceAtLeast(0.0)
+        if (!remoteIsPlaying || !bufferingBy.isNullOrBlank() || remoteUpdatedAtMs <= 0L) {
+            return base
+        }
+        val serverNowMs = localNowMs + serverClockOffsetMs
+        val elapsedSec = ((serverNowMs - remoteUpdatedAtMs) / 1000.0).coerceAtLeast(0.0)
+        val rate = if (playbackRate > 0.0) playbackRate else 1.0
+        return (base + elapsedSec * rate).coerceAtLeast(0.0)
+    }
 }
 
 data class WatchPartyCreateResult(
@@ -82,6 +98,9 @@ sealed interface WatchPartyRemoteCommand {
         val positionSec: Double,
         val forceSeek: Boolean,
         val actorName: String? = null,
+        val revision: Long = 0L,
+        val updatedAtMs: Long = 0L,
+        val playbackRate: Double = 1.0,
     ) : WatchPartyRemoteCommand
 
     data class RoomEnded(val reason: String) : WatchPartyRemoteCommand

@@ -3980,6 +3980,9 @@ export async function handleRequest(
         isPlaying: true,
         positionSec: initialPos,
         updatedAt: now,
+        playbackRate: 1.0,
+        revision: 1,
+        updatedBy: auth.session.user_id,
         allowGuestControls,
         allowAccountMembers,
         expiresAt,
@@ -4119,6 +4122,53 @@ export async function handleRequest(
         ? `${url.origin}/v1/watch-party/${encodeURIComponent(row.room_code)}/stream?token=${encodeURIComponent(wsToken)}`
         : row.stream_url;
 
+      // Fetch live authoritative playback snapshot from Durable Object so late joiners land at exact room time
+      let liveIsPlaying = true;
+      let livePositionSeconds = 0;
+      let liveUpdatedAtMs = now;
+      let liveServerNowMs = now;
+      let livePlaybackRate = 1.0;
+      let liveRevision = 1;
+      let liveUpdatedBy = row.host_user_id;
+      let liveAllowGuestControls = Boolean(row.allow_guest_controls);
+      let liveBufferingPauseBy: string | null = null;
+      if (env.WATCH_PARTY_ROOMS) {
+        try {
+          const doId = env.WATCH_PARTY_ROOMS.idFromName(row.room_code);
+          const stub = env.WATCH_PARTY_ROOMS.get(doId);
+          const stateResp = await stub.fetch("https://watch-party.internal/state");
+          if (stateResp.ok) {
+            const snap = (await stateResp.json()) as {
+              ok?: boolean;
+              isPlaying?: boolean;
+              positionSeconds?: number;
+              positionSec?: number;
+              updatedAtMs?: number;
+              serverNowMs?: number;
+              playbackRate?: number;
+              revision?: number;
+              updatedBy?: string;
+              allowGuestControls?: boolean;
+              bufferingPauseBy?: string | null;
+            };
+            if (snap.ok) {
+              if (typeof snap.isPlaying === "boolean") liveIsPlaying = snap.isPlaying;
+              if (typeof snap.positionSeconds === "number") livePositionSeconds = snap.positionSeconds;
+              else if (typeof snap.positionSec === "number") livePositionSeconds = snap.positionSec;
+              if (typeof snap.updatedAtMs === "number") liveUpdatedAtMs = snap.updatedAtMs;
+              if (typeof snap.serverNowMs === "number") liveServerNowMs = snap.serverNowMs;
+              if (typeof snap.playbackRate === "number" && snap.playbackRate > 0) livePlaybackRate = snap.playbackRate;
+              if (typeof snap.revision === "number") liveRevision = snap.revision;
+              if (typeof snap.updatedBy === "string") liveUpdatedBy = snap.updatedBy;
+              if (typeof snap.allowGuestControls === "boolean") liveAllowGuestControls = snap.allowGuestControls;
+              liveBufferingPauseBy = snap.bufferingPauseBy ?? null;
+            }
+          }
+        } catch {
+          // Safe fallback to defaults if DO cold-start read fails; WebSocket state snapshot corrects on connect
+        }
+      }
+
       return jsonResponse({
         ok: true,
         roomCode: row.room_code,
@@ -4138,9 +4188,18 @@ export async function handleRequest(
         backdropUrl: row.backdrop_url,
         streamUrl: scopedStreamUrl,
         streamTitle: row.stream_title,
-        allowGuestControls: Boolean(row.allow_guest_controls),
+        allowGuestControls: liveAllowGuestControls,
         allowAccountMembers: Boolean(row.allow_account_members),
         expiresAt: Number(row.expires_at) || 0,
+        isPlaying: liveIsPlaying,
+        positionSec: livePositionSeconds,
+        positionSeconds: livePositionSeconds,
+        updatedAtMs: liveUpdatedAtMs,
+        serverNowMs: liveServerNowMs,
+        playbackRate: livePlaybackRate,
+        revision: liveRevision,
+        updatedBy: liveUpdatedBy,
+        bufferingPauseBy: liveBufferingPauseBy,
       });
     }
 

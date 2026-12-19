@@ -47,6 +47,10 @@ interface NativePlayerListener {
     fun onRequestEpisodePlay(season: Int, episode: Int) {}
     fun onSimklConfirm() {}
     fun onAutoPlayCancel() {}
+    fun onWatchPartyUserAction(isPlaying: Boolean, posMs: Long, isSeek: Boolean) {}
+    fun onWatchPartyBuffering(isBuffering: Boolean) {}
+    fun onWatchPartyEndOrLeave() {}
+    fun onWatchPartyToggleGuestControls(allow: Boolean) {}
 }
 
 class MacAvKitBridge(

@@ -641,6 +641,11 @@ interface AppStrings {
     val wpLeavePartyBtn: String
     val wpWaitingForBufferFmt: String
     val wpGuestControlsHint: String
+    val wpRoomPrefix: String
+    val wpCopyCodeBtn: String
+    val wpCopiedFeedback: String
+    val wpDrawerTitle: String
+    val wpParticipantsLabel: String
     val adminFeedbackTitle: String
     val adminFeedbackSubtitle: String
     val adminFeedbackFilterAll: String
@@ -1383,6 +1388,11 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val wpLeavePartyBtn = "Leave Party"
     override val wpWaitingForBufferFmt = "Waiting for %s to buffer..."
     override val wpGuestControlsHint = "Playback synced to host"
+    override val wpRoomPrefix = "Room:"
+    override val wpCopyCodeBtn = "Copy Code"
+    override val wpCopiedFeedback = "Copied!"
+    override val wpDrawerTitle = "Watch Party"
+    override val wpParticipantsLabel = "Participants"
     override val adminFeedbackTitle = "Feedback & Reports"
     override val adminFeedbackSubtitle = "Review incoming bug reports and feature suggestions from Android TV, macOS, and Windows."
     override val adminFeedbackFilterAll = "All"
@@ -2107,6 +2117,11 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val wpLeavePartyBtn = "Quitter"
     override val wpWaitingForBufferFmt = "En attente de %s..."
     override val wpGuestControlsHint = "Lecture synchronisée avec l'hôte"
+    override val wpRoomPrefix = "Salle :"
+    override val wpCopyCodeBtn = "Copier le code"
+    override val wpCopiedFeedback = "Copié !"
+    override val wpDrawerTitle = "Soirée cinéma"
+    override val wpParticipantsLabel = "Participants"
     override val adminFeedbackTitle = "Signalements et avis"
     override val adminFeedbackSubtitle = "Consultez les signalements et suggestions envoyés depuis Android TV, macOS et Windows."
     override val adminFeedbackFilterAll = "Tous"
