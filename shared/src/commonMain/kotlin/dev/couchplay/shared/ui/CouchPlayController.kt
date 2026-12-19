@@ -477,6 +477,12 @@ class CouchPlayController(
     val appNotifications: StateFlow<List<AppNotificationItem>> = _appNotifications.asStateFlow()
     private var appNotificationsJob: Job? = null
     private var lastAppNotifRefreshMs: Long = 0L
+    private var funPickSeed: Long = currentTimeMillis()
+    private var funPickGeneration: Int = 0
+    private val recentFunPickKeys = ArrayDeque<String>()
+    private var currentFunPicks: List<MediaItem> = emptyList()
+    private var currentFunPickDayIso: String = ""
+    private var funPickDiscoverPool: List<MediaItem> = emptyList()
 
     private val _playerSegments = MutableStateFlow<List<MediaSegment>>(emptyList())
     val playerSegments: StateFlow<List<MediaSegment>> = _playerSegments.asStateFlow()
@@ -5198,6 +5204,9 @@ class CouchPlayController(
         openSettingsSection("ADMIN_FEEDBACK")
     }
 
+    private fun isSolvedFeedbackStatus(status: String): Boolean =
+        status.trim().lowercase().let { it == "resolved" || it == "solved" || it == "résolu" || it == "resolu" }
+
     fun loadAdminFeedback(
         statusFilter: String = _adminUi.value.feedbackFilterStatus,
         unreadOnly: Boolean = _adminUi.value.feedbackUnreadOnly,
@@ -5230,11 +5239,31 @@ class CouchPlayController(
             res.reports.firstOrNull()?.id?.takeIf { it.isNotBlank() }?.let { newestId ->
                 secretStore.putSecret(KEY_LAST_SEEN_FEEDBACK_ID, newestId)
             }
-            _adminUi.value = _adminUi.value.copy(
+            val normalizedFilter = statusFilter.trim().lowercase()
+            val filteredReports = when (normalizedFilter) {
+                "all", "" -> res.reports.filterNot { isSolvedFeedbackStatus(it.status) }
+                "resolved", "solved" -> res.reports.filter { isSolvedFeedbackStatus(it.status) }
+                else -> res.reports.filter { it.status.trim().lowercase() == normalizedFilter }
+            }
+            val cur = _adminUi.value
+            val nextActiveCount = when {
+                res.activeCount >= 0 -> res.activeCount
+                (normalizedFilter == "all" || normalizedFilter.isEmpty()) && !unreadOnly -> filteredReports.size
+                else -> cur.feedbackActiveCount
+            }
+            val nextResolvedCount = when {
+                res.resolvedCount >= 0 -> res.resolvedCount
+                normalizedFilter == "resolved" || normalizedFilter == "solved" -> filteredReports.size
+                (normalizedFilter == "all" || normalizedFilter.isEmpty()) && !unreadOnly -> res.reports.count { isSolvedFeedbackStatus(it.status) }
+                else -> cur.feedbackResolvedCount
+            }
+            _adminUi.value = cur.copy(
                 feedbackLoading = false,
-                feedbackReports = res.reports,
+                feedbackReports = filteredReports,
                 feedbackUnreadCount = res.unreadCount,
                 feedbackOpenCount = res.openCount,
+                feedbackActiveCount = nextActiveCount,
+                feedbackResolvedCount = nextResolvedCount,
             )
         }
     }
@@ -5264,16 +5293,39 @@ class CouchPlayController(
             }
             val updated = res.report
             val cur = _adminUi.value
+            val previous = cur.feedbackReports.firstOrNull { it.id == updated.id }
+            val normalizedFilter = cur.feedbackFilterStatus.trim().lowercase()
             val nextList = cur.feedbackReports
                 .map { if (it.id == updated.id) updated else it }
                 .filter { r ->
-                    (!cur.feedbackUnreadOnly || !r.isRead) &&
-                        (cur.feedbackFilterStatus == "all" || r.status == cur.feedbackFilterStatus)
+                    val unreadOk = !cur.feedbackUnreadOnly || !r.isRead
+                    val statusOk = when (normalizedFilter) {
+                        "all", "" -> !isSolvedFeedbackStatus(r.status)
+                        "resolved", "solved" -> isSolvedFeedbackStatus(r.status)
+                        else -> r.status.trim().lowercase() == normalizedFilter
+                    }
+                    unreadOk && statusOk
                 }
+            val wasSolved = previous != null && isSolvedFeedbackStatus(previous.status)
+            val nowSolved = isSolvedFeedbackStatus(updated.status)
+            val nextActiveCount = when {
+                res.activeCount >= 0 -> res.activeCount
+                previous != null && !wasSolved && nowSolved -> (cur.feedbackActiveCount - 1).coerceAtLeast(0)
+                previous != null && wasSolved && !nowSolved -> cur.feedbackActiveCount + 1
+                else -> cur.feedbackActiveCount
+            }
+            val nextResolvedCount = when {
+                res.resolvedCount >= 0 -> res.resolvedCount
+                previous != null && !wasSolved && nowSolved -> cur.feedbackResolvedCount + 1
+                previous != null && wasSolved && !nowSolved -> (cur.feedbackResolvedCount - 1).coerceAtLeast(0)
+                else -> cur.feedbackResolvedCount
+            }
             _adminUi.value = cur.copy(
                 feedbackReports = nextList,
                 feedbackUnreadCount = res.unreadCount,
                 feedbackOpenCount = res.openCount,
+                feedbackActiveCount = nextActiveCount,
+                feedbackResolvedCount = nextResolvedCount,
                 errorMessage = "",
             )
             if (adminNote != null) {
@@ -5298,10 +5350,24 @@ class CouchPlayController(
                 return@launch
             }
             val cur = _adminUi.value
+            val deletedReport = cur.feedbackReports.firstOrNull { it.id == reportId }
+            val deletedSolved = deletedReport != null && isSolvedFeedbackStatus(deletedReport.status)
+            val nextActiveCount = when {
+                res.activeCount >= 0 -> res.activeCount
+                deletedReport != null && !deletedSolved -> (cur.feedbackActiveCount - 1).coerceAtLeast(0)
+                else -> cur.feedbackActiveCount
+            }
+            val nextResolvedCount = when {
+                res.resolvedCount >= 0 -> res.resolvedCount
+                deletedReport != null && deletedSolved -> (cur.feedbackResolvedCount - 1).coerceAtLeast(0)
+                else -> cur.feedbackResolvedCount
+            }
             _adminUi.value = cur.copy(
                 feedbackReports = cur.feedbackReports.filterNot { it.id == reportId },
                 feedbackUnreadCount = res.unreadCount,
                 feedbackOpenCount = res.openCount,
+                feedbackActiveCount = nextActiveCount,
+                feedbackResolvedCount = nextResolvedCount,
                 errorMessage = "",
             )
             _statusBanner.value = if (isUiFrench()) "Signalement supprimé" else "Report deleted"
@@ -6485,16 +6551,22 @@ class CouchPlayController(
         }
     }
 
+    fun reshuffleFunPicks() {
+        funPickSeed = currentTimeMillis() xor (funPickSeed * 6364136223846793005L + 1442695040888963407L)
+        funPickGeneration++
+        refreshAppNotifications(force = true, rotateFunPicks = true)
+    }
+
     /**
      * Rebuilds the unified, per-profile deduplicated Notification Center feed (instant, silent dot-only;
      * no sound, no pop-ups, completely paused during active video playback):
      * 1. New Episodes — strictly from Simkl / currently watching shows
      * 2. New Film Releases — strictly from Simkl watchlist movies
      * 3. Watch Party — ready hook for Prompt 5
-     * 4. Fun Picks — strictly once a day (1 top-rated unwatched pick matching watched genres)
+     * 4. Fun Picks — varied rotating picks drawn from a broad pool (Fisher-Yates shuffled)
      * 5. From Admin — updates on the user's submitted feedback reports
      */
-    fun refreshAppNotifications(force: Boolean = false) {
+    fun refreshAppNotifications(force: Boolean = false, rotateFunPicks: Boolean = false) {
         if (_destination.value is AppDestination.Player) return
         val now = currentTimeMillis()
         if (!force && (now - lastAppNotifRefreshMs) < 30_000L) return
@@ -6563,36 +6635,139 @@ class CouchPlayController(
                 }
             }
 
-            // 4. Fun Picks — strictly once per day (deterministic daily key)
+            // 4. Fun Picks — shuffled from a broad pool (with random TMDB page sampling on rotate/sparse pool)
             val watchedIdx = combinedWatchedIndex()
-            val pickCandidate = _becauseYouWatchedRows.value
-                .flatMap { it.items }
-                .firstOrNull { !watchedIdx.isWatched(it) && (it.rating ?: 0.0) >= 7.2 }
-                ?: _homeRows.value
-                    .flatMap { it.items }
-                    .firstOrNull { !it.isLiveEvent && !watchedIdx.isWatched(it) && (it.rating ?: 0.0) >= 7.8 }
-            if (pickCandidate != null) {
-                val pickId = "fun_pick:$todayIso:${pickCandidate.canonicalKey()}"
+            val base = cloudBaseUrl.value
+            val prefs = activeProfileState.value.preferences
+            val clearedIds = prefs.clearedAppNotificationIds
+            val keepExistingPicks = !rotateFunPicks &&
+                currentFunPickDayIso == todayIso &&
+                currentFunPicks.any { p ->
+                    !watchedIdx.isWatched(p) &&
+                        "fun_pick:$todayIso:g$funPickGeneration:${p.canonicalKey()}" !in clearedIds
+                }
+
+            val chosenFunPicks: List<MediaItem> = if (keepExistingPicks) {
+                currentFunPicks.filterNot { watchedIdx.isWatched(it) }
+            } else {
+                val effectiveSeed = funPickSeed xor
+                    todayIso.hashCode().toLong() xor
+                    activeProfileState.value.profile.id.hashCode().toLong() xor
+                    (funPickGeneration.toLong() * 0x9E3779B97F4A7C15UL.toLong())
+                val rng = kotlin.random.Random(effectiveSeed)
+
+                fun buildCandidatePool(extra: List<MediaItem>): List<MediaItem> {
+                    val raw = ArrayList<MediaItem>()
+                    raw.addAll(_becauseYouWatchedRows.value.flatMap { it.items })
+                    raw.addAll(simklRecommendations.value.combined)
+                    raw.addAll(
+                        _homeRows.value
+                            .filterNot { it.id.equals("discovery_coming_soon", ignoreCase = true) }
+                            .flatMap { it.items },
+                    )
+                    raw.addAll(simklPlanToWatch.value.movies)
+                    raw.addAll(simklPlanToWatch.value.shows)
+                    raw.addAll(extra)
+                    return TmdbCatalogProvider.filterByPreferences(raw, prefs)
+                        .filter { item ->
+                            !item.isLiveEvent &&
+                                !item.isUnreleased &&
+                                !watchedIdx.isWatched(item) &&
+                                (item.rating == null || item.rating >= 6.8)
+                        }
+                        .distinctBy { "${it.type}:${it.canonicalKey()}" }
+                }
+
+                var candidatePool = buildCandidatePool(funPickDiscoverPool)
+                if ((rotateFunPicks || candidatePool.size < 15) && base.isNotBlank()) {
+                    val samplePage = rng.nextInt(1, 11)
+                    val sampled = runCatching {
+                        tmdbCatalog.loadDiscoverCatalogPaged(
+                            mediaFilter = if (rng.nextBoolean()) DiscoverMediaFilter.MOVIES else DiscoverMediaFilter.TV_SHOWS,
+                            sortOption = if (rng.nextBoolean()) DiscoverSortOption.TOP_RATED else DiscoverSortOption.MOST_POPULAR,
+                            genreId = null,
+                            page = samplePage,
+                            cloudBaseUrl = base,
+                            prefs = prefs,
+                        ).items
+                    }.getOrDefault(emptyList())
+                    if (sampled.isNotEmpty()) {
+                        funPickDiscoverPool = (sampled + funPickDiscoverPool)
+                            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+                            .take(80)
+                        candidatePool = buildCandidatePool(funPickDiscoverPool)
+                    }
+                }
+
+                val previousKeys = currentFunPicks.map { it.canonicalKey() }.toSet()
+                val recentKeySet = recentFunPickKeys.toSet()
+                val preferredPool = candidatePool.filterNot { it.canonicalKey() in recentKeySet }
+                val workingPool = when {
+                    preferredPool.size >= 3 -> preferredPool.toMutableList()
+                    else -> {
+                        val fallback = candidatePool.filterNot { it.canonicalKey() in previousKeys }
+                        if (fallback.size >= 3) {
+                            recentFunPickKeys.clear()
+                            fallback.toMutableList()
+                        } else {
+                            recentFunPickKeys.clear()
+                            candidatePool.toMutableList()
+                        }
+                    }
+                }
+
+                // Explicit Fisher-Yates shuffle for unbiased rotation across sessions/refreshes
+                for (i in workingPool.lastIndex downTo 1) {
+                    val j = rng.nextInt(i + 1)
+                    val tmp = workingPool[i]
+                    workingPool[i] = workingPool[j]
+                    workingPool[j] = tmp
+                }
+
+                val picked = ArrayList<MediaItem>(3)
+                val firstMovie = workingPool.firstOrNull { it.type == MediaType.MOVIE }
+                val firstSeries = workingPool.firstOrNull { it.type == MediaType.SERIES }
+                if (firstMovie != null) picked.add(firstMovie)
+                if (firstSeries != null && firstSeries.canonicalKey() != firstMovie?.canonicalKey()) {
+                    picked.add(firstSeries)
+                }
+                for (item in workingPool) {
+                    if (picked.size >= 3) break
+                    if (picked.none { it.canonicalKey() == item.canonicalKey() }) {
+                        picked.add(item)
+                    }
+                }
+
+                currentFunPicks = picked
+                currentFunPickDayIso = todayIso
+                picked.forEach { recentFunPickKeys.addLast(it.canonicalKey()) }
+                while (recentFunPickKeys.size > 24) {
+                    recentFunPickKeys.removeFirst()
+                }
+                picked
+            }
+
+            chosenFunPicks.forEachIndexed { idx, pickCandidate ->
+                val pickId = "fun_pick:$todayIso:g$funPickGeneration:${pickCandidate.canonicalKey()}"
                 combined[pickId] = AppNotificationItem(
                     id = pickId,
                     category = AppNotificationCategory.FUN_RECOMMENDATION,
                     title = pickCandidate.title,
                     subtitle = if (isFr) {
-                        "Recommandation du jour · ★ ${pickCandidate.rating?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: ""}".trim()
+                        "Recommandation · ★ ${pickCandidate.rating?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: ""}".trim()
                     } else {
-                        "Today's Fun Pick · ★ ${pickCandidate.rating?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: ""}".trim()
+                        "Fun Pick · ★ ${pickCandidate.rating?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: ""}".trim()
                     },
                     body = pickCandidate.genres.take(3).joinToString(" · "),
                     badgeLabel = if (isFr) "Pour vous" else "For You",
                     posterUrl = pickCandidate.posterUrl,
                     mediaItem = pickCandidate,
-                    createdAtMs = now - 2_000L,
+                    createdAtMs = now - 2_000L - idx,
                     isReleased = true,
                 )
             }
 
             // 5. Notifications from Admin (Admin Broadcast Announcements + Feedback Replies)
-            val base = cloudBaseUrl.value
             val token = resolveCloudTokenForProfile(activeProfileState.value.profile.id)
             if (base.isNotBlank() && token.isNotBlank()) {
                 val announcements = runCatching {

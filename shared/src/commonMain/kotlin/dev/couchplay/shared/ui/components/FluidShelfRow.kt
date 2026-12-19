@@ -279,8 +279,9 @@ fun FluidShelfSection(
             }
         }
 
-        // Reserve generous vertical padding inside LazyRow on TV so 3dp focus rings & 1.045x scale never clip
-        Spacer(Modifier.height(if (isTv) 4.dp else 10.dp))
+        // Reserve generous vertical padding inside LazyRow on BOTH TV and Desktop so 3dp focus rings,
+        // drop shadows, and 1.045x scale never clip against the carousel viewport edges.
+        Spacer(Modifier.height(if (isTv) 0.dp else 2.dp))
 
         LazyRow(
             state = listState,
@@ -288,8 +289,8 @@ fun FluidShelfSection(
             contentPadding = PaddingValues(
                 start = horizontalPadding,
                 end = horizontalPadding,
-                top = if (isTv) 10.dp else 4.dp,
-                bottom = if (isTv) 10.dp else 4.dp,
+                top = 14.dp,
+                bottom = 14.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(itemSpacing),
             modifier = Modifier

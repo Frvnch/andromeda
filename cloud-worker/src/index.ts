@@ -548,13 +548,21 @@ function buildFeedbackReportDto(row: FeedbackReportRow) {
 
 async function getFeedbackCounts(
   env: Env
-): Promise<{ unreadCount: number; openCount: number; totalCount: number }> {
+): Promise<{ unreadCount: number; openCount: number; activeCount: number; resolvedCount: number; totalCount: number }> {
   const row = await env.DB.prepare(
-    "SELECT SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread_count, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_count, COUNT(*) AS total_count FROM feedback_reports"
-  ).first<{ unread_count: number | null; open_count: number | null; total_count: number | null }>();
+    "SELECT SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread_count, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_count, SUM(CASE WHEN status != 'resolved' THEN 1 ELSE 0 END) AS active_count, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved_count, COUNT(*) AS total_count FROM feedback_reports"
+  ).first<{
+    unread_count: number | null;
+    open_count: number | null;
+    active_count: number | null;
+    resolved_count: number | null;
+    total_count: number | null;
+  }>();
   return {
     unreadCount: Number(row?.unread_count ?? 0),
     openCount: Number(row?.open_count ?? 0),
+    activeCount: Number(row?.active_count ?? 0),
+    resolvedCount: Number(row?.resolved_count ?? 0),
     totalCount: Number(row?.total_count ?? 0),
   };
 }
@@ -5146,6 +5154,9 @@ export async function handleRequest(
         }
         whereClauses.push("status = ?");
         binds.push(validStatus);
+      } else {
+        // Default "All" view excludes resolved/solved reports; those live under status=resolved.
+        whereClauses.push("status != 'resolved'");
       }
       if (unreadOnly) {
         whereClauses.push("is_read = 0");
@@ -5164,6 +5175,8 @@ export async function handleRequest(
         reports: (listRes.results ?? []).map(buildFeedbackReportDto),
         unreadCount: counts.unreadCount,
         openCount: counts.openCount,
+        activeCount: counts.activeCount,
+        resolvedCount: counts.resolvedCount,
         totalCount: counts.totalCount,
       });
     }
@@ -5243,6 +5256,8 @@ export async function handleRequest(
         report: buildFeedbackReportDto(updated),
         unreadCount: counts.unreadCount,
         openCount: counts.openCount,
+        activeCount: counts.activeCount,
+        resolvedCount: counts.resolvedCount,
       });
     }
 
@@ -5267,6 +5282,8 @@ export async function handleRequest(
         deletedId: reportId,
         unreadCount: counts.unreadCount,
         openCount: counts.openCount,
+        activeCount: counts.activeCount,
+        resolvedCount: counts.resolvedCount,
       });
     }
 

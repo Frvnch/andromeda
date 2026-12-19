@@ -50,10 +50,7 @@ final class TrailerRootView: NSView, WKNavigationDelegate {
         backBtn.title = ""
         backBtn.target = self
         backBtn.action = #selector(onBack)
-        if let img = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13.5, weight: .bold)) {
-            backBtn.image = img
-        }
+        backBtn.image = makeAndromedaBackArrowImage(pointSize: 16)
         backBtn.contentTintColor = .white
 
         let titleLbl = NSTextField(labelWithString: title)

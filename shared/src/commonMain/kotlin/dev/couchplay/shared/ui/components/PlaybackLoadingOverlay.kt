@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
@@ -306,7 +305,7 @@ fun PlaybackLoadingOverlay(
                         TvActionButton(
                             label = strings.backBtn,
                             primary = !state.canRetry,
-                            leadingIcon = Icons.Rounded.ArrowBackIosNew,
+                            leadingIcon = AndromedaIcons.BackArrow,
                             onClick = onCancel,
                             modifier = Modifier.focusRequester(cancelFocus),
                         )

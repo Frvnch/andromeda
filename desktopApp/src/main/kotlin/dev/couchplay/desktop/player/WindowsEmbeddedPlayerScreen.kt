@@ -35,7 +35,6 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Forward10
@@ -117,6 +116,7 @@ import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleLanguageFilter
 import dev.couchplay.shared.model.SubtitleTrackOption
+import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.PauseXRayCastStrip
 import dev.couchplay.shared.ui.components.SkipSegmentOverlayPill
@@ -2332,10 +2332,10 @@ private fun WindowsFloatingBackButton(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.Rounded.ChevronLeft,
+            imageVector = AndromedaIcons.BackArrow,
             contentDescription = contentDescription,
             tint = Color.White,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(19.dp),
         )
     }
 }

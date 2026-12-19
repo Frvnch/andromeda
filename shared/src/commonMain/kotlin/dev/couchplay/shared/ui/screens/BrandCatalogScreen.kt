@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -45,6 +44,7 @@ import dev.couchplay.shared.data.sources.DiscoverSortOption
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.ui.BrandCatalogUiState
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
+import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.BrandLogoAssets
 import dev.couchplay.shared.ui.components.BrandLogoImage
 import dev.couchplay.shared.ui.components.CrtWarpBackground
@@ -113,7 +113,7 @@ fun BrandCatalogScreen(
                 ) {
                     TvActionButton(
                         label = strings.backBtn,
-                        leadingIcon = Icons.Rounded.ArrowBackIosNew,
+                        leadingIcon = AndromedaIcons.BackArrow,
                         compact = true,
                         modifier = Modifier.focusRequester(backBtnFocus),
                         onClick = onBack,

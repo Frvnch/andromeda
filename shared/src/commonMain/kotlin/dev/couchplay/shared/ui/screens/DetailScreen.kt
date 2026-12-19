@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
@@ -91,6 +90,7 @@ import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
+import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
@@ -851,7 +851,7 @@ fun DetailScreen(
 
         // Top-left floating circular Liquid Glass Back button with deterministic ArrowDown -> Play routing
         TvIconCircleButton(
-            icon = Icons.Rounded.ArrowBackIosNew,
+            icon = AndromedaIcons.BackArrow,
             contentDescription = strings.backBtn,
             onClick = onBack,
             sizeDp = 40,

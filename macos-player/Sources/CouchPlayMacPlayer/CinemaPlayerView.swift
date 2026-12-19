@@ -459,6 +459,37 @@ func makeGlassPanel(cornerRadius: CGFloat) -> NSVisualEffectView {
     return v
 }
 
+internal func makeAndromedaBackArrowImage(pointSize: CGFloat = 17) -> NSImage {
+    let img = NSImage(size: NSSize(width: pointSize, height: pointSize), flipped: false) { rect in
+        let sx = rect.width / 24.0
+        let sy = rect.height / 24.0
+        let scale = min(sx, sy)
+
+        let shaft = NSBezierPath()
+        shaft.move(to: NSPoint(x: 20.0 * sx, y: 12.0 * sy))
+        shaft.line(to: NSPoint(x: 4.0 * sx, y: 12.0 * sy))
+        shaft.lineWidth = 2.5 * scale
+        shaft.lineCapStyle = .round
+        shaft.lineJoinStyle = .round
+
+        let head = NSBezierPath()
+        head.move(to: NSPoint(x: 11.0 * sx, y: (24.0 - 5.0) * sy))
+        head.line(to: NSPoint(x: 4.0 * sx, y: 12.0 * sy))
+        head.line(to: NSPoint(x: 11.0 * sx, y: (24.0 - 19.0) * sy))
+        head.lineWidth = 2.5 * scale
+        head.lineCapStyle = .round
+        head.lineJoinStyle = .round
+
+        NSColor.black.setStroke()
+        shaft.stroke()
+        head.stroke()
+        return true
+    }
+    img.isTemplate = true
+    img.accessibilityDescription = "Back"
+    return img
+}
+
 private func makeSymbolButton(
     symbol: String,
     pointSize: CGFloat = 14,
@@ -633,7 +664,14 @@ final class CinemaRootView: NSView {
         addSubview(topGradientView)
 
         backButtonPill.translatesAutoresizingMaskIntoConstraints = false
-        let backBtn = makeSymbolButton(symbol: "chevron.left", pointSize: 14, weight: .bold, target: self, action: #selector(onBackClicked))
+        let backBtn = HoverIconButton(frame: .zero)
+        backBtn.isBordered = false
+        backBtn.title = ""
+        backBtn.target = self
+        backBtn.action = #selector(onBackClicked)
+        backBtn.image = makeAndromedaBackArrowImage(pointSize: 17)
+        backBtn.contentTintColor = .white.withAlphaComponent(0.92)
+        backBtn.translatesAutoresizingMaskIntoConstraints = false
         backButtonPill.addSubview(backBtn)
         NSLayoutConstraint.activate([
             backButtonPill.widthAnchor.constraint(equalToConstant: 34),

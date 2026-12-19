@@ -111,6 +111,11 @@ fun PosterCard(
     } else {
         null
     }
+    val isPortraitFallback = primaryUrl != null && (
+        backdropFailed ||
+            item.backdropUrl.isNullOrBlank() ||
+            (!item.posterUrl.isNullOrBlank() && primaryUrl == item.posterUrl)
+    )
 
     val colModifier = if (cardWidth != null) modifier.width(cardWidth) else modifier.fillMaxWidth()
 
@@ -176,22 +181,38 @@ fun PosterCard(
             ) { _ ->
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (primaryUrl != null) {
-                        ResilientCardImage(
-                            url = primaryUrl,
-                            contentDescription = item.title,
-                            tvWidthPx = 420,
-                            tvHeightPx = 236,
-                            contentScale = ContentScale.Crop,
-                            alignment = Alignment.TopCenter,
-                            onFinalError = {
-                                if (!backdropFailed && primaryUrl == item.backdropUrl) {
-                                    backdropFailed = true
-                                } else {
-                                    posterFailed = true
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        if (isPortraitFallback) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(CardFallbackBrush),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                ResilientCardImage(
+                                    url = primaryUrl,
+                                    contentDescription = item.title,
+                                    tvWidthPx = 220,
+                                    tvHeightPx = 330,
+                                    contentScale = ContentScale.Fit,
+                                    alignment = Alignment.Center,
+                                    onFinalError = { posterFailed = true },
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .aspectRatio(2f / 3f, matchHeightConstraintsFirst = true),
+                                )
+                            }
+                        } else {
+                            ResilientCardImage(
+                                url = primaryUrl,
+                                contentDescription = item.title,
+                                tvWidthPx = 420,
+                                tvHeightPx = 236,
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.Center,
+                                onFinalError = { backdropFailed = true },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                         // Subtle bottom shadow depth inside thumbnail (skipped on TV to avoid per-card alpha gradient overdraw)
                         if (!isTv) {
                             Box(
@@ -589,6 +610,11 @@ fun CurrentlyWatchingCard(
         !posterFailed && !posterUrl.isNullOrBlank() -> posterUrl
         else -> null
     }
+    val isPortraitFallback = artUrl != null && (
+        backdropFailed ||
+            backdropUrl.isNullOrBlank() ||
+            (!posterUrl.isNullOrBlank() && artUrl == posterUrl)
+    )
 
     Box(
         modifier = modifier
@@ -635,22 +661,38 @@ fun CurrentlyWatchingCard(
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 if (artUrl != null) {
-                    ResilientCardImage(
-                        url = artUrl,
-                        contentDescription = title,
-                        tvWidthPx = 420,
-                        tvHeightPx = 236,
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.TopCenter,
-                        onFinalError = {
-                            if (!backdropFailed && artUrl == backdropUrl) {
-                                backdropFailed = true
-                            } else {
-                                posterFailed = true
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    if (isPortraitFallback) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(CardFallbackBrush),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ResilientCardImage(
+                                url = artUrl,
+                                contentDescription = title,
+                                tvWidthPx = 220,
+                                tvHeightPx = 330,
+                                contentScale = ContentScale.Fit,
+                                alignment = Alignment.Center,
+                                onFinalError = { posterFailed = true },
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .aspectRatio(2f / 3f, matchHeightConstraintsFirst = true),
+                            )
+                        }
+                    } else {
+                        ResilientCardImage(
+                            url = artUrl,
+                            contentDescription = title,
+                            tvWidthPx = 420,
+                            tvHeightPx = 236,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
+                            onFinalError = { backdropFailed = true },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 } else {
                     Box(
                         modifier = Modifier

@@ -601,23 +601,29 @@ async function refreshFeedbackReports() {
     const data = await apiFetch("/admin/feedback" + qs);
     const unreadCount = Number(data.unreadCount || 0);
     const openCount = Number(data.openCount || 0);
+    const activeCount = Number(data.activeCount ?? 0);
+    const resolvedCount = Number(data.resolvedCount ?? 0);
     if (unreadCount > 0) {
       pillEl.textContent = unreadCount + (isFr ? " non lu(s)" : " unread");
       pillEl.classList.remove("hidden");
     } else {
       pillEl.classList.add("hidden");
     }
+    const rawReports = data.reports || [];
+    const reports = activeFbFilter === "all"
+      ? rawReports.filter((r) => r.status !== "resolved" && r.status !== "solved")
+      : rawReports;
+    const allCount = activeCount > 0 ? activeCount : (activeFbFilter === "all" ? reports.length : 0);
     const filterButtons = $("fbFilterBar").querySelectorAll("[data-fb-filter]");
     filterButtons.forEach((b) => {
       const f = b.getAttribute("data-fb-filter");
       b.classList.toggle("active", f === activeFbFilter);
       if (f === "unread") b.textContent = (isFr ? "Non lus" : "Unread") + (unreadCount > 0 ? " (" + unreadCount + ")" : "");
       if (f === "open") b.textContent = (isFr ? "Ouverts" : "Open") + (openCount > 0 ? " (" + openCount + ")" : "");
-      if (f === "all") b.textContent = isFr ? "Tous" : "All";
+      if (f === "all") b.textContent = (isFr ? "Tous" : "All") + (allCount > 0 ? " (" + allCount + ")" : "");
       if (f === "in_progress") b.textContent = isFr ? "En cours" : "In Progress";
-      if (f === "resolved") b.textContent = isFr ? "Résolus" : "Resolved";
+      if (f === "resolved") b.textContent = (isFr ? "Résolus" : "Resolved") + (resolvedCount > 0 ? " (" + resolvedCount + ")" : "");
     });
-    const reports = data.reports || [];
     listEl.innerHTML = "";
     if (!reports.length) {
       emptyEl.textContent = isFr ? "Aucun signalement dans cette vue." : "No reports match this filter.";

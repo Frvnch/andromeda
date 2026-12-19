@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -45,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.PersonFilmography
+import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.TvIconCircleButton
@@ -315,7 +315,7 @@ fun PersonScreen(
 
         // Top-left floating circular Back button
         TvIconCircleButton(
-            icon = Icons.Rounded.ArrowBackIosNew,
+            icon = AndromedaIcons.BackArrow,
             contentDescription = strings.backBtn,
             onClick = onBack,
             sizeDp = 40,

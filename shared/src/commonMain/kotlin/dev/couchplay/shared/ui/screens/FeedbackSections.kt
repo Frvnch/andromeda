@@ -408,18 +408,38 @@ fun LazyListScope.adminFeedbackInboxItems(
             }
 
             // Summary / Filter Pills: All | Unread | Open | In Progress | Resolved
+            val isAll = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus.equals("all", ignoreCase = true)
+            val isUnread = adminUi.feedbackUnreadOnly
+            val isOpen = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus.equals("open", ignoreCase = true)
+            val isInProg = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus.equals("in_progress", ignoreCase = true)
+            val isResolved = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus.equals("resolved", ignoreCase = true)
+            val displayedReports = adminUi.feedbackReports.filter { report ->
+                val st = report.status.trim().lowercase()
+                val isSolved = st == "resolved" || st == "solved" || st == "résolu" || st == "resolu"
+                when {
+                    isResolved -> isSolved
+                    adminUi.feedbackFilterStatus.equals("all", ignoreCase = true) -> !isSolved
+                    else -> st == adminUi.feedbackFilterStatus.trim().lowercase()
+                }
+            }.let { list ->
+                if (isUnread) list.filter { !it.isRead } else list
+            }
+            val activeBadgeCount = when {
+                adminUi.feedbackActiveCount > 0 -> adminUi.feedbackActiveCount
+                isAll -> displayedReports.size
+                else -> 0
+            }
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val isAll = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus == "all"
-                val isUnread = adminUi.feedbackUnreadOnly
-                val isOpen = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus == "open"
-                val isInProg = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus == "in_progress"
-                val isResolved = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus == "resolved"
-
                 FeedbackSelectableChip(
-                    label = strings.adminFeedbackFilterAll,
+                    label = if (activeBadgeCount > 0) {
+                        "${strings.adminFeedbackFilterAll} ($activeBadgeCount)"
+                    } else {
+                        strings.adminFeedbackFilterAll
+                    },
                     selected = isAll,
                     isTv = isTv,
                     onClick = { onFilterChange("all", false) },
@@ -452,7 +472,11 @@ fun LazyListScope.adminFeedbackInboxItems(
                     onClick = { onFilterChange("in_progress", false) },
                 )
                 FeedbackSelectableChip(
-                    label = strings.adminFeedbackFilterResolved,
+                    label = if (adminUi.feedbackResolvedCount > 0) {
+                        "${strings.adminFeedbackFilterResolved} (${adminUi.feedbackResolvedCount})"
+                    } else {
+                        strings.adminFeedbackFilterResolved
+                    },
                     selected = isResolved,
                     isTv = isTv,
                     onClick = { onFilterChange("resolved", false) },
@@ -461,8 +485,22 @@ fun LazyListScope.adminFeedbackInboxItems(
         }
     }
 
+    val isAllTab = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus.equals("all", ignoreCase = true)
+    val isResolvedTab = !adminUi.feedbackUnreadOnly && adminUi.feedbackFilterStatus.equals("resolved", ignoreCase = true)
+    val visibleReports = adminUi.feedbackReports.filter { report ->
+        val st = report.status.trim().lowercase()
+        val isSolved = st == "resolved" || st == "solved" || st == "résolu" || st == "resolu"
+        when {
+            adminUi.feedbackUnreadOnly && report.isRead -> false
+            isResolvedTab -> isSolved
+            isAllTab -> !isSolved
+            adminUi.feedbackUnreadOnly -> !isSolved
+            else -> st == adminUi.feedbackFilterStatus.trim().lowercase()
+        }
+    }
+
     when {
-        adminUi.feedbackLoading && adminUi.feedbackReports.isEmpty() -> {
+        adminUi.feedbackLoading && visibleReports.isEmpty() -> {
             item(key = "admin_fb_loading", contentType = "loading") {
                 Box(
                     modifier = Modifier
@@ -478,7 +516,7 @@ fun LazyListScope.adminFeedbackInboxItems(
                 }
             }
         }
-        adminUi.feedbackReports.isEmpty() -> {
+        visibleReports.isEmpty() -> {
             item(key = "admin_fb_empty", contentType = "empty") {
                 Box(
                     modifier = Modifier
@@ -497,7 +535,7 @@ fun LazyListScope.adminFeedbackInboxItems(
         }
         else -> {
             items(
-                items = adminUi.feedbackReports,
+                items = visibleReports,
                 key = { "fb_${it.id}" },
                 contentType = { "admin_feedback_card" },
             ) { report ->

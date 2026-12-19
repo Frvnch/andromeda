@@ -630,8 +630,9 @@ fun CouchPlayApp(
                         onClearVisible = { ids -> controller.clearNotifications(ids) },
                         onRefresh = {
                             if (profileState.simkl.connected) controller.syncSimklWatching()
-                            controller.refreshAppNotifications(force = true)
+                            controller.refreshAppNotifications(force = true, rotateFunPicks = true)
                         },
+                        onShuffleFunPicks = { controller.reshuffleFunPicks() },
                         onConnectSimkl = { controller.openSettingsSection("CONNECTIONS") },
                         onClose = { showNotifications = false },
                         returnFocusRequester = notificationsBtnFocus,

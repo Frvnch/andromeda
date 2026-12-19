@@ -1198,6 +1198,8 @@ class CloudAccountClient(
                 reports = reports,
                 unreadCount = obj["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
                 openCount = obj["openCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                activeCount = obj["activeCount"]?.jsonPrimitive?.intOrNull ?: -1,
+                resolvedCount = obj["resolvedCount"]?.jsonPrimitive?.intOrNull ?: -1,
                 totalCount = obj["totalCount"]?.jsonPrimitive?.intOrNull ?: reports.size,
             )
         } catch (t: Throwable) {
@@ -1251,6 +1253,8 @@ class CloudAccountClient(
                 report = report,
                 unreadCount = obj["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
                 openCount = obj["openCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                activeCount = obj["activeCount"]?.jsonPrimitive?.intOrNull ?: -1,
+                resolvedCount = obj["resolvedCount"]?.jsonPrimitive?.intOrNull ?: -1,
             )
         } catch (t: Throwable) {
             AdminFeedbackMutateResult(false, error = t.message ?: "Connection failed")
@@ -1289,6 +1293,8 @@ class CloudAccountClient(
                 success = true,
                 unreadCount = obj["unreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
                 openCount = obj["openCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                activeCount = obj["activeCount"]?.jsonPrimitive?.intOrNull ?: -1,
+                resolvedCount = obj["resolvedCount"]?.jsonPrimitive?.intOrNull ?: -1,
             )
         } catch (t: Throwable) {
             AdminFeedbackMutateResult(false, error = t.message ?: "Connection failed")

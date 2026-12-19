@@ -4,6 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,7 +28,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Star
@@ -65,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -76,6 +80,7 @@ import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.model.WatchProgress
+import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalWatchedIndex
@@ -84,10 +89,12 @@ import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.i18n.AppStrings
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.round
+import kotlin.math.roundToInt
 
 private data class RatingTierStyle(
     val background: Color,
@@ -436,7 +443,7 @@ fun EpisodeRatingsScreen(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             TvIconCircleButton(
-                icon = Icons.Rounded.ArrowBackIosNew,
+                icon = AndromedaIcons.BackArrow,
                 contentDescription = strings.backBtn,
                 onClick = onBack,
                 sizeDp = 40,
@@ -892,6 +899,146 @@ fun EpisodeRatingsScreen(
                                                 .background(barColor),
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // ── Horizontal Slider / Scrub Bar (shown when seasons overflow horizontally) ──
+                    val maxHScroll = gridHScroll.maxValue
+                    if (maxHScroll in 1 until Int.MAX_VALUE && seasonColumns.isNotEmpty()) {
+                        val accentColor = LocalAndromedaAccent.current.primary
+                        var sliderHovered by remember { mutableStateOf(false) }
+                        var sliderDragging by remember { mutableStateOf(false) }
+
+                        val firstVisibleIdx = if (cellStepXPx > 0f) {
+                            (gridHScroll.value / cellStepXPx).toInt().coerceIn(0, seasonColumns.lastIndex)
+                        } else {
+                            0
+                        }
+                        val lastVisibleIdx = if (cellStepXPx > 0f && viewportWidthPx > 0f) {
+                            ((gridHScroll.value + viewportWidthPx) / cellStepXPx - 0.1f)
+                                .toInt()
+                                .coerceIn(firstVisibleIdx, seasonColumns.lastIndex)
+                        } else {
+                            seasonColumns.lastIndex
+                        }
+                        val rangeLabel = if (firstVisibleIdx == lastVisibleIdx) {
+                            "S${seasonColumns[firstVisibleIdx].seasonNumber}"
+                        } else {
+                            "S${seasonColumns[firstVisibleIdx].seasonNumber}–${seasonColumns[lastVisibleIdx].seasonNumber}"
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.width(leftLabelWidth),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = rangeLabel,
+                                    color = CouchColors.TextMuted,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Clip,
+                                )
+                            }
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .then(
+                                        if (isTv) {
+                                            Modifier.focusProperties { canFocus = false }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                val trackWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                                val totalContentPx = (viewportWidthPx + maxHScroll.toFloat()).coerceAtLeast(trackWidthPx)
+                                val thumbFraction = (viewportWidthPx / totalContentPx).coerceIn(0.14f, 0.85f)
+                                val minThumbPx = with(density) { 44.dp.toPx() }
+                                val thumbWidthPx = (trackWidthPx * thumbFraction)
+                                    .coerceAtLeast(minThumbPx)
+                                    .coerceAtMost(trackWidthPx)
+                                val travelPx = (trackWidthPx - thumbWidthPx).coerceAtLeast(1f)
+                                val scrollFraction = (gridHScroll.value.toFloat() / maxHScroll.toFloat()).coerceIn(0f, 1f)
+                                val thumbOffsetPx = (scrollFraction * travelPx).roundToInt()
+                                val thumbWidthDp = with(density) { thumbWidthPx.toDp() }
+                                val barActive = !isTv && (sliderHovered || sliderDragging)
+
+                                val trackInteractiveModifier = if (isTv) {
+                                    Modifier
+                                } else {
+                                    Modifier
+                                        .pointerInput(Unit) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                                    when (ev.type) {
+                                                        PointerEventType.Enter -> sliderHovered = true
+                                                        PointerEventType.Exit -> sliderHovered = false
+                                                        else -> Unit
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .pointerInput(maxHScroll, trackWidthPx, thumbWidthPx) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                down.consume()
+                                                sliderDragging = true
+                                                fun scrubToX(posX: Float) {
+                                                    val frac = ((posX - thumbWidthPx * 0.5f) / travelPx).coerceIn(0f, 1f)
+                                                    val target = (frac * maxHScroll).roundToInt().coerceIn(0, maxHScroll)
+                                                    scope.launch { gridHScroll.scrollTo(target) }
+                                                }
+                                                scrubToX(down.position.x)
+                                                try {
+                                                    drag(down.id) { change ->
+                                                        change.consume()
+                                                        scrubToX(change.position.x)
+                                                    }
+                                                } finally {
+                                                    sliderDragging = false
+                                                }
+                                            }
+                                        }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(trackInteractiveModifier),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    // Full-width pill track
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(Color(0x22FFFFFF)),
+                                    )
+                                    // Draggable / live-synced thumb
+                                    Box(
+                                        modifier = Modifier
+                                            .offset { IntOffset(thumbOffsetPx, 0) }
+                                            .width(thumbWidthDp)
+                                            .height(if (barActive) 8.dp else 6.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(
+                                                if (barActive) accentColor else accentColor.copy(alpha = 0.85f),
+                                            ),
+                                    )
                                 }
                             }
                         }
