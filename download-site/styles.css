@@ -86,6 +86,7 @@ body {
   font-weight: 500;
   color: var(--text-muted);
   text-decoration: none;
+  white-space: nowrap;
   transition: color 0.15s;
 }
 .header-link:hover { color: var(--text); }
@@ -263,9 +264,13 @@ body {
    Interactive Andromeda Front-End Replica (1:1 Layout inside OLED TV)
    ========================================================================== */
 .andromeda-app {
-  position: relative;
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 868px;
+  height: 488px;
+  transform-origin: top left;
+  transform: scale(var(--tv-scale, 1));
   background: #000;
   color: #fff;
   overflow: hidden;
@@ -1612,5 +1617,133 @@ body {
   .card-mac, .card-win, .card-tv {
     grid-column: 1;
     grid-row: auto;
+  }
+}
+
+@media (max-width: 640px) {
+  .container {
+    padding: 0 16px;
+  }
+
+  .header-inner {
+    height: 54px;
+    gap: 10px;
+  }
+
+  .brand-wordmark {
+    display: none;
+  }
+
+  .header-actions {
+    gap: 12px;
+  }
+
+  .header-link {
+    font-size: 0.82rem;
+  }
+
+  .lang-btn {
+    padding: 4px 8px;
+    font-size: 0.72rem;
+  }
+
+  .main-content {
+    padding-bottom: 56px;
+  }
+
+  .hero {
+    padding: 28px 0 22px;
+  }
+
+  .hero-logo-wrap {
+    margin-bottom: 10px;
+  }
+
+  .hero-wordmark-lg {
+    height: 26px;
+  }
+
+  .hero-tagline {
+    margin-bottom: 18px;
+    font-size: 0.94rem;
+  }
+
+  .hero-cta-row {
+    width: 100%;
+    gap: 8px;
+  }
+
+  .hero-cta-row .btn {
+    flex: 1 1 auto;
+    padding: 10px 14px;
+    font-size: 0.85rem;
+  }
+
+  /* Full-bleed wider OLED TV showcase on mobile */
+  .tv-showcase-section {
+    width: calc(100% + 24px);
+    margin: 0 -12px 44px;
+  }
+
+  .tv-screen {
+    border-width: 3px;
+    border-radius: 10px;
+    box-shadow: 0 16px 44px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  }
+
+  .tv-stand-neck {
+    width: 44px;
+    height: 11px;
+  }
+
+  .tv-stand-foot {
+    width: 132px;
+    height: 4px;
+  }
+
+  .section-header {
+    margin-bottom: 14px;
+  }
+
+  .section-header h2 {
+    font-size: 1.32rem;
+  }
+
+  .section-sub {
+    font-size: 0.84rem;
+  }
+
+  .bento-card {
+    padding: 16px;
+    border-radius: var(--radius-md);
+  }
+
+  .card-desc {
+    font-size: 0.84rem;
+  }
+
+  .download-row {
+    gap: 6px;
+  }
+
+  .download-row .btn {
+    padding: 10px 12px;
+    font-size: 0.83rem;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .size-pill {
+    padding: 9px 10px;
+    font-size: 0.75rem;
+  }
+
+  .tv-install-box {
+    padding: 13px;
+    gap: 11px;
+  }
+
+  .downloader-code {
+    font-size: 1.25rem;
   }
 }

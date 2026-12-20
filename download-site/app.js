@@ -21,11 +21,11 @@
 
   const DEMO_CATALOG = [
     {
-      id: "dune2", title: "Dune: Part Two", type: "movie", year: "2024", runtime: "2h 46m",
-      genres: "Sci-Fi, Adventure", genreList: ["Sci-Fi", "Adventure"], service: "HBO Max",
+      id: "dune2", title: "Dune: Part Two", titleFr: "Dune : Deuxième partie", type: "movie", year: "2024", runtime: "2h 46m",
+      genres: "Sci-Fi, Adventure", genresFr: "Sci-Fi, Aventure", genreList: ["Sci-Fi", "Adventure"], service: "HBO Max",
       imdb: "8.5", rt: "92%", tmdb: "8.2", director: "Denis Villeneuve",
       cast: [
-        { id: "denis", name: "Denis Villeneuve", role: "Director", isDirector: true, photo: "https://image.tmdb.org/t/p/w300/zdDx9Xs93UIrJFWYApYR28J8M6b.jpg" },
+        { id: "denis", name: "Denis Villeneuve", role: "Director", roleFr: "Réalisateur", isDirector: true, photo: "https://image.tmdb.org/t/p/w300/zdDx9Xs93UIrJFWYApYR28J8M6b.jpg" },
         { id: "timothee", name: "Timothée Chalamet", role: "Paul Atreides", photo: "https://image.tmdb.org/t/p/w300/BE2sdjpgsa2rNTFa66f7upkaOP.jpg" },
         { id: "rebecca", name: "Rebecca Ferguson", role: "Lady Jessica", photo: "https://image.tmdb.org/t/p/w300/lJloTOheuQSirSLXNA3JHsrMNfH.jpg" },
         { id: "zendaya", name: "Zendaya", role: "Chani", initials: "Z" },
@@ -33,6 +33,7 @@
         { id: "josh", name: "Josh Brolin", role: "Gurney Halleck", initials: "JB" },
       ],
       synopsis: "Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family.",
+      synopsisFr: "Paul Atréides s'unit à Chani et aux Fremen pour mener la révolte contre ceux qui ont anéanti sa famille.",
       backdrop: "https://image.tmdb.org/t/p/w1280/xOMo8BRK7PfcJv9JCnx7s5hj0PX.jpg",
       poster: "https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg",
     },
@@ -154,29 +155,130 @@
   ];
 
   const UPCOMING_MOVIES = [
-    { title: "Avengers: Doomsday", date: "Out Dec 18, 2026", poster: "https://images.metahub.space/poster/medium/tt21357150/img" },
-    { title: "Dune: Part Three", date: "Out Dec 18, 2026", poster: "https://images.metahub.space/poster/medium/tt30253473/img" },
-    { title: "The Odyssey", date: "Out Jul 17, 2026", poster: "https://images.metahub.space/poster/medium/tt33764258/img" },
-    { title: "Beyond the Spider-Verse", date: "Out Jun 18, 2027", poster: "https://images.metahub.space/poster/medium/tt16360004/img" },
-    { title: "The Mandalorian & Grogu", date: "Out May 22, 2026", poster: "https://images.metahub.space/poster/medium/tt30825738/img" },
+    { title: "Avengers: Doomsday", date: "Out Dec 18, 2026", dateFr: "Sortie 18 déc. 2026", poster: "https://images.metahub.space/poster/medium/tt21357150/img" },
+    { title: "Dune: Part Three", date: "Out Dec 18, 2026", dateFr: "Sortie 18 déc. 2026", poster: "https://images.metahub.space/poster/medium/tt31378509/img" },
+    { title: "The Odyssey", date: "Out Jul 17, 2026", dateFr: "Sortie 17 juil. 2026", poster: "https://images.metahub.space/poster/medium/tt33764258/img" },
+    { title: "Beyond the Spider-Verse", date: "Out Jun 18, 2027", dateFr: "Sortie 18 juin 2027", poster: "https://images.metahub.space/poster/medium/tt16360004/img" },
+    { title: "The Mandalorian & Grogu", date: "Out May 22, 2026", dateFr: "Sortie 22 mai 2026", poster: "https://images.metahub.space/poster/medium/tt30825738/img" },
   ];
 
   const UPCOMING_TV = [
-    { title: "The Last of Us · S3", date: "Coming 2027", poster: "https://image.tmdb.org/t/p/w500/uKvVjHNqB5VmOrdxqAt2F7J78ED.jpg" },
-    { title: "3 Body Problem · S2", date: "Coming 2027", poster: "https://images.metahub.space/poster/medium/tt13016388/img" },
-    { title: "Stranger Things · Final", date: "Coming 2026", poster: "https://image.tmdb.org/t/p/w500/56v2KjBlU4XaOv9rVYEQypROD7P.jpg" },
-    { title: "House of the Dragon · S3", date: "Coming 2026", poster: "https://images.metahub.space/poster/medium/tt11198330/img" },
-    { title: "Silo · S3", date: "Coming 2026", poster: "https://images.metahub.space/poster/medium/tt14688458/img" },
+    { title: "The Last of Us · S3", date: "Coming 2027", dateFr: "Prévu en 2027", poster: "https://image.tmdb.org/t/p/w500/uKvVjHNqB5VmOrdxqAt2F7J78ED.jpg" },
+    { title: "3 Body Problem · S2", date: "Coming 2027", dateFr: "Prévu en 2027", poster: "https://images.metahub.space/poster/medium/tt13016388/img" },
+    { title: "Stranger Things · Final", date: "Coming 2026", dateFr: "Prévu en 2026", poster: "https://image.tmdb.org/t/p/w500/56v2KjBlU4XaOv9rVYEQypROD7P.jpg" },
+    { title: "House of the Dragon · S3", date: "Coming 2026", dateFr: "Prévu en 2026", poster: "https://images.metahub.space/poster/medium/tt11198330/img" },
+    { title: "Silo · S3", date: "Coming 2026", dateFr: "Prévu en 2026", poster: "https://images.metahub.space/poster/medium/tt14688458/img" },
   ];
 
   const LIVE_SPORTS_DEMO = [
-    { id: "ucl", sport: "Football", league: "UEFA Champions League", match: "Real Madrid vs Bayern Munich", meta: "68' · 1080p60 · EN / FR", thumb: "https://images.unsplash.com/photo-1522778119026-d647f0596c20?w=800&q=80" },
-    { id: "nba", sport: "Basketball", league: "NBA Primetime", match: "LA Lakers vs Boston Celtics", meta: "Q3 04:12 · 1080p60 · Arena Feed", thumb: "https://images.unsplash.com/photo-1546519638-68e109498ffc?w=800&q=80" },
-    { id: "nhl", sport: "Hockey", league: "NHL Tonight", match: "Canadiens vs Maple Leafs", meta: "2nd Period · 1080p60 · EN / FR", thumb: "https://images.unsplash.com/photo-1580748141549-71748dbe0bdc?w=800&q=80" },
-    { id: "f1", sport: "Motorsport", league: "Formula 1", match: "Monaco GP — Qualifying", meta: "Q3 · 4K HDR · World Feed", thumb: "https://images.unsplash.com/photo-1568605117036-5fe5e7bab0b7?w=800&q=80" },
-    { id: "ufc", sport: "MMA", league: "UFC Fight Night", match: "Main Card — Lightweight Bout", meta: "Round 2 · 1080p60 · Main Cam", thumb: "https://images.unsplash.com/photo-1549719386-74dfcbf7dbed?w=800&q=80" },
-    { id: "epl", sport: "Football", league: "Premier League", match: "Arsenal vs Manchester City", meta: "41' · 4K UHD · Stadium Audio", thumb: "https://images.unsplash.com/photo-1574629810360-7efbbe195018?w=800&q=80" },
+    { id: "ucl", sport: "Football", league: "UEFA Champions League", match: "Real Madrid vs Bayern Munich", meta: "68' · 1080p60 · EN / FR", metaFr: "68' · 1080p60 · FR / EN", thumb: "https://images.unsplash.com/photo-1522778119026-d647f0596c20?w=800&q=80" },
+    { id: "nba", sport: "Basketball", league: "NBA Primetime", match: "LA Lakers vs Boston Celtics", meta: "Q3 04:12 · 1080p60 · Arena Feed", metaFr: "QT3 04:12 · 1080p60 · Flux Aréna", thumb: "https://images.unsplash.com/photo-1546519638-68e109498ffc?w=800&q=80" },
+    { id: "nhl", sport: "Hockey", league: "NHL Tonight", match: "Canadiens vs Maple Leafs", meta: "2nd Period · 1080p60 · EN / FR", metaFr: "2e période · 1080p60 · FR / EN", thumb: "https://images.unsplash.com/photo-1580748141549-71748dbe0bdc?w=800&q=80" },
+    { id: "f1", sport: "Motorsport", league: "Formula 1", match: "Monaco GP — Qualifying", matchFr: "GP de Monaco — Qualifications", meta: "Q3 · 4K HDR · World Feed", metaFr: "Q3 · 4K HDR · Flux mondial", thumb: "https://images.unsplash.com/photo-1568605117036-5fe5e7bab0b7?w=800&q=80" },
+    { id: "ufc", sport: "MMA", league: "UFC Fight Night", match: "Main Card — Lightweight Bout", matchFr: "Carte principale — Poids légers", meta: "Round 2 · 1080p60 · Main Cam", metaFr: "Round 2 · 1080p60 · Caméra princ.", thumb: "https://images.unsplash.com/photo-1549719386-74dfcbf7dbed?w=800&q=80" },
+    { id: "epl", sport: "Football", league: "Premier League", match: "Arsenal vs Manchester City", meta: "41' · 4K UHD · Stadium Audio", metaFr: "41' · 4K UHD · Audio stade", thumb: "https://images.unsplash.com/photo-1574629810360-7efbbe195018?w=800&q=80" },
   ];
+
+  const PREVIEW_I18N = {
+    en: {
+      tabs: { home: "Home", discover: "Discover", movies: "Movies", tv: "TV Shows", sports: "Live Sports", library: "Library" },
+      movie: "Movie",
+      play: "Play",
+      details: "Details",
+      trendingNow: "Trending Now",
+      directedBy: "Directed by",
+      trailer: "Trailer",
+      watchTogether: "Watch Together",
+      moreLikeThis: "More like this",
+      cast: "Cast",
+      duneCollection: "Dune Collection",
+      film1: "Film 1",
+      youreHere: "You're here",
+      personMeta: "Directing · Born 1967-10-03 · Gentilly, Québec, Canada · 38 films · 12 series",
+      personBio: "French-Canadian filmmaker acclaimed for Dune, Blade Runner 2049, Arrival, Prisoners, and Sicario.",
+      knownFor: "Known for",
+      moviesCount: "Movies (38)",
+      seriesCount: "Series (12)",
+      skipIntro: "Skip Intro",
+      playerMeta: "4K HDR · English · Subtitles: Off",
+      liveTmdbCatalog: "LIVE TMDB CATALOG",
+      allMoviesAndTv: "All Movies & TV Shows",
+      all: "All",
+      movies: "Movies",
+      tvShows: "TV Shows",
+      genreLabel: "Genre",
+      yearLabel: "Year",
+      serviceLabel: "Service",
+      ratingLabel: "Rating",
+      genres: { Any: "Any", "Sci-Fi": "Sci-Fi", Drama: "Drama", Action: "Action", Thriller: "Thriller", Adventure: "Adventure" },
+      liveStreams: "LIVE STREAMS",
+      liveSports: "Live Sports",
+      pickFavTeams: "Pick Your Favorite Teams",
+      sportsPills: ["All", "Football", "Basketball", "Hockey", "Motorsport", "MMA"],
+      liveBadge: "LIVE",
+      statMovies: "Total Movies Watched",
+      statEpisodes: "Total Episodes Watched",
+      statHours: "Total Hours Watched",
+      watchlist: "Watchlist",
+      watched: "Watched",
+      favorites: "Favorites",
+      upcoming: "Upcoming",
+      favMovies: "Favorite Movies",
+      favShows: "Favorite TV Shows",
+      upcomingMovies: "Upcoming Movies",
+      upcomingShows: "Upcoming TV Shows",
+      unreleased: "UNRELEASED",
+    },
+    fr: {
+      tabs: { home: "Accueil", discover: "Découvrir", movies: "Films", tv: "Séries", sports: "Sports en direct", library: "Bibliothèque" },
+      movie: "Film",
+      play: "Lire",
+      details: "Détails",
+      trendingNow: "Tendances",
+      directedBy: "Réalisé par",
+      trailer: "Bande-annonce",
+      watchTogether: "Regarder ensemble",
+      moreLikeThis: "Titres similaires",
+      cast: "Distribution",
+      duneCollection: "Collection Dune",
+      film1: "Film 1",
+      youreHere: "Vous êtes ici",
+      personMeta: "Réalisation · Né le 3 oct. 1967 · Gentilly, Québec, Canada · 38 films · 12 séries",
+      personBio: "Cinéaste québécois reconnu pour Dune, Blade Runner 2049, Premier Contact, Prisoners et Sicario.",
+      knownFor: "Connu pour",
+      moviesCount: "Films (38)",
+      seriesCount: "Séries (12)",
+      skipIntro: "Passer l'intro",
+      playerMeta: "4K HDR · Français · Sous-titres : Désactivés",
+      liveTmdbCatalog: "CATALOGUE TMDB EN DIRECT",
+      allMoviesAndTv: "Tous les films et séries",
+      all: "Tout",
+      movies: "Films",
+      tvShows: "Séries",
+      genreLabel: "Genre",
+      yearLabel: "Année",
+      serviceLabel: "Service",
+      ratingLabel: "Note",
+      genres: { Any: "Tous", "Sci-Fi": "Sci-Fi", Drama: "Drame", Action: "Action", Thriller: "Thriller", Adventure: "Aventure" },
+      liveStreams: "FLUX EN DIRECT",
+      liveSports: "Sports en direct",
+      pickFavTeams: "Choisir vos équipes favorites",
+      sportsPills: ["Tout", "Football", "Basketball", "Hockey", "Sport auto", "MMA"],
+      liveBadge: "DIRECT",
+      statMovies: "Films vus au total",
+      statEpisodes: "Épisodes vus au total",
+      statHours: "Heures de visionnage",
+      watchlist: "À voir",
+      watched: "Vus",
+      favorites: "Favoris",
+      upcoming: "À venir",
+      favMovies: "Films favoris",
+      favShows: "Séries favorites",
+      upcomingMovies: "Films à venir",
+      upcomingShows: "Séries à venir",
+      unreleased: "À PARAÎTRE",
+    },
+  };
 
   const CALLOUTS = {
     en: {
@@ -221,16 +323,16 @@
       recommendedBadge: "This device",
       macKicker: "Apple Silicon · macOS 13+ · .dmg",
       macTitle: "macOS",
-      macDesc: "Native hardware-accelerated player with AirPlay and Picture-in-Picture.",
+      macDesc: "Native desktop app with 4K HDR playback, Pause X-Ray, Skip Intro, and SIMKL cloud sync.",
       macDownloadBtn: "Download for Mac",
       winKicker: "Windows 10 / 11 · 64-bit · .exe",
       winTitle: "Windows",
-      winDesc: "Native desktop app with OLED dark interface and cloud profile sync.",
+      winDesc: "Native 64-bit desktop app with 4K HDR playback, Live Sports, Watch Together, and automatic updates.",
       winDownloadBtn: "Download for Windows",
       winDefenderNote: "Windows Defender may prompt once — click <strong>More info</strong> → <strong>Run anyway</strong>.",
       tvKicker: "Google TV · Android TV 8+ · .apk",
       tvTitle: "Android TV",
-      tvDesc: "Remote-first TV interface with surround audio and automatic in-app upgrades.",
+      tvDesc: "Remote-first TV app with 4K HDR playback, Skip Intro, Live Sports, and automatic in-app updates.",
       tvDownloadBtn: "Download APK",
       tvDownloaderCodeLabel: "Downloader code",
       tvStep1: "Install the free <strong>Downloader</strong> app from Google Play on your Android TV.",
@@ -282,16 +384,16 @@
       recommendedBadge: "Cet appareil",
       macKicker: "Apple Silicon · macOS 13+ · .dmg",
       macTitle: "macOS",
-      macDesc: "Lecteur natif accéléré matériellement avec AirPlay et Picture-in-Picture.",
+      macDesc: "Application Mac native avec lecture 4K HDR, X-Ray sur pause, Skip Intro et synchro SIMKL.",
       macDownloadBtn: "Télécharger pour Mac",
       winKicker: "Windows 10 / 11 · 64 bits · .exe",
       winTitle: "Windows",
-      winDesc: "Application PC native avec interface OLED sombre et synchronisation cloud.",
+      winDesc: "Application PC 64 bits avec lecture 4K HDR, Sports en direct, Watch Together et mises à jour automatiques.",
       winDownloadBtn: "Télécharger pour Windows",
       winDefenderNote: "Windows Defender peut afficher une alerte — cliquez sur <strong>Informations complémentaires</strong> → <strong>Exécuter quand même</strong>.",
       tvKicker: "Google TV · Android TV 8+ · .apk",
       tvTitle: "Android TV",
-      tvDesc: "Interface télécommande fluide avec audio surround et mises à jour intégrées.",
+      tvDesc: "Application TV conçue pour la télécommande avec lecture 4K HDR, Skip Intro, Sports en direct et mises à jour intégrées.",
       tvDownloadBtn: "Télécharger l'APK",
       tvDownloaderCodeLabel: "Code Downloader",
       tvStep1: "Installez l'app gratuite <strong>Downloader</strong> depuis Google Play sur votre Android TV.",
@@ -347,6 +449,7 @@
     playerProgress: 12,
     introSkipped: false,
     calloutKey: "home",
+    tvScale: 1,
   };
 
   function getQueryParam(key) {
@@ -584,18 +687,49 @@
   }
 
   /* ========================================================================
+     Responsive Scale for Fixed 868×488 OLED TV Canvas (Zero Mobile Overlap)
+     ======================================================================== */
+  function setupTvScale() {
+    if (state.page !== "home") return;
+    const tvScreen = document.getElementById("tvScreen");
+    if (!tvScreen) return;
+
+    const update = () => {
+      const w = tvScreen.clientWidth;
+      if (!w) return;
+      const scale = w / 868;
+      state.tvScale = scale;
+      tvScreen.style.setProperty("--tv-scale", String(scale));
+    };
+
+    update();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(update);
+      ro.observe(tvScreen);
+    }
+    window.addEventListener("resize", update);
+  }
+
+  /* ========================================================================
      Autonomous Andromeda Front-End Renderer (inside OLED TV)
      ======================================================================== */
+  function pv() {
+    return PREVIEW_I18N[state.lang] || PREVIEW_I18N.en;
+  }
+
   function renderAndromedaApp() {
     if (state.page !== "home") return;
     const viewport = document.getElementById("appViewport");
     const topbar = document.getElementById("appTopbar");
     if (!viewport || !topbar) return;
 
+    const t = pv();
     const showTopbar = state.appScreen === "tab";
     topbar.classList.toggle("is-hidden", !showTopbar);
     document.querySelectorAll(".app-tab").forEach((btn) => {
-      btn.classList.toggle("is-active", btn.dataset.appTab === state.appTab);
+      const key = btn.dataset.appTab;
+      if (key && t.tabs[key]) btn.textContent = t.tabs[key];
+      btn.classList.toggle("is-active", key === state.appTab);
     });
 
     if (state.appScreen === "detail") {
@@ -632,23 +766,28 @@
   }
 
   function renderAppHome(viewport) {
+    const t = pv();
+    const isFr = state.lang === "fr";
     const hero = DEMO_CATALOG[0];
-    const metaRight = ["Movie", hero.year, hero.runtime, hero.genres].join(" · ");
+    const heroTitle = (isFr && hero.titleFr) ? hero.titleFr : hero.title;
+    const heroGenres = (isFr && hero.genresFr) ? hero.genresFr : hero.genres;
+    const heroSynopsis = (isFr && hero.synopsisFr) ? hero.synopsisFr : hero.synopsis;
+    const metaRight = [t.movie, hero.year, hero.runtime, heroGenres].join(" · ");
 
     viewport.innerHTML = `
       <div class="app-home">
         <div class="app-hero-bg" style="background-image:url('${hero.backdrop}')"></div>
         <div class="app-hero-content">
           <div class="app-hero-text">
-            <h3 class="app-hero-title">${hero.title}</h3>
+            <h3 class="app-hero-title">${heroTitle}</h3>
             <div class="app-meta-line">
               ${renderRatingsHtml(hero)}
               <span>· ${metaRight}</span>
             </div>
-            <p class="app-synopsis">${hero.synopsis}</p>
+            <p class="app-synopsis">${heroSynopsis}</p>
             <div class="app-actions">
-              <button type="button" class="app-btn app-btn-primary" data-demo-target="hero-play">▶ Play</button>
-              <button type="button" class="app-btn" data-demo-target="hero-details">ⓘ Details</button>
+              <button type="button" class="app-btn app-btn-primary" data-demo-target="hero-play">▶ ${t.play}</button>
+              <button type="button" class="app-btn" data-demo-target="hero-details">ⓘ ${t.details}</button>
             </div>
           </div>
           <div class="app-hero-pager">
@@ -660,13 +799,13 @@
         </div>
 
         <div class="app-row-block">
-          <div class="app-row-heading">Trending Now</div>
+          <div class="app-row-heading">${t.trendingNow}</div>
           <div class="app-landscape-row">
             ${DEMO_CATALOG.slice(0, 4).map((item) => `
               <div class="app-land-card">
                 <img src="${item.backdrop}" alt="${item.title}">
                 <div class="app-land-overlay">
-                  <span class="app-land-title">${item.title}</span>
+                  <span class="app-land-title">${(isFr && item.titleFr) ? item.titleFr : item.title}</span>
                   <span class="app-land-meta">★ ${item.imdb} · ${item.year}</span>
                 </div>
               </div>
@@ -678,7 +817,12 @@
   }
 
   function renderAppDetail(viewport, item) {
-    const metaRight = ["Movie", item.year, item.runtime, item.genres].join(" · ");
+    const t = pv();
+    const isFr = state.lang === "fr";
+    const itemTitle = (isFr && item.titleFr) ? item.titleFr : item.title;
+    const itemGenres = (isFr && item.genresFr) ? item.genresFr : item.genres;
+    const itemSynopsis = (isFr && item.synopsisFr) ? item.synopsisFr : item.synopsis;
+    const metaRight = [t.movie, item.year, item.runtime, itemGenres].join(" · ");
     const isCast = state.detailTab === "cast";
 
     viewport.innerHTML = `
@@ -688,17 +832,17 @@
           <button type="button" class="app-back-circle" data-demo-target="detail-back" aria-label="Back">‹</button>
 
           <div class="app-detail-body">
-            <h3 class="app-hero-title">${item.title}</h3>
+            <h3 class="app-hero-title">${itemTitle}</h3>
             <div class="app-meta-line">
               ${renderRatingsHtml(item)}
               <span>· ${metaRight}</span>
             </div>
-            <p class="app-synopsis">${item.synopsis}</p>
-            <div class="app-meta-line" style="color:rgba(255,255,255,0.56)">Directed by ${item.director}</div>
+            <p class="app-synopsis">${itemSynopsis}</p>
+            <div class="app-meta-line" style="color:rgba(255,255,255,0.56)">${t.directedBy} ${item.director}</div>
             <div class="app-actions">
-              <button type="button" class="app-btn app-btn-primary" data-demo-target="detail-play">▶ Play</button>
-              <span class="app-btn">Trailer</span>
-              <span class="app-btn">Watch Together</span>
+              <button type="button" class="app-btn app-btn-primary" data-demo-target="detail-play">▶ ${t.play}</button>
+              <span class="app-btn">${t.trailer}</span>
+              <span class="app-btn">${t.watchTogether}</span>
               <span class="app-btn app-btn-icon-only">☰</span>
             </div>
           </div>
@@ -706,26 +850,26 @@
 
         <div class="app-detail-below">
           <div class="app-detail-tabs" style="margin-top:0">
-            <button type="button" class="app-detail-tab-btn ${!isCast ? "is-active" : ""}" data-demo-target="tab-more">More like this</button>
-            <button type="button" class="app-detail-tab-btn ${isCast ? "is-active" : ""}" data-demo-target="tab-cast">Cast</button>
+            <button type="button" class="app-detail-tab-btn ${!isCast ? "is-active" : ""}" data-demo-target="tab-more">${t.moreLikeThis}</button>
+            <button type="button" class="app-detail-tab-btn ${isCast ? "is-active" : ""}" data-demo-target="tab-cast">${t.cast}</button>
           </div>
 
           ${!isCast ? `
             <div>
-              <div class="app-row-heading">Dune Collection</div>
+              <div class="app-row-heading">${t.duneCollection}</div>
               <div class="app-collection-row">
                 <div class="app-coll-card">
                   <div class="app-coll-poster"><img src="https://image.tmdb.org/t/p/w500/d5NXSklXo0qyIYkgV94XAgMIckC.jpg" alt="Dune"></div>
-                  <span class="app-coll-label">Film 1</span>
+                  <span class="app-coll-label">${t.film1}</span>
                 </div>
                 <div class="app-coll-card">
-                  <div class="app-coll-poster is-here"><img src="https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg" alt="Dune: Part Two"></div>
-                  <span class="app-coll-label is-here">You're here</span>
+                  <div class="app-coll-poster is-here"><img src="https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg" alt="${itemTitle}"></div>
+                  <span class="app-coll-label is-here">${t.youreHere}</span>
                 </div>
               </div>
             </div>
             <div>
-              <div class="app-row-heading">More like this</div>
+              <div class="app-row-heading">${t.moreLikeThis}</div>
               <div class="app-poster-grid">
                 ${DEMO_CATALOG.slice(1, 7).map((m) => `
                   <div class="app-poster-card">
@@ -742,7 +886,7 @@
                     ${c.photo ? `<img src="${c.photo}" alt="${c.name}">` : `<span>${c.initials || c.name.slice(0, 2)}</span>`}
                   </div>
                   <span class="app-cast-name">${c.name}</span>
-                  <span class="app-cast-role ${c.isDirector ? "is-director" : ""}">${c.role}</span>
+                  <span class="app-cast-role ${c.isDirector ? "is-director" : ""}">${(isFr && c.roleFr) ? c.roleFr : c.role}</span>
                 </button>
               `).join("")}
             </div>
@@ -753,6 +897,8 @@
   }
 
   function renderAppPerson(viewport) {
+    const t = pv();
+    const isFr = state.lang === "fr";
     const films = [
       DEMO_CATALOG[0], // Dune: Part Two (2024)
       DEMO_CATALOG[5], // Dune (2021)
@@ -769,22 +915,22 @@
           </div>
           <div>
             <h3 class="app-person-name">Denis Villeneuve</h3>
-            <div class="app-person-meta">Directing · Born 1967-10-03 · Gentilly, Québec, Canada · 38 films · 12 series</div>
-            <p class="app-person-bio">French-Canadian filmmaker acclaimed for Dune, Blade Runner 2049, Arrival, Prisoners, and Sicario.</p>
+            <div class="app-person-meta">${t.personMeta}</div>
+            <p class="app-person-bio">${t.personBio}</p>
           </div>
         </div>
 
         <div class="app-pills-bar">
-          <span class="app-filter-pill is-active">Known for</span>
-          <span class="app-filter-pill">Movies (38)</span>
-          <span class="app-filter-pill">Series (12)</span>
+          <span class="app-filter-pill is-active">${t.knownFor}</span>
+          <span class="app-filter-pill">${t.moviesCount}</span>
+          <span class="app-filter-pill">${t.seriesCount}</span>
         </div>
 
         <div class="app-fav-row">
           ${films.map((m) => `
             <div class="app-poster-card">
               <div class="app-poster-img-wrap"><img src="${m.poster}" alt="${m.title}"></div>
-              <span class="app-poster-name">${m.title}</span>
+              <span class="app-poster-name">${(isFr && m.titleFr) ? m.titleFr : m.title}</span>
               <span class="app-poster-sub">${m.year}</span>
             </div>
           `).join("")}
@@ -794,6 +940,9 @@
   }
 
   function renderAppPlayer(viewport, item) {
+    const t = pv();
+    const isFr = state.lang === "fr";
+    const itemTitle = (isFr && item.titleFr) ? item.titleFr : item.title;
     const timeStr = state.introSkipped ? "03:45" : "01:18";
     viewport.innerHTML = `
       <div class="app-player">
@@ -802,7 +951,7 @@
         <div class="app-player-top">
           <div class="app-player-left">
             <button type="button" class="app-back-circle" data-demo-target="player-back" aria-label="Back">‹</button>
-            <span class="app-player-title">${item.title}</span>
+            <span class="app-player-title">${itemTitle}</span>
           </div>
           <div class="app-xray-chip">
             <span class="app-xray-tag">X-RAY</span>
@@ -811,13 +960,13 @@
         </div>
 
         <div class="app-player-bottom">
-          ${!state.introSkipped ? `<button type="button" class="app-skip-pill" data-demo-target="skip-intro">⏭ Skip Intro</button>` : ""}
+          ${!state.introSkipped ? `<button type="button" class="app-skip-pill" data-demo-target="skip-intro">⏭ ${t.skipIntro}</button>` : ""}
           <div class="app-scrubber">
             <div class="app-scrubber-fill" style="width:${state.playerProgress}%"></div>
           </div>
           <div class="app-scrubber-row">
             <span>${timeStr}</span>
-            <span>4K HDR · English · Subtitles: Off</span>
+            <span>${t.playerMeta}</span>
             <span>${item.runtime}</span>
           </div>
         </div>
@@ -826,6 +975,8 @@
   }
 
   function renderAppDiscover(viewport) {
+    const t = pv();
+    const isFr = state.lang === "fr";
     const items = state.discoverGenre === "Any"
       ? DEMO_CATALOG
       : DEMO_CATALOG.filter((m) => m.genreList.includes(state.discoverGenre));
@@ -835,41 +986,41 @@
       <div class="app-catalog">
         <div class="app-catalog-head">
           <div>
-            <div class="app-kicker">LIVE TMDB CATALOG</div>
-            <h3 class="app-catalog-title">All Movies & TV Shows</h3>
+            <div class="app-kicker">${t.liveTmdbCatalog}</div>
+            <h3 class="app-catalog-title">${t.allMoviesAndTv}</h3>
           </div>
           <div class="app-seg-group">
-            <span class="app-seg-btn is-active">All</span>
-            <span class="app-seg-btn">Movies</span>
-            <span class="app-seg-btn">TV Shows</span>
+            <span class="app-seg-btn is-active">${t.all}</span>
+            <span class="app-seg-btn">${t.movies}</span>
+            <span class="app-seg-btn">${t.tvShows}</span>
           </div>
         </div>
 
         <div class="app-pills-bar">
           <div class="app-filter-wrap">
             <button type="button" class="app-filter-pill ${state.discoverGenre !== "Any" ? "has-value" : ""}" data-demo-target="disc-genre">
-              ${state.discoverGenre !== "Any" ? `Genre: ${state.discoverGenre} ▾` : "Genre ▾"}
+              ${state.discoverGenre !== "Any" ? `${t.genreLabel} : ${t.genres[state.discoverGenre] || state.discoverGenre} ▾` : `${t.genreLabel} ▾`}
             </button>
             ${state.openPopover === "genre" ? `
               <div class="app-filter-popover">
                 ${genres.map((g) => `
                   <button type="button" class="app-popover-item ${state.discoverGenre === g ? "is-selected" : ""}" data-demo-target="genre-${g}">
-                    <span>${g}</span>${state.discoverGenre === g ? "<span>✓</span>" : ""}
+                    <span>${t.genres[g] || g}</span>${state.discoverGenre === g ? "<span>✓</span>" : ""}
                   </button>
                 `).join("")}
               </div>
             ` : ""}
           </div>
-          <span class="app-filter-pill">Year ▾</span>
-          <span class="app-filter-pill">Service ▾</span>
-          <span class="app-filter-pill">Rating ▾</span>
+          <span class="app-filter-pill">${t.yearLabel} ▾</span>
+          <span class="app-filter-pill">${t.serviceLabel} ▾</span>
+          <span class="app-filter-pill">${t.ratingLabel} ▾</span>
         </div>
 
         <div class="app-poster-grid">
           ${(items.length ? items : DEMO_CATALOG).slice(0, 12).map((item) => `
             <div class="app-poster-card">
               <div class="app-poster-img-wrap"><img src="${item.poster}" alt="${item.title}"></div>
-              <span class="app-poster-name">${item.title}</span>
+              <span class="app-poster-name">${(isFr && item.titleFr) ? item.titleFr : item.title}</span>
               <span class="app-poster-sub">★ ${item.imdb} · ${item.year}</span>
             </div>
           `).join("")}
@@ -879,19 +1030,20 @@
   }
 
   function renderAppSports(viewport) {
-    const sports = ["All", "Football", "Basketball", "Hockey", "Motorsport", "MMA"];
+    const t = pv();
+    const isFr = state.lang === "fr";
     viewport.innerHTML = `
       <div class="app-catalog">
         <div class="app-catalog-head">
           <div>
-            <div class="app-kicker">LIVE STREAMS</div>
-            <h3 class="app-catalog-title">Live Sports</h3>
+            <div class="app-kicker">${t.liveStreams}</div>
+            <h3 class="app-catalog-title">${t.liveSports}</h3>
           </div>
-          <span class="app-fav-teams-pill">★ Pick Your Favorite Teams</span>
+          <span class="app-fav-teams-pill">★ ${t.pickFavTeams}</span>
         </div>
 
         <div class="app-pills-bar">
-          ${sports.map((s, idx) => `<span class="app-filter-pill ${idx === 0 ? "is-active" : ""}">${s}</span>`).join("")}
+          ${t.sportsPills.map((s, idx) => `<span class="app-filter-pill ${idx === 0 ? "is-active" : ""}">${s}</span>`).join("")}
         </div>
 
         <div class="app-sports-grid">
@@ -901,11 +1053,11 @@
               <div class="app-sport-overlay">
                 <div class="app-sport-top">
                   <span class="app-sport-league">${m.league}</span>
-                  <span class="app-live-pill"><span class="app-live-dot"></span>LIVE</span>
+                  <span class="app-live-pill"><span class="app-live-dot"></span>${t.liveBadge}</span>
                 </div>
                 <div>
-                  <div class="app-sport-match">${m.match}</div>
-                  <div class="app-sport-meta">${m.meta}</div>
+                  <div class="app-sport-match">${(isFr && m.matchFr) ? m.matchFr : m.match}</div>
+                  <div class="app-sport-meta">${(isFr && m.metaFr) ? m.metaFr : m.meta}</div>
                 </div>
               </div>
             </div>
@@ -916,6 +1068,8 @@
   }
 
   function renderAppLibrary(viewport) {
+    const p = pv();
+    const isFr = state.lang === "fr";
     const t = state.libraryTab;
     let bodyHtml = "";
 
@@ -925,8 +1079,8 @@
           ${DEMO_CATALOG.slice(0, 12).map((item) => `
             <div class="app-poster-card">
               <div class="app-poster-img-wrap"><img src="${item.poster}" alt="${item.title}"></div>
-              <span class="app-poster-name">${item.title}</span>
-              <span class="app-poster-sub">${item.year} · Movie</span>
+              <span class="app-poster-name">${(isFr && item.titleFr) ? item.titleFr : item.title}</span>
+              <span class="app-poster-sub">${item.year} · ${p.movie}</span>
             </div>
           `).join("")}
         </div>
@@ -934,7 +1088,7 @@
     } else if (t === "favorites") {
       bodyHtml = `
         <div>
-          <div class="app-fav-section-title">Favorite Movies</div>
+          <div class="app-fav-section-title">${p.favMovies}</div>
           <div class="app-fav-row">
             ${FAV_MOVIES.map((m) => `
               <div class="app-poster-card">
@@ -947,7 +1101,7 @@
               </div>
             `).join("")}
           </div>
-          <div class="app-fav-section-title" style="margin-top:8px">Favorite TV Shows</div>
+          <div class="app-fav-section-title" style="margin-top:8px">${p.favShows}</div>
           <div class="app-fav-row">
             ${FAV_SHOWS.map((m) => `
               <div class="app-poster-card">
@@ -965,29 +1119,29 @@
     } else {
       bodyHtml = `
         <div>
-          <div class="app-fav-section-title">Upcoming Movies</div>
+          <div class="app-fav-section-title">${p.upcomingMovies}</div>
           <div class="app-fav-row">
             ${UPCOMING_MOVIES.map((m) => `
               <div class="app-poster-card">
                 <div class="app-poster-img-wrap">
                   <img src="${m.poster}" alt="${m.title}">
-                  <span class="app-unreleased-badge">UNRELEASED</span>
+                  <span class="app-unreleased-badge">${p.unreleased}</span>
                 </div>
                 <span class="app-poster-name">${m.title}</span>
-                <span class="app-poster-sub" style="color:#fbbf24">${m.date}</span>
+                <span class="app-poster-sub" style="color:#fbbf24">${(isFr && m.dateFr) ? m.dateFr : m.date}</span>
               </div>
             `).join("")}
           </div>
-          <div class="app-fav-section-title" style="margin-top:8px">Upcoming TV Shows</div>
+          <div class="app-fav-section-title" style="margin-top:8px">${p.upcomingShows}</div>
           <div class="app-fav-row">
             ${UPCOMING_TV.map((m) => `
               <div class="app-poster-card">
                 <div class="app-poster-img-wrap">
                   <img src="${m.poster}" alt="${m.title}">
-                  <span class="app-unreleased-badge">UNRELEASED</span>
+                  <span class="app-unreleased-badge">${p.unreleased}</span>
                 </div>
                 <span class="app-poster-name">${m.title}</span>
-                <span class="app-poster-sub" style="color:#fbbf24">${m.date}</span>
+                <span class="app-poster-sub" style="color:#fbbf24">${(isFr && m.dateFr) ? m.dateFr : m.date}</span>
               </div>
             `).join("")}
           </div>
@@ -1000,23 +1154,23 @@
         <div class="app-lib-stats">
           <div class="app-stat-box">
             <span class="app-stat-icon st-red">🎬</span>
-            <div><div class="app-stat-num">303</div><div class="app-stat-lbl">Total Movies Watched</div></div>
+            <div><div class="app-stat-num">303</div><div class="app-stat-lbl">${p.statMovies}</div></div>
           </div>
           <div class="app-stat-box">
             <span class="app-stat-icon st-purp">📺</span>
-            <div><div class="app-stat-num">1468</div><div class="app-stat-lbl">Total Episodes Watched</div></div>
+            <div><div class="app-stat-num">1468</div><div class="app-stat-lbl">${p.statEpisodes}</div></div>
           </div>
           <div class="app-stat-box">
             <span class="app-stat-icon st-blue">⏱</span>
-            <div><div class="app-stat-num">2567h</div><div class="app-stat-lbl">Total Hours Watched</div></div>
+            <div><div class="app-stat-num">2567h</div><div class="app-stat-lbl">${p.statHours}</div></div>
           </div>
         </div>
 
         <div class="app-pills-bar">
-          <button type="button" class="app-lib-pill ${t === "watchlist" ? "is-watchlist" : ""}" data-demo-target="lib-watchlist">★ Watchlist <span class="app-lib-count">86</span></button>
-          <span class="app-lib-pill">✓ Watched <span class="app-lib-count">364</span></span>
-          <button type="button" class="app-lib-pill ${t === "favorites" ? "is-favorites" : ""}" data-demo-target="lib-favorites">♥ Favorites <span class="app-lib-count">10</span></button>
-          <button type="button" class="app-lib-pill ${t === "upcoming" ? "is-upcoming" : ""}" data-demo-target="lib-upcoming">📅 Upcoming <span class="app-lib-count">18</span></button>
+          <button type="button" class="app-lib-pill ${t === "watchlist" ? "is-watchlist" : ""}" data-demo-target="lib-watchlist">★ ${p.watchlist} <span class="app-lib-count">86</span></button>
+          <span class="app-lib-pill">✓ ${p.watched} <span class="app-lib-count">364</span></span>
+          <button type="button" class="app-lib-pill ${t === "favorites" ? "is-favorites" : ""}" data-demo-target="lib-favorites">♥ ${p.favorites} <span class="app-lib-count">10</span></button>
+          <button type="button" class="app-lib-pill ${t === "upcoming" ? "is-upcoming" : ""}" data-demo-target="lib-upcoming">📅 ${p.upcoming} <span class="app-lib-count">18</span></button>
         </div>
 
         ${bodyHtml}
@@ -1040,9 +1194,10 @@
       if (el) {
         const appRect = app.getBoundingClientRect();
         const elRect = el.getBoundingClientRect();
+        const s = state.tvScale || 1;
         if (appRect.width && elRect.width) {
-          const x = Math.round(elRect.left - appRect.left + elRect.width * 0.5);
-          const y = Math.round(elRect.top - appRect.top + elRect.height * 0.5);
+          const x = Math.round((elRect.left - appRect.left + elRect.width * 0.5) / s);
+          const y = Math.round((elRect.top - appRect.top + elRect.height * 0.5) / s);
           cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
         }
       }
@@ -1336,6 +1491,7 @@
         state.lang = next;
         try { localStorage.setItem("andromeda_dl_lang", next); } catch {}
         applyStaticTranslations();
+        renderAndromedaApp();
         renderVersionMeta();
         renderHomeDownloadCards();
         renderWhatsNewPage();
@@ -1365,6 +1521,7 @@
   async function init() {
     applyStaticTranslations();
     bindGlobalEvents();
+    setupTvScale();
     renderAndromedaApp();
     startAutonomousLoop();
 
