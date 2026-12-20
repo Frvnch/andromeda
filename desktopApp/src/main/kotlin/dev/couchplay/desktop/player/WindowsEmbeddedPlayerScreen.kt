@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -130,6 +131,7 @@ import dev.couchplay.shared.ui.components.activeSkippableSegment
 import dev.couchplay.shared.ui.components.effectiveCreditsStartMs
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -188,26 +190,27 @@ private const val VOD_SERVER_WATCHDOG_MS = 14_000L
 private const val HUD_AUTO_HIDE_MS = 2_500L
 private const val MOUSE_MOVE_THRESHOLD_PX = 3
 
-// macOS / Android TV Cinema Palette (Zero Blur / Zero Heavy Shadow for 60fps+ Windows DWM)
-private val HudGlassSurface = Color(0xD410131C)
-private val HudPopoverSurface = Color(0xEE10131C)
-private val HudGlassRim = Color(0x30FFFFFF)
+// Pure OLED Black Cinema Palette (Zero Blur / Zero Blue Cast / 60fps+ Windows DWM)
+private val HudGlassSurface = Color(0xCC0A0A0D)
+private val HudPopoverSurface = Color(0xF50C0C10)
+private val HudGlassRim = Color(0x22FFFFFF)
+private val HudGlassRimStrong = Color(0x40FFFFFF)
 private val HudGlassSheen = Brush.verticalGradient(
-    0.0f to Color(0x16FFFFFF),
-    0.45f to Color(0x04FFFFFF),
+    0.0f to Color(0x10FFFFFF),
+    0.40f to Color(0x03FFFFFF),
     1.0f to Color.Transparent,
 )
 private val HudTopEdgeFade = Brush.verticalGradient(
-    0.0f to Color(0xC406070B),
-    0.55f to Color(0x5206070B),
+    0.0f to Color(0xD4000000),
+    0.58f to Color(0x52000000),
     1.0f to Color.Transparent,
 )
 private val HudBottomEdgeFade = Brush.verticalGradient(
     0.0f to Color.Transparent,
-    0.42f to Color(0x5406070B),
-    1.0f to Color(0xC206070B),
+    0.35f to Color(0x48000000),
+    0.72f to Color(0xB8000000),
+    1.0f to Color(0xE6000000),
 )
-private val HudActiveGold = Color(0xFFF5C518)
 private val HudLiveCrimson = Color(0xFFE50914)
 
 private class WinPlaybackTrackingRefs {
@@ -1042,15 +1045,19 @@ internal fun WindowsEmbeddedPlayerScreen(
         return handleUnifiedKeyCode(awtCode)
     }
 
-    // Server search / connection overlay strings (centered glass card — never squeezes video)
+    // Only show a server-failover pill if the initially selected server actually failed inside libmpv.
+    // On initial launch (when PlaybackLoadingOverlay already verified & selected the stream), never
+    // flash a duplicate "Looking for a working server..." box — show only a clean minimal spinner
+    // until the first video frame arrives.
     val serverSearchStatus = remember(
         playbackState.firstFrameReady,
         fatalErrorMessage,
         activeStream.id,
+        failedStreamIds,
         balancedStreams,
         strings.isFrench,
     ) {
-        if (playbackState.firstFrameReady || fatalErrorMessage != null) {
+        if (playbackState.firstFrameReady || fatalErrorMessage != null || failedStreamIds.isEmpty()) {
             null
         } else {
             val total = balancedStreams.size.coerceAtLeast(1)
@@ -1061,12 +1068,12 @@ internal fun WindowsEmbeddedPlayerScreen(
                 .trim()
                 .take(30)
             val headline = if (strings.isFrench) {
-                if (total > 1) "Recherche d'un serveur fonctionnel…" else "Connexion au serveur…"
+                "Basculement vers un serveur de secours…"
             } else {
-                if (total > 1) "Looking for a working server…" else "Connecting to server…"
+                "Switching to backup server…"
             }
             val detailLine = if (total > 1) {
-                val prefix = if (strings.isFrench) "Essai du serveur $idx sur $total" else "Trying Server $idx of $total"
+                val prefix = if (strings.isFrench) "Serveur $idx sur $total" else "Server $idx of $total"
                 if (shortName.isNotBlank()) "$prefix · $shortName" else prefix
             } else {
                 shortName
@@ -1082,6 +1089,7 @@ internal fun WindowsEmbeddedPlayerScreen(
         hasFatalError
 
     val hasNonHudOverlay = serverSearchStatus != null ||
+        (!playbackState.firstFrameReady && !hasFatalError) ||
         (playbackState.buffering && playbackState.firstFrameReady && !hasFatalError) ||
         toastFeedback != null ||
         (autoPlayVisible && nextEpisode != null) ||
@@ -1671,6 +1679,7 @@ private fun WindowsFloatingPlayerHud(
     onCancelAutoPlay: () -> Unit,
 ) {
     val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
 
     // Pure GPU opacity animation (zero layout reflow, zero video resize)
     val hudAlpha by animateFloatAsState(
@@ -1678,6 +1687,7 @@ private fun WindowsFloatingPlayerHud(
         animationSpec = tween(durationMillis = if (showHudTarget) 140 else 190),
         label = "winHudAlpha",
     )
+    val hasSeekableLiveDvr = isLiveStream && playbackState.liveSeekable
 
     Box(
         modifier = Modifier
@@ -1710,7 +1720,7 @@ private fun WindowsFloatingPlayerHud(
                 },
         )
 
-        // 2. Centered States: Server Search / Buffering Cube / Paused Big Play / Error Card / Action Toast
+        // 2. Centered States: Error Card / Backup Failover Pill / Minimal Buffering Ring / Paused Cinema Controls
         if (fatalErrorMessage != null && activePopover == WinPlayerPopover.NONE) {
             WindowsFloatingErrorCard(
                 message = fatalErrorMessage,
@@ -1722,49 +1732,65 @@ private fun WindowsFloatingPlayerHud(
                 modifier = Modifier.align(Alignment.Center),
             )
         } else if (serverSearchStatus != null && activePopover == WinPlayerPopover.NONE) {
-            Column(
+            // Slim, modern Pure OLED backup-server failover pill (only shown when server 1 actually failed)
+            Row(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .widthIn(min = 320.dp, max = 440.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xEB0E1018))
-                    .background(HudGlassSheen)
-                    .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 26.dp, vertical = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .widthIn(min = 260.dp, max = 440.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(HudPopoverSurface)
+                    .border(BorderStroke(1.dp, HudGlassRim), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                WiseBatCubeLoader(size = 42.dp)
-                Text(
-                    text = serverSearchStatus.first,
-                    color = Color.White,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                CircularProgressIndicator(
+                    color = accent.primary,
+                    trackColor = Color(0x22FFFFFF),
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(22.dp),
                 )
-                if (serverSearchStatus.second.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = serverSearchStatus.second,
-                        color = Color(0xB8FFFFFF),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
+                        text = serverSearchStatus.first,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (serverSearchStatus.second.isNotBlank()) {
+                        Text(
+                            text = serverSearchStatus.second,
+                            color = CouchColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-        } else if (playbackState.buffering && playbackState.firstFrameReady && fatalErrorMessage == null) {
+        } else if ((!playbackState.firstFrameReady || playbackState.buffering) &&
+            fatalErrorMessage == null &&
+            activePopover == WinPlayerPopover.NONE
+        ) {
+            // Clean, unobtrusive OLED buffering ring (zero "Looking for server" flash on initial stream decode)
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(68.dp)
+                    .size(56.dp)
                     .clip(CircleShape)
-                    .background(Color(0xC810131C))
-                    .border(BorderStroke(0.75.dp, HudGlassRim), CircleShape),
+                    .background(Color(0xCC09090B))
+                    .border(BorderStroke(1.dp, HudGlassRim), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                WiseBatCubeLoader(size = 38.dp)
+                CircularProgressIndicator(
+                    color = accent.primary,
+                    trackColor = Color(0x1FFFFFFF),
+                    strokeWidth = 2.6.dp,
+                    modifier = Modifier.size(26.dp),
+                )
             }
         } else if (!playbackState.playing &&
             playbackState.firstFrameReady &&
@@ -1772,42 +1798,72 @@ private fun WindowsFloatingPlayerHud(
             activePopover == WinPlayerPopover.NONE &&
             !autoPlayVisible
         ) {
-            // Video.js / macOS / Android TV Iconic Centered Big Play Pill
-            var bigPlayHovered by remember { mutableStateOf(false) }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(if (bigPlayHovered) Color(0xE01C202E) else Color(0xC810131C))
-                    .background(HudGlassSheen)
-                    .border(
-                        BorderStroke(1.dp, if (bigPlayHovered) Color(0x66FFFFFF) else Color(0x38FFFFFF)),
-                        CircleShape,
+            // Clean Cinema Center Transport Cluster (Paused)
+            Row(
+                modifier = Modifier.align(Alignment.Center),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(26.dp),
+            ) {
+                if (!isLiveStream || hasSeekableLiveDvr) {
+                    WindowsCenterGhostButton(
+                        icon = Icons.Rounded.Replay10,
+                        contentDescription = strings.playerBack10s,
+                        onClick = {
+                            onWakeControls()
+                            onSeekBy(-10.0)
+                        },
                     )
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                when (awaitPointerEvent().type) {
-                                    PointerEventType.Enter -> bigPlayHovered = true
-                                    PointerEventType.Exit -> bigPlayHovered = false
-                                    else -> Unit
+                }
+
+                var bigPlayHovered by remember { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .size(78.dp)
+                        .clip(CircleShape)
+                        .background(if (bigPlayHovered) Color(0xEB16161B) else Color(0xCC0A0A0D))
+                        .background(HudGlassSheen)
+                        .border(
+                            BorderStroke(
+                                width = if (bigPlayHovered) 1.5.dp else 1.dp,
+                                color = if (bigPlayHovered) accent.primary.copy(alpha = 0.85f) else HudGlassRimStrong,
+                            ),
+                            CircleShape,
+                        )
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    when (awaitPointerEvent().type) {
+                                        PointerEventType.Enter -> bigPlayHovered = true
+                                        PointerEventType.Exit -> bigPlayHovered = false
+                                        else -> Unit
+                                    }
                                 }
                             }
                         }
-                    }
-                    .clickable {
-                        onWakeControls()
-                        onTogglePlayPause()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = strings.playerPlay,
-                    tint = Color.White,
-                    modifier = Modifier.size(36.dp).offset(x = 2.dp),
-                )
+                        .clickable {
+                            onWakeControls()
+                            onTogglePlayPause()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = strings.playerPlay,
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp).offset(x = 2.dp),
+                    )
+                }
+
+                if (!isLiveStream || hasSeekableLiveDvr) {
+                    WindowsCenterGhostButton(
+                        icon = Icons.Rounded.Forward10,
+                        contentDescription = strings.playerForward10s,
+                        onClick = {
+                            onWakeControls()
+                            onSeekBy(10.0)
+                        },
+                    )
+                }
             }
         }
 
@@ -1824,7 +1880,7 @@ private fun WindowsFloatingPlayerHud(
                 castMembers = castMembers,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 24.dp, bottom = if (hudAlpha > 0.01f) 118.dp else 28.dp),
+                    .padding(start = 32.dp, bottom = if (hudAlpha > 0.01f) 132.dp else 28.dp),
             )
         }
 
@@ -1841,33 +1897,33 @@ private fun WindowsFloatingPlayerHud(
                 onSkip = { onSkipSegment(activeSkipSegment) },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp, bottom = if (hudAlpha > 0.01f) 118.dp else 32.dp),
+                    .padding(end = 32.dp, bottom = if (hudAlpha > 0.01f) 132.dp else 32.dp),
             )
         }
 
-        // Brief Action Feedback Toast Pill (Seek / Volume / Mute / Speed)
+        // Brief Action Feedback Toast Pill anchored gracefully at Top-Center (never covers center frame)
         if (toastFeedback != null) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(bottom = 128.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xDC10131C))
-                    .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(HudPopoverSurface)
+                    .border(BorderStroke(1.dp, HudGlassRim), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = toastFeedback.icon,
                     contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(17.dp),
+                    tint = accent.primary,
+                    modifier = Modifier.size(16.dp),
                 )
                 Text(
                     text = toastFeedback.label,
                     color = Color.White,
-                    fontSize = 13.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -1879,20 +1935,20 @@ private fun WindowsFloatingPlayerHud(
                 name = bufName,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 18.dp, end = 24.dp),
+                    .padding(top = 20.dp, end = 28.dp),
             )
         }
 
-        // 3. Minimal Floating Top Bar (Sleek top-edge fade + Back circle + Title / Episode label + Watch Party pill)
+        // 3. Minimal Editorial Floating Top Bar (Pure-Black top scrim + Back circle + Title & subtle chip + Watch Party)
         if (hudAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
-                    .height(92.dp)
+                    .height(104.dp)
                     .graphicsLayer { alpha = hudAlpha }
                     .background(HudTopEdgeFade)
-                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                    .padding(horizontal = 32.dp, vertical = 22.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1901,7 +1957,7 @@ private fun WindowsFloatingPlayerHud(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.weight(1f, fill = false),
                     ) {
                         WindowsFloatingBackButton(
@@ -1909,22 +1965,23 @@ private fun WindowsFloatingPlayerHud(
                             onClick = onBack,
                         )
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier.weight(1f, fill = false),
                         ) {
                             Text(
                                 text = title,
                                 color = Color.White,
-                                fontSize = 16.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.25).sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (subtitleLabel.isNotBlank()) {
                                 Text(
                                     text = subtitleLabel,
-                                    color = Color(0xB3FFFFFF),
-                                    fontSize = 12.sp,
+                                    color = Color(0xA6FFFFFF),
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1946,7 +2003,7 @@ private fun WindowsFloatingPlayerHud(
             }
         }
 
-        // 4. Floating Auto-Play Next Episode Card (macOS parity — zero video squeeze)
+        // 4. Floating Auto-Play Next Episode Card (zero video squeeze)
         if (autoPlayVisible && nextEpisode != null && activePopover == WinPlayerPopover.NONE) {
             WindowsFloatingAutoPlayCard(
                 episode = nextEpisode,
@@ -1955,11 +2012,11 @@ private fun WindowsFloatingPlayerHud(
                 onCancel = onCancelAutoPlay,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 22.dp, bottom = if (hudAlpha > 0.05f) 114.dp else 24.dp),
+                    .padding(end = 32.dp, bottom = if (hudAlpha > 0.05f) 132.dp else 28.dp),
             )
         }
 
-        // 5. Floating Popover Card (Subtitles & Style / Audio / Speed / Quality & Servers / Episodes)
+        // 5. Floating Popover Card (Subtitles & Style / Audio / Quality / Servers / Episodes / Watch Party)
         if (activePopover != WinPlayerPopover.NONE) {
             WindowsFloatingPopoverCard(
                 popover = activePopover,
@@ -1991,14 +2048,14 @@ private fun WindowsFloatingPlayerHud(
                 onPlayEpisode = onPlayEpisode,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 22.dp, bottom = 108.dp),
+                    .padding(end = 32.dp, bottom = 114.dp),
             )
         }
 
-        // 6. Unified Floating Bottom Bar (Sleek bottom-edge fade + macOS Liquid Glass Control Capsule)
+        // 6. Sleek Airy Open-Cinema Bottom Dock (shown once first frame is ready so initial launch stays clean)
         // Mounted & collecting `engine.timeline` ONLY while visible (`hudAlpha > 0.01f`) ->
         // ZERO Compose recompositions during steady-state playback!
-        if (hudAlpha > 0.01f && fatalErrorMessage == null) {
+        if (hudAlpha > 0.01f && fatalErrorMessage == null && (playbackState.firstFrameReady || activePopover != WinPlayerPopover.NONE)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -2006,11 +2063,11 @@ private fun WindowsFloatingPlayerHud(
                     .graphicsLayer { alpha = hudAlpha },
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                // Soft bottom-edge readability gradient
+                // Smooth pure-black bottom readability scrim (no clunky wall-to-wall box!)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(146.dp)
+                        .height(176.dp)
                         .background(HudBottomEdgeFade),
                 )
 
@@ -2032,7 +2089,7 @@ private fun WindowsFloatingPlayerHud(
                     onToggleFullscreen = onToggleFullscreen,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 22.dp, vertical = 18.dp),
+                        .padding(horizontal = 32.dp, vertical = 22.dp),
                 )
             }
         }
@@ -2040,7 +2097,7 @@ private fun WindowsFloatingPlayerHud(
 }
 
 /**
- * Unified macOS / Video.js Floating Smoked-Glass Bottom Control Capsule.
+ * Redesigned Airy Open-Cinema Bottom Transport Dock (Pure OLED Black + dynamic [LocalAndromedaAccent]).
  * Collects [WindowsMpvEngine.timeline] ONLY while visible (`hudAlpha > 0.01f`).
  */
 @Composable
@@ -2063,6 +2120,7 @@ private fun WindowsFloatingBottomCapsule(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
     val timeline by engine.timeline.collectAsState()
     var scrubbingLocal by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
@@ -2112,15 +2170,14 @@ private fun WindowsFloatingBottomCapsule(
     val density = LocalDensity.current
 
     BoxWithConstraints(modifier = modifier) {
-        val capsuleWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        // Floating Video.js / macOS Hover Time Tooltip anchored above the scrub rail
+        val dockWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        // Floating Hover Timecode Pill anchored cleanly above cursor X on the scrub rail
         if (showScrubTrack && tooltipText != null) {
-            val padStartPx = with(density) { 18.dp.toPx() }
-            val tooltipWidthPx = with(density) { 58.dp.toPx() }
-            val tooltipX = (padStartPx + hoverTrackX - tooltipWidthPx * 0.5f)
-                .coerceIn(8f, (capsuleWidthPx - tooltipWidthPx - 8f).coerceAtLeast(8f))
+            val tooltipWidthPx = with(density) { 64.dp.toPx() }
+            val tooltipX = (hoverTrackX - tooltipWidthPx * 0.5f)
+                .coerceIn(0f, (dockWidthPx - tooltipWidthPx).coerceAtLeast(0f))
                 .roundToInt()
-            val tooltipLiftPx = with(density) { 30.dp.toPx().roundToInt() }
+            val tooltipLiftPx = with(density) { 34.dp.toPx().roundToInt() }
 
             Box(
                 modifier = Modifier
@@ -2128,202 +2185,61 @@ private fun WindowsFloatingBottomCapsule(
                     .offset { IntOffset(tooltipX, -tooltipLiftPx) }
                     .clip(RoundedCornerShape(8.dp))
                     .background(HudPopoverSurface)
-                    .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                    .border(BorderStroke(1.dp, HudGlassRim), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
                     text = tooltipText,
                     color = Color.White,
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                 )
             }
         }
 
-        // Main Smoked Glass Capsule (consumes clicks on dead space so they never fall through to video)
+        // Open Cinema Controls Column (consumes taps on dock area so they never toggle pause unintentionally)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(HudGlassSurface)
-                .background(HudGlassSheen)
-                .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(18.dp))
-                .pointerInput(Unit) { detectTapGestures { onWakeControls() } }
-                .padding(horizontal = 18.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .pointerInput(Unit) { detectTapGestures { onWakeControls() } },
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Row 1: Full-width Precision Scrub Rail (directly above unified controls row)
+            // 1. Borderless Full-Width Precision Scrub Rail + Clean Edge Timestamps
             if (showScrubTrack) {
-                WindowsPrecisionTrackRail(
-                    fraction = currentScrubFraction,
-                    enabled = isLiveStream || durMs > 0L,
-                    activeColor = if (isLiveStream) HudLiveCrimson else Color.White,
-                    restingHeightDp = 4f,
-                    hoverHeightDp = 6.5f,
-                    knobSizeDp = 13f,
-                    showHoverPreview = true,
-                    onHoverChanged = { frac, localX ->
-                        hoverFraction = frac
-                        hoverTrackX = localX
-                    },
-                    onChange = { frac ->
-                        onWakeControls()
-                        scrubbingLocal = true
-                        onScrubbingChanged(true)
-                        scrubFraction = frac
-                    },
-                    onCommit = { frac ->
-                        if (isLiveStream) {
-                            engine.seekLiveToFraction(frac)
-                        } else if (durMs > 0L) {
-                            val target = (frac.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
-                            onSeekTo(target)
-                        }
-                        scrubbingLocal = false
-                        onScrubbingChanged(false)
-                    },
-                    modifier = Modifier.fillMaxWidth().height(18.dp),
-                )
-            }
-
-            // Row 2: Single Clean Control Row (macOS CinemaRootView Parity)
-            Row(
-                modifier = Modifier.fillMaxWidth().height(36.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Left cluster: Play/Pause, Skip ±10s, LIVE/DIRECT pill, Mute + Volume rail, Elapsed / Remaining
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    // Primary circular white Play/Pause button (34dp)
-                    Surface(
-                        onClick = {
-                            onWakeControls()
-                            onTogglePlayPause()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    WindowsPrecisionTrackRail(
+                        fraction = currentScrubFraction,
+                        enabled = isLiveStream || durMs > 0L,
+                        activeColor = if (isLiveStream) HudLiveCrimson else accent.primary,
+                        restingHeightDp = 4f,
+                        hoverHeightDp = 7f,
+                        knobSizeDp = 14f,
+                        showHoverPreview = true,
+                        onHoverChanged = { frac, localX ->
+                            hoverFraction = frac
+                            hoverTrackX = localX
                         },
-                        shape = CircleShape,
-                        color = Color.White,
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (playbackState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (playbackState.playing) strings.playerPause else strings.playerPlay,
-                                tint = Color(0xFF090A0E),
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    }
-
-                    if (!isLiveStream || hasSeekableLiveDvr) {
-                        WindowsHudIconButton(
-                            icon = Icons.Rounded.Replay10,
-                            contentDescription = strings.playerBack10s,
-                            iconSizeDp = 19,
-                            onClick = {
-                                onWakeControls()
-                                onSeekBy(-10.0)
-                            },
-                        )
-                        WindowsHudIconButton(
-                            icon = Icons.Rounded.Forward10,
-                            contentDescription = strings.playerForward10s,
-                            iconSizeDp = 19,
-                            onClick = {
-                                onWakeControls()
-                                onSeekBy(10.0)
-                            },
-                        )
-                    }
-
-                    // Explicit LIVE / DIRECT pill (shown ONLY on explicit live streams)
-                    if (isLiveStream) {
-                        val livePillLabel = if (isBehindLive) {
-                            if (timeline.behindLiveSec > 0L) {
-                                "${strings.playerLiveBadge} • -${formatWinPlayerTime(timeline.behindLiveSec * 1000L)}"
-                            } else {
-                                strings.playerBackToLive
+                        onChange = { frac ->
+                            onWakeControls()
+                            scrubbingLocal = true
+                            onScrubbingChanged(true)
+                            scrubFraction = frac
+                        },
+                        onCommit = { frac ->
+                            if (isLiveStream) {
+                                engine.seekLiveToFraction(frac)
+                            } else if (durMs > 0L) {
+                                val target = (frac.coerceIn(0f, 1f) * durMs.toFloat()).roundToLong()
+                                onSeekTo(target)
                             }
-                        } else {
-                            strings.playerLiveBadge
-                        }
-                        Surface(
-                            onClick = {
-                                onWakeControls()
-                                engine.jumpToSafeLiveEdge()
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (isBehindLive) Color(0x24FFFFFF) else HudLiveCrimson,
-                            border = if (isBehindLive) BorderStroke(1.dp, Color(0x61FFFFFF)) else null,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isBehindLive) Color(0xFFB4BAC8) else Color.White),
-                                )
-                                Text(
-                                    text = livePillLabel,
-                                    color = if (isBehindLive) Color(0xFFE0E4EE) else Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    style = TextStyle(fontFeatureSettings = "tnum"),
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
+                            scrubbingLocal = false
+                            onScrubbingChanged(false)
+                        },
+                        modifier = Modifier.fillMaxWidth().height(18.dp),
+                    )
 
-                    // Mute + Sleek Inline Volume Rail
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        val volIcon = when {
-                            playbackState.muted || playbackState.volume == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
-                            playbackState.volume < 50 -> Icons.AutoMirrored.Rounded.VolumeDown
-                            else -> Icons.AutoMirrored.Rounded.VolumeUp
-                        }
-                        WindowsHudIconButton(
-                            icon = volIcon,
-                            contentDescription = "Mute",
-                            iconSizeDp = 18,
-                            onClick = {
-                                onWakeControls()
-                                engine.toggleMute()
-                            },
-                        )
-                        WindowsPrecisionTrackRail(
-                            fraction = if (playbackState.muted) 0f else (playbackState.volume.coerceIn(0, 100) / 100f),
-                            enabled = true,
-                            activeColor = Color.White,
-                            restingHeightDp = 4f,
-                            hoverHeightDp = 5.5f,
-                            knobSizeDp = 11f,
-                            showHoverPreview = false,
-                            onChange = { frac ->
-                                onWakeControls()
-                                onScrubbingChanged(true)
-                                engine.setVolume((frac * 100f).roundToInt())
-                            },
-                            onCommit = { frac ->
-                                engine.setVolume((frac * 100f).roundToInt())
-                                onScrubbingChanged(false)
-                            },
-                            modifier = Modifier.width(74.dp).height(16.dp),
-                        )
-                    }
-
-                    // Tabular Elapsed / Remaining timecode (VOD only — click toggles Remaining vs Total)
                     if (!isLiveStream) {
                         val elapsedText = formatWinPlayerTime(displayPosMs)
                         val rightText = if (durMs > 0L) {
@@ -2336,39 +2252,191 @@ private fun WindowsFloatingBottomCapsule(
                             "0:00"
                         }
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    onWakeControls()
-                                    showTotalInsteadOfRemaining = !showTotalInsteadOfRemaining
-                                }
-                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = elapsedText,
-                                color = Color(0xEBFFFFFF),
-                                fontSize = 12.sp,
+                                color = Color(0xDBFFFFFF),
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 style = TextStyle(fontFeatureSettings = "tnum"),
                                 maxLines = 1,
                             )
                             Text(
-                                text = " / $rightText",
+                                text = rightText,
                                 color = Color(0x9EFFFFFF),
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 style = TextStyle(fontFeatureSettings = "tnum"),
                                 maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        onWakeControls()
+                                        showTotalInsteadOfRemaining = !showTotalInsteadOfRemaining
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
                             )
                         }
                     }
                 }
+            }
 
-                // Right cluster: Subtitles, Audio, Speed (VOD), Servers, Episodes, Fullscreen
+            // 2. Spacious Modern Transport Row (Left: Play, Skip ±10s, LIVE pill, Volume | Right: Sleek Obsidian Tool Pill)
+            Row(
+                modifier = Modifier.fillMaxWidth().height(42.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Primary circular white Play/Pause button (40dp)
+                    Surface(
+                        onClick = {
+                            onWakeControls()
+                            onTogglePlayPause()
+                        },
+                        shape = CircleShape,
+                        color = Color.White,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (playbackState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (playbackState.playing) strings.playerPause else strings.playerPlay,
+                                tint = Color(0xFF09090B),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+
+                    if (!isLiveStream || hasSeekableLiveDvr) {
+                        WindowsHudIconButton(
+                            icon = Icons.Rounded.Replay10,
+                            contentDescription = strings.playerBack10s,
+                            iconSizeDp = 21,
+                            onClick = {
+                                onWakeControls()
+                                onSeekBy(-10.0)
+                            },
+                        )
+                        WindowsHudIconButton(
+                            icon = Icons.Rounded.Forward10,
+                            contentDescription = strings.playerForward10s,
+                            iconSizeDp = 21,
+                            onClick = {
+                                onWakeControls()
+                                onSeekBy(10.0)
+                            },
+                        )
+                    }
+
+                    // Crisp LIVE / DIRECT pill (with Back-to-Live action when behind)
+                    if (isLiveStream) {
+                        val livePillLabel = if (isBehindLive) {
+                            if (timeline.behindLiveSec > 0L) {
+                                "${strings.playerLiveBadge} · -${formatWinPlayerTime(timeline.behindLiveSec * 1000L)}"
+                            } else {
+                                strings.playerBackToLive
+                            }
+                        } else {
+                            strings.playerLiveBadge
+                        }
+                        Surface(
+                            onClick = {
+                                onWakeControls()
+                                engine.jumpToSafeLiveEdge()
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isBehindLive) HudGlassSurface else Color(0xDE09090B),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isBehindLive) HudGlassRimStrong else accent.primary.copy(alpha = 0.70f),
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isBehindLive) Color(0xFF9A9AA6) else accent.primary),
+                                )
+                                Text(
+                                    text = livePillLabel,
+                                    color = if (isBehindLive) Color(0xFFE0E0E8) else accent.primary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.6.sp,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    // Sleek Mute + Inline Volume Rail
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x8A0A0A0D))
+                            .border(BorderStroke(0.75.dp, Color(0x18FFFFFF)), RoundedCornerShape(999.dp))
+                            .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
+                    ) {
+                        val volIcon = when {
+                            playbackState.muted || playbackState.volume == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+                            playbackState.volume < 50 -> Icons.AutoMirrored.Rounded.VolumeDown
+                            else -> Icons.AutoMirrored.Rounded.VolumeUp
+                        }
+                        WindowsHudIconButton(
+                            icon = volIcon,
+                            contentDescription = "Mute",
+                            iconSizeDp = 19,
+                            onClick = {
+                                onWakeControls()
+                                engine.toggleMute()
+                            },
+                        )
+                        WindowsPrecisionTrackRail(
+                            fraction = if (playbackState.muted) 0f else (playbackState.volume.coerceIn(0, 100) / 100f),
+                            enabled = true,
+                            activeColor = Color.White,
+                            restingHeightDp = 3.5f,
+                            hoverHeightDp = 5.5f,
+                            knobSizeDp = 11f,
+                            showHoverPreview = false,
+                            onChange = { frac ->
+                                onWakeControls()
+                                onScrubbingChanged(true)
+                                engine.setVolume((frac * 100f).roundToInt())
+                            },
+                            onCommit = { frac ->
+                                engine.setVolume((frac * 100f).roundToInt())
+                                onScrubbingChanged(false)
+                            },
+                            modifier = Modifier.width(82.dp).height(16.dp),
+                        )
+                    }
+                }
+
+                // Right Cluster: Sleek Floating Obsidian Utility Pill
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(HudGlassSurface)
+                        .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
                 ) {
                     WindowsHudIconButton(
                         icon = Icons.Rounded.Subtitles,
@@ -2420,6 +2488,14 @@ private fun WindowsFloatingBottomCapsule(
                         )
                     }
 
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 2.dp)
+                            .width(1.dp)
+                            .height(18.dp)
+                            .background(Color(0x22FFFFFF)),
+                    )
+
                     WindowsHudIconButton(
                         icon = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                         contentDescription = if (strings.isFrench) "Plein écran" else "Fullscreen",
@@ -2434,18 +2510,55 @@ private fun WindowsFloatingBottomCapsule(
 }
 
 @Composable
-private fun WindowsFloatingBackButton(
+private fun WindowsCenterGhostButton(
+    icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
 ) {
     var hovered by remember { mutableStateOf(false) }
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(if (hovered) Color(0x40FFFFFF) else Color(0xBF10131C))
+            .background(if (hovered) Color(0xCC18181E) else Color(0x990A0A0D))
+            .border(BorderStroke(1.dp, if (hovered) HudGlassRimStrong else HudGlassRim), CircleShape)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        when (awaitPointerEvent().type) {
+                            PointerEventType.Enter -> hovered = true
+                            PointerEventType.Exit -> hovered = false
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+@Composable
+private fun WindowsFloatingBackButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val accent = LocalAndromedaAccent.current
+    var hovered by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(if (hovered) Color(0xE61A1A20) else Color(0xBF0A0A0D))
             .background(HudGlassSheen)
-            .border(BorderStroke(0.75.dp, if (hovered) Color(0x55FFFFFF) else HudGlassRim), CircleShape)
+            .border(BorderStroke(1.dp, if (hovered) accent.primary.copy(alpha = 0.75f) else HudGlassRim), CircleShape)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -2464,7 +2577,7 @@ private fun WindowsFloatingBackButton(
             imageVector = AndromedaIcons.BackArrow,
             contentDescription = contentDescription,
             tint = Color.White,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -2474,15 +2587,22 @@ private fun WindowsHudIconButton(
     icon: ImageVector,
     contentDescription: String,
     active: Boolean = false,
-    iconSizeDp: Int = 18,
+    iconSizeDp: Int = 19,
     onClick: () -> Unit,
 ) {
+    val accent = LocalAndromedaAccent.current
     var hovered by remember { mutableStateOf(false) }
+    val bg = when {
+        active && hovered -> accent.primary.copy(alpha = 0.24f)
+        active -> accent.primary.copy(alpha = 0.15f)
+        hovered -> Color(0x26FFFFFF)
+        else -> Color.Transparent
+    }
     Box(
         modifier = Modifier
-            .size(30.dp)
+            .size(34.dp)
             .clip(CircleShape)
-            .background(if (hovered) Color(0x28FFFFFF) else Color.Transparent)
+            .background(bg)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -2500,7 +2620,7 @@ private fun WindowsHudIconButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) HudActiveGold else Color(0xE6FFFFFF),
+            tint = if (active) accent.primary else Color(0xEBFFFFFF),
             modifier = Modifier.size(iconSizeDp.dp),
         )
     }
@@ -2702,6 +2822,7 @@ private fun WindowsFloatingPopoverCard(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
     val multiSeason = remember(episodes) { episodes.map { it.season }.distinct().size > 1 }
     val activeStreamObj = remember(streams, activeStreamId) { streams.firstOrNull { it.id == activeStreamId } }
     var selectedQualityFilter by remember(activeStreamId) {
@@ -2735,37 +2856,38 @@ private fun WindowsFloatingPopoverCard(
 
     Column(
         modifier = modifier
-            .width(400.dp)
+            .width(376.dp)
             .heightIn(max = popoverMaxHeight)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(HudPopoverSurface)
             .background(HudGlassSheen)
-            .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(18.dp))
+            .border(BorderStroke(1.dp, HudGlassRim), RoundedCornerShape(20.dp))
             .pointerInput(Unit) { detectTapGestures { } },
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 text = headerTitle,
                 color = Color.White,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.15).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             WindowsHudIconButton(
                 icon = Icons.Rounded.Close,
                 contentDescription = strings.closeBtn,
-                iconSizeDp = 15,
+                iconSizeDp = 16,
                 onClick = onClose,
             )
         }
-        HorizontalDivider(color = Color(0x1EFFFFFF), modifier = Modifier.padding(horizontal = 16.dp))
+        HorizontalDivider(color = Color(0x16FFFFFF), modifier = Modifier.padding(horizontal = 18.dp))
 
         LazyColumn(
             modifier = Modifier.fillMaxWidth(),
@@ -3049,7 +3171,7 @@ private fun WindowsFloatingPopoverCard(
                                             onNotifyCopied(wp.roomCode)
                                         },
                                         shape = RoundedCornerShape(10.dp),
-                                        color = if (copiedLocal) Color(0xFF1F9D55) else HudActiveGold,
+                                        color = if (copiedLocal) Color(0xFF1F9D55) else accent.primary,
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -3059,12 +3181,12 @@ private fun WindowsFloatingPopoverCard(
                                             Icon(
                                                 imageVector = if (copiedLocal) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                                                 contentDescription = null,
-                                                tint = if (copiedLocal) Color.White else Color(0xFF090A0E),
+                                                tint = if (copiedLocal) Color.White else accent.onPrimary,
                                                 modifier = Modifier.size(14.dp),
                                             )
                                             Text(
                                                 text = if (copiedLocal) strings.wpCopiedFeedback else strings.wpCopyCodeBtn,
-                                                color = if (copiedLocal) Color.White else Color(0xFF090A0E),
+                                                color = if (copiedLocal) Color.White else accent.onPrimary,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                             )
@@ -3106,8 +3228,8 @@ private fun WindowsFloatingPopoverCard(
                                         checked = wp.allowGuestControls,
                                         onCheckedChange = onWatchPartyToggleGuestControls,
                                         colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color(0xFF090A0E),
-                                            checkedTrackColor = HudActiveGold,
+                                            checkedThumbColor = accent.onPrimary,
+                                            checkedTrackColor = accent.primary,
                                         ),
                                     )
                                 }
@@ -3183,18 +3305,25 @@ private fun PopoverOptionRow(
     leadingIcon: ImageVector? = null,
     onClick: () -> Unit,
 ) {
+    val accent = LocalAndromedaAccent.current
     var hovered by remember { mutableStateOf(false) }
     val bg = when {
-        hovered && selected -> Color(0x42FFFFFF)
-        hovered -> Color(0x22FFFFFF)
-        selected -> Color(0x2EFFFFFF)
+        selected && hovered -> accent.primary.copy(alpha = 0.22f)
+        selected -> accent.primary.copy(alpha = 0.14f)
+        hovered -> Color(0x1CFFFFFF)
         else -> Color.Transparent
+    }
+    val rowBorder = if (selected) {
+        BorderStroke(1.dp, accent.primary.copy(alpha = 0.36f))
+    } else {
+        null
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(bg)
+            .then(if (rowBorder != null) Modifier.border(rowBorder, RoundedCornerShape(12.dp)) else Modifier)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -3207,23 +3336,23 @@ private fun PopoverOptionRow(
                 }
             }
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (leadingIcon != null) {
             Icon(
                 imageVector = leadingIcon,
                 contentDescription = null,
-                tint = HudActiveGold,
+                tint = accent.primary,
                 modifier = Modifier.size(16.dp),
             )
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = primary,
                 color = Color.White,
-                fontSize = 12.5.sp,
+                fontSize = 13.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -3232,7 +3361,7 @@ private fun PopoverOptionRow(
                 Text(
                     text = secondary,
                     color = Color(0x99FFFFFF),
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -3242,8 +3371,8 @@ private fun PopoverOptionRow(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
-                tint = HudActiveGold,
-                modifier = Modifier.size(16.dp),
+                tint = accent.primary,
+                modifier = Modifier.size(17.dp),
             )
         }
     }
@@ -3326,26 +3455,27 @@ private fun WindowsFloatingErrorCard(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
     Column(
         modifier = modifier
             .widthIn(min = 340.dp, max = 460.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xEE10131C))
+            .background(HudPopoverSurface)
             .background(HudGlassSheen)
-            .border(BorderStroke(0.75.dp, HudGlassRim), RoundedCornerShape(20.dp))
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .border(BorderStroke(1.dp, HudGlassRim), RoundedCornerShape(20.dp))
+            .padding(horizontal = 24.dp, vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = strings.playerUnableToPlayServer,
             color = Color.White,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = 16.5.sp,
+            fontWeight = FontWeight.Bold,
         )
         Text(
             text = message,
-            color = Color(0xBFFFFFFF),
+            color = CouchColors.TextSecondary,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
             maxLines = 4,
@@ -3355,44 +3485,45 @@ private fun WindowsFloatingErrorCard(
             if (hasMultipleServers) {
                 Surface(
                     onClick = onAutoTest,
-                    shape = RoundedCornerShape(14.dp),
-                    color = HudActiveGold,
+                    shape = RoundedCornerShape(12.dp),
+                    color = accent.primary,
                 ) {
                     Text(
                         text = if (strings.isFrench) "Tester les serveurs" else "Auto-Test Servers",
-                        color = Color(0xFF090A0E),
+                        color = accent.onPrimary,
                         fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
                     )
                 }
             }
             if (hasServers) {
                 Surface(
                     onClick = onOpenServers,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = Color.White,
                 ) {
                     Text(
                         text = if (strings.isFrench) "Choisir un serveur" else "Choose Server",
-                        color = Color(0xFF090A0E),
+                        color = Color(0xFF09090B),
                         fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
                     )
                 }
             }
             Surface(
                 onClick = onBack,
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0x2EFFFFFF),
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0x1FFFFFFF),
+                border = BorderStroke(0.75.dp, HudGlassRim),
             ) {
                 Text(
                     text = strings.backBtn,
                     color = Color.White,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
                 )
             }
         }

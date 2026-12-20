@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsHockey
@@ -1459,6 +1460,7 @@ private fun BroadcastCenterMedallionAndFooter(
     leagueLogoUrl: String?,
     leagueLabel: String,
     fallbackCode: String,
+    isInternational: Boolean = false,
     isUpcoming: Boolean,
     isTv: Boolean,
 ) {
@@ -1500,6 +1502,13 @@ private fun BroadcastCenterMedallionAndFooter(
                         .fillMaxSize()
                         .padding(7.dp)
                         .alpha(imgAlpha),
+                )
+            } else if (isInternational || leagueLabel.equals("International", ignoreCase = true)) {
+                Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = leagueLabel.ifBlank { "International" },
+                    tint = Color.White.copy(alpha = if (isUpcoming) 0.62f else 0.92f),
+                    modifier = Modifier.size(if (isTv) 22.dp else 25.dp),
                 )
             } else {
                 Text(
@@ -1625,7 +1634,8 @@ private fun LiveSportCountryBroadcastThumbnail(
         BroadcastCenterMedallionAndFooter(
             leagueLogoUrl = leagueLogoUrl,
             leagueLabel = leagueLabel.ifBlank { "INTERNATIONAL" },
-            fallbackCode = leagueLabel.ifBlank { "INTL" }.take(4),
+            fallbackCode = "",
+            isInternational = true,
             isUpcoming = isUpcoming,
             isTv = isTv,
         )
