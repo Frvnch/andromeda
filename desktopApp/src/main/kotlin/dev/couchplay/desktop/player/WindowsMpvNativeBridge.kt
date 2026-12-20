@@ -234,6 +234,7 @@ internal class WindowsMpvEngine(
     private val onFirstFrame: () -> Unit,
     private val onTick1s: (posMs: Long, durMs: Long, playing: Boolean) -> Unit,
     private val onEnded: (durMs: Long) -> Unit,
+    private val onDurationReady: (durationMs: Long, loadGen: Int) -> Unit = { _, _ -> },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
@@ -258,6 +259,8 @@ internal class WindowsMpvEngine(
     private var detectedLiveStream = false
     private var currentUrl = ""
     private var activeLoadGen = 0
+    @Volatile
+    private var durationNotifiedGen = 0
     private var loadStartedAtMs = 0L
     private var maxObservedLiveEdgeMs = 0L
     private val liveRecoveryTimestamps = mutableListOf<Long>()
@@ -514,6 +517,7 @@ internal class WindowsMpvEngine(
             detectedLiveStream = false
             currentUrl = url
             activeLoadGen = gen
+            durationNotifiedGen = 0
             loadStartedAtMs = System.currentTimeMillis()
             maxObservedLiveEdgeMs = 0L
             liveRecoveryTimestamps.clear()
@@ -602,6 +606,7 @@ internal class WindowsMpvEngine(
                 detectedLiveStream = false
                 currentUrl = url
                 activeLoadGen = gen
+                durationNotifiedGen = 0
                 loadStartedAtMs = System.currentTimeMillis()
                 maxObservedLiveEdgeMs = 0L
                 liveRecoveryTimestamps.clear()
@@ -885,6 +890,24 @@ internal class WindowsMpvEngine(
         }
     }
 
+    fun stopCurrentMedia() {
+        firstFrameNotified = false
+        eofNotified = false
+        latestDurationMs = 0L
+        _state.value = _state.value.copy(
+            firstFrameReady = false,
+            buffering = false,
+            playing = false,
+        )
+        runOffUiThread {
+            synchronized(lock) {
+                val mpv = lib ?: return@synchronized
+                val ctx = handle ?: return@synchronized
+                mpv.mpv_command(ctx, arrayOf("stop", null))
+            }
+        }
+    }
+
     fun selectEmbeddedSubtitleTrack(trackId: Int?) {
         _state.value = _state.value.copy(activeExternalSubId = null)
         runOffUiThread {
@@ -1080,6 +1103,8 @@ internal class WindowsMpvEngine(
     ) {
         var emitFirstFrame = false
         var emitEndedDurMs = 0L
+        var emitDurationReadyMs = 0L
+        var emitDurationReadyGen = 0
         var tickPosMs = 0L
         var tickDurMs = 0L
         var tickPlaying = false
@@ -1231,6 +1256,11 @@ internal class WindowsMpvEngine(
             val buffering = pausedForCache || (!firstFrameNotified && coreIdle && !eofReached)
 
             val hasVideoDimensions = vidW > 16 && vidH > 16
+            if (!effectiveLive && durMs > 0L && durationNotifiedGen != activeLoadGen) {
+                durationNotifiedGen = activeLoadGen
+                emitDurationReadyMs = durMs
+                emitDurationReadyGen = activeLoadGen
+            }
             if (!firstFrameNotified && (hasVideoDimensions || posMs > 0L || (!coreIdle && !pausedForCache && durMs > 0L))) {
                 firstFrameNotified = true
                 tracksDirty = true
@@ -1353,6 +1383,7 @@ internal class WindowsMpvEngine(
             }
         }
 
+        if (emitDurationReadyMs > 0L) onDurationReady(emitDurationReadyMs, emitDurationReadyGen)
         if (emitFirstFrame) onFirstFrame()
         if (shouldEmitTick) onTick1s(tickPosMs, tickDurMs, tickPlaying)
         if (emitEndedDurMs > 0L) onEnded(emitEndedDurMs)

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -105,6 +106,8 @@ import dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand
 import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
+import dev.couchplay.shared.data.sources.TorBoxDurationValidator
+import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.model.CastMember
 import dev.couchplay.shared.model.Episode
@@ -169,6 +172,7 @@ private enum class WinPlayerPopover {
 private data class WinToastFeedback(
     val icon: ImageVector,
     val label: String,
+    val durationMs: Long = 850L,
     val id: Long = System.nanoTime(),
 )
 
@@ -240,6 +244,7 @@ internal fun WindowsEmbeddedPlayerScreen(
     episode: Int,
     episodeTitle: String,
     startPositionMs: Long,
+    expectedRuntimeSec: Int? = null,
     playerSettings: PlayerSettings,
     preferredLanguage: String,
     simklConfig: SimklProfileConfig,
@@ -338,20 +343,33 @@ internal fun WindowsEmbeddedPlayerScreen(
     }
 
     // Active stream managed in-place so server failover never tears down the locked Canvas HWND
-    var activeStream by remember(item.canonicalKey(), season, episode, stream.id) { mutableStateOf(stream) }
-    var failedStreamIds by remember(item.canonicalKey(), season, episode, stream.id) {
+    var activeStream by remember(item.canonicalKey(), season, episode) { mutableStateOf(stream) }
+    var failedStreamIds by remember(item.canonicalKey(), season, episode) {
         mutableStateOf<Set<String>>(emptySet())
     }
-    var autoFailoverEnabled by remember(item.canonicalKey(), season, episode, stream.id) {
+    var failedStreamUrls by remember(item.canonicalKey(), season, episode) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var durationRejectedStreamIds by remember(item.canonicalKey(), season, episode) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var manualOverrideStreamIds by remember(item.canonicalKey(), season, episode) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var validResumePosMs by remember(item.canonicalKey(), season, episode) {
+        mutableStateOf(if (initialIsLive) 0L else startPositionMs.coerceAtLeast(0L))
+    }
+    val currentStreamDurationRejectedRef = remember(item.canonicalKey(), season, episode) { AtomicBoolean(false) }
+    var autoFailoverEnabled by remember(item.canonicalKey(), season, episode) {
         mutableStateOf(true)
     }
-    var serverAttemptGen by remember(item.canonicalKey(), season, episode, stream.id) {
+    var serverAttemptGen by remember(item.canonicalKey(), season, episode) {
         mutableIntStateOf(1)
     }
-    var allServersFailedError by remember(item.canonicalKey(), season, episode, stream.id) {
+    var allServersFailedError by remember(item.canonicalKey(), season, episode) {
         mutableStateOf<String?>(null)
     }
-    var activeLoadGen by remember(item.canonicalKey(), season, episode, stream.id) {
+    var activeLoadGen by remember(item.canonicalKey(), season, episode) {
         mutableIntStateOf(1)
     }
 
@@ -385,6 +403,7 @@ internal fun WindowsEmbeddedPlayerScreen(
     // Always-fresh State holders for callbacks/parameters read inside the floating overlay window
     val latestActiveStream by rememberUpdatedState(activeStream)
     val latestPlayerSettings by rememberUpdatedState(playerSettings)
+    val latestExpectedRuntimeSec by rememberUpdatedState(expectedRuntimeSec)
     val latestExternalSubs by rememberUpdatedState(filteredExternalSubs)
     val latestBalancedStreams by rememberUpdatedState(balancedStreams)
     val latestSeasonEpisodes by rememberUpdatedState(seasonEpisodes)
@@ -408,6 +427,9 @@ internal fun WindowsEmbeddedPlayerScreen(
     val wpMediaReadyReportedRef = remember(activeEpisodeKey, stream.id) { AtomicBoolean(false) }
     var lastEnabledEmbeddedSubId by remember(activeEpisodeKey, stream.id) { mutableStateOf<Int?>(null) }
     var lastEnabledExternalSub by remember(activeEpisodeKey, stream.id) { mutableStateOf<SubtitleTrackOption?>(null) }
+    val onDurationRejectedCallbackRef = remember(item.canonicalKey(), season, episode) {
+        arrayOfNulls<(Long, Int) -> Unit>(1)
+    }
 
     // Single libmpv engine per media item / episode — server switches reuse the locked HWND cleanly
     val engine = remember(item.canonicalKey(), season, episode, stream.id) {
@@ -418,20 +440,38 @@ internal fun WindowsEmbeddedPlayerScreen(
             preferredSubLang = playerSettings.preferredSubLang,
             onFirstFrame = {
                 scope.launch(Dispatchers.Main) {
+                    if (currentStreamDurationRejectedRef.get()) return@launch
                     if (!episodeSwitchInProgress) {
                         mediaReadyForEpisode = true
                     }
                     onFirstFrameRendered()
                 }
             },
+            onDurationReady = { durMs, loadGen ->
+                scope.launch(Dispatchers.Main) {
+                    onDurationRejectedCallbackRef[0]?.invoke(durMs, loadGen)
+                }
+            },
             onTick1s = { posMs, durMs, playing ->
                 if (episodeSwitchInProgress) return@WindowsMpvEngine
+                if (currentStreamDurationRejectedRef.get()) return@WindowsMpvEngine
                 if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
                     latestOnWatchPartyLocalPlaybackState(playing, posMs)
                 }
                 if (initialIsLive) return@WindowsMpvEngine
+                if (durMs > 0L && !TorBoxDurationValidator.validate(
+                        isTorBox = TorBoxProvider.isTorBoxStream(latestActiveStream),
+                        isLive = initialIsLive,
+                        actualDurationSec = durMs / 1000.0,
+                        expectedRuntimeSec = latestExpectedRuntimeSec,
+                    ).valid
+                ) {
+                    currentStreamDurationRejectedRef.set(true)
+                    return@WindowsMpvEngine
+                }
                 if (durMs > 0L && (playing || posMs > 0L)) {
                     mediaReadyForEpisode = true
+                    if (posMs > 0L) validResumePosMs = posMs
                 }
                 if (!mediaReadyForEpisode || durMs <= 0L) return@WindowsMpvEngine
                 val urlForSave = latestActiveStream.url
@@ -495,7 +535,17 @@ internal fun WindowsEmbeddedPlayerScreen(
                 }
             },
             onEnded = { dur ->
-                if (initialIsLive || episodeSwitchInProgress) return@WindowsMpvEngine
+                if (initialIsLive || episodeSwitchInProgress || currentStreamDurationRejectedRef.get()) return@WindowsMpvEngine
+                if (dur > 0L && !TorBoxDurationValidator.validate(
+                        isTorBox = TorBoxProvider.isTorBoxStream(latestActiveStream),
+                        isLive = initialIsLive,
+                        actualDurationSec = dur / 1000.0,
+                        expectedRuntimeSec = latestExpectedRuntimeSec,
+                    ).valid
+                ) {
+                    currentStreamDurationRejectedRef.set(true)
+                    return@WindowsMpvEngine
+                }
                 if (mediaReadyForEpisode && dur > 0L) {
                     trackingRefs.autoWatched90Triggered = true
                     episodeSaveProgress(dur, dur, latestActiveStream.url)
@@ -528,14 +578,15 @@ internal fun WindowsEmbeddedPlayerScreen(
         }.getOrNull()
     }
 
-    fun showToast(icon: ImageVector, label: String) {
-        toastFeedback = WinToastFeedback(icon = icon, label = label)
+    fun showToast(icon: ImageVector, label: String, durationMs: Long = 850L) {
+        toastFeedback = WinToastFeedback(icon = icon, label = label, durationMs = durationMs)
     }
 
-    // Auto-clear feedback toast after 850ms
+    // Auto-clear feedback toast
     LaunchedEffect(toastFeedback?.id) {
-        if (toastFeedback != null) {
-            delay(850L)
+        val t = toastFeedback
+        if (t != null) {
+            delay(t.durationMs)
             toastFeedback = null
         }
     }
@@ -583,7 +634,7 @@ internal fun WindowsEmbeddedPlayerScreen(
         val st = engine.state.value
         val posMs = engine.currentPositionMs()
         val durMs = engine.currentDurationMs()
-        if (!initialIsLive && !st.isLiveStream && mediaReadyForEpisode && durMs > 0L) {
+        if (!initialIsLive && !st.isLiveStream && !currentStreamDurationRejectedRef.get() && mediaReadyForEpisode && durMs > 0L) {
             episodeSaveProgress(posMs, durMs, latestActiveStream.url)
         }
         overlayHostRef[0]?.dispose()
@@ -599,13 +650,17 @@ internal fun WindowsEmbeddedPlayerScreen(
         latestOnExit()
     }
 
-    fun findNextUntriedServer(currentId: String, failed: Set<String>): StreamSource? {
+    fun findNextUntriedServer(
+        currentId: String,
+        failedIds: Set<String>,
+        failedUrls: Set<String>,
+    ): StreamSource? {
         val streams = latestBalancedStreams
         if (streams.isEmpty()) return null
         val startIdx = (streams.indexOfFirst { it.id == currentId } + 1).coerceAtLeast(0)
         for (offset in streams.indices) {
             val candidate = streams[(startIdx + offset) % streams.size]
-            if (candidate.id !in failed && candidate.url.isNotBlank()) {
+            if (candidate.id !in failedIds && candidate.url !in failedUrls && candidate.url.isNotBlank()) {
                 return candidate
             }
         }
@@ -613,18 +668,26 @@ internal fun WindowsEmbeddedPlayerScreen(
     }
 
     fun switchServerInPlace(chosen: StreamSource, manual: Boolean) {
+        val wasRejected = currentStreamDurationRejectedRef.get()
         allServersFailedError = null
+        currentStreamDurationRejectedRef.set(false)
+        mediaReadyForEpisode = false
         activeStream = chosen
         if (manual) {
+            manualOverrideStreamIds = manualOverrideStreamIds + chosen.id
+            failedStreamIds = failedStreamIds - chosen.id
+            failedStreamUrls = failedStreamUrls - chosen.url
             autoFailoverEnabled = true
         }
         val curPos = engine.currentPositionMs()
         val resumeMs = if (isLiveStream) {
             0L
+        } else if (!manual && wasRejected) {
+            validResumePosMs
         } else if (curPos > 1_000L) {
             curPos
         } else {
-            startPositionMs
+            validResumePosMs.coerceAtLeast(startPositionMs)
         }
         val gen = engine.loadNewServer(
             url = chosen.url,
@@ -640,8 +703,14 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     fun handleServerAttemptFailure(reason: String) {
         val failedNow = failedStreamIds + latestActiveStream.id
+        val failedUrlsNow = failedStreamUrls + latestActiveStream.url
         failedStreamIds = failedNow
-        val next = if (autoFailoverEnabled) findNextUntriedServer(latestActiveStream.id, failedNow) else null
+        failedStreamUrls = failedUrlsNow
+        val next = if (autoFailoverEnabled) {
+            findNextUntriedServer(latestActiveStream.id, failedNow, failedUrlsNow)
+        } else {
+            null
+        }
         if (next != null) {
             switchServerInPlace(next, manual = false)
             return
@@ -657,16 +726,74 @@ internal fun WindowsEmbeddedPlayerScreen(
             reason
         }
         controlsVisible = true
+        onFirstFrameRendered()
+    }
+
+    onDurationRejectedCallbackRef[0] = { durMs, loadGen ->
+        if (!episodeSwitchInProgress && !initialIsLive && loadGen == activeLoadGen) {
+            val isTb = TorBoxProvider.isTorBoxStream(latestActiveStream)
+            val check = TorBoxDurationValidator.validate(
+                isTorBox = isTb,
+                isLive = initialIsLive,
+                actualDurationSec = durMs / 1000.0,
+                expectedRuntimeSec = latestExpectedRuntimeSec,
+            )
+            if (!check.valid) {
+                currentStreamDurationRejectedRef.set(true)
+                durationRejectedStreamIds = durationRejectedStreamIds + latestActiveStream.id
+                if (latestActiveStream.id in manualOverrideStreamIds) {
+                    // Respect explicit manual user choice, keeping progress/watched writes blocked
+                    showToast(
+                        Icons.Rounded.Sync,
+                        TorBoxDurationValidator.manualShortClipWarning(latestStrings.isFrench, durMs / 1000.0),
+                        durationMs = 3_200L,
+                    )
+                } else {
+                    engine.stopCurrentMedia()
+                    val failedNow = failedStreamIds + latestActiveStream.id
+                    val failedUrlsNow = failedStreamUrls + latestActiveStream.url
+                    failedStreamIds = failedNow
+                    failedStreamUrls = failedUrlsNow
+                    val next = if (autoFailoverEnabled) {
+                        findNextUntriedServer(latestActiveStream.id, failedNow, failedUrlsNow)
+                    } else {
+                        null
+                    }
+                    if (next != null) {
+                        showToast(
+                            Icons.Rounded.Sync,
+                            TorBoxDurationValidator.failoverToastMessage(latestStrings.isFrench),
+                            durationMs = 3_200L,
+                        )
+                        switchServerInPlace(next, manual = false)
+                    } else {
+                        handleServerAttemptFailure(
+                            if (latestStrings.isFrench) {
+                                "Les serveurs TorBox sont encore en téléchargement ou invalides."
+                            } else {
+                                "All TorBox servers are still downloading or returned invalid clips."
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun restartAutoServerSearch() {
-        val next = findNextUntriedServer(latestActiveStream.id, failedStreamIds)
-            ?: latestBalancedStreams.firstOrNull().also { failedStreamIds = emptySet() }
+        manualOverrideStreamIds = emptySet()
+        durationRejectedStreamIds = emptySet()
+        currentStreamDurationRejectedRef.set(false)
+        val next = findNextUntriedServer(latestActiveStream.id, failedStreamIds, failedStreamUrls)
+            ?: latestBalancedStreams.firstOrNull().also {
+                failedStreamIds = emptySet()
+                failedStreamUrls = emptySet()
+            }
             ?: return
         autoFailoverEnabled = true
         activePopover = WinPlayerPopover.NONE
         if (engine.state.value.errorMessage != null) {
-            latestOnSwitchStream(next, if (isLiveStream) 0L else engine.currentPositionMs())
+            latestOnSwitchStream(next, if (isLiveStream) 0L else validResumePosMs)
         } else {
             switchServerInPlace(next, manual = true)
         }
@@ -1131,7 +1258,7 @@ internal fun WindowsEmbeddedPlayerScreen(
         activePopover = WinPlayerPopover.NONE
         if (exitGuard.compareAndSet(false, true)) {
             val durMs = engine.currentDurationMs()
-            if (!initialIsLive && mediaReadyForEpisode && durMs > 0L) {
+            if (!initialIsLive && !currentStreamDurationRejectedRef.get() && mediaReadyForEpisode && durMs > 0L) {
                 episodeSaveProgress(engine.currentPositionMs(), durMs, latestActiveStream.url)
             }
         }
@@ -1196,6 +1323,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                     streams = latestBalancedStreams,
                     activeStreamId = activeStream.id,
                     failedStreamIds = failedStreamIds,
+                    durationRejectedStreamIds = durationRejectedStreamIds,
                     externalSubtitles = latestExternalSubs,
                     episodes = latestSeasonEpisodes,
                     currentSeason = season,
@@ -1275,7 +1403,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                         val liveNow = initialIsLive || st.isLiveStream
                         val curPos = engine.currentPositionMs()
                         val curDur = engine.currentDurationMs()
-                        if (!liveNow && mediaReadyForEpisode && curDur > 0L) {
+                        if (!liveNow && !currentStreamDurationRejectedRef.get() && mediaReadyForEpisode && curDur > 0L) {
                             episodeSaveProgress(curPos, curDur, latestActiveStream.url)
                         }
                         activePopover = WinPlayerPopover.NONE
@@ -1513,6 +1641,7 @@ private fun WindowsFloatingPlayerHud(
     streams: List<StreamSource>,
     activeStreamId: String,
     failedStreamIds: Set<String>,
+    durationRejectedStreamIds: Set<String> = emptySet(),
     externalSubtitles: List<SubtitleTrackOption>,
     episodes: List<Episode>,
     currentSeason: Int,
@@ -1841,6 +1970,7 @@ private fun WindowsFloatingPlayerHud(
                 streams = streams,
                 activeStreamId = activeStreamId,
                 failedStreamIds = failedStreamIds,
+                durationRejectedStreamIds = durationRejectedStreamIds,
                 episodes = episodes,
                 currentSeason = currentSeason,
                 currentEpisode = currentEpisode,
@@ -2550,6 +2680,7 @@ private fun WindowsFloatingPopoverCard(
     streams: List<StreamSource>,
     activeStreamId: String,
     failedStreamIds: Set<String>,
+    durationRejectedStreamIds: Set<String> = emptySet(),
     episodes: List<Episode>,
     currentSeason: Int,
     currentEpisode: Int,
@@ -2838,13 +2969,15 @@ private fun WindowsFloatingPopoverCard(
                     }
 
                     items(filteredStreams, key = { it.id }) { st ->
+                        val isRejectedShort = st.id in durationRejectedStreamIds && st.id != activeStreamId
                         val isFailed = st.id in failedStreamIds && st.id != activeStreamId
                         val name = st.displayServerName.ifBlank { st.title }
                             .replace("\r\n", " · ")
                             .replace("\n", " · ")
                             .trim()
                         val meta = listOfNotNull(
-                            (if (isFrench) "Échec" else "Failed").takeIf { isFailed },
+                            (if (isFrench) "En téléchargement" else "Downloading").takeIf { isRejectedShort },
+                            (if (isFrench) "Échec" else "Failed").takeIf { isFailed && !isRejectedShort },
                             st.qualityTag.takeIf { it.isNotBlank() },
                             st.hdrTag.takeIf { it.isNotBlank() },
                             st.codecTag.takeIf { it.isNotBlank() },
@@ -2853,7 +2986,11 @@ private fun WindowsFloatingPopoverCard(
                             st.sizeTag.takeIf { it.isNotBlank() },
                         ).distinct().joinToString(" · ")
                         PopoverOptionRow(
-                            primary = if (isFailed) "✗ $name" else name,
+                            primary = when {
+                                isRejectedShort -> "⏳ $name"
+                                isFailed -> "✗ $name"
+                                else -> name
+                            },
                             secondary = meta.ifBlank { st.description.take(64) },
                             selected = st.id == activeStreamId,
                             onClick = { onSwitchStream(st) },
@@ -3238,7 +3375,7 @@ private fun WindowsFloatingErrorCard(
                     color = Color.White,
                 ) {
                     Text(
-                        text = strings.playerServers,
+                        text = if (strings.isFrench) "Choisir un serveur" else "Choose Server",
                         color = Color(0xFF090A0E),
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,

@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import dev.couchplay.shared.data.simkl.SimklMarkStatus
+import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.data.update.UpdateInstallPhase
 import dev.couchplay.shared.platform.AndroidFileStore
 import dev.couchplay.shared.platform.AndroidSecureStore
@@ -212,6 +213,7 @@ class MainActivity : ComponentActivity() {
                             episode = dest.episode,
                             episodeTitle = dest.episodeTitle,
                             startPositionMs = dest.startPositionMs,
+                            expectedRuntimeSec = dest.expectedRuntimeSec,
                             playerSettings = effectivePlayerSettings,
                             preferredLanguage = profileState.preferences.contentLanguage,
                             simklConfig = profileState.simkl,
@@ -236,6 +238,7 @@ class MainActivity : ComponentActivity() {
                             onUpdateSettings = { controller.updatePlayerSettings(it) },
                             onSaveProgress = { pos, dur, url ->
                                 if (!dest.item.isLiveEvent && !dest.stream.isLive) {
+                                    val matchedStream = dest.allStreams.firstOrNull { it.url == url } ?: dest.stream
                                     controller.saveWatchProgress(
                                         item = dest.item,
                                         season = dest.season,
@@ -244,6 +247,8 @@ class MainActivity : ComponentActivity() {
                                         positionMs = pos,
                                         durationMs = dur,
                                         streamUrl = url,
+                                        isTorBoxStream = TorBoxProvider.isTorBoxStream(matchedStream),
+                                        expectedRuntimeSec = dest.expectedRuntimeSec,
                                     )
                                 }
                             },
@@ -257,6 +262,7 @@ class MainActivity : ComponentActivity() {
                                     episode = dest.episode,
                                     episodeTitle = dest.episodeTitle,
                                     startPositionMs = pos,
+                                    rememberStream = false,
                                 )
                             },
                             onPlayEpisode = { ep ->

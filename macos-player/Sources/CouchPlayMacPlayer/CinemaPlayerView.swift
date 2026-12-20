@@ -1265,7 +1265,7 @@ final class CinemaRootView: NSView {
         errorSwitchServerBtn.target = self
         errorSwitchServerBtn.action = #selector(onToggleStreams)
         errorSwitchServerBtn.attributedTitle = NSAttributedString(
-            string: isFr ? "   Serveurs   " : "   Servers   ",
+            string: isFr ? "   Choisir un serveur   " : "   Choose Server   ",
             attributes: [.foregroundColor: NSColor.black, .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)]
         )
         errorSwitchServerBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
@@ -1978,7 +1978,9 @@ final class CinemaRootView: NSView {
                     var label = parts.isEmpty
                         ? (isFr ? "Serveur \(idx + 1)" : "Server \(idx + 1)")
                         : parts.joined(separator: " · ")
-                    if vm.failedStreamIds.contains(st.id) && st.id != vm.currentStreamId {
+                    if vm.durationRejectedStreamIds.contains(st.id) && st.id != vm.currentStreamId {
+                        label = "⏳ \(label) · \(isFr ? "En téléchargement" : "Downloading")"
+                    } else if vm.failedStreamIds.contains(st.id) && st.id != vm.currentStreamId {
                         label = "✗ \(label)"
                     }
                     addPopoverChoice(title: label, selected: st.id == vm.currentStreamId) { [weak self] in

@@ -61,6 +61,7 @@ struct SessionStreamOption: Codable, Identifiable, Equatable {
     let sizeTag: String
     let serverGroupKey: String
     let forcedSubtitlesLabel: String
+    let isTorBox: Bool
     let url: String
     let headers: [String: String]
 
@@ -74,6 +75,7 @@ struct SessionStreamOption: Codable, Identifiable, Equatable {
         sizeTag: String = "",
         serverGroupKey: String = "",
         forcedSubtitlesLabel: String = "",
+        isTorBox: Bool = false,
         url: String = "",
         headers: [String: String] = [:]
     ) {
@@ -86,6 +88,7 @@ struct SessionStreamOption: Codable, Identifiable, Equatable {
         self.sizeTag = sizeTag
         self.serverGroupKey = serverGroupKey
         self.forcedSubtitlesLabel = forcedSubtitlesLabel
+        self.isTorBox = isTorBox
         self.url = url
         self.headers = headers
     }
@@ -101,6 +104,7 @@ struct SessionStreamOption: Codable, Identifiable, Equatable {
         sizeTag = try c.decodeIfPresent(String.self, forKey: .sizeTag) ?? ""
         serverGroupKey = try c.decodeIfPresent(String.self, forKey: .serverGroupKey) ?? ""
         forcedSubtitlesLabel = try c.decodeIfPresent(String.self, forKey: .forcedSubtitlesLabel) ?? ""
+        isTorBox = try c.decodeIfPresent(Bool.self, forKey: .isTorBox) ?? false
         url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
     }
@@ -150,6 +154,8 @@ struct EmbeddedPlayerConfig: Codable {
     var episodes: [SessionEpisodeOption] = []
     var forceRemux: Bool = false
     var isLive: Bool = false
+    var isTorBox: Bool = false
+    var expectedRuntimeSec: Int = 0
     var isFrench: Bool = false
     var accentColorHex: String = "#E50914"
     var preferredQuality: String = "1080p"
@@ -185,6 +191,8 @@ struct EmbeddedPlayerConfig: Codable {
         episodes = try c.decodeIfPresent([SessionEpisodeOption].self, forKey: .episodes) ?? []
         forceRemux = try c.decodeIfPresent(Bool.self, forKey: .forceRemux) ?? false
         isLive = try c.decodeIfPresent(Bool.self, forKey: .isLive) ?? false
+        isTorBox = try c.decodeIfPresent(Bool.self, forKey: .isTorBox) ?? false
+        expectedRuntimeSec = try c.decodeIfPresent(Int.self, forKey: .expectedRuntimeSec) ?? 0
         isFrench = try c.decodeIfPresent(Bool.self, forKey: .isFrench) ?? false
         accentColorHex = try c.decodeIfPresent(String.self, forKey: .accentColorHex) ?? "#E50914"
         preferredQuality = try c.decodeIfPresent(String.self, forKey: .preferredQuality) ?? "1080p"
@@ -345,6 +353,12 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     var videoWidth: Int = 0
     var videoHeight: Int = 0
     var failedStreamIds: Set<String> = []
+    var failedStreamUrls: Set<String> = []
+    var durationRejectedStreamIds: Set<String> = []
+    var manualOverrideStreamIds: Set<String> = []
+    private var currentStreamDurationRejected: Bool = false
+    private var durationValidatedGen: Int = -1
+    private var lastValidPositionSec: Double = 0
     var autoFailoverActive: Bool = true
     var pipSupported: Bool = false
     var pipActive: Bool = false
@@ -534,8 +548,102 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: timeoutWork)
     }
 
+    private func currentStreamUrl() -> String {
+        if let st = streams.first(where: { $0.id == currentStreamId }), !st.url.isEmpty {
+            return st.url
+        }
+        return config.url
+    }
+
+    private func isCurrentStreamTorBox() -> Bool {
+        if isLiveStream { return false }
+        if let st = streams.first(where: { $0.id == currentStreamId }) {
+            return st.isTorBox
+        }
+        return config.isTorBox
+    }
+
+    private func isTorBoxDurationValid(_ actualDurationSec: Double) -> Bool {
+        guard isCurrentStreamTorBox(), !isLiveStream else { return true }
+        guard actualDurationSec.isFinite, actualDurationSec > 0 else { return true }
+        let expected = config.expectedRuntimeSec
+        if expected > 0 {
+            if expected >= 600 && actualDurationSec < 120.0 { return false }
+            if actualDurationSec < Double(expected) * 0.55 { return false }
+            if actualDurationSec > Double(expected) * 2.2 { return false }
+            return true
+        }
+        return actualDurationSec >= 180.0
+    }
+
+    @discardableResult
+    private func validateTorBoxDurationIfNeeded(_ actualDurationSec: Double) -> Bool {
+        guard !isLiveStream, actualDurationSec.isFinite, actualDurationSec > 0 else { return false }
+        guard durationValidatedGen != serverAttemptGen else {
+            return currentStreamDurationRejected
+        }
+        durationValidatedGen = serverAttemptGen
+        if isTorBoxDurationValid(actualDurationSec) {
+            return false
+        }
+        currentStreamDurationRejected = true
+        if !currentStreamId.isEmpty {
+            durationRejectedStreamIds.insert(currentStreamId)
+        }
+        if activePopover == .streams { onPopoverChanged?() }
+
+        if manualOverrideStreamIds.contains(currentStreamId) {
+            // Respect explicit manual user choice, keeping watched/progress writes suppressed.
+            let total = max(0, Int(actualDurationSec))
+            let mins = total / 60
+            let secs = total % 60
+            showToast(
+                symbol: "exclamationmark.triangle.fill",
+                text: config.isFrench
+                    ? "Clip TorBox court (\(mins)m \(secs)s) — peut-être encore en téléchargement"
+                    : "Short TorBox clip (\(mins)m \(secs)s) — may still be downloading",
+                durationSec: 3.2
+            )
+            return false
+        }
+
+        cancelServerWatchdogs()
+        mpvEngine?.stopPlayback()
+        if mpvEngine == nil {
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+        }
+        if !currentStreamId.isEmpty {
+            failedStreamIds.insert(currentStreamId)
+        }
+        let badUrl = currentStreamUrl()
+        if !badUrl.isEmpty {
+            failedStreamUrls.insert(badUrl)
+        }
+        mpvDiagLog("Rejecting TorBox streamId=\(currentStreamId) dur=\(Int(actualDurationSec))s expected=\(config.expectedRuntimeSec)s")
+
+        if autoFailoverActive, let next = findNextUntriedServer() {
+            didFailoverFromInitial = true
+            showToast(
+                symbol: "arrow.triangle.2.circlepath",
+                text: config.isFrench
+                    ? "Serveur TorBox en téléchargement — essai du suivant..."
+                    : "TorBox stream still downloading — trying next server...",
+                durationSec: 3.2
+            )
+            switchToServerInPlace(next, autoTesting: true)
+        } else {
+            handleServerAttemptFailure(
+                reason: config.isFrench
+                    ? "Tous les serveurs TorBox sont encore en téléchargement ou invalides."
+                    : "All TorBox servers are still downloading or returned invalid clips."
+            )
+        }
+        return true
+    }
+
     private func markCurrentServerVerifiedIfReady() {
-        guard !currentServerVerified else { return }
+        guard !currentServerVerified, !currentStreamDurationRejected else { return }
         guard videoWidth > 16 && videoHeight > 16 else { return }
         currentServerVerified = true
         cancelServerWatchdogs()
@@ -560,6 +668,10 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         cancelServerWatchdogs()
         if !currentStreamId.isEmpty {
             failedStreamIds.insert(currentStreamId)
+        }
+        let failedUrl = currentStreamUrl()
+        if !failedUrl.isEmpty {
+            failedStreamUrls.insert(failedUrl)
         }
         if activePopover == .streams { onPopoverChanged?() }
 
@@ -588,7 +700,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         // First scan forward from current index, then wrap around so every untried server gets tested
         for offset in 0..<streams.count {
             let candidate = streams[(startIdx + offset) % streams.count]
-            if !failedStreamIds.contains(candidate.id) && !candidate.url.isEmpty {
+            if !failedStreamIds.contains(candidate.id) && !failedStreamUrls.contains(candidate.url) && !candidate.url.isEmpty {
                 return candidate
             }
         }
@@ -607,6 +719,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         }
 
         currentStreamId = stream.id
+        currentStreamDurationRejected = false
+        durationValidatedGen = -1
+        durationSec = 0
         isBuffering = true
         isPlaying = true
         errorMessage = nil
@@ -619,7 +734,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
         let resumeSec = isLiveStream
             ? 0.0
-            : (positionSec > 0.5 ? positionSec : (config.startMs > 500 ? Double(config.startMs) / 1000.0 : 0.0))
+            : (lastValidPositionSec > 0.5 ? lastValidPositionSec : (config.startMs > 500 ? Double(config.startMs) / 1000.0 : 0.0))
         armServerWatchdog(forStreamId: stream.id)
         if !autoTesting {
             didFailoverFromInitial = false
@@ -632,15 +747,20 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     func startAutoServerTest() {
         closePopover()
         autoFailoverActive = true
+        manualOverrideStreamIds.removeAll()
+        durationRejectedStreamIds.removeAll()
+        currentStreamDurationRejected = false
         // If every server was already tried, reset so the user can re-test from Server 1
         if findNextUntriedServer() == nil {
             failedStreamIds.removeAll()
+            failedStreamUrls.removeAll()
         }
         if let next = findNextUntriedServer() {
             didFailoverFromInitial = true
             switchToServerInPlace(next, autoTesting: true)
         } else if let first = streams.first {
             failedStreamIds.removeAll()
+            failedStreamUrls.removeAll()
             didFailoverFromInitial = true
             switchToServerInPlace(first, autoTesting: true)
         }
@@ -655,11 +775,18 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         readyEmitted = false
         endedEmitted = false
         failedStreamIds.removeAll()
+        failedStreamUrls.removeAll()
+        durationRejectedStreamIds.removeAll()
+        manualOverrideStreamIds.removeAll()
+        currentStreamDurationRejected = false
         autoFailoverActive = true
         didFailoverFromInitial = false
 
         engine.onFileLoaded = { [weak self] in
             guard let self, !self.isCleanedUp else { return }
+            if self.durationSec > 0 && self.validateTorBoxDurationIfNeeded(self.durationSec) {
+                return
+            }
             self.isBuffering = false
             self.errorMessage = nil
             self.isPlaying = true
@@ -715,8 +842,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             self.notifyState()
 
             let secBucket = Int(pos)
-            if secBucket != self.mpvLastTickSec {
+            if secBucket != self.mpvLastTickSec && !self.currentStreamDurationRejected {
                 self.mpvLastTickSec = secBucket
+                if pos > 0.5 { self.lastValidPositionSec = pos }
                 self.emitJson([
                     "type": "tick",
                     "posMs": Int64(pos * 1000.0),
@@ -732,6 +860,10 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             if self.isLiveStream {
                 self.liveEdgeSec = max(self.liveEdgeSec, dur)
                 self.behindLiveSec = max(0.0, self.liveEdgeSec - self.positionSec)
+            } else if dur > 0 {
+                if self.validateTorBoxDurationIfNeeded(dur) {
+                    return
+                }
             }
             self.updateNowPlayingInfo()
             self.notifyState()
@@ -756,7 +888,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 self.scheduleHudHide()
             } else {
                 self.revealHud(autoHide: false)
-                if !self.isLiveStream && self.durationSec > 0 {
+                if !self.isLiveStream && !self.currentStreamDurationRejected && self.durationSec > 0 {
                     self.emitJson([
                         "type": "tick",
                         "posMs": Int64(self.positionSec * 1000.0),
@@ -1718,7 +1850,11 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
 
     func requestStreamSwitch(_ stream: SessionStreamOption) {
         closePopover()
+        manualOverrideStreamIds.insert(stream.id)
         failedStreamIds.remove(stream.id)
+        failedStreamUrls.remove(stream.url)
+        currentStreamDurationRejected = false
+        durationValidatedGen = -1
         autoFailoverActive = true
         switchToServerInPlace(stream, autoTesting: false)
     }
@@ -1925,7 +2061,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
         }
     }
 
-    private func showToast(symbol: String, text: String) {
+    private func showToast(symbol: String, text: String, durationSec: Double = 1.1) {
         toastWorkItem?.cancel()
         toastSymbol = symbol
         toastLabel = text
@@ -1936,7 +2072,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             self?.notifyState()
         }
         toastWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + durationSec, execute: work)
     }
 
     // MARK: - Smart Playback Pipeline (Probe -> Native AVPlayer or fMP4 HLS Remux / VideoToolbox)
@@ -1982,6 +2118,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                         if info.durationSec > 0 {
                             self.probedDurationSec = info.durationSec
                             self.durationSec = info.durationSec
+                            if self.validateTorBoxDurationIfNeeded(info.durationSec) {
+                                return
+                            }
                         }
                         if !info.audioStreams.isEmpty {
                             let preferFrench = isFrenchAudioPreference(self.config.preferredAudioLang)
@@ -2769,7 +2908,12 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 }
             } else {
                 let rawDur = CMTimeGetSeconds(curItem.duration)
-                if rawDur.isFinite && rawDur > 0 { self.durationSec = rawDur }
+                if rawDur.isFinite && rawDur > 0 {
+                    self.durationSec = rawDur
+                    if self.validateTorBoxDurationIfNeeded(rawDur) {
+                        return
+                    }
+                }
             }
 
             self.isPlaying = self.player.rate > 0.01
@@ -2799,8 +2943,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             self.notifyState()
 
             let secBucket = Int(absSec)
-            if secBucket != lastTickSec {
+            if secBucket != lastTickSec && !self.currentStreamDurationRejected {
                 lastTickSec = secBucket
+                if absSec > 0.5 { self.lastValidPositionSec = absSec }
                 self.emitJson([
                     "type": "tick",
                     "posMs": Int64(absSec * 1000.0),
@@ -3046,8 +3191,11 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     @objc private func onPlaybackEnded() {
-        // Ignore premature end during a remux seek restart
+        // Ignore premature end during a remux seek restart or rejected short TorBox placeholder
         if isUsingRemux && probedDurationSec > 0 && positionSec < probedDurationSec - 15.0 {
+            return
+        }
+        if currentStreamDurationRejected {
             return
         }
         if !endedEmitted {

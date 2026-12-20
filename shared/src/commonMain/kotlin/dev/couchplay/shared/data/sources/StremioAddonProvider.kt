@@ -301,6 +301,8 @@ class StremioAddonProvider(
                 val epTitle = v["title"]?.jsonPrimitive?.contentOrNull
                     ?: v["name"]?.jsonPrimitive?.contentOrNull
                     ?: "Episode $eNum"
+                val epRuntimeMinutes = v["runtime"]?.jsonPrimitive?.contentOrNull
+                    ?.replace(Regex("[^0-9]"), "")?.toIntOrNull()?.takeIf { it > 0 }
                 val ep = Episode(
                     id = epId,
                     season = sNum,
@@ -309,6 +311,7 @@ class StremioAddonProvider(
                     overview = v["overview"]?.jsonPrimitive?.contentOrNull ?: "",
                     thumbnailUrl = v["thumbnail"]?.jsonPrimitive?.contentOrNull,
                     released = v["released"]?.jsonPrimitive?.contentOrNull,
+                    runtimeMinutes = epRuntimeMinutes,
                 )
                 seasonsMap.getOrPut(sNum) { ArrayList() }.add(ep)
             }
@@ -393,7 +396,7 @@ class StremioAddonProvider(
                 .replace(Regex("\\s+"), " ")
                 .trim()
 
-            StreamSource(
+            val candidate = StreamSource(
                 id = "${id}_stream_$idx",
                 providerId = id,
                 providerName = name,
@@ -408,6 +411,7 @@ class StremioAddonProvider(
                 isDirectPlayable = playable,
                 externalSubtitles = subs,
             )
+            candidate.copy(isTorBox = TorBoxProvider.isTorBoxStream(candidate))
         }
     } catch (_: Throwable) {
         emptyList()

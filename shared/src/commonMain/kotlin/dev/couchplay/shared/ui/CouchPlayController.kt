@@ -41,6 +41,7 @@ import dev.couchplay.shared.data.sources.SourceManager
 import dev.couchplay.shared.data.sources.StreamMetadataParser
 import dev.couchplay.shared.data.sources.StremioAddonProvider
 import dev.couchplay.shared.data.sources.TmdbCatalogProvider
+import dev.couchplay.shared.data.sources.TorBoxDurationValidator
 import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.data.storage.SyncRepository
@@ -309,6 +310,7 @@ sealed interface AppDestination {
         val episode: Int,
         val episodeTitle: String,
         val startPositionMs: Long,
+        val expectedRuntimeSec: Int? = null,
     ) : AppDestination
 }
 
@@ -2512,7 +2514,10 @@ class CouchPlayController(
                 if (extras != null && _detailState.value?.item?.canonicalKey() == targetKey) {
                     val curDetail = _detailState.value ?: loaded
                     val updated = curDetail.copy(
-                        item = curDetail.item.copy(tmdbId = curDetail.item.tmdbId ?: extras.tmdbId),
+                        item = curDetail.item.copy(
+                            tmdbId = curDetail.item.tmdbId ?: extras.tmdbId,
+                            runtimeMinutes = curDetail.item.runtimeMinutes ?: extras.runtimeMinutes,
+                        ),
                         castMembers = extras.castMembers.ifEmpty { curDetail.castMembers },
                         collection = extras.collection ?: curDetail.collection,
                         similarItems = extras.similarItems.ifEmpty { curDetail.similarItems },
@@ -3131,9 +3136,28 @@ class CouchPlayController(
         val firstPlayable = maybeProxyStream(rawBest)
         rememberShowStreamPreference(resolvedItem, firstPlayable)
 
-        val fetchedSubs = runCatching {
-            sourceManager.loadExternalSubtitles(sources, resolvedItem, resolvedSeason, resolvedEpisode)
-        }.getOrDefault(emptyList())
+        val (fetchedSubs, expectedRuntimeSec) = kotlinx.coroutines.coroutineScope {
+            val subsDef = async {
+                runCatching {
+                    sourceManager.loadExternalSubtitles(sources, resolvedItem, resolvedSeason, resolvedEpisode)
+                }.getOrDefault(emptyList())
+            }
+            val runtimeDef = async {
+                kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                    runCatching {
+                        tmdbCatalog.resolveExpectedRuntimeSec(
+                            item = resolvedItem,
+                            detail = resolvedDetail,
+                            season = resolvedSeason,
+                            episode = resolvedEpisode,
+                            cloudBaseUrl = cloudBaseUrl.value,
+                            prefs = activeProfileState.value.preferences,
+                        )
+                    }.getOrNull()
+                }
+            }
+            subsDef.await() to runtimeDef.await()
+        }
         if (!isLaunchStillCurrent(reqId)) return
         val subs = SubtitleLanguageFilter.filterAndSortExternalSubtitles(firstPlayable.externalSubtitles + fetchedSubs)
 
@@ -3162,6 +3186,7 @@ class CouchPlayController(
             episode = resolvedEpisode,
             episodeTitle = resolvedEpTitle,
             startPositionMs = savedPos,
+            expectedRuntimeSec = expectedRuntimeSec,
         )
         ensureCastMembersForActivePlayer(resolvedItem, resolvedDetail)
         fetchSegmentsForActivePlayer(resolvedItem, resolvedDetail, firstPlayable, resolvedSeason, resolvedEpisode)
@@ -3176,8 +3201,9 @@ class CouchPlayController(
         episode: Int,
         episodeTitle: String,
         startPositionMs: Long? = null,
+        rememberStream: Boolean = true,
     ) {
-        if (!item.isLiveEvent && !stream.isLive) {
+        if (rememberStream && !item.isLiveEvent && !stream.isLive) {
             rememberShowStreamPreference(item, stream)
         }
         if (!stream.isDirectPlayable) {
@@ -3240,6 +3266,29 @@ class CouchPlayController(
                         if (!it.completed && it.positionMs > 5_000L) it.positionMs else 0L
                     } ?: 0L
                 }
+                val existingRuntimeSec = (_destination.value as? AppDestination.Player)
+                    ?.takeIf {
+                        it.item.canonicalKey() == item.canonicalKey() &&
+                            it.season == season &&
+                            it.episode == episode
+                    }?.expectedRuntimeSec
+                val expectedRuntimeSec = if (stream.isLive || item.isLiveEvent) {
+                    null
+                } else {
+                    existingRuntimeSec ?: kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                        runCatching {
+                            tmdbCatalog.resolveExpectedRuntimeSec(
+                                item = item,
+                                detail = resolvedDetail,
+                                season = season,
+                                episode = episode,
+                                cloudBaseUrl = cloudBaseUrl.value,
+                                prefs = activeProfileState.value.preferences,
+                            )
+                        }.getOrNull()
+                    }
+                }
+                if (reqId != null && !isLaunchStillCurrent(reqId)) return@launch
                 if (reqId != null) {
                     if (!updatePlaybackLaunch(reqId) { st ->
                             st.copy(stage = PlaybackLaunchStage.BUFFERING_VIDEO, qualityLabel = chosenQuality)
@@ -3259,6 +3308,7 @@ class CouchPlayController(
                     episode = episode,
                     episodeTitle = episodeTitle,
                     startPositionMs = pos,
+                    expectedRuntimeSec = expectedRuntimeSec,
                 )
                 ensureCastMembersForActivePlayer(item, resolvedDetail)
                 fetchSegmentsForActivePlayer(item, resolvedDetail, effectiveStream, season, episode)
@@ -3475,10 +3525,33 @@ class CouchPlayController(
         positionMs: Long,
         durationMs: Long,
         streamUrl: String,
+        isTorBoxStream: Boolean = false,
+        expectedRuntimeSec: Int? = null,
     ) {
         // Strict Live Sports isolation: never write progress, cloud backup, or Simkl history for Live Sports
         if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return
         if (durationMs <= 0L) return
+
+        // Strict TorBox placeholder protection: a rejected short/downloading TorBox clip must NEVER
+        // write Continue Watching, trigger 90%-watched completion, or push watched status to Simkl/cloud.
+        val activePlayer = _destination.value as? AppDestination.Player
+        val effectiveIsTorBox = isTorBoxStream || (
+            activePlayer != null && !activePlayer.stream.isLive &&
+                (activePlayer.allStreams.firstOrNull { it.url == streamUrl } ?: activePlayer.stream)
+                    .let { TorBoxProvider.isTorBoxStream(it) }
+            )
+        val effectiveExpectedSec = expectedRuntimeSec
+            ?: activePlayer?.expectedRuntimeSec
+            ?: item.runtimeMinutes?.takeIf { it > 0 }?.times(60)
+        if (effectiveIsTorBox && !TorBoxDurationValidator.validate(
+                isTorBox = true,
+                isLive = false,
+                actualDurationSec = durationMs / 1000.0,
+                expectedRuntimeSec = effectiveExpectedSec,
+            ).valid
+        ) {
+            return
+        }
         val clampedPos = positionMs.coerceIn(0L, durationMs)
         val pct = clampedPos.toFloat() / durationMs.toFloat()
         val reachedThreshold = durationMs >= 30_000L && pct >= 0.90f

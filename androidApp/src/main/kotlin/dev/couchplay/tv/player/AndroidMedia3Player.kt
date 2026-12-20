@@ -138,6 +138,8 @@ import androidx.media3.ui.PlayerView
 import dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand
 import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.data.simkl.SimklCandidate
+import dev.couchplay.shared.data.sources.TorBoxDurationValidator
+import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.model.AudioLanguageFilter
 import dev.couchplay.shared.model.ClassifiedSubtitle
 import dev.couchplay.shared.model.Episode
@@ -187,6 +189,7 @@ import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 private const val PLAYER_LOG_TAG = "AndromedaPlayer"
@@ -288,6 +291,7 @@ fun AndroidMedia3Player(
     episode: Int,
     episodeTitle: String,
     startPositionMs: Long,
+    expectedRuntimeSec: Int? = null,
     playerSettings: PlayerSettings,
     preferredLanguage: String = "en",
     simklConfig: SimklProfileConfig,
@@ -415,6 +419,7 @@ fun AndroidMedia3Player(
     val latestOnSwitchStream by rememberUpdatedState(onSwitchStream)
     val latestNextEpisode by rememberUpdatedState(nextEpisode)
     val latestPlayerSettings by rememberUpdatedState(playerSettings)
+    val latestExpectedRuntimeSec by rememberUpdatedState(expectedRuntimeSec)
     val latestWatchPartySession by rememberUpdatedState(watchPartySession)
     val latestOnWatchPartyMediaReady by rememberUpdatedState(onWatchPartyMediaReady)
     val latestOnWatchPartyUserAction by rememberUpdatedState(onWatchPartyUserAction)
@@ -608,13 +613,33 @@ fun AndroidMedia3Player(
     }
 
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
-    val failedServerIds = remember { mutableSetOf<String>() }
+    val failedServerIds = remember(item.canonicalKey(), season, episode) { mutableSetOf<String>() }
+    val failedServerUrls = remember(item.canonicalKey(), season, episode) { mutableSetOf<String>() }
+    var durationRejectedServerIds by remember(item.canonicalKey(), season, episode) { mutableStateOf<Set<String>>(emptySet()) }
+    val manualOverrideStreamIds = remember(item.canonicalKey(), season, episode) { mutableSetOf<String>() }
+    var validResumePositionMs by remember(item.canonicalKey(), season, episode) {
+        mutableLongStateOf(if (initialIsLive) 0L else startPositionMs.coerceAtLeast(0L))
+    }
     var failedServerCount by remember(item.id, season, episode) { mutableIntStateOf(0) }
     val connectedStreamUrlRef = remember { AtomicReference<String?>(null) }
+    val rejectedCurrentStreamRef = remember { AtomicBoolean(false) }
+    val durationValidatedStreamRef = remember { AtomicReference<String?>(null) }
+    var failoverToastText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(failoverToastText) {
+        if (failoverToastText != null) {
+            delay(3_200L)
+            failoverToastText = null
+        }
+    }
 
     LaunchedEffect(item.id, season, episode) {
         failedServerIds.clear()
+        failedServerUrls.clear()
+        durationRejectedServerIds = emptySet()
+        manualOverrideStreamIds.clear()
         failedServerCount = 0
+        validResumePositionMs = if (initialIsLive) 0L else startPositionMs.coerceAtLeast(0L)
     }
 
     // For Live Sports on Android TV, immediately dismiss the generic PlaybackLoadingOverlay so
@@ -631,7 +656,9 @@ fun AndroidMedia3Player(
         val cur = latestStream
         val playable = latestAllStreams.filter { it.isDirectPlayable && it.url.isNotBlank() }
         if (playable.isEmpty()) return null
-        val untried = playable.filter { it.id != cur.id && it.id !in failedServerIds }
+        val untried = playable.filter {
+            it.id != cur.id && it.id !in failedServerIds && it.url !in failedServerUrls
+        }
         if (untried.isEmpty()) return null
         // On 1080p-only hardware (e.g., Chromecast HD), try non-4K streams first so fallback
         // never wastes time cycling through multiple unplayable 4K streams.
@@ -650,7 +677,7 @@ fun AndroidMedia3Player(
         val curIdx = playable.indexOfFirst { it.id == cur.id }
         for (offset in 1..playable.size) {
             val cand = playable[(curIdx + offset) % playable.size]
-            if (cand.id != cur.id && cand.id !in failedServerIds) return cand
+            if (cand.id != cur.id && cand.id !in failedServerIds && cand.url !in failedServerUrls) return cand
         }
         return untried.firstOrNull()
     }
@@ -667,6 +694,58 @@ fun AndroidMedia3Player(
         } else {
             reason
         }
+    }
+
+    fun validateTorBoxDurationIfReady(durMs: Long): Boolean {
+        if (latestIsLive || durMs <= 0L) return false
+        val checkKey = "${latestStream.id}|${latestStream.url}|$retryAttemptTick"
+        if (durationValidatedStreamRef.get() == checkKey) {
+            return rejectedCurrentStreamRef.get()
+        }
+        durationValidatedStreamRef.set(checkKey)
+        val isTb = TorBoxProvider.isTorBoxStream(latestStream)
+        val check = TorBoxDurationValidator.validate(
+            isTorBox = isTb,
+            isLive = latestIsLive,
+            actualDurationSec = durMs / 1000.0,
+            expectedRuntimeSec = latestExpectedRuntimeSec,
+        )
+        if (check.valid) return false
+
+        rejectedCurrentStreamRef.set(true)
+        durationRejectedServerIds = durationRejectedServerIds + latestStream.id
+        if (latestStream.id in manualOverrideStreamIds) {
+            // Respect explicit manual user choice, but keep watched/progress writes blocked
+            failoverToastText = TorBoxDurationValidator.manualShortClipWarning(strings.isFrench, durMs / 1000.0)
+            return false
+        }
+
+        Log.w(
+            PLAYER_LOG_TAG,
+            "Rejecting TorBox stream=${latestStream.id} duration=${durMs / 1000}s expected=${latestExpectedRuntimeSec}s reason=${check.reason}",
+        )
+        loadedEpisodeKeyRef.set(null)
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        failedServerIds.add(latestStream.id)
+        failedServerUrls.add(latestStream.url)
+        failedServerCount = failedServerIds.size
+        val next = findNextUntriedServer()
+        if (next != null) {
+            failoverToastText = TorBoxDurationValidator.failoverToastMessage(strings.isFrench)
+            latestOnSwitchStream(next, validResumePositionMs)
+        } else {
+            isBuffering = false
+            playerError = buildAllServersFailedMessage(
+                if (strings.isFrench) {
+                    "Les serveurs TorBox sont encore en téléchargement ou invalides."
+                } else {
+                    "All TorBox servers are still downloading or returned invalid clips."
+                },
+            )
+            latestOnFirstFrameRendered()
+        }
+        return true
     }
 
     LaunchedEffect(playerSettings.subtitleStyle, playerViewRef) {
@@ -710,6 +789,8 @@ fun AndroidMedia3Player(
     LaunchedEffect(stream.id, stream.url, externalSubtitles, retryAttemptTick) {
         connectedStreamUrlRef.set(null)
         autoAudioAppliedStreamRef.set(null)
+        rejectedCurrentStreamRef.set(false)
+        durationValidatedStreamRef.set(null)
         hasRenderedFirstFrame = false
         playerError = null
         isBuffering = true
@@ -783,6 +864,7 @@ fun AndroidMedia3Player(
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
+                if (rejectedCurrentStreamRef.get()) return
                 Log.i(PLAYER_LOG_TAG, "First video frame rendered stream=${latestStream.id}")
                 loadedEpisodeKeyRef.set(latestActiveEpisodeKey)
                 hasRenderedFirstFrame = true
@@ -798,13 +880,13 @@ fun AndroidMedia3Player(
                 if (playing && exoPlayer.playbackState == Player.STATE_READY) {
                     scope.launch {
                         delay(120L)
-                        if (exoPlayer.isPlaying) {
+                        if (exoPlayer.isPlaying && !rejectedCurrentStreamRef.get()) {
                             hasRenderedFirstFrame = true
                             latestOnFirstFrameRendered()
                         }
                     }
                 }
-                if (!latestIsLive && !playing && exoPlayer.duration > 0L &&
+                if (!latestIsLive && !playing && !rejectedCurrentStreamRef.get() && exoPlayer.duration > 0L &&
                     loadedEpisodeKeyRef.get() == latestActiveEpisodeKey
                 ) {
                     loadedSaveProgressRef.get()(exoPlayer.currentPosition, exoPlayer.duration, latestStream.url)
@@ -819,6 +901,10 @@ fun AndroidMedia3Player(
                     latestOnWatchPartyLocalBuffering(state == Player.STATE_BUFFERING)
                 }
                 if (state == Player.STATE_READY) {
+                    val readyDur = exoPlayer.duration
+                    if (!latestIsLive && readyDur != C.TIME_UNSET && readyDur > 0L) {
+                        if (validateTorBoxDurationIfReady(readyDur)) return
+                    }
                     loadedEpisodeKeyRef.set(latestActiveEpisodeKey)
                     connectedStreamUrlRef.set(latestStream.url)
                     if (latestWatchPartySession != null && wpMediaReadyReportedRef.compareAndSet(false, true)) {
@@ -864,11 +950,13 @@ fun AndroidMedia3Player(
                             return
                         }
                     } else {
+                        if (rejectedCurrentStreamRef.get()) return
                         val dur = exoPlayer.duration.coerceAtLeast(0L)
-                        if (dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
+                        if (dur > 0L && validateTorBoxDurationIfReady(dur)) return
+                        if (dur > 0L && !rejectedCurrentStreamRef.get() && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
                             loadedSaveProgressRef.get()(dur, dur, latestStream.url)
                         }
-                        if (loadedEpisodeKeyRef.get() == latestActiveEpisodeKey &&
+                        if (!rejectedCurrentStreamRef.get() && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey &&
                             nextEp != null && latestPlayerSettings.autoPlayNext && !latestAutoPlayDismissed
                         ) {
                             autoPlaySecondsLeft = latestPlayerSettings.autoPlayCountdownSec
@@ -997,10 +1085,11 @@ fun AndroidMedia3Player(
                     }
                 }
                 failedServerIds.add(latestStream.id)
+                failedServerUrls.add(latestStream.url)
                 failedServerCount = failedServerIds.size
                 val next = findNextUntriedServer()
                 if (next != null) {
-                    latestOnSwitchStream(next, if (latestIsLive) 0L else currentPosMs.coerceAtLeast(latestStartPositionMs))
+                    latestOnSwitchStream(next, if (latestIsLive) 0L else validResumePositionMs)
                     return
                 }
                 playerError = buildAllServersFailedMessage(
@@ -1014,7 +1103,7 @@ fun AndroidMedia3Player(
         onDispose {
             val pos = exoPlayer.currentPosition
             val dur = exoPlayer.duration
-            if (!latestIsLive && dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
+            if (!latestIsLive && !rejectedCurrentStreamRef.get() && dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
                 loadedSaveProgressRef.get()(pos, dur, latestStream.url)
             }
             loadedEpisodeKeyRef.set(null)
@@ -1090,10 +1179,13 @@ fun AndroidMedia3Player(
             }
 
             // Never emit progress, 90% completion, or AutoPlay Next while transitioning between episodes
+            if (dur > 0L && validateTorBoxDurationIfReady(dur)) continue
             if (loadedEpisodeKeyRef.get() != activeEpisodeKey) continue
 
             if (currentPosMs != pos) currentPosMs = pos
             if (durationMs != dur) durationMs = dur
+            if (rejectedCurrentStreamRef.get()) continue
+            if (pos > 0L) validResumePositionMs = pos
             if (latestWatchPartySession != null && !isApplyingRemoteSyncRef.get()) {
                 latestOnWatchPartyLocalPlaybackState(exoPlayer.isPlaying, pos)
             }
@@ -1183,7 +1275,7 @@ fun AndroidMedia3Player(
         if (wp != null && !isApplyingRemoteSyncRef.get()) {
             latestOnWatchPartyUserAction(exoPlayer.isPlaying, clampedTarget, true)
         }
-        if (dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
+        if (dur > 0L && !rejectedCurrentStreamRef.get() && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
             loadedSaveProgressRef.get()(clampedTarget, dur, latestStream.url)
         }
         seekPreview = SeekPreviewState(
@@ -1892,18 +1984,21 @@ fun AndroidMedia3Player(
                         modifier = Modifier.focusRequester(errorRetryFocus),
                         onClick = {
                             failedServerIds.clear()
+                            failedServerUrls.clear()
+                            durationRejectedServerIds = emptySet()
+                            manualOverrideStreamIds.clear()
                             failedServerCount = 0
                             playerError = null
                             isBuffering = true
                             val firstPlayable = allStreams.firstOrNull { it.isDirectPlayable && it.url.isNotBlank() }
                             if (firstPlayable != null && firstPlayable.id != stream.id) {
-                                latestOnSwitchStream(firstPlayable, if (latestIsLive) 0L else currentPosMs.coerceAtLeast(latestStartPositionMs))
+                                latestOnSwitchStream(firstPlayable, if (latestIsLive) 0L else validResumePositionMs)
                             } else {
                                 retryAttemptTick++
                             }
                         },
                     )
-                    if (allStreams.size > 1) {
+                    if (allStreams.isNotEmpty()) {
                         TvActionButton(
                             label = if (strings.isFrench) "Choisir un serveur" else "Choose Server",
                             primary = false,
@@ -1916,6 +2011,34 @@ fun AndroidMedia3Player(
                         primary = false,
                         compact = true,
                         onClick = onExit,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = failoverToastText != null,
+            enter = if (reduceAnimations) EnterTransition.None else fadeIn(),
+            exit = if (reduceAnimations) ExitTransition.None else fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 28.dp),
+        ) {
+            failoverToastText?.let { msg ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xEB10131C))
+                        .border(1.dp, Color(0x66F5C418), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = msg,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -2336,6 +2459,7 @@ fun AndroidMedia3Player(
                 currentSpeed = currentSpeed,
                 allStreams = allStreams,
                 currentStream = stream,
+                durationRejectedServerIds = durationRejectedServerIds,
                 preferredLanguage = preferredLanguage,
                 detail = detail,
                 currentSeason = season,
@@ -2387,9 +2511,13 @@ fun AndroidMedia3Player(
                     closePlayerSheet()
                 },
                 onSelectStream = { s ->
+                    manualOverrideStreamIds.add(s.id)
+                    failedServerIds.remove(s.id)
+                    failedServerUrls.remove(s.url)
+                    playerError = null
                     onRememberStream(s)
                     closePlayerSheet()
-                    onSwitchStream(s, if (isLiveStream) 0L else exoPlayer.currentPosition)
+                    onSwitchStream(s, if (isLiveStream) 0L else validResumePositionMs)
                 },
                 onSelectEpisode = { ep ->
                     closePlayerSheet()
@@ -2690,6 +2818,7 @@ private fun PlayerSideSheet(
     currentSpeed: Float,
     allStreams: List<StreamSource>,
     currentStream: StreamSource,
+    durationRejectedServerIds: Set<String> = emptySet(),
     preferredLanguage: String = "en",
     detail: MediaDetail?,
     currentSeason: Int,
@@ -3018,8 +3147,10 @@ private fun PlayerSideSheet(
                                 .replace("\r\n", " · ")
                                 .replace("\n", " · ")
                                 .trim()
+                            val isRejectedShort = st.id in durationRejectedServerIds && st.id != currentStream.id
                             val tags = listOfNotNull(
-                                strings.streamInstantTag.takeIf { st.isCached },
+                                (if (strings.isFrench) "⏳ En téléchargement" else "⏳ Downloading").takeIf { isRejectedShort },
+                                strings.streamInstantTag.takeIf { st.isCached && !isRejectedShort },
                                 st.qualityTag.takeIf { it.isNotBlank() },
                                 st.hdrTag.takeIf { it.isNotBlank() },
                                 st.codecTag.takeIf { it.isNotBlank() },

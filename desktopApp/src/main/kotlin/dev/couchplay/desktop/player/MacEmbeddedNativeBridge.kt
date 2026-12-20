@@ -150,6 +150,8 @@ class EmbeddedMacPlayerSession(
         subStyle: SubtitleStyleConfig,
         headers: Map<String, String>,
         isLive: Boolean = false,
+        isTorBox: Boolean = false,
+        expectedRuntimeSec: Int? = null,
         isFrench: Boolean = false,
         accentColorHex: String = "#E50914",
         preferredQuality: String = "1080p",
@@ -181,6 +183,8 @@ class EmbeddedMacPlayerSession(
             put("currentEpisode", currentEpisode)
             put("forceRemux", false)
             put("isLive", isLive)
+            put("isTorBox", isTorBox)
+            put("expectedRuntimeSec", expectedRuntimeSec ?: 0)
             put("isFrench", isFrench)
             put("accentColorHex", accentColorHex)
             put("preferredQuality", preferredQuality)
@@ -234,6 +238,7 @@ class EmbeddedMacPlayerSession(
                         put("sizeTag", st.sizeTag)
                         put("serverGroupKey", st.serverGroupKey)
                         put("forcedSubtitlesLabel", st.forcedSubtitlesLabel)
+                        put("isTorBox", !isLive && dev.couchplay.shared.data.sources.TorBoxProvider.isTorBoxStream(st))
                         put("url", st.url)
                         putJsonObject("headers") {
                             st.headers.forEach { (k, v) -> put(k, v) }

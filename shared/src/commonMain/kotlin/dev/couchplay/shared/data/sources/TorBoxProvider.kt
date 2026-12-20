@@ -23,7 +23,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -167,7 +171,8 @@ class TorBoxProvider(
                                 http = http,
                                 skipManifestCheck = true,
                             ).getStreams(item, season, episode)
-                                .filterNot { isErrorPlaceholderStream(it) }
+                                .map { it.copy(isTorBox = true) }
+                                .filterNot { isErrorPlaceholderStream(it) || isUncachedOrDownloadingTorBoxStream(it) }
                         }.getOrDefault(emptyList())
                     }
                 }
@@ -183,18 +188,36 @@ class TorBoxProvider(
                                 http = http,
                                 skipManifestCheck = true,
                             ).getStreams(item, season, episode)
-                                .filterNot { isErrorPlaceholderStream(it) }
+                                .map { it.copy(isTorBox = true) }
+                                .filterNot { isErrorPlaceholderStream(it) || isUncachedOrDownloadingTorBoxStream(it) }
                         }.getOrDefault(emptyList())
                     }
                 }
                 Triple(cloudDef.await(), torrentioDef.await(), cometDef.await())
             }
 
-            var combined = (cloudStreams + cometStreams + torrentioStreams).distinctBy { it.url }
+            val addonStreams = (cometStreams + torrentioStreams).distinctBy { it.url }
+            val addonHashes = addonStreams.mapNotNull { extractTorrentHash(it) }
+            val cachedHashes = if (addonHashes.isNotEmpty()) {
+                checkHashesCached(cleanKey, addonHashes, http)
+            } else {
+                null
+            }
+            val verifiedAddonStreams = if (cachedHashes != null) {
+                addonStreams.filter { s ->
+                    val h = extractTorrentHash(s)
+                    h == null || h in cachedHashes
+                }
+            } else {
+                addonStreams
+            }
 
-            // Rare niche title fallback: if cached-only endpoints returned nothing, check uncached TorBox streams too
+            var combined = (cloudStreams + verifiedAddonStreams).distinctBy { it.url }
+
+            // Rare niche title fallback: if cached-only endpoints returned nothing, query broader TorBox list
+            // ONLY keeping non-error, non-downloading entries (and confirmed cached when hash check succeeds).
             if (combined.none { it.isDirectPlayable } && hasImdb) {
-                val fallback = runCatching {
+                val rawFallback = runCatching {
                     StremioAddonProvider(
                         id = "${id}_torrentio_all",
                         name = "$name · Torrentio",
@@ -202,12 +225,27 @@ class TorBoxProvider(
                         http = http,
                         skipManifestCheck = true,
                     ).getStreams(item, season, episode)
-                        .filterNot { isErrorPlaceholderStream(it) }
+                        .map { it.copy(isTorBox = true) }
+                        .filterNot { isErrorPlaceholderStream(it) || isUncachedOrDownloadingTorBoxStream(it) }
                 }.getOrDefault(emptyList())
-                combined = (combined + fallback).distinctBy { it.url }
+                val fallbackHashes = rawFallback.mapNotNull { extractTorrentHash(it) }
+                val fallbackCached = if (fallbackHashes.isNotEmpty()) {
+                    checkHashesCached(cleanKey, fallbackHashes, http)
+                } else {
+                    null
+                }
+                val verifiedFallback = if (fallbackCached != null) {
+                    rawFallback.filter { s ->
+                        val h = extractTorrentHash(s)
+                        h != null && h in fallbackCached
+                    }
+                } else {
+                    rawFallback
+                }
+                combined = (combined + verifiedFallback).distinctBy { it.url }
             }
 
-            rankStreams(combined).mapIndexed { idx, s -> StreamMetadataParser.enrichStream(s, idx) }
+            rankStreams(combined).mapIndexed { idx, s -> StreamMetadataParser.enrichStream(s, idx).copy(isTorBox = true) }
         }
 
     private suspend fun fetchPersonalCloudStreams(
@@ -254,6 +292,8 @@ class TorBoxProvider(
                     codecTag = entry.parsed.codecTag,
                     isHls = false,
                     isDirectPlayable = true,
+                    isCached = true,
+                    isTorBox = true,
                     torboxCloudKind = entry.kind.apiSegment,
                     torboxContainerId = entry.containerId,
                     torboxFileId = entry.fileId,
@@ -289,9 +329,17 @@ class TorBoxProvider(
             for (el in dataArr) {
                 val obj = el.jsonObject
                 val containerId = obj["id"]?.jsonPrimitive?.longOrNull ?: continue
-                val finished = obj["download_finished"]?.jsonPrimitive?.booleanOrNull ?: true
-                val state = obj["download_state"]?.jsonPrimitive?.contentOrNull ?: ""
-                if (!finished && !state.equals("cached", ignoreCase = true) && !state.equals("completed", ignoreCase = true)) {
+                val finished = obj["download_finished"]?.jsonPrimitive?.booleanOrNull
+                val cached = obj["cached"]?.jsonPrimitive?.booleanOrNull
+                val state = obj["download_state"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                val isBadState = state.contains("download") ||
+                    state.contains("queued") ||
+                    state.contains("meta") ||
+                    state.contains("stalled") ||
+                    state.contains("checking") ||
+                    state.contains("allocat") ||
+                    state.contains("error")
+                if (isBadState || (finished == false && cached != true && state != "cached" && state != "completed")) {
                     continue
                 }
                 val containerName = obj["name"]?.jsonPrimitive?.contentOrNull ?: ""
@@ -482,6 +530,122 @@ class TorBoxProvider(
             return "$COMET_HOST/$b64"
         }
 
+        private val PAT_TORBOX_TAG = Regex("(?i)\\[TB(?:\\+|\\s|]|⏳|⬇|❌)|\\bTB\\+|\\bTB\\s+download\\b|\\bTorBox\\b")
+        private val PAT_HASH_PRIMARY = Regex("(?i)(?:resolve/torbox/[^/]+/|btih:)([0-9a-f]{40})")
+        private val PAT_HASH_SEGMENT = Regex("(?i)/([0-9a-f]{40})(?:/|\\?|$)")
+
+        fun isTorBoxStream(stream: StreamSource): Boolean {
+            if (stream.isLive) return false
+            if (stream.isTorBox || stream.torboxContainerId > 0L) return true
+            if (stream.providerId.contains("torbox", ignoreCase = true) ||
+                stream.providerName.contains("torbox", ignoreCase = true) ||
+                stream.displayServerName.contains("torbox", ignoreCase = true)
+            ) {
+                return true
+            }
+            val urlLow = stream.url.lowercase()
+            if (urlLow.contains("torbox.app") ||
+                urlLow.contains("torbox.cloud") ||
+                urlLow.contains("/torbox/") ||
+                urlLow.contains("torbox=") ||
+                urlLow.contains("tb-cdn")
+            ) {
+                return true
+            }
+            val meta = "${stream.title} ${stream.description}"
+            return PAT_TORBOX_TAG.containsMatchIn(meta)
+        }
+
+        fun isUncachedOrDownloadingTorBoxStream(stream: StreamSource): Boolean {
+            if (stream.isLive || !isTorBoxStream(stream)) return false
+            val combined = "${stream.providerName} ${stream.title} ${stream.description} ${stream.url}"
+            val lower = combined.lowercase()
+            if (lower.contains("[tb download") ||
+                lower.contains("tb download") ||
+                lower.contains("downloading torrent") ||
+                lower.contains("download to cloud") ||
+                lower.contains("uncached") ||
+                lower.contains("not cached") ||
+                lower.contains("still downloading") ||
+                lower.contains("cached: false")
+            ) {
+                return true
+            }
+            if (lower.contains("downloading") && !lower.contains("cloud cached")) {
+                return true
+            }
+            val hasPendingBadge = combined.contains("⏳") || combined.contains("⬇")
+            val hasCachedBadge = combined.contains("⚡") ||
+                combined.contains("TB+", ignoreCase = true) ||
+                lower.contains("cloud cached")
+            return hasPendingBadge && !hasCachedBadge
+        }
+
+        fun extractTorrentHash(stream: StreamSource): String? {
+            val primary = PAT_HASH_PRIMARY.find(stream.url)?.groupValues?.get(1)
+            if (!primary.isNullOrBlank()) return primary.lowercase()
+            return PAT_HASH_SEGMENT.find(stream.url)?.groupValues?.get(1)?.lowercase()
+        }
+
+        internal fun parseCheckCachedJson(body: String): Set<String>? {
+            return try {
+                val root = sharedJson.parseToJsonElement(body).jsonObject
+                if (root["success"]?.jsonPrimitive?.booleanOrNull == false) return null
+                val data = root["data"] ?: return null
+                when (data) {
+                    is JsonNull -> emptySet()
+                    is JsonObject -> {
+                        val cached = HashSet<String>()
+                        for ((hash, value) in data) {
+                            if (value is JsonNull) continue
+                            val boolVal = (value as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
+                            if (boolVal == false) continue
+                            cached.add(hash.trim().lowercase())
+                        }
+                        cached
+                    }
+                    is JsonArray -> {
+                        val cached = HashSet<String>()
+                        for (el in data) {
+                            val obj = el as? JsonObject ?: continue
+                            val h = obj["hash"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+                            if (!h.isNullOrBlank()) cached.add(h)
+                        }
+                        cached
+                    }
+                    else -> null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        suspend fun checkHashesCached(
+            apiKey: String,
+            hashes: Collection<String>,
+            http: HttpClient = createPlatformHttpClient(),
+        ): Set<String>? = withContext(Dispatchers.Default) {
+            val cleanKey = apiKey.trim()
+            if (cleanKey.isBlank()) return@withContext null
+            val normalized = hashes
+                .map { it.trim().lowercase() }
+                .filter { it.length == 40 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+                .distinct()
+                .take(40)
+            if (normalized.isEmpty()) return@withContext null
+            val url = "$API_BASE/torrents/checkcached?hash=${urlEncode(normalized.joinToString(","))}&format=object&list_files=false"
+            withTimeoutOrNull(3_000L) {
+                runCatching {
+                    val resp = http.get(url) {
+                        header("Accept", "application/json")
+                        header("Authorization", "Bearer $cleanKey")
+                        header("User-Agent", "Andromeda/1.0.0")
+                    }
+                    if (!resp.status.isSuccess()) null else parseCheckCachedJson(resp.bodyAsText())
+                }.getOrNull()
+            }
+        }
+
         fun isErrorPlaceholderStream(stream: StreamSource): Boolean {
             val combined = "${stream.title} ${stream.description} ${stream.url}"
             return combined.contains("failed_access", ignoreCase = true) ||
@@ -493,10 +657,8 @@ class TorBoxProvider(
 
         fun isInstantCachedStream(stream: StreamSource): Boolean {
             if (!stream.isDirectPlayable) return false
+            if (isUncachedOrDownloadingTorBoxStream(stream)) return false
             val combined = "${stream.providerName} ${stream.title} ${stream.description}"
-            if (combined.contains("download", ignoreCase = true) && combined.contains("[TB", ignoreCase = true)) {
-                return false
-            }
             return combined.contains("Cloud", ignoreCase = true) ||
                 combined.contains("TB+", ignoreCase = true) ||
                 combined.contains("⚡") ||
@@ -631,6 +793,7 @@ class TorBoxProvider(
                 .distinctBy { it.url }
                 .sortedWith(
                     compareByDescending<StreamSource> { it.isDirectPlayable }
+                        .thenBy { isUncachedOrDownloadingTorBoxStream(it) }
                         .thenByDescending { isInstantCachedStream(it) }
                         .thenBy { StreamMetadataParser.languagePreferenceRank(it, preferredLanguage) }
                         .thenByDescending { qualityRank(it.qualityTag) }

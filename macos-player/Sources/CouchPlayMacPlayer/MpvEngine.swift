@@ -850,6 +850,20 @@ final class MpvEngine {
         setPaused(false)
     }
 
+    func stopPlayback() {
+        stateLock.lock()
+        guard !destroyed, mpv != nil else {
+            stateLock.unlock()
+            return
+        }
+        hasFileLoaded = false
+        lastObservedPos = 0
+        lastObservedDur = 0
+        lastDispatchedPos = -1
+        stateLock.unlock()
+        sendCommandAsync(["stop"])
+    }
+
     func replayFromStart() {
         stateLock.lock()
         let u = loadedUrl

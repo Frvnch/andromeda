@@ -28,6 +28,7 @@ import dev.couchplay.desktop.player.MacEmbeddedNativeBridge
 import dev.couchplay.desktop.player.WindowsWakeLock
 import dev.couchplay.desktop.updater.DesktopAppUpdater
 import dev.couchplay.shared.data.simkl.SimklMarkStatus
+import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.platform.DesktopFileStore
 import dev.couchplay.shared.platform.DesktopSecureStore
 import dev.couchplay.shared.ui.CouchPlayApp
@@ -202,6 +203,7 @@ fun main(args: Array<String>) {
                         episode = dest.episode,
                         episodeTitle = dest.episodeTitle,
                         startPositionMs = dest.startPositionMs,
+                        expectedRuntimeSec = dest.expectedRuntimeSec,
                         playerSettings = effectivePlayerSettings,
                         preferredLanguage = profileState.preferences.contentLanguage,
                         simklConfig = profileState.simkl,
@@ -226,6 +228,7 @@ fun main(args: Array<String>) {
                         onUpdateSettings = { controller.updatePlayerSettings(it) },
                         onSaveProgress = { pos, dur, url ->
                             if (!dest.item.isLiveEvent && !dest.stream.isLive) {
+                                val matchedStream = dest.allStreams.firstOrNull { it.url == url } ?: dest.stream
                                 controller.saveWatchProgress(
                                     item = dest.item,
                                     season = dest.season,
@@ -234,6 +237,8 @@ fun main(args: Array<String>) {
                                     positionMs = pos,
                                     durationMs = dur,
                                     streamUrl = url,
+                                    isTorBoxStream = TorBoxProvider.isTorBoxStream(matchedStream),
+                                    expectedRuntimeSec = dest.expectedRuntimeSec,
                                 )
                             }
                         },
@@ -247,6 +252,7 @@ fun main(args: Array<String>) {
                                 episode = dest.episode,
                                 episodeTitle = dest.episodeTitle,
                                 startPositionMs = pos,
+                                rememberStream = false,
                             )
                         },
                         onPlayEpisode = { ep ->

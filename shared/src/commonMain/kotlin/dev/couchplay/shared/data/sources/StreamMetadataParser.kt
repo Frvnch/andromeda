@@ -38,14 +38,20 @@ object StreamMetadataParser {
         val combined = "${raw.providerName} ${raw.title} ${raw.description}"
         val lower = combined.lowercase()
 
-        val isCached = raw.isCached ||
-            raw.providerName.contains("Cloud", ignoreCase = true) ||
-            combined.contains("⚡") ||
-            combined.contains("[TB+]") ||
-            combined.contains("TB+", ignoreCase = true) ||
-            combined.contains("TorBox+", ignoreCase = true) ||
-            lower.contains("cached") ||
-            lower.contains("instant")
+        val isTorBox = !raw.isLive && (raw.isTorBox || TorBoxProvider.isTorBoxStream(raw))
+        val isUncachedTb = isTorBox && TorBoxProvider.isUncachedOrDownloadingTorBoxStream(raw)
+        val isCached = if (isUncachedTb) {
+            false
+        } else {
+            raw.isCached ||
+                raw.providerName.contains("Cloud", ignoreCase = true) ||
+                combined.contains("⚡") ||
+                combined.contains("[TB+]") ||
+                combined.contains("TB+", ignoreCase = true) ||
+                combined.contains("TorBox+", ignoreCase = true) ||
+                lower.contains("cached") ||
+                lower.contains("instant")
+        }
 
         val quality = normalizeQuality(raw.qualityTag.ifBlank { extractQuality(combined) })
         val size = raw.sizeTag.ifBlank { extractFileSize(combined) }
@@ -89,6 +95,7 @@ object StreamMetadataParser {
             displayServerName = sourceFamily,
             serverGroupKey = groupKey,
             isCached = isCached,
+            isTorBox = isTorBox,
             audioLanguage = audioLang,
             audioChannels = channels,
             hdrTag = hdr,
@@ -192,7 +199,10 @@ object StreamMetadataParser {
         val enriched = streams.mapIndexed { idx, s ->
             if (s.displayServerName.isBlank()) enrichStream(s, idx) else s
         }
-        val cached = enriched.filter { it.isCached || TorBoxProvider.isInstantCachedStream(it) }.ifEmpty { enriched }
+        val nonDownloading = enriched.filterNot { TorBoxProvider.isUncachedOrDownloadingTorBoxStream(it) }
+            .ifEmpty { enriched }
+        val cached = nonDownloading.filter { it.isCached || TorBoxProvider.isInstantCachedStream(it) }
+            .ifEmpty { nonDownloading }
         val ranked = TorBoxProvider.rankStreams(cached, preferredLanguage = preferredLanguage)
         if (ranked.isEmpty()) return streams.first()
 

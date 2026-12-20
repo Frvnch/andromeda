@@ -184,4 +184,163 @@ class TorBoxProviderTest {
         assertTrue(provider.getCatalogRows().isEmpty())
         assertTrue(provider.getCatalogPage("default", MediaType.MOVIE, null, 0).isEmpty())
     }
+
+    @Test
+    fun tagsOnlyTorBoxStreamsAndDetectsDownloadingEntries() {
+        val tbCloud = StreamSource(
+            id = "tb1",
+            providerId = "src_tb",
+            providerName = "TorBox Cloud",
+            title = "⚡ Cloud · Movie.mkv",
+            url = "https://cdn.torbox.app/dl/abc",
+            isDirectPlayable = true,
+            torboxContainerId = 42L,
+        )
+        val tbAddon = StreamSource(
+            id = "tb2",
+            providerId = "ext_addon",
+            providerName = "Torrentio",
+            title = "[TB+] 4K HDR",
+            url = "https://torrentio.strem.fun/resolve/torbox/key/0123456789abcdef0123456789abcdef01234567/0",
+            isDirectPlayable = true,
+        )
+        val tbDownloading = StreamSource(
+            id = "tb3",
+            providerId = "ext_addon",
+            providerName = "TorBox · Comet",
+            title = "⏳ [TB download] 1080p",
+            description = "Uncached — downloading torrent",
+            url = "https://comet.elfhosted.com/playback/xyz",
+            isDirectPlayable = true,
+        )
+        val jellyfin = StreamSource(
+            id = "jf1",
+            providerId = "src_jf",
+            providerName = "Jellyfin",
+            title = "Home Server 1080p",
+            url = "https://nas.local/video/123",
+            isDirectPlayable = true,
+        )
+        val liveSports = StreamSource(
+            id = "live1",
+            providerId = "src_sports",
+            providerName = "Live Sports",
+            title = "TorBox-named Sports Channel",
+            url = "https://live.example.com/playlist.m3u8",
+            isLive = true,
+            isDirectPlayable = true,
+        )
+
+        assertTrue(TorBoxProvider.isTorBoxStream(tbCloud))
+        assertTrue(TorBoxProvider.isTorBoxStream(tbAddon))
+        assertTrue(TorBoxProvider.isTorBoxStream(tbDownloading))
+        assertFalse(TorBoxProvider.isTorBoxStream(jellyfin))
+        assertFalse(TorBoxProvider.isTorBoxStream(liveSports))
+
+        assertFalse(TorBoxProvider.isUncachedOrDownloadingTorBoxStream(tbCloud))
+        assertFalse(TorBoxProvider.isUncachedOrDownloadingTorBoxStream(tbAddon))
+        assertTrue(TorBoxProvider.isUncachedOrDownloadingTorBoxStream(tbDownloading))
+        assertFalse(TorBoxProvider.isUncachedOrDownloadingTorBoxStream(jellyfin))
+        assertFalse(TorBoxProvider.isInstantCachedStream(tbDownloading))
+
+        assertEquals(
+            "0123456789abcdef0123456789abcdef01234567",
+            TorBoxProvider.extractTorrentHash(tbAddon),
+        )
+        assertEquals(
+            "abcdef0123456789abcdef0123456789abcdef01",
+            TorBoxProvider.extractTorrentHash(
+                StreamSource(
+                    id = "m",
+                    providerId = "tb",
+                    providerName = "TorBox",
+                    title = "Magnet",
+                    url = "magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+                ),
+            ),
+        )
+        assertEquals(null, TorBoxProvider.extractTorrentHash(jellyfin))
+    }
+
+    @Test
+    fun parsesCheckCachedResponsesForObjectArrayEmptyAndFailure() {
+        val objJson = """
+            {
+              "success": true,
+              "data": {
+                "0123456789abcdef0123456789abcdef01234567": {"name": "Movie", "size": 1000},
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": false,
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": null
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            setOf("0123456789abcdef0123456789abcdef01234567"),
+            TorBoxProvider.parseCheckCachedJson(objJson),
+        )
+
+        val arrJson = """
+            {
+              "success": true,
+              "data": [{"hash": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"}]
+            }
+        """.trimIndent()
+        assertEquals(
+            setOf("cccccccccccccccccccccccccccccccccccccccc"),
+            TorBoxProvider.parseCheckCachedJson(arrJson),
+        )
+
+        val emptyJson = """{"success": true, "data": null}"""
+        assertEquals(emptySet(), TorBoxProvider.parseCheckCachedJson(emptyJson))
+
+        val failedJson = """{"success": false, "error": "BAD_TOKEN"}"""
+        assertEquals(null, TorBoxProvider.parseCheckCachedJson(failedJson))
+    }
+
+    @Test
+    fun validatesTorBoxDurationsStrictlyWithoutAffectingNonTorBoxOrLive() {
+        // 30s placeholder clip rejected for movie, TV episode, and missing-runtime VOD
+        assertFalse(
+            TorBoxDurationValidator.validate(true, false, 30.0, 7200).valid,
+        )
+        assertFalse(
+            TorBoxDurationValidator.validate(true, false, 30.0, 2700).valid,
+        )
+        assertFalse(
+            TorBoxDurationValidator.validate(true, false, 30.0, null).valid,
+        )
+        // Too short (<0.55x) and too long (>2.2x) rejected
+        assertFalse(
+            TorBoxDurationValidator.validate(true, false, 3000.0, 7200).valid,
+        )
+        assertFalse(
+            TorBoxDurationValidator.validate(true, false, 16500.0, 7200).valid,
+        )
+        // Generous tolerances allowed (director's cut 1.33x, double episode 2.0x, 5-min short)
+        assertTrue(
+            TorBoxDurationValidator.validate(true, false, 9600.0, 7200).valid,
+        )
+        assertTrue(
+            TorBoxDurationValidator.validate(true, false, 5400.0, 2700).valid,
+        )
+        assertTrue(
+            TorBoxDurationValidator.validate(true, false, 300.0, 300).valid,
+        )
+        // Non-TorBox, Live Sports, and invalid/unset durations ALWAYS pass
+        assertTrue(
+            TorBoxDurationValidator.validate(false, false, 30.0, 7200).valid,
+        )
+        assertTrue(
+            TorBoxDurationValidator.validate(true, true, 30.0, 7200).valid,
+        )
+        assertTrue(
+            TorBoxDurationValidator.validate(true, false, 0.0, 7200).valid,
+        )
+        assertTrue(
+            TorBoxDurationValidator.validate(true, false, Double.NaN, 7200).valid,
+        )
+        assertTrue(
+            TorBoxDurationValidator.validate(true, false, Double.POSITIVE_INFINITY, 7200).valid,
+        )
+    }
 }

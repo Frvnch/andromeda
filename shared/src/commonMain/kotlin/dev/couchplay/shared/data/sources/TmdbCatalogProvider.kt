@@ -296,6 +296,7 @@ class TmdbCatalogProvider(
 
     data class DetailExtrasResult(
         val tmdbId: String? = null,
+        val runtimeMinutes: Int? = null,
         val castMembers: List<CastMember> = emptyList(),
         val collection: MovieCollectionInfo? = null,
         val similarItems: List<MediaItem> = emptyList(),
@@ -313,6 +314,8 @@ class TmdbCatalogProvider(
     private val collectionCache = HashMap<String, MovieCollectionInfo>()
     private val personCacheMutex = Mutex()
     private val personFilmographyCache = HashMap<String, PersonFilmography>()
+    private val expectedRuntimeCacheMutex = Mutex()
+    private val expectedRuntimeCache = HashMap<String, Int>()
 
     suspend fun clearLanguageCaches() {
         brandFallbackCacheMutex.withLock { brandFallbackCatalogCache.clear() }
@@ -2042,14 +2045,114 @@ class TmdbCatalogProvider(
             emptyList()
         }
 
+        val runtimeMinutes = if (item.type == MediaType.SERIES) {
+            val epRunTimes = detailObj["episode_run_time"]?.jsonArray
+                ?.mapNotNull { it.jsonPrimitive.intOrNull?.takeIf { m -> m > 0 } }
+                .orEmpty()
+            if (epRunTimes.isNotEmpty()) {
+                epRunTimes.average().toInt().takeIf { it > 0 }
+            } else {
+                detailObj["last_episode_to_air"]?.jsonObject
+                    ?.get("runtime")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            }
+        } else {
+            detailObj["runtime"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+        }
+
         val result = DetailExtrasResult(
             tmdbId = tmdbId,
+            runtimeMinutes = runtimeMinutes,
             castMembers = castMembers,
             collection = collectionInfo,
             similarItems = ratedSimilar,
         )
         detailExtrasCacheMutex.withLock { detailExtrasCache[cacheKey] = result }
         result
+    }
+
+    /**
+     * Resolves expected VOD runtime in seconds using already-loaded metadata first, then
+     * TMDB movie / episode / show runtime endpoints with in-memory caching.
+     * Returns null for Live Sports or when TMDB metadata is unavailable.
+     */
+    suspend fun resolveExpectedRuntimeSec(
+        item: MediaItem,
+        detail: MediaDetail?,
+        season: Int,
+        episode: Int,
+        cloudBaseUrl: String,
+        prefs: UserPreferences,
+    ): Int? = withContext(Dispatchers.Default) {
+        if (item.isLiveEvent) return@withContext null
+
+        val isSeries = item.type == MediaType.SERIES
+        if (!isSeries) {
+            (detail?.item?.runtimeMinutes ?: item.runtimeMinutes)?.takeIf { it > 0 }?.let {
+                return@withContext it * 60
+            }
+        } else if (season > 0 && episode > 0) {
+            detail?.seasons
+                ?.firstOrNull { it.number == season }
+                ?.episodes
+                ?.firstOrNull { it.episode == episode }
+                ?.runtimeMinutes
+                ?.takeIf { it > 0 }
+                ?.let { return@withContext it * 60 }
+        }
+
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl).ifBlank {
+            CloudAccountClient.DEFAULT_CLOUD_BASE_URL
+        }
+        if (base.isNotBlank()) {
+            val lang = prefs.tmdbLanguageTag()
+            val tmdbId = resolveNumericTmdbId(base, detail?.item ?: item, lang)
+            if (!tmdbId.isNullOrBlank()) {
+                if (!isSeries) {
+                    val mKey = "movie:$tmdbId"
+                    expectedRuntimeCacheMutex.withLock { expectedRuntimeCache[mKey] }?.let {
+                        return@withContext it * 60
+                    }
+                    val obj = fetchTmdbJsonObject("$base/v1/tmdb/movie/$tmdbId?language=en-US")
+                    val mins = obj?.get("runtime")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                    if (mins != null) {
+                        expectedRuntimeCacheMutex.withLock { expectedRuntimeCache[mKey] = mins }
+                        return@withContext mins * 60
+                    }
+                } else {
+                    if (season > 0 && episode > 0) {
+                        val epKey = "tv:$tmdbId:S${season}E${episode}"
+                        expectedRuntimeCacheMutex.withLock { expectedRuntimeCache[epKey] }?.let {
+                            return@withContext it * 60
+                        }
+                        val epObj = fetchTmdbJsonObject(
+                            "$base/v1/tmdb/tv/$tmdbId/season/$season/episode/$episode?language=en-US",
+                        )
+                        val epMins = epObj?.get("runtime")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                        if (epMins != null) {
+                            expectedRuntimeCacheMutex.withLock { expectedRuntimeCache[epKey] = epMins }
+                            return@withContext epMins * 60
+                        }
+                    }
+                    val showKey = "tv_show:$tmdbId"
+                    expectedRuntimeCacheMutex.withLock { expectedRuntimeCache[showKey] }?.let {
+                        return@withContext it * 60
+                    }
+                    val showObj = fetchTmdbJsonObject("$base/v1/tmdb/tv/$tmdbId?language=en-US")
+                    val runTimes = showObj?.get("episode_run_time")?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.intOrNull?.takeIf { m -> m > 0 } }
+                        .orEmpty()
+                    val showMins = runTimes.firstOrNull()
+                        ?: showObj?.get("last_episode_to_air")?.jsonObject
+                            ?.get("runtime")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                    if (showMins != null) {
+                        expectedRuntimeCacheMutex.withLock { expectedRuntimeCache[showKey] = showMins }
+                        return@withContext showMins * 60
+                    }
+                }
+            }
+        }
+
+        (detail?.item?.runtimeMinutes ?: item.runtimeMinutes)?.takeIf { it > 0 }?.times(60)
     }
 
     /**

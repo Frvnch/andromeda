@@ -218,7 +218,21 @@ class SourceManager(
         val combined = providers.map { p ->
             async { runCatching { p.getStreams(resolvedItem, season, episode) }.getOrDefault(emptyList()) }
         }.awaitAll().flatten()
-        TorBoxProvider.rankStreams(combined)
+        val tagged = combined.map { s ->
+            if (s.isLive) s else s.copy(isTorBox = TorBoxProvider.isTorBoxStream(s))
+        }
+        val noErrors = tagged.filterNot { TorBoxProvider.isErrorPlaceholderStream(it) }
+        val nonDownloadingDirect = noErrors.filter {
+            it.isDirectPlayable && !TorBoxProvider.isUncachedOrDownloadingTorBoxStream(it)
+        }
+        val filtered = if (nonDownloadingDirect.isNotEmpty()) {
+            noErrors.filterNot { TorBoxProvider.isUncachedOrDownloadingTorBoxStream(it) }
+        } else {
+            noErrors.map { s ->
+                if (TorBoxProvider.isUncachedOrDownloadingTorBoxStream(s)) s.copy(isCached = false) else s
+            }
+        }
+        TorBoxProvider.rankStreams(filtered)
     }
 
     suspend fun loadExternalSubtitles(

@@ -28,6 +28,8 @@ import dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand
 import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
+import dev.couchplay.shared.data.sources.TorBoxDurationValidator
+import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
@@ -64,6 +66,7 @@ fun DesktopPlayerScreen(
     episode: Int,
     episodeTitle: String,
     startPositionMs: Long,
+    expectedRuntimeSec: Int? = null,
     playerSettings: PlayerSettings,
     preferredLanguage: String = "en",
     simklConfig: SimklProfileConfig,
@@ -103,6 +106,7 @@ fun DesktopPlayerScreen(
             episode = episode,
             episodeTitle = episodeTitle,
             startPositionMs = startPositionMs,
+            expectedRuntimeSec = expectedRuntimeSec,
             playerSettings = playerSettings,
             preferredLanguage = preferredLanguage,
             simklConfig = simklConfig,
@@ -155,7 +159,18 @@ fun DesktopPlayerScreen(
     var episodeSwitchInProgress by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
     var exitProgressSaved by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
     var activeStreamUrl by remember(stream.id, stream.url) { mutableStateOf(stream.url) }
+    var activeStream by remember(stream.id, stream.url) { mutableStateOf(stream) }
     var embedFailedMsg by remember { mutableStateOf<String?>(null) }
+
+    fun isCurrentDurationValid(durMs: Long): Boolean {
+        if (isLiveStream || durMs <= 0L) return true
+        return TorBoxDurationValidator.validate(
+            isTorBox = TorBoxProvider.isTorBoxStream(activeStream),
+            isLive = isLiveStream,
+            actualDurationSec = durMs / 1000.0,
+            expectedRuntimeSec = expectedRuntimeSec,
+        ).valid
+    }
 
     var simklTriggered by remember(stream.id, season, episode) { mutableStateOf(false) }
     var autoWatched90Triggered by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
@@ -182,7 +197,7 @@ fun DesktopPlayerScreen(
         autoPlayVisible = false
         autoPlayDismissed = true
         simklPillVisible = false
-        if (!exitProgressSaved && !isLiveStream && mediaReadyForEpisode && durationMs > 0L) {
+        if (!exitProgressSaved && !isLiveStream && mediaReadyForEpisode && durationMs > 0L && isCurrentDurationValid(durationMs)) {
             exitProgressSaved = true
             episodeSaveProgress(currentPosMs, durationMs, activeStreamUrl)
         }
@@ -221,6 +236,8 @@ fun DesktopPlayerScreen(
                 }
                 // Live streams completely bypass VOD progress saves, 90% auto-watched, Simkl, and AutoPlay Next.
                 if (isLiveStream || !mediaReadyForEpisode || durMs <= 0L) return
+                // Rejected TorBox placeholder clips never save progress, trigger 90% watched, Simkl, or AutoPlay Next.
+                if (!isCurrentDurationValid(durMs)) return
 
                 if (playing) {
                     accumulatedPlayMs += 1000L
@@ -287,19 +304,20 @@ fun DesktopPlayerScreen(
 
             override fun onEnded() {
                 if (episodeSwitchInProgress) return
-                if (!isLiveStream && mediaReadyForEpisode && durationMs > 0L) {
+                val validDuration = isCurrentDurationValid(durationMs)
+                if (!isLiveStream && mediaReadyForEpisode && durationMs > 0L && validDuration) {
                     autoWatched90Triggered = true
                     episodeSaveProgress(durationMs, durationMs, activeStreamUrl)
                 }
                 val upNext = latestNextEpisode
-                if (!isLiveStream && mediaReadyForEpisode && upNext != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
+                if (!isLiveStream && mediaReadyForEpisode && validDuration && upNext != null && playerSettings.autoPlayNext && !autoPlayDismissed) {
                     autoPlaySecondsLeft = playerSettings.autoPlayCountdownSec
                     autoPlayVisible = true
                 }
             }
 
             override fun onClosed() {
-                if (!exitProgressSaved && !isLiveStream && mediaReadyForEpisode && durationMs > 0L) {
+                if (!exitProgressSaved && !isLiveStream && mediaReadyForEpisode && durationMs > 0L && isCurrentDurationValid(durationMs)) {
                     exitProgressSaved = true
                     episodeSaveProgress(currentPosMs, durationMs, activeStreamUrl)
                 }
@@ -356,6 +374,7 @@ fun DesktopPlayerScreen(
 
             override fun onActiveStreamChanged(streamId: String) {
                 allStreams.firstOrNull { it.id == streamId }?.let {
+                    activeStream = it
                     activeStreamUrl = it.url
                     onRememberStream(it)
                 }
@@ -543,6 +562,8 @@ fun DesktopPlayerScreen(
             subStyle = playerSettings.subtitleStyle,
             headers = stream.headers,
             isLive = isLiveStream,
+            isTorBox = !isLiveStream && TorBoxProvider.isTorBoxStream(stream),
+            expectedRuntimeSec = expectedRuntimeSec,
             isFrench = strings.isFrench,
             accentColorHex = playerSettings.accentColorHex,
             preferredQuality = playerSettings.preferredQuality,
@@ -556,7 +577,7 @@ fun DesktopPlayerScreen(
             onFirstFrameRendered()
         }
         onDispose {
-            if (!exitProgressSaved && !isLiveStream && mediaReadyForEpisode && durationMs > 0L) {
+            if (!exitProgressSaved && !isLiveStream && mediaReadyForEpisode && durationMs > 0L && isCurrentDurationValid(durationMs)) {
                 exitProgressSaved = true
                 episodeSaveProgress(currentPosMs, durationMs, activeStreamUrl)
             }

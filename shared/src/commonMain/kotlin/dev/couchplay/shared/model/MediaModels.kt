@@ -194,6 +194,7 @@ data class StreamSource(
     val torboxCloudKind: String = "",
     val torboxContainerId: Long = 0L,
     val torboxFileId: Long = 0L,
+    val isTorBox: Boolean = false,
 )
 
 @Serializable
