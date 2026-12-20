@@ -300,6 +300,15 @@ sealed interface AppDestination {
         val title: String,
         val returnToDetail: Boolean,
     ) : AppDestination
+    data class WatchPartyLobby(
+        val item: MediaItem,
+        val detail: MediaDetail?,
+        val stream: StreamSource,
+        val allStreams: List<StreamSource>,
+        val season: Int,
+        val episode: Int,
+        val episodeTitle: String,
+    ) : AppDestination
     data class Player(
         val item: MediaItem,
         val detail: MediaDetail?,
@@ -479,12 +488,6 @@ class CouchPlayController(
     val appNotifications: StateFlow<List<AppNotificationItem>> = _appNotifications.asStateFlow()
     private var appNotificationsJob: Job? = null
     private var lastAppNotifRefreshMs: Long = 0L
-    private var funPickSeed: Long = currentTimeMillis()
-    private var funPickGeneration: Int = 0
-    private val recentFunPickKeys = ArrayDeque<String>()
-    private var currentFunPicks: List<MediaItem> = emptyList()
-    private var currentFunPickDayIso: String = ""
-    private var funPickDiscoverPool: List<MediaItem> = emptyList()
 
     private val _playerSegments = MutableStateFlow<List<MediaSegment>>(emptyList())
     val playerSegments: StateFlow<List<MediaSegment>> = _playerSegments.asStateFlow()
@@ -714,6 +717,7 @@ class CouchPlayController(
         is AppDestination.Person -> "person_${dest.personId}"
         is AppDestination.EpisodeRatings -> "episode_ratings_${dest.detail.item.canonicalKey()}"
         is AppDestination.Trailer -> "trailer_${dest.youtubeId}"
+        is AppDestination.WatchPartyLobby -> "wp_lobby_${dest.item.canonicalKey()}"
         is AppDestination.Player -> "player_${dest.item.canonicalKey()}"
     }
 
@@ -3394,6 +3398,10 @@ class CouchPlayController(
             cancelPlaybackLaunch()
             return true
         }
+        if (_destination.value is AppDestination.WatchPartyLobby) {
+            endOrLeaveWatchParty()
+            return true
+        }
         if (_onboardingUi.value.active) {
             if (!_onboardingUi.value.isFirstLaunch && !_onboardingUi.value.loggedOut) {
                 cancelOnboarding()
@@ -3401,6 +3409,10 @@ class CouchPlayController(
             return true
         }
         return when (val cur = _destination.value) {
+            is AppDestination.WatchPartyLobby -> {
+                endOrLeaveWatchParty()
+                true
+            }
             is AppDestination.Player -> {
                 if (_watchPartySession.value != null) {
                     endOrLeaveWatchParty()
@@ -6031,7 +6043,10 @@ class CouchPlayController(
 
         scope.launch {
             val activePlayer = _destination.value as? AppDestination.Player
-            val resolvedStream: StreamSource? = if (activePlayer != null && activePlayer.item.canonicalKey() == item.canonicalKey()) {
+            val alreadyInPlayer = activePlayer != null && activePlayer.item.canonicalKey() == item.canonicalKey()
+            val candidateStreams: List<StreamSource>
+            val resolvedStream: StreamSource? = if (alreadyInPlayer) {
+                candidateStreams = activePlayer!!.allStreams.ifEmpty { listOf(activePlayer.stream) }
                 activePlayer.stream
             } else {
                 val streams = runCatching {
@@ -6044,6 +6059,7 @@ class CouchPlayController(
                     )
                     TorBoxProvider.rankStreams(raw, preferredLanguage = preferredLang)
                 }.getOrDefault(emptyList())
+                candidateStreams = streams
                 streams.firstOrNull { !it.url.isNullOrBlank() }
             }
 
@@ -6062,6 +6078,7 @@ class CouchPlayController(
                 return@launch
             }
 
+            val startInLobby = !alreadyInPlayer
             val res = watchPartyClient.createRoom(
                 rawBaseUrl = base,
                 sessionToken = token,
@@ -6078,7 +6095,8 @@ class CouchPlayController(
                 streamTitle = resolvedStream?.title.orEmpty(),
                 allowGuestControls = allowGuestControls,
                 allowAccountMembers = allowAccountMembers,
-                positionSec = (watchPartyLastPosMs / 1000.0).coerceAtLeast(0.0),
+                positionSec = if (alreadyInPlayer) (watchPartyLastPosMs / 1000.0).coerceAtLeast(0.0) else 0.0,
+                startInLobby = startInLobby,
             )
             if (!res.success || res.roomCode.isBlank()) {
                 onResult(res)
@@ -6086,11 +6104,12 @@ class CouchPlayController(
             }
 
             val nowLocal = currentTimeMillis()
-            val startPosMs = if (activePlayer != null && activePlayer.item.canonicalKey() == item.canonicalKey()) {
+            val startPosMs = if (alreadyInPlayer) {
                 watchPartyLastPosMs.coerceAtLeast(0L)
             } else {
                 0L
             }
+            val effectivePhase = if (startInLobby) "lobby" else "playing"
             val session = dev.couchplay.shared.data.cloud.WatchPartySession(
                 roomCode = res.roomCode,
                 wsToken = res.wsToken,
@@ -6112,6 +6131,7 @@ class CouchPlayController(
                 allowGuestControls = res.allowGuestControls,
                 allowAccountMembers = res.allowAccountMembers,
                 expiresAt = res.expiresAt,
+                phase = effectivePhase,
                 participants = listOf(
                     dev.couchplay.shared.data.cloud.WatchPartyParticipant(
                         id = profile.id,
@@ -6120,7 +6140,7 @@ class CouchPlayController(
                         isGuest = false,
                     ),
                 ),
-                remoteIsPlaying = true,
+                remoteIsPlaying = !startInLobby,
                 remotePositionSec = (startPosMs / 1000.0).coerceAtLeast(0.0),
                 lastRemoteSyncMs = nowLocal,
                 playbackRate = 1.0,
@@ -6134,26 +6154,85 @@ class CouchPlayController(
             watchPartyHasRttClockSample = false
             watchPartyClockOffsetMs = 0L
             watchPartyActiveBaseUrl = base
-            watchPartyMediaReady = (activePlayer != null && activePlayer.item.canonicalKey() == item.canonicalKey())
+            watchPartyMediaReady = alreadyInPlayer
             _watchPartySession.value = session
             connectWatchPartySocket(base, session)
 
-            if (activePlayer == null || activePlayer.item.canonicalKey() != item.canonicalKey()) {
-                _destination.value = AppDestination.Player(
+            if (startInLobby) {
+                _destination.value = AppDestination.WatchPartyLobby(
                     item = item,
                     detail = detail,
                     stream = resolvedStream!!,
-                    allStreams = listOf(resolvedStream),
-                    externalSubtitles = emptyList(),
+                    allStreams = candidateStreams.ifEmpty { listOf(resolvedStream) },
                     season = season,
                     episode = episode,
                     episodeTitle = episodeTitle,
-                    startPositionMs = 0L,
                 )
-                ensureCastMembersForActivePlayer(item, detail)
             }
             onResult(res)
         }
+    }
+
+    fun startWatchPartyShowFromLobby() {
+        val cur = _watchPartySession.value ?: return
+        if (!cur.isHost) return
+        val lobby = _destination.value as? AppDestination.WatchPartyLobby ?: return
+        val nowLocal = currentTimeMillis()
+        _watchPartySession.value = cur.copy(
+            phase = "playing",
+            remoteIsPlaying = true,
+            remotePositionSec = 0.0,
+            lastRemoteSyncMs = nowLocal,
+            remoteUpdatedAtMs = nowLocal + watchPartyClockOffsetMs,
+        )
+        scope.launch {
+            watchPartySocket?.sendStartShow(0.0)
+        }
+        transitionWatchPartyLobbyToPlayer(lobby, startPositionMs = 0L)
+    }
+
+    fun sendWatchPartyChatMessage(rawText: String) {
+        val cur = _watchPartySession.value ?: return
+        val clean = rawText.replace(Regex("\\s+"), " ").trim().take(300)
+        if (clean.isBlank()) return
+        val msgId = "msg_${currentTimeMillis()}_${randomShortId()}"
+        val nowLocal = currentTimeMillis()
+        val optimistic = dev.couchplay.shared.data.cloud.WatchPartyChatMessage(
+            id = msgId,
+            senderId = activeProfileState.value.profile.id,
+            senderName = cur.displayName.ifBlank { activeProfileState.value.profile.name },
+            isHost = cur.isHost,
+            isSystem = false,
+            text = clean,
+            sentAt = nowLocal,
+        )
+        val merged = (cur.chatMessages + optimistic).distinctBy { it.id }.takeLast(100)
+        _watchPartySession.value = cur.copy(chatMessages = merged)
+        scope.launch {
+            watchPartySocket?.sendChat(clean, msgId)
+        }
+    }
+
+    private fun transitionWatchPartyLobbyToPlayer(
+        lobby: AppDestination.WatchPartyLobby,
+        startPositionMs: Long,
+    ) {
+        if (_destination.value !is AppDestination.WatchPartyLobby) return
+        watchPartyMediaReady = false
+        watchPartyLastPosMs = startPositionMs.coerceAtLeast(0L)
+        watchPartyLastPlaying = true
+        _destination.value = AppDestination.Player(
+            item = lobby.item,
+            detail = lobby.detail,
+            stream = lobby.stream,
+            allStreams = lobby.allStreams.ifEmpty { listOf(lobby.stream) },
+            externalSubtitles = emptyList(),
+            season = lobby.season,
+            episode = lobby.episode,
+            episodeTitle = lobby.episodeTitle,
+            startPositionMs = startPositionMs.coerceAtLeast(0L),
+        )
+        ensureCastMembersForActivePlayer(lobby.item, lobby.detail)
     }
 
     fun joinWatchPartyAsGuest(
@@ -6237,17 +6316,29 @@ class CouchPlayController(
             providerId = "watch_party",
             providerName = "Watch Party",
         )
-        _destination.value = AppDestination.Player(
-            item = item,
-            detail = null,
-            stream = stream,
-            allStreams = listOf(stream),
-            externalSubtitles = emptyList(),
-            season = session.season,
-            episode = session.episode,
-            episodeTitle = session.episodeTitle,
-            startPositionMs = projectedStartMs,
-        )
+        if (session.isLobby) {
+            _destination.value = AppDestination.WatchPartyLobby(
+                item = item,
+                detail = null,
+                stream = stream,
+                allStreams = listOf(stream),
+                season = session.season,
+                episode = session.episode,
+                episodeTitle = session.episodeTitle,
+            )
+        } else {
+            _destination.value = AppDestination.Player(
+                item = item,
+                detail = null,
+                stream = stream,
+                allStreams = listOf(stream),
+                externalSubtitles = emptyList(),
+                season = session.season,
+                episode = session.episode,
+                episodeTitle = session.episodeTitle,
+                startPositionMs = projectedStartMs,
+            )
+        }
     }
 
     private fun recordWatchPartyClockSample(serverNowMs: Long, clientSentAtMs: Long?) {
@@ -6304,18 +6395,41 @@ class CouchPlayController(
                 },
                 onStateMessage = { msg ->
                     val cur = _watchPartySession.value ?: return@connectRoomWebSocket
+                    if (msg.type == "chat") {
+                        val incoming = msg.chatMessage ?: return@connectRoomWebSocket
+                        val merged = (cur.chatMessages + incoming).distinctBy { it.id }.takeLast(100)
+                        _watchPartySession.value = cur.copy(
+                            connected = true,
+                            chatMessages = merged,
+                        )
+                        return@connectRoomWebSocket
+                    }
+
                     val localNow = currentTimeMillis()
                     val msgRev = msg.revision ?: 0L
                     if (msg.type == "sync" && msgRev > 0L && msgRev < watchPartyLastRevision) {
                         return@connectRoomWebSocket
                     }
-                    if (msgRev > watchPartyLastRevision || msg.type == "state") {
+                    if (msgRev > watchPartyLastRevision || msg.type == "state" || msg.type == "show_started") {
                         if (msgRev > 0L) watchPartyLastRevision = msgRev
                     }
 
+                    val mergedChat = if (msg.chatMessages != null) {
+                        val byId = LinkedHashMap<String, dev.couchplay.shared.data.cloud.WatchPartyChatMessage>()
+                        msg.chatMessages.forEach { byId[it.id] = it }
+                        cur.chatMessages.forEach { if (!byId.containsKey(it.id)) byId[it.id] = it }
+                        byId.values.sortedBy { it.sentAt }.takeLast(100)
+                    } else {
+                        cur.chatMessages
+                    }
+                    val nextPhase = when {
+                        msg.type == "show_started" -> "playing"
+                        !msg.phase.isNullOrBlank() -> msg.phase
+                        else -> cur.phase
+                    }
                     val nextBuf = if (msg.clearBuffering) null else (msg.bufferingBy ?: cur.bufferingBy)
                     val nextRate = msg.playbackRate?.takeIf { it > 0.0 } ?: cur.playbackRate
-                    val nextPlaying = (msg.isPlaying ?: cur.remoteIsPlaying) && nextBuf.isNullOrBlank()
+                    val nextPlaying = nextPhase != "lobby" && (msg.isPlaying ?: cur.remoteIsPlaying) && nextBuf.isNullOrBlank()
                     val nextUpdatedAtMs = msg.updatedAtMs?.takeIf { it > 0L }
                         ?: msg.serverNowMs?.takeIf { it > 0L }
                         ?: (localNow + watchPartyClockOffsetMs)
@@ -6329,10 +6443,12 @@ class CouchPlayController(
 
                     _watchPartySession.value = cur.copy(
                         connected = true,
+                        phase = nextPhase,
                         participants = msg.participants ?: cur.participants,
+                        chatMessages = mergedChat,
                         bufferingBy = nextBuf,
                         allowGuestControls = msg.allowGuestControls ?: cur.allowGuestControls,
-                        remoteIsPlaying = msg.isPlaying ?: cur.remoteIsPlaying,
+                        remoteIsPlaying = if (nextPhase == "lobby") false else (msg.isPlaying ?: cur.remoteIsPlaying),
                         remotePositionSec = rawPosSec.coerceAtLeast(0.0),
                         lastRemoteSyncMs = localNow,
                         playbackRate = nextRate,
@@ -6342,7 +6458,14 @@ class CouchPlayController(
                         serverClockOffsetMs = watchPartyClockOffsetMs,
                     )
 
-                    if (msg.isPlaying != null || msg.positionSec != null) {
+                    val activeLobby = _destination.value as? AppDestination.WatchPartyLobby
+                    if (activeLobby != null && (msg.type == "show_started" || nextPhase == "playing")) {
+                        val startMs = (projectedSec * 1000.0).toLong().coerceAtLeast(0L)
+                        transitionWatchPartyLobbyToPlayer(activeLobby, startPositionMs = startMs)
+                        return@connectRoomWebSocket
+                    }
+
+                    if (nextPhase != "lobby" && (msg.isPlaying != null || msg.positionSec != null)) {
                         val localPosSec = watchPartyLastPosMs / 1000.0
                         val driftSec = kotlin.math.abs(projectedSec - localPosSec)
                         val shouldSeek = msg.forceSeek || driftSec > 1.75
@@ -6577,9 +6700,16 @@ class CouchPlayController(
         watchPartyApplyingRemoteUntilMs = 0L
         watchPartySocket?.close()
         watchPartySocket = null
+        val prevDest = _destination.value
         _watchPartySession.value = null
-        if (_destination.value is AppDestination.Player) {
-            _destination.value = AppDestination.Browse
+        when (prevDest) {
+            is AppDestination.WatchPartyLobby -> {
+                _destination.value = if (wasGuest) AppDestination.Browse else AppDestination.Detail(prevDest.item)
+            }
+            is AppDestination.Player -> {
+                _destination.value = AppDestination.Browse
+            }
+            else -> Unit
         }
         if (showEndedMessage) {
             _statusBanner.value = if (isUiFrench()) {
@@ -6624,22 +6754,15 @@ class CouchPlayController(
         }
     }
 
-    fun reshuffleFunPicks() {
-        funPickSeed = currentTimeMillis() xor (funPickSeed * 6364136223846793005L + 1442695040888963407L)
-        funPickGeneration++
-        refreshAppNotifications(force = true, rotateFunPicks = true)
-    }
-
     /**
      * Rebuilds the unified, per-profile deduplicated Notification Center feed (instant, silent dot-only;
      * no sound, no pop-ups, completely paused during active video playback):
      * 1. New Episodes — strictly from Simkl / currently watching shows
      * 2. New Film Releases — strictly from Simkl watchlist movies
-     * 3. Watch Party — ready hook for Prompt 5
-     * 4. Fun Picks — varied rotating picks drawn from a broad pool (Fisher-Yates shuffled)
-     * 5. From Admin — updates on the user's submitted feedback reports
+     * 3. Watch Party — active rooms & invites
+     * 4. From Admin — announcements & updates on submitted feedback reports
      */
-    fun refreshAppNotifications(force: Boolean = false, rotateFunPicks: Boolean = false) {
+    fun refreshAppNotifications(force: Boolean = false) {
         if (_destination.value is AppDestination.Player) return
         val now = currentTimeMillis()
         if (!force && (now - lastAppNotifRefreshMs) < 30_000L) return
@@ -6708,139 +6831,8 @@ class CouchPlayController(
                 }
             }
 
-            // 4. Fun Picks — shuffled from a broad pool (with random TMDB page sampling on rotate/sparse pool)
-            val watchedIdx = combinedWatchedIndex()
+            // 4. Notifications from Admin (Admin Broadcast Announcements + Feedback Replies) & Active Watch Parties
             val base = cloudBaseUrl.value
-            val prefs = activeProfileState.value.preferences
-            val clearedIds = prefs.clearedAppNotificationIds
-            val keepExistingPicks = !rotateFunPicks &&
-                currentFunPickDayIso == todayIso &&
-                currentFunPicks.any { p ->
-                    !watchedIdx.isWatched(p) &&
-                        "fun_pick:$todayIso:g$funPickGeneration:${p.canonicalKey()}" !in clearedIds
-                }
-
-            val chosenFunPicks: List<MediaItem> = if (keepExistingPicks) {
-                currentFunPicks.filterNot { watchedIdx.isWatched(it) }
-            } else {
-                val effectiveSeed = funPickSeed xor
-                    todayIso.hashCode().toLong() xor
-                    activeProfileState.value.profile.id.hashCode().toLong() xor
-                    (funPickGeneration.toLong() * 0x9E3779B97F4A7C15UL.toLong())
-                val rng = kotlin.random.Random(effectiveSeed)
-
-                fun buildCandidatePool(extra: List<MediaItem>): List<MediaItem> {
-                    val raw = ArrayList<MediaItem>()
-                    raw.addAll(_becauseYouWatchedRows.value.flatMap { it.items })
-                    raw.addAll(simklRecommendations.value.combined)
-                    raw.addAll(
-                        _homeRows.value
-                            .filterNot { it.id.equals("discovery_coming_soon", ignoreCase = true) }
-                            .flatMap { it.items },
-                    )
-                    raw.addAll(simklPlanToWatch.value.movies)
-                    raw.addAll(simklPlanToWatch.value.shows)
-                    raw.addAll(extra)
-                    return TmdbCatalogProvider.filterByPreferences(raw, prefs)
-                        .filter { item ->
-                            !item.isLiveEvent &&
-                                !item.isUnreleased &&
-                                !watchedIdx.isWatched(item) &&
-                                (item.rating == null || item.rating >= 6.8)
-                        }
-                        .distinctBy { "${it.type}:${it.canonicalKey()}" }
-                }
-
-                var candidatePool = buildCandidatePool(funPickDiscoverPool)
-                if ((rotateFunPicks || candidatePool.size < 15) && base.isNotBlank()) {
-                    val samplePage = rng.nextInt(1, 11)
-                    val sampled = runCatching {
-                        tmdbCatalog.loadDiscoverCatalogPaged(
-                            mediaFilter = if (rng.nextBoolean()) DiscoverMediaFilter.MOVIES else DiscoverMediaFilter.TV_SHOWS,
-                            sortOption = if (rng.nextBoolean()) DiscoverSortOption.TOP_RATED else DiscoverSortOption.MOST_POPULAR,
-                            genreId = null,
-                            page = samplePage,
-                            cloudBaseUrl = base,
-                            prefs = prefs,
-                        ).items
-                    }.getOrDefault(emptyList())
-                    if (sampled.isNotEmpty()) {
-                        funPickDiscoverPool = (sampled + funPickDiscoverPool)
-                            .distinctBy { "${it.type}:${it.canonicalKey()}" }
-                            .take(80)
-                        candidatePool = buildCandidatePool(funPickDiscoverPool)
-                    }
-                }
-
-                val previousKeys = currentFunPicks.map { it.canonicalKey() }.toSet()
-                val recentKeySet = recentFunPickKeys.toSet()
-                val preferredPool = candidatePool.filterNot { it.canonicalKey() in recentKeySet }
-                val workingPool = when {
-                    preferredPool.size >= 3 -> preferredPool.toMutableList()
-                    else -> {
-                        val fallback = candidatePool.filterNot { it.canonicalKey() in previousKeys }
-                        if (fallback.size >= 3) {
-                            recentFunPickKeys.clear()
-                            fallback.toMutableList()
-                        } else {
-                            recentFunPickKeys.clear()
-                            candidatePool.toMutableList()
-                        }
-                    }
-                }
-
-                // Explicit Fisher-Yates shuffle for unbiased rotation across sessions/refreshes
-                for (i in workingPool.lastIndex downTo 1) {
-                    val j = rng.nextInt(i + 1)
-                    val tmp = workingPool[i]
-                    workingPool[i] = workingPool[j]
-                    workingPool[j] = tmp
-                }
-
-                val picked = ArrayList<MediaItem>(3)
-                val firstMovie = workingPool.firstOrNull { it.type == MediaType.MOVIE }
-                val firstSeries = workingPool.firstOrNull { it.type == MediaType.SERIES }
-                if (firstMovie != null) picked.add(firstMovie)
-                if (firstSeries != null && firstSeries.canonicalKey() != firstMovie?.canonicalKey()) {
-                    picked.add(firstSeries)
-                }
-                for (item in workingPool) {
-                    if (picked.size >= 3) break
-                    if (picked.none { it.canonicalKey() == item.canonicalKey() }) {
-                        picked.add(item)
-                    }
-                }
-
-                currentFunPicks = picked
-                currentFunPickDayIso = todayIso
-                picked.forEach { recentFunPickKeys.addLast(it.canonicalKey()) }
-                while (recentFunPickKeys.size > 24) {
-                    recentFunPickKeys.removeFirst()
-                }
-                picked
-            }
-
-            chosenFunPicks.forEachIndexed { idx, pickCandidate ->
-                val pickId = "fun_pick:$todayIso:g$funPickGeneration:${pickCandidate.canonicalKey()}"
-                combined[pickId] = AppNotificationItem(
-                    id = pickId,
-                    category = AppNotificationCategory.FUN_RECOMMENDATION,
-                    title = pickCandidate.title,
-                    subtitle = if (isFr) {
-                        "Recommandation · ★ ${pickCandidate.rating?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: ""}".trim()
-                    } else {
-                        "Fun Pick · ★ ${pickCandidate.rating?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: ""}".trim()
-                    },
-                    body = pickCandidate.genres.take(3).joinToString(" · "),
-                    badgeLabel = if (isFr) "Pour vous" else "For You",
-                    posterUrl = pickCandidate.posterUrl,
-                    mediaItem = pickCandidate,
-                    createdAtMs = now - 2_000L - idx,
-                    isReleased = true,
-                )
-            }
-
-            // 5. Notifications from Admin (Admin Broadcast Announcements + Feedback Replies)
             val token = resolveCloudTokenForProfile(activeProfileState.value.profile.id)
             if (base.isNotBlank() && token.isNotBlank()) {
                 val announcements = runCatching {

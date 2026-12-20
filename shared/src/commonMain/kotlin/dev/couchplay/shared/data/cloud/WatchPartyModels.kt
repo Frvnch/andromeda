@@ -12,6 +12,17 @@ data class WatchPartyParticipant(
 )
 
 @Serializable
+data class WatchPartyChatMessage(
+    val id: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val isHost: Boolean = false,
+    val isSystem: Boolean = false,
+    val text: String = "",
+    val sentAt: Long = 0L,
+)
+
+@Serializable
 data class WatchPartyActiveRoomDto(
     val roomCode: String,
     val hostName: String = "Host",
@@ -49,7 +60,9 @@ data class WatchPartySession(
     val allowGuestControls: Boolean = false,
     val allowAccountMembers: Boolean = false,
     val expiresAt: Long = 0L,
+    val phase: String = "playing", // "lobby" | "playing"
     val participants: List<WatchPartyParticipant> = emptyList(),
+    val chatMessages: List<WatchPartyChatMessage> = emptyList(),
     val bufferingBy: String? = null,
     val connected: Boolean = false,
     val remoteIsPlaying: Boolean = true,
@@ -61,12 +74,15 @@ data class WatchPartySession(
     val remoteUpdatedAtMs: Long = 0L,
     val serverClockOffsetMs: Long = 0L,
 ) {
+    val isLobby: Boolean
+        get() = phase.equals("lobby", ignoreCase = true)
+
     val canControlPlayback: Boolean
         get() = isHost || allowGuestControls
 
     fun projectedPositionSec(localNowMs: Long): Double {
         val base = remotePositionSec.coerceAtLeast(0.0)
-        if (!remoteIsPlaying || !bufferingBy.isNullOrBlank() || remoteUpdatedAtMs <= 0L) {
+        if (isLobby || !remoteIsPlaying || !bufferingBy.isNullOrBlank() || remoteUpdatedAtMs <= 0L) {
             return base
         }
         val serverNowMs = localNowMs + serverClockOffsetMs
@@ -80,6 +96,7 @@ data class WatchPartyCreateResult(
     val success: Boolean,
     val roomCode: String = "",
     val wsToken: String = "",
+    val phase: String = "playing",
     val expiresAt: Long = 0L,
     val allowGuestControls: Boolean = false,
     val allowAccountMembers: Boolean = false,

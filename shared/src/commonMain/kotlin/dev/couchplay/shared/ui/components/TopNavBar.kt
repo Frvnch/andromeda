@@ -40,7 +40,6 @@ import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -804,7 +803,6 @@ fun ReleaseNotificationsOverlay(
     onMarkAllRead: () -> Unit,
     onClearVisible: (List<String>) -> Unit = {},
     onRefresh: () -> Unit,
-    onShuffleFunPicks: () -> Unit = {},
     onConnectSimkl: () -> Unit,
     onClose: () -> Unit,
     returnFocusRequester: FocusRequester? = null,
@@ -891,14 +889,6 @@ fun ReleaseNotificationsOverlay(
                                 onClick = { onClearVisible(visibleNotifications.map { it.id }) },
                             )
                         }
-                        if (activeCategory == AppNotificationCategory.FUN_RECOMMENDATION) {
-                            TvIconCircleButton(
-                                icon = Icons.Rounded.Shuffle,
-                                contentDescription = strings.rowReshuffle,
-                                sizeDp = 30,
-                                onClick = onShuffleFunPicks,
-                            )
-                        }
                         TvIconCircleButton(
                             icon = Icons.Rounded.Refresh,
                             contentDescription = strings.navRefreshReleasesDesc,
@@ -915,20 +905,23 @@ fun ReleaseNotificationsOverlay(
                     }
                 }
 
-                // Category filter pills — clean 2-row x 3-column grid (zero horizontal dragging on Chromecast)
-                val categoryOptions: List<Pair<AppNotificationCategory?, String>> = listOf(
-                    null to strings.notifFilterAll,
-                    AppNotificationCategory.NEW_EPISODE to strings.notifCatNewEpisodes,
-                    AppNotificationCategory.NEW_FILM_RELEASE to strings.notifCatNewFilms,
-                    AppNotificationCategory.WATCH_PARTY to strings.notifCatWatchParty,
-                    AppNotificationCategory.FUN_RECOMMENDATION to strings.notifCatFunPicks,
-                    AppNotificationCategory.ADMIN_UPDATE to strings.notifCatAdmin,
+                // Category filter pills — clean 2-row grid (3 top + 2 bottom, zero horizontal dragging on Chromecast)
+                val categoryRows: List<List<Pair<AppNotificationCategory?, String>>> = listOf(
+                    listOf(
+                        null to strings.notifFilterAll,
+                        AppNotificationCategory.NEW_EPISODE to strings.notifCatNewEpisodes,
+                        AppNotificationCategory.NEW_FILM_RELEASE to strings.notifCatNewFilms,
+                    ),
+                    listOf(
+                        AppNotificationCategory.WATCH_PARTY to strings.notifCatWatchParty,
+                        AppNotificationCategory.ADMIN_UPDATE to strings.notifCatAdmin,
+                    ),
                 )
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    categoryOptions.chunked(3).forEach { rowCats ->
+                    categoryRows.forEach { rowCats ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -983,16 +976,7 @@ fun ReleaseNotificationsOverlay(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CouchColors.TextSecondary,
                             )
-                            if (activeCategory == AppNotificationCategory.FUN_RECOMMENDATION) {
-                                Spacer(Modifier.height(4.dp))
-                                TvActionButton(
-                                    label = strings.rowReshuffle,
-                                    leadingIcon = Icons.Rounded.Shuffle,
-                                    primary = true,
-                                    compact = true,
-                                    onClick = onShuffleFunPicks,
-                                )
-                            } else if (!simklConnected) {
+                            if (!simklConnected) {
                                 Spacer(Modifier.height(4.dp))
                                 TvActionButton(
                                     label = strings.homeConnectSimklBtn,

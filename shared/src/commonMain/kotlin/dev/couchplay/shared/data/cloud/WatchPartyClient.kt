@@ -73,6 +73,7 @@ class WatchPartyClient(
         allowGuestControls: Boolean,
         allowAccountMembers: Boolean,
         positionSec: Double = 0.0,
+        startInLobby: Boolean = true,
     ): WatchPartyCreateResult = withContext(Dispatchers.Default) {
         val base = CloudAccountClient.normalizeBaseUrl(rawBaseUrl)
         if (base.isBlank() || sessionToken.isBlank()) {
@@ -94,6 +95,7 @@ class WatchPartyClient(
                 put("allowGuestControls", allowGuestControls)
                 put("allowAccountMembers", allowAccountMembers)
                 put("positionSec", positionSec)
+                put("startInLobby", startInLobby)
             }
             val resp = http.post("$base/v1/watch-party/create") {
                 header("Accept", "application/json")
@@ -113,6 +115,7 @@ class WatchPartyClient(
                 success = true,
                 roomCode = obj["roomCode"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 wsToken = obj["wsToken"]?.jsonPrimitive?.contentOrNull ?: sessionToken,
+                phase = obj["phase"]?.jsonPrimitive?.contentOrNull ?: if (startInLobby) "lobby" else "playing",
                 expiresAt = obj["expiresAt"]?.jsonPrimitive?.longOrNull ?: 0L,
                 allowGuestControls = obj["allowGuestControls"]?.jsonPrimitive?.booleanOrNull ?: allowGuestControls,
                 allowAccountMembers = obj["allowAccountMembers"]?.jsonPrimitive?.booleanOrNull ?: allowAccountMembers,
@@ -163,6 +166,10 @@ class WatchPartyClient(
             val updatedAtMs = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull
                 ?: obj["updatedAt"]?.jsonPrimitive?.longOrNull
                 ?: serverNowMs
+            val phase = obj["phase"]?.jsonPrimitive?.contentOrNull ?: "playing"
+            val initialChat = obj["chatMessages"]?.jsonArray?.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement<WatchPartyChatMessage>(el) }.getOrNull()
+            }.orEmpty()
             val session = WatchPartySession(
                 roomCode = obj["roomCode"]?.jsonPrimitive?.contentOrNull ?: cleanCode,
                 wsToken = obj["wsToken"]?.jsonPrimitive?.contentOrNull.orEmpty(),
@@ -184,8 +191,10 @@ class WatchPartyClient(
                 allowGuestControls = obj["allowGuestControls"]?.jsonPrimitive?.booleanOrNull ?: false,
                 allowAccountMembers = obj["allowAccountMembers"]?.jsonPrimitive?.booleanOrNull ?: false,
                 expiresAt = obj["expiresAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                phase = phase,
+                chatMessages = initialChat,
                 bufferingBy = obj["bufferingPauseBy"]?.jsonPrimitive?.contentOrNull,
-                remoteIsPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull ?: true,
+                remoteIsPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull ?: (phase != "lobby"),
                 remotePositionSec = posSec.coerceAtLeast(0.0),
                 lastRemoteSyncMs = nowLocal,
                 playbackRate = obj["playbackRate"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: 1.0,
@@ -242,7 +251,10 @@ class WatchPartyClient(
 
     data class WatchPartySocketMessage(
         val type: String,
+        val phase: String? = null,
         val participants: List<WatchPartyParticipant>? = null,
+        val chatMessages: List<WatchPartyChatMessage>? = null,
+        val chatMessage: WatchPartyChatMessage? = null,
         val bufferingBy: String? = null,
         val clearBuffering: Boolean = false,
         val allowGuestControls: Boolean? = null,
@@ -321,6 +333,27 @@ class WatchPartyClient(
             )
         }
 
+        suspend fun sendChat(text: String, clientMsgId: String) {
+            sendJson(
+                buildJsonObject {
+                    put("type", "chat")
+                    put("text", text)
+                    put("clientMsgId", clientMsgId)
+                }.toString(),
+            )
+        }
+
+        suspend fun sendStartShow(positionSec: Double = 0.0) {
+            val clamped = positionSec.coerceAtLeast(0.0)
+            sendJson(
+                buildJsonObject {
+                    put("type", "start_show")
+                    put("positionSec", clamped)
+                    put("positionSeconds", clamped)
+                }.toString(),
+            )
+        }
+
         private suspend fun sendJson(text: String) {
             runCatching { ws.send(Frame.Text(text)) }
         }
@@ -361,6 +394,13 @@ class WatchPartyClient(
                         val participants = obj["participants"]?.jsonArray?.mapNotNull { el ->
                             runCatching { json.decodeFromJsonElement<WatchPartyParticipant>(el) }.getOrNull()
                         }
+                        val chatMessages = obj["chatMessages"]?.jsonArray?.mapNotNull { el ->
+                            runCatching { json.decodeFromJsonElement<WatchPartyChatMessage>(el) }.getOrNull()
+                        }
+                        val chatMessage = obj["message"]?.let { el ->
+                            runCatching { json.decodeFromJsonElement<WatchPartyChatMessage>(el) }.getOrNull()
+                        }
+                        val phase = obj["phase"]?.jsonPrimitive?.contentOrNull
                         val posSec = obj["positionSeconds"]?.jsonPrimitive?.doubleOrNull
                             ?: obj["positionSec"]?.jsonPrimitive?.doubleOrNull
                         val updatedAtMs = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull
@@ -392,13 +432,45 @@ class WatchPartyClient(
                                 onStateMessage(
                                     WatchPartySocketMessage(
                                         type = type,
+                                        phase = phase,
                                         participants = participants,
+                                        chatMessages = chatMessages,
                                         bufferingBy = bufBy,
                                         clearBuffering = bufBy == null,
                                         allowGuestControls = obj["allowGuestControls"]?.jsonPrimitive?.booleanOrNull,
                                         isPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull,
                                         positionSec = posSec,
                                         forceSeek = true,
+                                        updatedAtMs = updatedAtMs,
+                                        serverNowMs = serverNowMs,
+                                        playbackRate = playbackRate,
+                                        revision = revision,
+                                        updatedBy = updatedBy,
+                                    ),
+                                )
+                            }
+                            "chat" -> {
+                                if (chatMessage != null) {
+                                    onStateMessage(
+                                        WatchPartySocketMessage(
+                                            type = type,
+                                            chatMessage = chatMessage,
+                                        ),
+                                    )
+                                }
+                            }
+                            "show_started" -> {
+                                if (serverNowMs != null && serverNowMs > 0L) onClockSample(serverNowMs, null)
+                                onStateMessage(
+                                    WatchPartySocketMessage(
+                                        type = type,
+                                        phase = "playing",
+                                        participants = participants,
+                                        clearBuffering = true,
+                                        isPlaying = obj["isPlaying"]?.jsonPrimitive?.booleanOrNull ?: true,
+                                        positionSec = posSec ?: 0.0,
+                                        forceSeek = true,
+                                        actorName = obj["actorName"]?.jsonPrimitive?.contentOrNull,
                                         updatedAtMs = updatedAtMs,
                                         serverNowMs = serverNowMs,
                                         playbackRate = playbackRate,

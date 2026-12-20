@@ -1,3 +1,13 @@
+export interface WatchPartyChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  isHost: boolean;
+  isSystem?: boolean;
+  text: string;
+  sentAt: number;
+}
+
 export interface WatchPartyRoomState {
   roomCode: string;
   hostUserId: string;
@@ -13,6 +23,7 @@ export interface WatchPartyRoomState {
   backdropUrl: string;
   streamUrl: string;
   streamTitle: string;
+  phase?: "lobby" | "playing";
   isPlaying: boolean;
   positionSec: number;
   updatedAt: number;
@@ -25,6 +36,7 @@ export interface WatchPartyRoomState {
   ended: boolean;
   bufferingPauseBy: string | null;
   bufferingPauseUntil: number;
+  chatMessages?: WatchPartyChatMessage[];
 }
 
 interface ParticipantAttachment {
@@ -38,6 +50,8 @@ interface ParticipantAttachment {
 
 const ROOM_STORAGE_KEY = "room_state";
 const BUFFER_SAFETY_CAP_MS = 12_000;
+const MAX_CHAT_MESSAGES = 100;
+const MAX_CHAT_TEXT_LEN = 300;
 
 /**
  * WatchPartyRoom Durable Object using Cloudflare's WebSocket Hibernation API.
@@ -102,7 +116,7 @@ export class WatchPartyRoom {
   }
 
   private currentProjectedPositionSec(state: WatchPartyRoomState, nowMs: number): number {
-    if (!state.isPlaying || state.bufferingPauseBy) return state.positionSec;
+    if (state.phase === "lobby" || !state.isPlaying || state.bufferingPauseBy) return state.positionSec;
     const rate =
       typeof state.playbackRate === "number" && Number.isFinite(state.playbackRate) && state.playbackRate > 0
         ? state.playbackRate
@@ -112,8 +126,9 @@ export class WatchPartyRoom {
   }
 
   private buildStateSnapshot(state: WatchPartyRoomState, nowMs: number) {
+    const phase: "lobby" | "playing" = state.phase === "lobby" ? "lobby" : "playing";
     const projectedPos = this.currentProjectedPositionSec(state, nowMs);
-    const effectivePlaying = state.isPlaying && !state.bufferingPauseBy;
+    const effectivePlaying = phase === "playing" && state.isPlaying && !state.bufferingPauseBy;
     const playbackRate =
       typeof state.playbackRate === "number" && Number.isFinite(state.playbackRate) && state.playbackRate > 0
         ? state.playbackRate
@@ -130,6 +145,7 @@ export class WatchPartyRoom {
       tmdbId: state.tmdbId,
       season: state.season,
       episode: state.episode,
+      phase,
       isPlaying: effectivePlaying,
       positionSec: projectedPos,
       positionSeconds: projectedPos,
@@ -143,6 +159,7 @@ export class WatchPartyRoom {
       allowAccountMembers: state.allowAccountMembers,
       bufferingPauseBy: state.bufferingPauseBy,
       participants: this.listParticipants(),
+      chatMessages: (state.chatMessages ?? []).slice(-MAX_CHAT_MESSAGES),
       expiresAt: state.expiresAt,
       ended: state.ended,
     };
@@ -171,7 +188,9 @@ export class WatchPartyRoom {
       return Response.json({
         ok: true,
         room: state,
+        phase: snapshot.phase,
         participants: snapshot.participants,
+        chatMessages: snapshot.chatMessages,
         isPlaying: snapshot.isPlaying,
         positionSec: snapshot.positionSec,
         positionSeconds: snapshot.positionSeconds,
@@ -232,6 +251,27 @@ export class WatchPartyRoom {
       this.ctx.acceptWebSocket(server);
       server.serializeAttachment(attachment);
 
+      let joinChatMsg: WatchPartyChatMessage | null = null;
+      if (state.phase === "lobby") {
+        const msgs = state.chatMessages ?? [];
+        const recentSameJoin = msgs.some(
+          (m) => m.isSystem && m.senderName === participantName && m.text === "joined" && now - m.sentAt < 15_000
+        );
+        if (!recentSameJoin) {
+          joinChatMsg = {
+            id: `sys-join-${now}-${Math.random().toString(36).slice(2, 7)}`,
+            senderId: participantId,
+            senderName: participantName,
+            isHost,
+            isSystem: true,
+            text: "joined",
+            sentAt: now,
+          };
+          state.chatMessages = [...msgs, joinChatMsg].slice(-MAX_CHAT_MESSAGES);
+          await this.saveState(state);
+        }
+      }
+
       // Send full state snapshot immediately to the newly connected socket
       try {
         server.send(JSON.stringify(this.buildStateSnapshot(state, now)));
@@ -248,6 +288,9 @@ export class WatchPartyRoom {
         },
         server
       );
+      if (joinChatMsg) {
+        this.broadcast({ type: "chat", message: joinChatMsg }, server);
+      }
 
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -298,8 +341,64 @@ export class WatchPartyRoom {
       return;
     }
 
+    // Waiting room / party chat message (all participants allowed)
+    if (type === "chat") {
+      const rawText = typeof msg.text === "string" ? msg.text : "";
+      const text = rawText.replace(/\s+/g, " ").trim().slice(0, MAX_CHAT_TEXT_LEN);
+      if (!text) return;
+      const msgId =
+        typeof msg.clientMsgId === "string" && msg.clientMsgId.trim()
+          ? msg.clientMsgId.trim().slice(0, 48)
+          : `msg-${now}-${Math.random().toString(36).slice(2, 8)}`;
+      const existing = state.chatMessages ?? [];
+      if (existing.some((m) => m.id === msgId)) return;
+      const chatMsg: WatchPartyChatMessage = {
+        id: msgId,
+        senderId: att.id,
+        senderName: att.name,
+        isHost: att.isHost,
+        isSystem: false,
+        text,
+        sentAt: now,
+      };
+      state.chatMessages = [...existing, chatMsg].slice(-MAX_CHAT_MESSAGES);
+      await this.saveState(state);
+      this.broadcast({ type: "chat", message: chatMsg });
+      return;
+    }
+
+    // Host starts playback from the Waiting Room -> transitions everyone into the player in sync
+    if (type === "start_show") {
+      if (!att.isHost) return;
+      const rawPos =
+        typeof msg.positionSeconds === "number"
+          ? msg.positionSeconds
+          : typeof msg.positionSec === "number"
+            ? msg.positionSec
+            : 0;
+      const startPos = typeof rawPos === "number" && Number.isFinite(rawPos) && rawPos >= 0 ? rawPos : 0;
+      state.phase = "playing";
+      state.isPlaying = true;
+      state.positionSec = startPos;
+      state.playbackRate = 1.0;
+      state.updatedAt = now;
+      state.updatedBy = att.id;
+      state.revision = (state.revision ?? 0) + 1;
+      state.bufferingPauseBy = null;
+      state.bufferingPauseUntil = 0;
+      await this.saveState(state);
+      const snap = this.buildStateSnapshot(state, now);
+      this.broadcast({
+        ...snap,
+        type: "show_started",
+        actorName: att.name,
+      });
+      return;
+    }
+
     // Play / Pause / Seek / Heartbeat
     if (type === "sync" || type === "heartbeat") {
+      if (state.phase === "lobby") return;
       const canControl = att.isHost || (type === "sync" && state.allowGuestControls);
       if (!canControl) return;
 

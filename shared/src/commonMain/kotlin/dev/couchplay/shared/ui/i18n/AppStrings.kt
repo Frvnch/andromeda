@@ -637,6 +637,22 @@ interface AppStrings {
     val wpAllowAccountMembersLabel: String
     val wpStartPartyBtn: String
     val wpStartingPartyBtn: String
+    val wpCreateLobbyBtn: String
+    val wpCreatingLobbyBtn: String
+    val wpLobbyBadge: String
+    val wpLobbyShareHint: String
+    val wpLobbyStartMovieBtn: String
+    val wpLobbyStartEpisodeBtn: String
+    val wpLobbyWaitingForHostFmt: String
+    val wpLobbyChatTitle: String
+    val wpLobbyChatEmpty: String
+    val wpLobbyChatPlaceholder: String
+    val wpLobbySendBtn: String
+    val wpLobbyJoinedFmt: String
+    val wpLobbyHostTag: String
+    val wpLobbyGuestTag: String
+    val wpLobbyConnected: String
+    val wpLobbyConnecting: String
     val wpEndPartyBtn: String
     val wpLeavePartyBtn: String
     val wpWaitingForBufferFmt: String
@@ -729,7 +745,6 @@ interface AppStrings {
     val notifCatNewEpisodes: String
     val notifCatNewFilms: String
     val notifCatWatchParty: String
-    val notifCatFunPicks: String
     val notifCatAdmin: String
     val notifEmptyAll: String
     val notifSettingsTitle: String
@@ -1379,11 +1394,27 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val wpJoiningBtn = "Joining..."
     override val wpWatchTogetherBtn = "Watch Together"
     override val wpStartModalTitle = "Start a Watch Party"
-    override val wpStartModalDesc = "Share the 6-character room code with friends to watch in real-time sync."
+    override val wpStartModalDesc = "Open a waiting room first so you can share the 6-character code and chat with friends before starting."
     override val wpAllowGuestControlsLabel = "Allow guests to pause / seek"
     override val wpAllowAccountMembersLabel = "Notify & allow Andromeda friends to join"
     override val wpStartPartyBtn = "Start Watch Party"
     override val wpStartingPartyBtn = "Starting..."
+    override val wpCreateLobbyBtn = "Create Waiting Room"
+    override val wpCreatingLobbyBtn = "Creating Room..."
+    override val wpLobbyBadge = "WAITING ROOM"
+    override val wpLobbyShareHint = "Share this code with friends — they can enter it on Sign In → Join a Watch Party."
+    override val wpLobbyStartMovieBtn = "Start Movie"
+    override val wpLobbyStartEpisodeBtn = "Start Episode"
+    override val wpLobbyWaitingForHostFmt = "Waiting for %s to start the show..."
+    override val wpLobbyChatTitle = "Waiting Room Chat"
+    override val wpLobbyChatEmpty = "Say hello while everyone joins!"
+    override val wpLobbyChatPlaceholder = "Write a message..."
+    override val wpLobbySendBtn = "Send"
+    override val wpLobbyJoinedFmt = "%s joined the waiting room"
+    override val wpLobbyHostTag = "Host"
+    override val wpLobbyGuestTag = "Guest"
+    override val wpLobbyConnected = "Live"
+    override val wpLobbyConnecting = "Connecting..."
     override val wpEndPartyBtn = "End Watch Party"
     override val wpLeavePartyBtn = "Leave Party"
     override val wpWaitingForBufferFmt = "Waiting for %s to buffer..."
@@ -1475,9 +1506,8 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val notifCatNewEpisodes = "New Episodes"
     override val notifCatNewFilms = "New Film Releases"
     override val notifCatWatchParty = "Watch Party"
-    override val notifCatFunPicks = "Fun Picks"
     override val notifCatAdmin = "From Admin"
-    override val notifEmptyAll = "You're all caught up! New episodes, film releases, Watch Party invites, fun picks, and admin updates will appear here."
+    override val notifEmptyAll = "You're all caught up! New episodes, film releases, Watch Party invites, and admin updates will appear here."
     override val notifSettingsTitle = "Notifications"
     override val notifSettingsDesc = "Choose how often Andromeda notifies you and which alert categories are active. Alerts pause automatically during playback."
     override val notifFreqLabel = "Alert Frequency"
@@ -2108,11 +2138,27 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val wpJoiningBtn = "Connexion..."
     override val wpWatchTogetherBtn = "Regarder ensemble"
     override val wpStartModalTitle = "Lancer une soirée cinéma"
-    override val wpStartModalDesc = "Partagez le code à 6 caractères avec vos proches pour regarder ensemble en temps réel."
+    override val wpStartModalDesc = "Ouvrez d'abord une salle d'attente pour partager le code à 6 caractères et discuter avant de lancer la lecture."
     override val wpAllowGuestControlsLabel = "Autoriser les invités à mettre en pause / avancer"
     override val wpAllowAccountMembersLabel = "Notifier et autoriser les amis Andromeda à rejoindre"
     override val wpStartPartyBtn = "Lancer la soirée"
     override val wpStartingPartyBtn = "Démarrage..."
+    override val wpCreateLobbyBtn = "Créer la salle d'attente"
+    override val wpCreatingLobbyBtn = "Création..."
+    override val wpLobbyBadge = "SALLE D'ATTENTE"
+    override val wpLobbyShareHint = "Partagez ce code avec vos proches — ils peuvent l'entrer dans Connexion → Rejoindre une soirée."
+    override val wpLobbyStartMovieBtn = "Démarrer le film"
+    override val wpLobbyStartEpisodeBtn = "Démarrer l'épisode"
+    override val wpLobbyWaitingForHostFmt = "En attente que %s lance la lecture..."
+    override val wpLobbyChatTitle = "Chat de la salle d'attente"
+    override val wpLobbyChatEmpty = "Dites bonjour en attendant tout le monde !"
+    override val wpLobbyChatPlaceholder = "Écrire un message..."
+    override val wpLobbySendBtn = "Envoyer"
+    override val wpLobbyJoinedFmt = "%s a rejoint la salle d'attente"
+    override val wpLobbyHostTag = "Hôte"
+    override val wpLobbyGuestTag = "Invité"
+    override val wpLobbyConnected = "En ligne"
+    override val wpLobbyConnecting = "Connexion..."
     override val wpEndPartyBtn = "Terminer la soirée"
     override val wpLeavePartyBtn = "Quitter"
     override val wpWaitingForBufferFmt = "En attente de %s..."
@@ -2204,9 +2250,8 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val notifCatNewEpisodes = "Nouveaux épisodes"
     override val notifCatNewFilms = "Sorties films"
     override val notifCatWatchParty = "Watch Party"
-    override val notifCatFunPicks = "Recommandations"
     override val notifCatAdmin = "Admin"
-    override val notifEmptyAll = "Tout est à jour ! Vos nouveaux épisodes, sorties films, invitations Watch Party, recommandations et messages de l'Admin apparaîtront ici."
+    override val notifEmptyAll = "Tout est à jour ! Vos nouveaux épisodes, sorties films, invitations Watch Party et messages de l'Admin apparaîtront ici."
     override val notifSettingsTitle = "Notifications"
     override val notifSettingsDesc = "Choisissez la fréquence des alertes et les catégories actives. Les notifications se mettent en pause pendant la lecture."
     override val notifFreqLabel = "Fréquence des alertes"

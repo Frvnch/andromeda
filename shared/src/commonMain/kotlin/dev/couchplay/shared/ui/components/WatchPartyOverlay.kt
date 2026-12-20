@@ -200,7 +200,7 @@ fun WatchPartyCreateModal(
                         onClick = { if (!starting) onDismiss() },
                     )
                     TvActionButton(
-                        label = if (starting) strings.wpStartingPartyBtn else strings.wpStartPartyBtn,
+                        label = if (starting) strings.wpCreatingLobbyBtn else strings.wpCreateLobbyBtn,
                         leadingIcon = Icons.Rounded.Groups,
                         primary = true,
                         compact = true,

@@ -116,6 +116,7 @@ import dev.couchplay.shared.ui.screens.PersonScreen
 import dev.couchplay.shared.ui.screens.SearchScreen
 import dev.couchplay.shared.ui.screens.SettingsScreen
 import dev.couchplay.shared.ui.screens.SimklScreen
+import dev.couchplay.shared.ui.screens.WatchPartyLobbyScreen
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.CouchPlayTheme
 import kotlinx.coroutines.delay
@@ -301,10 +302,30 @@ fun CouchPlayApp(
                     .desktopScrollAxisCoordinator(scrollAxisLock),
             ) {
                 val activeWp = watchPartySession
-                val isGuestPartyPlayer = activeWp?.isGuest == true && destination is AppDestination.Player
-                if (isGuestPartyPlayer) {
-                    // Zero-Catalog Guest Lockout: strictly Player-Only (Watch Party HUD pill is rendered inside each native player HUD).
-                    playerContent(destination as AppDestination.Player)
+                val isGuestPartyLocked = activeWp?.isGuest == true &&
+                    (destination is AppDestination.Player || destination is AppDestination.WatchPartyLobby)
+                if (isGuestPartyLocked) {
+                    // Zero-Catalog Guest Lockout: strictly Waiting Room & Player only (zero access to catalog/settings).
+                    when (val dest = destination) {
+                        is AppDestination.Player -> playerContent(dest)
+                        is AppDestination.WatchPartyLobby -> {
+                            activeWp?.let { wpSession ->
+                                WatchPartyLobbyScreen(
+                                    item = dest.item,
+                                    session = wpSession,
+                                    season = dest.season,
+                                    episode = dest.episode,
+                                    episodeTitle = dest.episodeTitle,
+                                    topStartInset = topStartInset,
+                                    onStartShow = { controller.startWatchPartyShowFromLobby() },
+                                    onSendChat = { controller.sendWatchPartyChatMessage(it) },
+                                    onToggleGuestControls = { controller.toggleWatchPartyGuestControls(it) },
+                                    onEndOrLeave = { controller.endOrLeaveWatchParty() },
+                                )
+                            }
+                        }
+                        else -> Unit
+                    }
                 } else if (isAuthenticated && (!isTvDevice || !onboardingUi.active)) {
                     Box(
                         modifier = Modifier
@@ -312,6 +333,23 @@ fun CouchPlayApp(
                             .blockFocusWhen(backgroundFocusBlocked),
                     ) {
                         when (val dest = destination) {
+                            is AppDestination.WatchPartyLobby -> {
+                                activeWp?.let { wpSession ->
+                                    WatchPartyLobbyScreen(
+                                        item = dest.item,
+                                        session = wpSession,
+                                        season = dest.season,
+                                        episode = dest.episode,
+                                        episodeTitle = dest.episodeTitle,
+                                        topStartInset = topStartInset,
+                                        onStartShow = { controller.startWatchPartyShowFromLobby() },
+                                        onSendChat = { controller.sendWatchPartyChatMessage(it) },
+                                        onToggleGuestControls = { controller.toggleWatchPartyGuestControls(it) },
+                                        onEndOrLeave = { controller.endOrLeaveWatchParty() },
+                                    )
+                                }
+                            }
+
                             is AppDestination.Player -> {
                                 playerContent(dest)
                             }
@@ -630,9 +668,8 @@ fun CouchPlayApp(
                         onClearVisible = { ids -> controller.clearNotifications(ids) },
                         onRefresh = {
                             if (profileState.simkl.connected) controller.syncSimklWatching()
-                            controller.refreshAppNotifications(force = true, rotateFunPicks = true)
+                            controller.refreshAppNotifications(force = true)
                         },
-                        onShuffleFunPicks = { controller.reshuffleFunPicks() },
                         onConnectSimkl = { controller.openSettingsSection("CONNECTIONS") },
                         onClose = { showNotifications = false },
                         returnFocusRequester = notificationsBtnFocus,
@@ -676,7 +713,7 @@ fun CouchPlayApp(
                     )
                 }
 
-                if (onboardingUi.active && !isGuestPartyPlayer) {
+                if (onboardingUi.active && !isGuestPartyLocked) {
                     val simklAuthUi by controller.simklAuthUi.collectAsState()
                     val savedProfiles = remember(allProfiles, onboardingUi.active, onboardingUi.loggedOut) {
                         controller.getSelectableSavedProfiles()
@@ -838,7 +875,8 @@ fun CouchPlayApp(
                 // (never displayed for non-admin accounts or during active video/trailer playback)
                 if (controller.isCurrentProfileAdminCapable() &&
                     destination !is AppDestination.Player &&
-                    destination !is AppDestination.Trailer
+                    destination !is AppDestination.Trailer &&
+                    destination !is AppDestination.WatchPartyLobby
                 ) {
                     adminFeedbackToast?.let { toast ->
                         AdminFeedbackToastBanner(

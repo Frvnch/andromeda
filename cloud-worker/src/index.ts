@@ -3906,6 +3906,7 @@ export async function handleRequest(
         allowGuestControls?: boolean;
         allowAccountMembers?: boolean;
         positionSec?: number;
+        startInLobby?: boolean;
       }>(request);
 
       const title = (body?.title ?? "").trim().slice(0, 180);
@@ -3928,7 +3929,8 @@ export async function handleRequest(
       const streamTitle = (body?.streamTitle ?? "").trim().slice(0, 180);
       const allowGuestControls = Boolean(body?.allowGuestControls);
       const allowAccountMembers = Boolean(body?.allowAccountMembers);
-      const initialPos = Math.max(0, Number(body?.positionSec) || 0);
+      const startInLobby = body?.startInLobby === true;
+      const initialPos = startInLobby ? 0 : Math.max(0, Number(body?.positionSec) || 0);
 
       let roomCode = generateWatchPartyCode();
       for (let attempt = 0; attempt < 5; attempt++) {
@@ -3985,7 +3987,8 @@ export async function handleRequest(
         backdropUrl,
         streamUrl,
         streamTitle,
-        isPlaying: true,
+        phase: startInLobby ? "lobby" : "playing",
+        isPlaying: !startInLobby,
         positionSec: initialPos,
         updatedAt: now,
         playbackRate: 1.0,
@@ -3997,6 +4000,7 @@ export async function handleRequest(
         ended: false,
         bufferingPauseBy: null,
         bufferingPauseUntil: 0,
+        chatMessages: [],
       };
 
       const doId = env.WATCH_PARTY_ROOMS.idFromName(roomCode);
@@ -4013,6 +4017,7 @@ export async function handleRequest(
           ok: true,
           roomCode,
           wsToken: bearerToken,
+          phase: roomState.phase,
           expiresAt,
           allowGuestControls,
           allowAccountMembers,
@@ -4131,6 +4136,7 @@ export async function handleRequest(
         : row.stream_url;
 
       // Fetch live authoritative playback snapshot from Durable Object so late joiners land at exact room time
+      let livePhase: "lobby" | "playing" = "playing";
       let liveIsPlaying = true;
       let livePositionSeconds = 0;
       let liveUpdatedAtMs = now;
@@ -4140,6 +4146,7 @@ export async function handleRequest(
       let liveUpdatedBy = row.host_user_id;
       let liveAllowGuestControls = Boolean(row.allow_guest_controls);
       let liveBufferingPauseBy: string | null = null;
+      let liveChatMessages: unknown[] = [];
       if (env.WATCH_PARTY_ROOMS) {
         try {
           const doId = env.WATCH_PARTY_ROOMS.idFromName(row.room_code);
@@ -4148,6 +4155,7 @@ export async function handleRequest(
           if (stateResp.ok) {
             const snap = (await stateResp.json()) as {
               ok?: boolean;
+              phase?: string;
               isPlaying?: boolean;
               positionSeconds?: number;
               positionSec?: number;
@@ -4158,8 +4166,10 @@ export async function handleRequest(
               updatedBy?: string;
               allowGuestControls?: boolean;
               bufferingPauseBy?: string | null;
+              chatMessages?: unknown[];
             };
             if (snap.ok) {
+              if (snap.phase === "lobby" || snap.phase === "playing") livePhase = snap.phase;
               if (typeof snap.isPlaying === "boolean") liveIsPlaying = snap.isPlaying;
               if (typeof snap.positionSeconds === "number") livePositionSeconds = snap.positionSeconds;
               else if (typeof snap.positionSec === "number") livePositionSeconds = snap.positionSec;
@@ -4170,6 +4180,7 @@ export async function handleRequest(
               if (typeof snap.updatedBy === "string") liveUpdatedBy = snap.updatedBy;
               if (typeof snap.allowGuestControls === "boolean") liveAllowGuestControls = snap.allowGuestControls;
               liveBufferingPauseBy = snap.bufferingPauseBy ?? null;
+              if (Array.isArray(snap.chatMessages)) liveChatMessages = snap.chatMessages;
             }
           }
         } catch {
@@ -4199,6 +4210,8 @@ export async function handleRequest(
         allowGuestControls: liveAllowGuestControls,
         allowAccountMembers: Boolean(row.allow_account_members),
         expiresAt: Number(row.expires_at) || 0,
+        phase: livePhase,
+        chatMessages: liveChatMessages,
         isPlaying: liveIsPlaying,
         positionSec: livePositionSeconds,
         positionSeconds: livePositionSeconds,
