@@ -1278,9 +1278,9 @@ private fun BrowseTabHost(
                 onRefresh = { controller.refreshLiveSports() },
                 onOpenLiveSportsSettings = { controller.openSettingsSection("LIVE_SPORTS") },
                 onOpenAdminSettings = { controller.openSettingsSection("ADMIN") },
-                onFetchEventStreams = { ev -> controller.fetchLiveEventStreams(ev) },
-                onPlayLiveStream = { ev, chosen, all ->
-                    controller.startPlaybackWithStream(ev, null, chosen, all, 0, 0, "")
+                onGetEventProviders = { ev -> controller.getLiveEventProviders(ev) },
+                onLaunchLiveEvent = { ev, preferredAddonId ->
+                    controller.playLiveEventFromProvider(ev, preferredAddonId)
                 },
             )
         }

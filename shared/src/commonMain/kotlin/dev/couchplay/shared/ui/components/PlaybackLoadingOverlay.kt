@@ -51,21 +51,26 @@ import dev.couchplay.shared.ui.theme.CouchColors
 internal fun resolvePlaybackLaunchStatusText(
     state: PlaybackLaunchState,
     strings: AppStrings,
-): String = when (state.stage) {
-    PlaybackLaunchStage.FINDING_STREAMS -> strings.launchFindingStreams
-    PlaybackLaunchStage.SELECTING_QUALITY -> {
-        val q = state.qualityLabel?.takeIf { it.isNotBlank() }
-        if (q != null) {
-            strings.playerLoadingQualityTemplate.replace("{q}", q)
-        } else {
-            strings.launchSelectingQuality
-        }
+): String {
+    if (state.stage != PlaybackLaunchStage.ERROR && !state.statusTextOverride.isNullOrBlank()) {
+        return state.statusTextOverride
     }
-    PlaybackLaunchStage.BUFFERING_VIDEO -> strings.launchBufferingVideo
-    PlaybackLaunchStage.ERROR -> when {
-        state.isErrorNoStreams -> strings.launchNoStreamsError
-        !state.errorMessage.isNullOrBlank() -> state.errorMessage
-        else -> strings.launchFailedError
+    return when (state.stage) {
+        PlaybackLaunchStage.FINDING_STREAMS -> strings.launchFindingStreams
+        PlaybackLaunchStage.SELECTING_QUALITY -> {
+            val q = state.qualityLabel?.takeIf { it.isNotBlank() }
+            if (q != null) {
+                strings.playerLoadingQualityTemplate.replace("{q}", q)
+            } else {
+                strings.launchSelectingQuality
+            }
+        }
+        PlaybackLaunchStage.BUFFERING_VIDEO -> strings.launchBufferingVideo
+        PlaybackLaunchStage.ERROR -> when {
+            state.isErrorNoStreams -> strings.launchNoStreamsError
+            !state.errorMessage.isNullOrBlank() -> state.errorMessage
+            else -> strings.launchFailedError
+        }
     }
 }
 
@@ -90,15 +95,22 @@ fun PlaybackLoadingOverlay(
     val cancelFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
     val isError = state.stage == PlaybackLaunchStage.ERROR
-    val statusText = remember(state.stage, state.qualityLabel, state.isErrorNoStreams, state.errorMessage, strings) {
+    val statusText = remember(
+        state.stage,
+        state.qualityLabel,
+        state.statusTextOverride,
+        state.isErrorNoStreams,
+        state.errorMessage,
+        strings,
+    ) {
         resolvePlaybackLaunchStatusText(state, strings)
     }
 
     val backdropVignette = remember {
         Brush.verticalGradient(
-            0.0f to Color(0xCC090A0E),
-            0.45f to Color(0xA6090A0E),
-            1.0f to Color(0xF0090A0E),
+            0.0f to Color(0xCC09090B),
+            0.45f to Color(0xA609090B),
+            1.0f to Color(0xF2000000),
         )
     }
 

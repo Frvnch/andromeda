@@ -175,12 +175,14 @@ data class PlaybackLaunchState(
     val episodeTitle: String = "",
     val stage: PlaybackLaunchStage = PlaybackLaunchStage.FINDING_STREAMS,
     val qualityLabel: String? = null,
+    val statusTextOverride: String? = null,
+    val badgeSubtitle: String? = null,
     val errorMessage: String? = null,
     val isErrorNoStreams: Boolean = false,
     val canRetry: Boolean = true,
 ) {
     val episodeSubtitle: String?
-        get() = if (season > 0 && episode > 0) {
+        get() = badgeSubtitle?.takeIf { it.isNotBlank() } ?: if (season > 0 && episode > 0) {
             buildString {
                 append("S$season · E${episode.toString().padStart(2, '0')}")
                 if (episodeTitle.isNotBlank()) append(" · $episodeTitle")
@@ -333,6 +335,7 @@ class CouchPlayController(
     private val platformUpdater: PlatformAppUpdater = NoOpPlatformAppUpdater,
     private val updateClient: AppUpdateClient = AppUpdateClient(),
     private val autoCheckUpdatesOnStartup: Boolean = true,
+    private val extraLocalSportsAddons: List<SportsAddonDto> = emptyList(),
 ) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val store: SyncRepository = LocalProfileStore(stateFileStore, secretStore)
@@ -451,8 +454,23 @@ class CouchPlayController(
     private val _streamRoutingMode = MutableStateFlow("direct")
     val streamRoutingMode: StateFlow<String> = _streamRoutingMode.asStateFlow()
 
-    private val _runtimeSportsAddons = MutableStateFlow<List<SportsAddonDto>>(emptyList())
+    private val _runtimeSportsAddons = MutableStateFlow<List<SportsAddonDto>>(extraLocalSportsAddons)
     val runtimeSportsAddons: StateFlow<List<SportsAddonDto>> = _runtimeSportsAddons.asStateFlow()
+
+    private fun mergeRuntimeSportsAddons(remote: List<SportsAddonDto>): List<SportsAddonDto> {
+        if (extraLocalSportsAddons.isEmpty()) return remote
+        val seen = HashSet<String>()
+        return buildList {
+            for (a in remote) {
+                val key = a.manifestUrl.trim().lowercase()
+                if (seen.add(key)) add(a)
+            }
+            for (local in extraLocalSportsAddons) {
+                val key = local.manifestUrl.trim().lowercase()
+                if (seen.add(key)) add(local)
+            }
+        }
+    }
 
     private val _detailTorBoxChecked = MutableStateFlow(false)
     val detailTorBoxChecked: StateFlow<Boolean> = _detailTorBoxChecked.asStateFlow()
@@ -1770,8 +1788,209 @@ class CouchPlayController(
         }
     }
 
+    fun getLiveEventProviders(event: MediaItem): List<LiveSportsProvider.LiveEventProviderOption> =
+        liveSportsProvider.getProvidersForEvent(event)
+
     suspend fun fetchLiveEventStreams(event: MediaItem): List<StreamSource> =
-        runCatching { liveSportsProvider.loadStreamsForEvent(event) }.getOrDefault(emptyList())
+        runCatching {
+            liveSportsProvider.loadStreamsForEvent(
+                event = event,
+                preferredLanguage = activeProfileState.value.preferences.contentLanguage,
+                probeHealth = true,
+            )
+        }.getOrDefault(emptyList())
+
+    /**
+     * Launches a live sports event using the exact same full-screen Movie/Series Server Picker overlay:
+     * 1. Scans the chosen provider's English & French streams with live HLS/segment health checks.
+     * 2. If the chosen provider returns no working streams, automatically fails over to the backup provider(s).
+     * 3. Verifies proxy reachability when Proxied mode is enabled (auto-falling back to direct on 403).
+     * 4. Appends backup provider working streams to the active player's server switcher in the background.
+     */
+    fun playLiveEventFromProvider(
+        event: MediaItem,
+        preferredAddonId: String? = null,
+    ) {
+        if (isPlaybackLaunchInFlight()) return
+        val allProviders = liveSportsProvider.getProvidersForEvent(event)
+        val orderedProviders = if (!preferredAddonId.isNullOrBlank()) {
+            val chosen = allProviders.filter { it.addonId == preferredAddonId }
+            val backups = allProviders.filter { it.addonId != preferredAddonId }
+            chosen + backups
+        } else {
+            allProviders
+        }
+        val firstProviderName = orderedProviders.firstOrNull()?.displayName ?: "Live Sports"
+        val isFr = isUiFrench()
+        val reqId = beginPlaybackLaunch(
+            item = event,
+            season = 0,
+            episode = 0,
+            episodeTitle = "",
+            initialStage = PlaybackLaunchStage.FINDING_STREAMS,
+            onRetry = { playLiveEventFromProvider(event, preferredAddonId) },
+        )
+        updatePlaybackLaunch(reqId) { st ->
+            st.copy(
+                badgeSubtitle = "LIVE · ${firstProviderName.uppercase()}",
+                statusTextOverride = if (isFr) {
+                    "Recherche des serveurs $firstProviderName..."
+                } else {
+                    "Scanning $firstProviderName servers..."
+                },
+            )
+        }
+
+        playbackLaunchJob = scope.launch {
+            try {
+                val preferredLang = activeProfileState.value.preferences.contentLanguage
+                var winningStreams: List<StreamSource> = emptyList()
+                var winningProvider: LiveSportsProvider.LiveEventProviderOption? = null
+                var previousFailedName: String? = null
+
+                for (prov in orderedProviders) {
+                    if (!isLaunchStillCurrent(reqId)) return@launch
+                    val statusMsg = when {
+                        previousFailedName != null -> if (isFr) {
+                            "$previousFailedName indisponible — recherche sur ${prov.displayName}..."
+                        } else {
+                            "$previousFailedName unavailable — scanning ${prov.displayName}..."
+                        }
+                        else -> if (isFr) {
+                            "Recherche des serveurs ${prov.displayName}..."
+                        } else {
+                            "Scanning ${prov.displayName} servers..."
+                        }
+                    }
+                    updatePlaybackLaunch(reqId) { st ->
+                        st.copy(
+                            stage = PlaybackLaunchStage.FINDING_STREAMS,
+                            badgeSubtitle = "LIVE · ${prov.displayName.uppercase()}",
+                            statusTextOverride = statusMsg,
+                        )
+                    }
+                    val streams = runCatching {
+                        liveSportsProvider.loadStreamsForEventProvider(
+                            event = event,
+                            addonId = prov.addonId,
+                            preferredLanguage = preferredLang,
+                            probeHealth = true,
+                        )
+                    }.getOrDefault(emptyList())
+                    if (!isLaunchStillCurrent(reqId)) return@launch
+
+                    if (streams.isNotEmpty()) {
+                        winningStreams = streams
+                        winningProvider = prov
+                        break
+                    }
+                    previousFailedName = prov.displayName
+                }
+
+                if (winningStreams.isEmpty() || winningProvider == null) {
+                    updatePlaybackLaunch(reqId) { st ->
+                        st.copy(
+                            stage = PlaybackLaunchStage.ERROR,
+                            isErrorNoStreams = false,
+                            errorMessage = if (isFr) {
+                                "Aucun flux anglais ou français fonctionnel pour ${event.title}."
+                            } else {
+                                "No working English or French streams found for ${event.title}."
+                            },
+                            canRetry = true,
+                        )
+                    }
+                    return@launch
+                }
+
+                val bestRaw = winningStreams.first()
+                val chosenQuality = StreamMetadataParser.normalizeQuality(bestRaw.qualityTag)
+                    .ifBlank { bestRaw.qualityTag.ifBlank { "HD" } }
+                if (!updatePlaybackLaunch(reqId) { st ->
+                        st.copy(
+                            stage = PlaybackLaunchStage.SELECTING_QUALITY,
+                            qualityLabel = chosenQuality,
+                            badgeSubtitle = "LIVE · ${winningProvider.displayName.uppercase()}",
+                            statusTextOverride = if (isFr) {
+                                "Connexion à ${winningProvider.displayName} · $chosenQuality..."
+                            } else {
+                                "Connecting to ${winningProvider.displayName} · $chosenQuality..."
+                            },
+                        )
+                    }
+                ) return@launch
+
+                // If Proxied mode is enabled, verify the proxied stream actually works; if upstream
+                // blocks the Worker IP (HTTP 403), seamlessly fall back to the verified direct URL.
+                val finalPlayable = resolveWorkingLivePlayableStream(bestRaw)
+                if (!isLaunchStillCurrent(reqId)) return@launch
+
+                if (!updatePlaybackLaunch(reqId) { st ->
+                        st.copy(
+                            stage = PlaybackLaunchStage.BUFFERING_VIDEO,
+                            qualityLabel = chosenQuality,
+                            statusTextOverride = null,
+                        )
+                    }
+                ) return@launch
+
+                val sessionAtLaunch = ++playbackSessionSeq
+                _destination.value = AppDestination.Player(
+                    item = event,
+                    detail = null,
+                    stream = finalPlayable,
+                    allStreams = winningStreams,
+                    externalSubtitles = emptyList(),
+                    season = 0,
+                    episode = 0,
+                    episodeTitle = "",
+                    startPositionMs = 0L,
+                )
+
+                // Populate backup provider's working streams into the in-player Server Switcher in the background
+                val remainingProviders = orderedProviders.filter { it.addonId != winningProvider.addonId }
+                if (remainingProviders.isNotEmpty()) {
+                    scope.launch {
+                        val backupStreams = remainingProviders.flatMap { backup ->
+                            runCatching {
+                                liveSportsProvider.loadStreamsForEventProvider(
+                                    event = event,
+                                    addonId = backup.addonId,
+                                    preferredLanguage = preferredLang,
+                                    probeHealth = true,
+                                )
+                            }.getOrDefault(emptyList())
+                        }
+                        if (backupStreams.isEmpty()) return@launch
+                        val curDest = _destination.value as? AppDestination.Player ?: return@launch
+                        if (playbackSessionSeq != sessionAtLaunch || curDest.item.id != event.id) return@launch
+                        val seen = curDest.allStreams.map { it.url }.toHashSet()
+                        val merged = curDest.allStreams + backupStreams.filter { seen.add(it.url) }
+                        _destination.value = curDest.copy(allStreams = merged)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                updatePlaybackLaunch(reqId) { st ->
+                    st.copy(
+                        stage = PlaybackLaunchStage.ERROR,
+                        isErrorNoStreams = false,
+                        errorMessage = t.message?.takeIf { it.isNotBlank() },
+                        canRetry = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveWorkingLivePlayableStream(directStream: StreamSource): StreamSource {
+        if (_streamRoutingMode.value != "proxied") return directStream
+        val proxied = maybeProxyStream(directStream)
+        if (proxied.url == directStream.url) return directStream
+        val probe = liveSportsProvider.probeLiveStream(proxied)
+        return if (probe.working) proxied else directStream
+    }
 
     fun refreshPreSearch(filterTypeOverride: MediaType? = _searchFilterType.value) {
         preSearchJob?.cancel()
@@ -1966,7 +2185,7 @@ class CouchPlayController(
         val cfg = cloudClient.fetchRuntimeConfig(baseUrl, token)
         if (cfg.success) {
             _streamRoutingMode.value = cfg.streamRoutingMode
-            _runtimeSportsAddons.value = cfg.sportsAddons
+            _runtimeSportsAddons.value = mergeRuntimeSportsAddons(cfg.sportsAddons)
         }
     }
 
@@ -2412,18 +2631,7 @@ class CouchPlayController(
 
     fun openDetail(item: MediaItem, pushToBackStack: Boolean = true) {
         if (item.isLiveEvent) {
-            scope.launch {
-                val streams = fetchLiveEventStreams(item)
-                if (streams.isNotEmpty()) {
-                    startPlaybackWithStream(item, null, streams.first(), streams, 0, 0, "")
-                } else {
-                    _statusBanner.value = if (isUiFrench()) {
-                        "Aucun flux en direct disponible pour ${item.title}"
-                    } else {
-                        "No live streams returned for ${item.title}"
-                    }
-                }
-            }
+            playLiveEventFromProvider(item, preferredAddonId = null)
             return
         }
         val cur = _destination.value

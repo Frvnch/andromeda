@@ -104,6 +104,24 @@ fun main(args: Array<String>) {
                 },
             )
         }
+        val extraLocalSports = remember {
+            val raw = System.getenv("ANDROMEDA_EXTRA_SPORTS_ADDON_URL")?.trim().orEmpty()
+            if (raw.isBlank()) {
+                emptyList()
+            } else {
+                raw.split(',').mapNotNull { entry ->
+                    val url = entry.trim()
+                    if (url.startsWith("http")) {
+                        dev.couchplay.shared.data.cloud.SportsAddonDto(
+                            id = "local_sport_${url.hashCode().toUInt()}",
+                            manifestUrl = url,
+                            name = System.getenv("ANDROMEDA_EXTRA_SPORTS_ADDON_NAME")?.trim().orEmpty(),
+                            enabled = true,
+                        )
+                    } else null
+                }
+            }
+        }
         val controller = remember {
             CouchPlayController(
                 stateFileStore = DesktopFileStore(dataDir.resolve("couchplay_state.json")),
@@ -111,6 +129,7 @@ fun main(args: Array<String>) {
                 simklCacheStore = DesktopFileStore(dataDir.resolve("simkl_watching_cache.json")),
                 espnTeamsCacheStore = DesktopFileStore(dataDir.resolve("espn_teams_cache.json")),
                 platformUpdater = desktopUpdater,
+                extraLocalSportsAddons = extraLocalSports,
             ).also { controllerHolder[0] = it }
         }
         val focusTrapRegistry = remember { FocusTrapRegistry() }

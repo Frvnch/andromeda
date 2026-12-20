@@ -10,24 +10,28 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -50,12 +54,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -73,6 +80,7 @@ import coil3.compose.AsyncImage
 import dev.couchplay.shared.data.sources.EspnSportsDirectory
 import dev.couchplay.shared.data.sources.EspnTeam
 import dev.couchplay.shared.data.sources.LiveSportsProvider
+import dev.couchplay.shared.data.sources.SportsCountryEntity
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.UserPreferences
@@ -95,6 +103,7 @@ import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
 import dev.couchplay.shared.ui.rememberPersistentLazyGridState
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.launch
 
 private sealed interface LiveTeamFilter {
@@ -124,11 +133,12 @@ fun LiveSportsScreen(
     onRefresh: () -> Unit,
     onOpenLiveSportsSettings: () -> Unit = {},
     onOpenAdminSettings: () -> Unit,
-    onFetchEventStreams: suspend (MediaItem) -> List<StreamSource>,
-    onPlayLiveStream: (event: MediaItem, chosen: StreamSource, all: List<StreamSource>) -> Unit,
+    onGetEventProviders: (MediaItem) -> List<LiveSportsProvider.LiveEventProviderOption>,
+    onLaunchLiveEvent: (event: MediaItem, preferredAddonId: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
     val isTv = LocalIsTvDevice.current
     val scope = rememberCoroutineScope()
     val viewStateStore = LocalBrowseViewStateStore.current
@@ -137,7 +147,7 @@ fun LiveSportsScreen(
     val pageKey = "tab_${NavTab.LIVE_SPORTS.name}"
     val pendingFocusKey = rememberPendingFocusKeyFor(pageKey)
     val sportListState = rememberLazyListState()
-    val teamListState = rememberLazyListState()
+    val teamGridState = rememberLazyGridState()
     val axisLock = LocalDesktopScrollAxisLock.current
 
     DisposableEffect(navCoordinator, topSportFocus) {
@@ -150,13 +160,13 @@ fun LiveSportsScreen(
     }
 
     if (isTv) {
-        DisposableEffect(navCoordinator, sportListState, teamListState) {
+        DisposableEffect(navCoordinator, sportListState, teamGridState) {
             val unregister = navCoordinator.registerCarouselReset {
                 if (sportListState.firstVisibleItemIndex != 0 || sportListState.firstVisibleItemScrollOffset != 0) {
                     scope.launch { runCatching { sportListState.scrollToItem(0, 0) } }
                 }
-                if (teamListState.firstVisibleItemIndex != 0 || teamListState.firstVisibleItemScrollOffset != 0) {
-                    scope.launch { runCatching { teamListState.scrollToItem(0, 0) } }
+                if (teamGridState.firstVisibleItemIndex != 0 || teamGridState.firstVisibleItemScrollOffset != 0) {
+                    scope.launch { runCatching { teamGridState.scrollToItem(0, 0) } }
                 }
             }
             onDispose { unregister() }
@@ -249,22 +259,15 @@ fun LiveSportsScreen(
     val upcomingEvents = remember(filteredEvents) { filteredEvents.filter { !it.isLiveNow } }
 
     var pickerEvent by remember { mutableStateOf<MediaItem?>(null) }
-    var pickerStreams by remember { mutableStateOf<List<StreamSource>>(emptyList()) }
-    var pickerLoading by remember { mutableStateOf(false) }
+    var pickerProviders by remember { mutableStateOf<List<LiveSportsProvider.LiveEventProviderOption>>(emptyList()) }
 
     fun onEventClick(event: MediaItem) {
-        pickerEvent = event
-        pickerStreams = emptyList()
-        pickerLoading = true
-        scope.launch {
-            val streams = onFetchEventStreams(event)
-            pickerLoading = false
-            if (streams.size == 1) {
-                pickerEvent = null
-                onPlayLiveStream(event, streams.first(), streams)
-            } else {
-                pickerStreams = streams
-            }
+        val providers = onGetEventProviders(event)
+        if (providers.size >= 2) {
+            pickerEvent = event
+            pickerProviders = providers
+        } else {
+            onLaunchLiveEvent(event, providers.firstOrNull()?.addonId)
         }
     }
 
@@ -282,8 +285,8 @@ fun LiveSportsScreen(
                     modifier = Modifier
                         .widthIn(max = 520.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xE612141E))
-                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(22.dp))
+                        .background(CouchColors.GlassElevated)
+                        .border(1.dp, CouchColors.GlassRimSoft, RoundedCornerShape(22.dp))
                         .padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -358,12 +361,12 @@ fun LiveSportsScreen(
                         Icon(
                             imageVector = Icons.Rounded.SportsHockey,
                             contentDescription = null,
-                            tint = CouchColors.AccentStarlight,
+                            tint = accent.primary,
                             modifier = Modifier.size(13.dp),
                         )
                         Text(
                             text = strings.sportsEyebrow,
-                            color = CouchColors.AccentStarlight,
+                            color = accent.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.4.sp,
@@ -459,10 +462,10 @@ fun LiveSportsScreen(
                             onClick = { onSelectSportId(sportId) },
                             modifier = if (isAnchor) Modifier.focusRequester(topSportFocus) else Modifier,
                             shape = RoundedCornerShape(999.dp),
-                            containerColor = if (selected) Color.White else Color(0xFF171923),
+                            containerColor = if (selected) Color.White else CouchColors.SurfaceDark,
                             focusedContainerColor = Color.White,
-                            border = BorderStroke(1.dp, if (selected) Color.White else Color(0x20FFFFFF)),
-                            focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, CouchColors.AccentStarlight),
+                            border = BorderStroke(1.dp, if (selected) Color.White else CouchColors.GlassRimSoft),
+                            focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, accent.primary),
                             scaleOnFocus = 1.03f,
                         ) { focused ->
                             Text(
@@ -485,285 +488,287 @@ fun LiveSportsScreen(
             )
             Spacer(Modifier.height(10.dp))
 
-            // Second Row — Team Filter Bar (Team Sports ONLY: Hockey, Basketball, Football, Baseball, Soccer)
-            // Completely hidden for Motorsports, MMA & Boxing, and Tennis.
-            if (isTeamSport) {
-                Row(
+            // Main Split Workspace: Large Live Sports Event Grid on the Left + Vertical Team & Filter Rail on the Right
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
+                // Left Pane: Event Cards Grid (uses full vertical height for larger, cleaner broadcast cards)
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 44.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .weight(1f)
+                        .fillMaxHeight(),
                 ) {
-                    val selectedTeamName = remember(teamFilter, sportTeams) {
-                        (teamFilter as? LiveTeamFilter.SpecificTeam)?.let { sel ->
-                            sportTeams.firstOrNull { it.id == sel.teamId }?.displayName
-                        }
-                    }
-                    FocusedTeamCaptionText(
-                        focusedCaptionState = focusedTeamCaptionState,
-                        selectedTeamName = selectedTeamName,
-                        fallbackLabel = strings.sportsAllTeams.uppercase(),
-                    )
-                    if (!isTv && sportTeams.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TeamBarScrollArrow(Icons.Rounded.ChevronLeft) {
-                                scope.launch {
-                                    val target = (teamListState.firstVisibleItemIndex - 6).coerceAtLeast(0)
-                                    teamListState.animateScrollToItem(target)
-                                }
-                            }
-                            TeamBarScrollArrow(Icons.Rounded.ChevronRight) {
-                                scope.launch {
-                                    val maxIdx = (sportTeams.size + 3).coerceAtLeast(0)
-                                    val target = (teamListState.firstVisibleItemIndex + 6).coerceAtMost(maxIdx)
-                                    teamListState.animateScrollToItem(target)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                // Exact Tab Order: All Teams | Favorites | [Country Name] | Individual ESPN Team Logos
-                LazyRow(
-                    state = teamListState,
-                    userScrollEnabled = !axisLock.enabled,
-                    contentPadding = PaddingValues(
-                        start = 44.dp,
-                        end = 44.dp,
-                        top = if (isTv) 4.dp else 2.dp,
-                        bottom = if (isTv) 4.dp else 2.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fluidHorizontalWheelScroll(teamListState, axisLock),
-                ) {
-                    // 1. All Teams
-                    item(key = "team_filter_all", contentType = "team_chip") {
-                        TeamFilterTextChip(
-                            label = strings.sportsAllTeams,
-                            selected = teamFilter is LiveTeamFilter.AllTeams,
-                            onClick = { teamFilter = LiveTeamFilter.AllTeams },
-                            onFocusChange = { if (it) focusedTeamCaptionState.value = null },
-                        )
-                    }
-                    // 2. Favorites
-                    item(key = "team_filter_favorites", contentType = "team_chip") {
-                        TeamFilterTextChip(
-                            label = strings.sportsFavorites,
-                            selected = teamFilter is LiveTeamFilter.Favorites,
-                            onClick = { teamFilter = LiveTeamFilter.Favorites },
-                            onFocusChange = { if (it) focusedTeamCaptionState.value = null },
-                        )
-                    }
-                    // 3. [Country Name] (only if user selected a favorite country in Settings)
-                    if (!favoriteCountryLabel.isNullOrBlank()) {
-                        item(key = "team_filter_country", contentType = "team_chip") {
-                            TeamFilterTextChip(
-                                label = favoriteCountryLabel,
-                                selected = teamFilter is LiveTeamFilter.Country,
-                                onClick = { teamFilter = LiveTeamFilter.Country },
-                                onFocusChange = { if (it) focusedTeamCaptionState.value = null },
-                            )
-                        }
-                    }
-                    // 4. Individual ESPN Team Logos (logo-only compact pills)
-                    items(
-                        items = sportTeams,
-                        key = { "team_logo_${it.id}" },
-                        contentType = { "team_logo" },
-                    ) { team ->
-                        val isSelected = (teamFilter as? LiveTeamFilter.SpecificTeam)?.teamId == team.id
-                        TeamLogoFilterPill(
-                            team = team,
-                            selected = isSelected,
-                            onClick = {
-                                teamFilter = if (isSelected) {
-                                    LiveTeamFilter.AllTeams
-                                } else {
-                                    LiveTeamFilter.SpecificTeam(team.id)
-                                }
-                            },
-                            onFocusedChange = { focused ->
-                                focusedTeamCaptionState.value = if (focused) "${team.displayName} · ${team.league}" else null
-                            },
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-            }
-
-            // Content Grid (exact Movie-card density matching DiscoverScreen)
-            when {
-                enabledSports.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(strings.sportsAllDisabledTitle, color = CouchColors.TextSecondary)
-                            TvActionButton(
-                                label = strings.sportsCustomizeBtn,
-                                leadingIcon = Icons.Rounded.Settings,
-                                primary = true,
-                                compact = true,
-                                onClick = onOpenLiveSportsSettings,
-                            )
-                        }
-                    }
-                }
-
-                loading && snapshot.allEvents.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
-                    }
-                }
-
-                liveNowEvents.isEmpty() && upcomingEvents.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            val emptyMsg = when {
-                                teamFilter is LiveTeamFilter.Favorites && favoriteTeamsForSport.isEmpty() ->
-                                    strings.sportsNoFavoriteTeamsTitle
-                                teamFilter !is LiveTeamFilter.AllTeams ->
-                                    strings.sportsNoMatchingEventsTitle
-                                else -> strings.sportsEmptyTitle
-                            }
-                            Text(emptyMsg, color = CouchColors.TextSecondary)
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (teamFilter !is LiveTeamFilter.AllTeams) {
-                                    TvActionButton(
-                                        label = strings.sportsShowAllTeamsBtn,
-                                        primary = true,
-                                        compact = true,
-                                        onClick = { teamFilter = LiveTeamFilter.AllTeams },
-                                    )
-                                }
-                                if (teamFilter is LiveTeamFilter.Favorites && favoriteTeamsForSport.isEmpty()) {
+                    when {
+                        enabledSports.isEmpty() -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(strings.sportsAllDisabledTitle, color = CouchColors.TextSecondary)
                                     TvActionButton(
                                         label = strings.sportsCustomizeBtn,
                                         leadingIcon = Icons.Rounded.Settings,
+                                        primary = true,
                                         compact = true,
                                         onClick = onOpenLiveSportsSettings,
                                     )
                                 }
                             }
                         }
+
+                        loading && snapshot.allEvents.isEmpty() -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+                            }
+                        }
+
+                        liveNowEvents.isEmpty() && upcomingEvents.isEmpty() -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    val emptyMsg = when {
+                                        teamFilter is LiveTeamFilter.Favorites && favoriteTeamsForSport.isEmpty() ->
+                                            strings.sportsNoFavoriteTeamsTitle
+                                        teamFilter !is LiveTeamFilter.AllTeams ->
+                                            strings.sportsNoMatchingEventsTitle
+                                        else -> strings.sportsEmptyTitle
+                                    }
+                                    Text(emptyMsg, color = CouchColors.TextSecondary)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        if (teamFilter !is LiveTeamFilter.AllTeams) {
+                                            TvActionButton(
+                                                label = strings.sportsShowAllTeamsBtn,
+                                                primary = true,
+                                                compact = true,
+                                                onClick = { teamFilter = LiveTeamFilter.AllTeams },
+                                            )
+                                        }
+                                        if (teamFilter is LiveTeamFilter.Favorites && favoriteTeamsForSport.isEmpty()) {
+                                            TvActionButton(
+                                                label = strings.sportsCustomizeBtn,
+                                                leadingIcon = Icons.Rounded.Settings,
+                                                compact = true,
+                                                onClick = onOpenLiveSportsSettings,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            val gridState = rememberPersistentLazyGridState(
+                                key = "${pageKey}::${selectedSportId.orEmpty()}",
+                                itemCount = liveNowEvents.size + upcomingEvents.size + 2,
+                            )
+                            DisposableEffect(navCoordinator, gridState, isTv) {
+                                val scrollTopHandler: () -> Unit = {
+                                    if (isTv && (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)) {
+                                        scope.launch { gridState.scrollToItem(0, 0) }
+                                    }
+                                }
+                                navCoordinator.onScrollToTop = scrollTopHandler
+                                onDispose {
+                                    if (navCoordinator.onScrollToTop === scrollTopHandler) navCoordinator.onScrollToTop = null
+                                }
+                            }
+                            LaunchedEffect(gridState, navCoordinator) {
+                                snapshotFlow {
+                                    gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset <= 40
+                                }.collect { atTop ->
+                                    if (atTop) navCoordinator.onScrolledToTop?.invoke()
+                                    else navCoordinator.onScrolledBelowTop?.invoke()
+                                }
+                            }
+
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Adaptive(if (isTv) 290.dp else 310.dp),
+                                contentPadding = PaddingValues(
+                                    start = 44.dp,
+                                    end = if (isTeamSport) 20.dp else 44.dp,
+                                    top = 6.dp,
+                                    bottom = 44.dp,
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(24.dp),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                if (liveNowEvents.isNotEmpty()) {
+                                    item(key = "hdr_live_now", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
+                                        Text(
+                                            text = strings.sportsLiveNow,
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White,
+                                            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+                                        )
+                                    }
+                                    items(
+                                        items = liveNowEvents,
+                                        key = { "live_${it.id}" },
+                                        contentType = { "sport_event" },
+                                    ) { ev ->
+                                        val cardKey = "live_${ev.id}"
+                                        val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
+                                        val matchedPair = remember(ev.id, sportTeams) {
+                                            if (sportTeams.isEmpty()) null to null
+                                            else EspnSportsDirectory.matchedTeamPairForEvent(ev, sportTeams)
+                                        }
+                                        LiveSportEventCard(
+                                            event = ev,
+                                            leftTeam = matchedPair.first,
+                                            rightTeam = matchedPair.second,
+                                            focusRequester = restoreFocus,
+                                            onClick = {
+                                                viewStateStore.saveScrollPosition(
+                                                    "${pageKey}::${selectedSportId.orEmpty()}",
+                                                    gridState.firstVisibleItemIndex,
+                                                    gridState.firstVisibleItemScrollOffset,
+                                                )
+                                                viewStateStore.recordClickedCard(pageKey, cardKey)
+                                                onEventClick(ev)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                if (upcomingEvents.isNotEmpty()) {
+                                    item(key = "hdr_upcoming", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
+                                        Text(
+                                            text = strings.sportsUpcomingToday,
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White,
+                                            modifier = Modifier.padding(
+                                                top = if (liveNowEvents.isNotEmpty()) 14.dp else 2.dp,
+                                                bottom = 2.dp,
+                                            ),
+                                        )
+                                    }
+                                    items(
+                                        items = upcomingEvents,
+                                        key = { "up_${it.id}" },
+                                        contentType = { "sport_event" },
+                                    ) { ev ->
+                                        val cardKey = "up_${ev.id}"
+                                        val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
+                                        val matchedPair = remember(ev.id, sportTeams) {
+                                            if (sportTeams.isEmpty()) null to null
+                                            else EspnSportsDirectory.matchedTeamPairForEvent(ev, sportTeams)
+                                        }
+                                        LiveSportEventCard(
+                                            event = ev,
+                                            leftTeam = matchedPair.first,
+                                            rightTeam = matchedPair.second,
+                                            focusRequester = restoreFocus,
+                                            onClick = {
+                                                viewStateStore.saveScrollPosition(
+                                                    "${pageKey}::${selectedSportId.orEmpty()}",
+                                                    gridState.firstVisibleItemIndex,
+                                                    gridState.firstVisibleItemScrollOffset,
+                                                )
+                                                viewStateStore.recordClickedCard(pageKey, cardKey)
+                                                onEventClick(ev)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                else -> {
-                    val gridState = rememberPersistentLazyGridState(
-                        key = "${pageKey}::${selectedSportId.orEmpty()}",
-                        itemCount = liveNowEvents.size + upcomingEvents.size + 2,
-                    )
-                    DisposableEffect(navCoordinator, gridState, isTv) {
-                        val scrollTopHandler: () -> Unit = {
-                            if (isTv && (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)) {
-                                scope.launch { gridState.scrollToItem(0, 0) }
-                            }
-                        }
-                        navCoordinator.onScrollToTop = scrollTopHandler
-                        onDispose {
-                            if (navCoordinator.onScrollToTop === scrollTopHandler) navCoordinator.onScrollToTop = null
+                // Right Pane: Vertical Team & Country Filter Rail (Team Sports ONLY: Hockey, Basketball, Football, Baseball, Soccer)
+                // Completely hidden for Motorsports, MMA & Boxing, and Tennis.
+                if (isTeamSport) {
+                    val selectedTeamName = remember(teamFilter, sportTeams) {
+                        (teamFilter as? LiveTeamFilter.SpecificTeam)?.let { sel ->
+                            sportTeams.firstOrNull { it.id == sel.teamId }?.displayName
                         }
                     }
-                    LaunchedEffect(gridState, navCoordinator) {
-                        snapshotFlow {
-                            gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset <= 40
-                        }.collect { atTop ->
-                            if (atTop) navCoordinator.onScrolledToTop?.invoke()
-                            else navCoordinator.onScrolledBelowTop?.invoke()
-                        }
-                    }
-
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Adaptive(if (isTv) 260.dp else 280.dp),
-                        contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 4.dp, bottom = 44.dp),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(22.dp),
+                    Column(
+                        modifier = Modifier
+                            .padding(end = 44.dp, top = 6.dp, bottom = 24.dp)
+                            .width(if (isTv) 252.dp else 284.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(CouchColors.GlassDark)
+                            .border(1.dp, CouchColors.GlassRimSoft, RoundedCornerShape(18.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (liveNowEvents.isNotEmpty()) {
-                            item(key = "hdr_live_now", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
-                                Text(
-                                    text = strings.sportsLiveNow,
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
-                                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
-                                )
-                            }
-                            items(
-                                items = liveNowEvents,
-                                key = { "live_${it.id}" },
-                                contentType = { "sport_event" },
-                            ) { ev ->
-                                val cardKey = "live_${ev.id}"
-                                val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
-                                val matchedTeams = remember(ev.id, sportTeams) {
-                                    if (sportTeams.isEmpty()) emptyList()
-                                    else EspnSportsDirectory.matchedTeamsForEvent(ev, sportTeams)
-                                }
-                                LiveSportEventCard(
-                                    event = ev,
-                                    matchedTeams = matchedTeams,
-                                    focusRequester = restoreFocus,
-                                    onClick = {
-                                        viewStateStore.saveScrollPosition(
-                                            "${pageKey}::${selectedSportId.orEmpty()}",
-                                            gridState.firstVisibleItemIndex,
-                                            gridState.firstVisibleItemScrollOffset,
-                                        )
-                                        viewStateStore.recordClickedCard(pageKey, cardKey)
-                                        onEventClick(ev)
-                                    },
+                        // Vertical Filter Stack: All Teams | Favorites | [Country Name]
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            TeamFilterTextChip(
+                                label = strings.sportsAllTeams,
+                                selected = teamFilter is LiveTeamFilter.AllTeams,
+                                fullWidth = true,
+                                onClick = { teamFilter = LiveTeamFilter.AllTeams },
+                                onFocusChange = { if (it) focusedTeamCaptionState.value = null },
+                            )
+                            TeamFilterTextChip(
+                                label = strings.sportsFavorites,
+                                selected = teamFilter is LiveTeamFilter.Favorites,
+                                fullWidth = true,
+                                onClick = { teamFilter = LiveTeamFilter.Favorites },
+                                onFocusChange = { if (it) focusedTeamCaptionState.value = null },
+                            )
+                            if (!favoriteCountryLabel.isNullOrBlank()) {
+                                TeamFilterTextChip(
+                                    label = favoriteCountryLabel,
+                                    selected = teamFilter is LiveTeamFilter.Country,
+                                    fullWidth = true,
+                                    onClick = { teamFilter = LiveTeamFilter.Country },
+                                    onFocusChange = { if (it) focusedTeamCaptionState.value = null },
                                 )
                             }
                         }
 
-                        if (upcomingEvents.isNotEmpty()) {
-                            item(key = "hdr_upcoming", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
-                                Text(
-                                    text = strings.sportsUpcomingToday,
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
-                                    modifier = Modifier.padding(
-                                        top = if (liveNowEvents.isNotEmpty()) 14.dp else 2.dp,
-                                        bottom = 2.dp,
-                                    ),
-                                )
-                            }
+                        HorizontalDivider(color = Color(0x16FFFFFF))
+
+                        FocusedTeamCaptionText(
+                            focusedCaptionState = focusedTeamCaptionState,
+                            selectedTeamName = selectedTeamName,
+                            fallbackLabel = strings.sportsAllTeams.uppercase(),
+                        )
+
+                        // Vertical 4-column Team Logo Grid (fits all 32 NHL/NFL/NBA/MLB teams cleanly without horizontal overflow)
+                        LazyVerticalGrid(
+                            state = teamGridState,
+                            columns = GridCells.Fixed(4),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(top = 2.dp, bottom = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
                             items(
-                                items = upcomingEvents,
-                                key = { "up_${it.id}" },
-                                contentType = { "sport_event" },
-                            ) { ev ->
-                                val cardKey = "up_${ev.id}"
-                                val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
-                                val matchedTeams = remember(ev.id, sportTeams) {
-                                    if (sportTeams.isEmpty()) emptyList()
-                                    else EspnSportsDirectory.matchedTeamsForEvent(ev, sportTeams)
-                                }
-                                LiveSportEventCard(
-                                    event = ev,
-                                    matchedTeams = matchedTeams,
-                                    focusRequester = restoreFocus,
+                                items = sportTeams,
+                                key = { "team_logo_${it.id}" },
+                                contentType = { "team_logo" },
+                            ) { team ->
+                                val isSelected = (teamFilter as? LiveTeamFilter.SpecificTeam)?.teamId == team.id
+                                TeamLogoFilterPill(
+                                    team = team,
+                                    selected = isSelected,
                                     onClick = {
-                                        viewStateStore.saveScrollPosition(
-                                            "${pageKey}::${selectedSportId.orEmpty()}",
-                                            gridState.firstVisibleItemIndex,
-                                            gridState.firstVisibleItemScrollOffset,
-                                        )
-                                        viewStateStore.recordClickedCard(pageKey, cardKey)
-                                        onEventClick(ev)
+                                        teamFilter = if (isSelected) {
+                                            LiveTeamFilter.AllTeams
+                                        } else {
+                                            LiveTeamFilter.SpecificTeam(team.id)
+                                        }
+                                    },
+                                    onFocusedChange = { focused ->
+                                        focusedTeamCaptionState.value = if (focused) "${team.displayName} · ${team.league}" else null
                                     },
                                 )
                             }
@@ -773,90 +778,147 @@ fun LiveSportsScreen(
             }
         }
 
-        // Clean Live Stream Picker Modal (focus-trapped; focuses first stream once loaded)
+        // Pure OLED Black + Solar Amber Provider Picker Modal (Choose Provider -> Nuvio / Sports Streams)
         pickerEvent?.let { activeEv ->
             TvDialogWrapper(
                 onDismissRequest = { pickerEvent = null },
-                overlayId = "live_stream_picker",
+                overlayId = "live_provider_picker",
             ) {
                 val closeFocus = remember { FocusRequester() }
-                val firstStreamFocus = remember { FocusRequester() }
-                val targetFocus = if (!pickerLoading && pickerStreams.isNotEmpty()) firstStreamFocus else closeFocus
-                TvModalFocusEffect(targetFocus, key = "${pickerLoading}_${pickerStreams.size}")
+                val firstProviderFocus = remember { FocusRequester() }
+                val targetFocus = if (pickerProviders.isNotEmpty()) firstProviderFocus else closeFocus
+                TvModalFocusEffect(targetFocus, key = "${activeEv.id}_${pickerProviders.size}")
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xA606070B))
+                        .background(Color(0xC8000000))
                         .padding(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
                         modifier = Modifier
-                            .widthIn(max = 560.dp)
+                            .widthIn(max = 500.dp)
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFF141620))
-                            .border(1.dp, Color(0x1EFFFFFF), RoundedCornerShape(20.dp))
+                            .background(CouchColors.BgDeep)
+                            .border(1.dp, CouchColors.GlassRimSoft, RoundedCornerShape(20.dp))
                             .padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(strings.sportsPickStream, style = MaterialTheme.typography.titleLarge, color = Color.White)
-                                Text(cleanLiveSportTitle(activeEv.title), style = MaterialTheme.typography.bodyMedium, color = CouchColors.TextSecondary, maxLines = 1)
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = strings.sportsChooseProvider,
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = CouchColors.TextPrimary,
+                                )
+                                Text(
+                                    text = cleanLiveSportTitle(activeEv.title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = CouchColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             FocusableSurface(
                                 onClick = { pickerEvent = null },
                                 modifier = Modifier.size(34.dp).focusRequester(closeFocus),
                                 shape = CircleShape,
-                                containerColor = Color(0x18FFFFFF),
+                                containerColor = CouchColors.SurfaceElevated,
                                 focusedContainerColor = Color.White,
+                                border = BorderStroke(1.dp, CouchColors.GlassRimSoft),
+                                focusedBorder = BorderStroke(1.5.dp, accent.primary),
                                 contentAlignment = Alignment.Center,
                             ) { focused ->
-                                Icon(Icons.Rounded.Close, strings.closeBtn, tint = if (focused) CouchColors.BgVoid else Color.White, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    strings.closeBtn,
+                                    tint = if (focused) CouchColors.BgVoid else CouchColors.TextPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
 
-                        when {
-                            pickerLoading -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
-                            }
-                            pickerStreams.isEmpty() -> Text(
-                                text = strings.sportsNoStreamsReturned,
-                                color = CouchColors.TextSecondary,
-                            )
-                            else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                pickerStreams.forEachIndexed { idx, st ->
-                                    FocusableSurface(
-                                        onClick = {
-                                            pickerEvent = null
-                                            onPlayLiveStream(activeEv, st, pickerStreams)
-                                        },
+                        HorizontalDivider(color = CouchColors.GlassRimSoft)
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            pickerProviders.forEachIndexed { idx, prov ->
+                                val backupNames = pickerProviders
+                                    .filter { it.addonId != prov.addonId }
+                                    .joinToString(", ") { it.displayName }
+                                val subtitle = if (backupNames.isNotBlank()) {
+                                    strings.sportsProviderBackupHintTemplate.replace("{backup}", backupNames)
+                                } else {
+                                    strings.sportsProviderOnlySourceHint
+                                }
+                                FocusableSurface(
+                                    onClick = {
+                                        pickerEvent = null
+                                        onLaunchLiveEvent(activeEv, prov.addonId)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (idx == 0) Modifier.focusRequester(firstProviderFocus) else Modifier),
+                                    shape = RoundedCornerShape(14.dp),
+                                    containerColor = CouchColors.SurfaceDark,
+                                    focusedContainerColor = CouchColors.SurfaceElevated,
+                                    border = BorderStroke(1.dp, CouchColors.GlassRimSoft),
+                                    focusedBorder = BorderStroke(2.dp, accent.primary),
+                                    scaleOnFocus = 1.02f,
+                                ) { focused ->
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .then(if (idx == 0) Modifier.focusRequester(firstStreamFocus) else Modifier),
-                                        shape = RoundedCornerShape(12.dp),
-                                        containerColor = Color(0xFF1B1E2B),
-                                        focusedContainerColor = Color(0xFF282D40),
-                                        border = BorderStroke(1.dp, Color(0x18FFFFFF)),
-                                        focusedBorder = BorderStroke(2.dp, Color.White),
+                                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        Column(
+                                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
                                         ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(st.displayServerName.ifBlank { st.title }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                                Text(st.description, color = CouchColors.TextSecondary, fontSize = 12.sp)
-                                            }
-                                            Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                            Text(
+                                                text = prov.displayName,
+                                                color = if (focused) Color.White else CouchColors.TextPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 15.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = subtitle,
+                                                color = CouchColors.TextSecondary,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(if (focused) accent.primary else CouchColors.SurfaceElevated),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = if (focused) accent.onPrimary else accent.primary,
+                                                modifier = Modifier.size(20.dp),
+                                            )
                                         }
                                     }
                                 }
@@ -873,18 +935,21 @@ fun LiveSportsScreen(
 private fun TeamFilterTextChip(
     label: String,
     selected: Boolean,
+    fullWidth: Boolean = false,
     onClick: () -> Unit,
     onFocusChange: (Boolean) -> Unit = {},
 ) {
     val isTv = LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        containerColor = if (selected) Color.White else Color(0xFF171923),
+        modifier = if (fullWidth) Modifier.fillMaxWidth() else Modifier,
+        shape = RoundedCornerShape(if (fullWidth) 10.dp else 999.dp),
+        containerColor = if (selected) Color.White else CouchColors.SurfaceDark,
         focusedContainerColor = Color.White,
-        border = BorderStroke(1.dp, if (selected) Color.White else Color(0x1FFFFFFF)),
-        focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, Color.White),
-        scaleOnFocus = 1.03f,
+        border = BorderStroke(1.dp, if (selected) Color.White else CouchColors.GlassRimSoft),
+        focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, accent.primary),
+        scaleOnFocus = if (fullWidth) 1.02f else 1.03f,
         onFocusedChange = onFocusChange,
     ) { focused ->
         Text(
@@ -893,7 +958,8 @@ private fun TeamFilterTextChip(
             fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
         )
     }
 }
@@ -906,57 +972,35 @@ private fun TeamLogoFilterPill(
     onFocusedChange: (Boolean) -> Unit,
 ) {
     val isTv = LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
         modifier = Modifier
-            .size(38.dp)
+            .fillMaxWidth()
+            .aspectRatio(1f)
             .semantics { contentDescription = "${team.displayName} (${team.league})" },
-        shape = RoundedCornerShape(10.dp),
-        containerColor = if (selected) Color(0x33FFFFFF) else Color(0xFF171923),
-        focusedContainerColor = Color(0xFF282C3E),
+        shape = RoundedCornerShape(12.dp),
+        containerColor = if (selected) Color(0x28FFFFFF) else CouchColors.SurfaceDark,
+        focusedContainerColor = CouchColors.SurfaceElevated,
         border = BorderStroke(
             width = if (selected) 2.dp else 1.dp,
-            color = if (selected) CouchColors.AccentStarlight else Color(0x1FFFFFFF),
+            color = if (selected) accent.primary else CouchColors.GlassRimSoft,
         ),
         focusedBorder = BorderStroke(if (isTv) 2.5.dp else 2.dp, Color.White),
-        scaleOnFocus = 1.08f,
+        scaleOnFocus = 1.06f,
         showGlassSheen = false,
         recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
         onFocusedChange = onFocusedChange,
     ) {
-        val logoModel = rememberOptimizedImageModel(team.logoUrl, tvWidthPx = 76, tvHeightPx = 76)
+        val logoModel = rememberOptimizedImageModel(team.logoUrl, tvWidthPx = 108, tvHeightPx = 108)
         AsyncImage(
             model = logoModel,
             contentDescription = team.displayName,
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(5.dp),
-        )
-    }
-}
-
-@Composable
-private fun TeamBarScrollArrow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit,
-) {
-    FocusableSurface(
-        onClick = onClick,
-        modifier = Modifier.size(28.dp),
-        shape = CircleShape,
-        containerColor = Color(0xFF171923),
-        focusedContainerColor = Color.White,
-        border = BorderStroke(1.dp, Color(0x20FFFFFF)),
-        focusedBorder = BorderStroke(1.5.dp, Color.White),
-        contentAlignment = Alignment.Center,
-    ) { focused ->
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (focused) CouchColors.BgVoid else CouchColors.TextSecondary,
-            modifier = Modifier.size(16.dp),
+                .padding(7.dp),
         )
     }
 }
@@ -969,33 +1013,62 @@ internal fun cleanLiveSportTitle(raw: String): String =
     raw.replace(Regex("^\\s*(?:🔴|●|•)+\\s*"), "").trim().ifBlank { raw.trim() }
 
 /**
- * Horizontal 16:9 landscape Live Sports event card matching sports broadcast thumbnails
- * (uncropped team logos, VS banner, league badge, crisp focus highlight, zero red dots).
+ * Horizontal 16:9 landscape Live Sports event card:
+ * - Team sports (Hockey, Basketball, Football, Baseball, Soccer): renders Andromeda's uniform
+ *   50/50 split broadcast thumbnail using FlagCDN country flags (for Country vs Country / Olympics)
+ *   or official ESPN team colors + dark logos + dark league medallion (for Pro Team vs Team).
+ * - Individual sports (MMA & Boxing, Motorsports, Tennis) and unmatched specials (e.g. NFL RedZone):
+ *   renders the normal provider thumbnail cleanly (preferring Sports Streams artwork when available).
+ * - Upcoming events across ALL sports are visibly grayed out (desaturated + dimmed) with an explicit
+ *   `UPCOMING · [time]` badge so LIVE NOW cards stand out immediately.
  */
 @Composable
 fun LiveSportEventCard(
     event: MediaItem,
     onClick: () -> Unit,
-    matchedTeams: List<EspnTeam> = emptyList(),
+    leftTeam: EspnTeam? = null,
+    rightTeam: EspnTeam? = null,
     focusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
     val isTv = LocalIsTvDevice.current
+    val isUpcoming = !event.isLiveNow
     val displayTitle = remember(event.title) { cleanLiveSportTitle(event.title) }
     var backdropFailed by remember(event.id, event.backdropUrl) { mutableStateOf(false) }
     var posterFailed by remember(event.id, event.posterUrl) { mutableStateOf(false) }
-    // Prefer landscape backdropUrl first for 16:9 cards, falling back cleanly to posterUrl
-    val art = when {
-        !backdropFailed && !event.backdropUrl.isNullOrBlank() -> event.backdropUrl
-        !posterFailed && !event.posterUrl.isNullOrBlank() -> event.posterUrl
-        else -> null
-    }
     val cardFocusedState = remember { mutableStateOf(false) }
     val localizedStartTime = remember(event.startTimeEpochMs, event.startTimeLabel, strings.isFrench) {
         event.startTimeEpochMs?.let { formatEpochDateTime(it, strings.isFrench) }
             ?: event.startTimeLabel
     }
+    val isTeamSportEvent = remember(event.sportCategory) {
+        event.sportCategory != null && event.sportCategory in UserPreferences.TEAM_LIVE_SPORTS
+    }
+    val countryPair = remember(event.id, displayTitle, isTeamSportEvent) {
+        if (isTeamSportEvent) EspnSportsDirectory.matchedCountryPairForTitle(displayTitle)
+        else null to null
+    }
+    val detectedLeague = remember(event.id, event.genres, event.sportCategory, displayTitle, event.overview) {
+        event.genres.firstOrNull { !it.equals(event.sportCategory, ignoreCase = true) }
+            ?: leftTeam?.league?.takeIf { it.isNotBlank() }
+            ?: rightTeam?.league?.takeIf { it.isNotBlank() }
+            ?: LiveSportsProvider.detectCanonicalLeagueLabel(
+                sport = event.sportCategory.orEmpty(),
+                title = displayTitle,
+                description = event.overview,
+                genres = event.genres,
+            )
+            ?: event.sportCategory.orEmpty()
+    }
+    val providerArtUrl = when {
+        !backdropFailed && !event.backdropUrl.isNullOrBlank() -> event.backdropUrl
+        !posterFailed && !event.posterUrl.isNullOrBlank() -> event.posterUrl
+        else -> null
+    }
+    val imgFilter = if (isUpcoming) UPCOMING_GRAYSCALE_FILTER else null
+    val imgAlpha = if (isUpcoming) 0.68f else 1f
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -1012,9 +1085,12 @@ fun LiveSportEventCard(
                     .fillMaxSize()
                     .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
                 shape = RoundedCornerShape(12.dp),
-                containerColor = Color(0xFF151722),
-                focusedContainerColor = Color(0xFF1E2130),
-                border = BorderStroke(1.dp, Color(0x16FFFFFF)),
+                containerColor = CouchColors.SurfaceDark,
+                focusedContainerColor = CouchColors.SurfaceElevated,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isUpcoming) Color(0x16FFFFFF) else CouchColors.GlassRimSoft,
+                ),
                 focusedBorder = BorderStroke(if (isTv) 3.dp else 2.5.dp, Color.White),
                 scaleOnFocus = 1.04f,
                 recomposeContentOnFocus = false,
@@ -1025,91 +1101,141 @@ fun LiveSportEventCard(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0.0f to Color(0xFF1B2032),
-                                0.6f to Color(0xFF121521),
-                                1.0f to Color(0xFF0B0D14),
+                                0.0f to Color(0xFF1A1A1E),
+                                0.6f to Color(0xFF111114),
+                                1.0f to Color(0xFF09090B),
                             ),
                         ),
                 ) {
-                    if (art != null) {
-                        ResilientCardImage(
-                            url = art,
-                            contentDescription = displayTitle,
-                            tvWidthPx = 480,
-                            tvHeightPx = 270,
-                            contentScale = ContentScale.Crop,
-                            onFinalError = {
-                                if (!backdropFailed && art == event.backdropUrl) {
-                                    backdropFailed = true
-                                } else {
-                                    posterFailed = true
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        0.0f to Color(0x18090A0E),
-                                        0.7f to Color(0x30090A0E),
-                                        1.0f to Color(0xB8090A0E),
+                    when {
+                        // 1. Country vs Country in Team Sports (Hockey/Soccer/Basketball/Baseball/Olympics) -> FlagCDN split card
+                        isTeamSportEvent && countryPair.first != null && countryPair.second != null -> {
+                            LiveSportCountryBroadcastThumbnail(
+                                leftCountry = countryPair.first!!,
+                                rightCountry = countryPair.second!!,
+                                leagueLabel = detectedLeague,
+                                sportId = event.sportCategory,
+                                eventTitle = displayTitle,
+                                eventOverview = event.overview,
+                                isUpcoming = isUpcoming,
+                                isTv = isTv,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        // 2. Pro Team vs Pro Team -> ESPN official team colors + dark logos + league medallion
+                        isTeamSportEvent && leftTeam != null && rightTeam != null -> {
+                            LiveSportBroadcastThumbnail(
+                                leftTeam = leftTeam,
+                                rightTeam = rightTeam,
+                                leagueOverride = detectedLeague,
+                                eventTitle = displayTitle,
+                                eventOverview = event.overview,
+                                isUpcoming = isUpcoming,
+                                isTv = isTv,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        // 3. MMA & Boxing, Motorsports, Tennis, and non-team specials -> Normal provider thumbnail
+                        providerArtUrl != null -> {
+                            AsyncImage(
+                                model = rememberOptimizedImageModel(providerArtUrl, tvWidthPx = 480, tvHeightPx = 270),
+                                contentDescription = displayTitle,
+                                contentScale = ContentScale.Crop,
+                                colorFilter = imgFilter,
+                                onError = {
+                                    if (!backdropFailed && providerArtUrl == event.backdropUrl) {
+                                        backdropFailed = true
+                                    } else {
+                                        posterFailed = true
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .alpha(imgAlpha),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0.0f to Color(0x14000000),
+                                            0.68f to Color(0x28000000),
+                                            1.0f to Color(0xA8000000),
+                                        ),
                                     ),
-                                ),
-                        )
-                    } else if (matchedTeams.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            matchedTeams.take(2).forEach { team ->
-                                val teamLogoModel = rememberOptimizedImageModel(team.logoUrl, tvWidthPx = 112, tvHeightPx = 112)
-                                AsyncImage(
-                                    model = teamLogoModel,
-                                    contentDescription = team.displayName,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(52.dp),
+                            )
+                        }
+
+                        // 4. Clean minimal fallback only if provider returned no image at all
+                        else -> {
+                            val fallbackLeagueLogo = remember(detectedLeague, event.sportCategory, displayTitle, event.overview) {
+                                EspnSportsDirectory.leagueLogoUrlFor(
+                                    leagueSlug = null,
+                                    leagueLabel = detectedLeague,
+                                    sportId = event.sportCategory,
+                                    eventTitle = displayTitle,
+                                    eventOverview = event.overview,
                                 )
                             }
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = displayTitle,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = CouchColors.TextPrimary,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (fallbackLeagueLogo != null) {
+                                        AsyncImage(
+                                            model = rememberOptimizedImageModel(fallbackLeagueLogo, tvWidthPx = 96, tvHeightPx = 96),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Fit,
+                                            colorFilter = imgFilter,
+                                            modifier = Modifier.size(44.dp).alpha(imgAlpha),
+                                        )
+                                    }
+                                    Text(
+                                        text = displayTitle,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = CouchColors.TextPrimary.copy(alpha = if (isUpcoming) 0.62f else 0.92f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    // Top-left subtle status tag (zero red dots)
+                    // Frosted dark veil on upcoming cards so LIVE NOW cards visually pop ahead of Upcoming
+                    if (isUpcoming) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0x42000000)),
+                        )
+                    }
+
+                    // Top-left status tag: crisp dynamic accent "LIVE" vs clearly-labeled grayed "UPCOMING · [time]"
                     val topTag = when {
                         event.isLiveNow -> strings.sportsLiveBadge
-                        !localizedStartTime.isNullOrBlank() -> localizedStartTime
-                        else -> null
+                        !localizedStartTime.isNullOrBlank() -> "${strings.sportsUpcomingBadge} · $localizedStartTime"
+                        else -> strings.sportsUpcomingBadge
                     }
-                    if (!topTag.isNullOrBlank()) {
+                    if (topTag.isNotBlank()) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(8.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xD90A0B0F))
+                                .background(if (isUpcoming) Color(0xE6141418) else Color(0xDE09090B))
                                 .border(
                                     0.75.dp,
-                                    if (event.isLiveNow) Color(0x99F5C518) else Color(0x33FFFFFF),
+                                    if (event.isLiveNow) accent.primary.copy(alpha = 0.72f) else Color(0x36FFFFFF),
                                     RoundedCornerShape(6.dp),
                                 )
                                 .padding(horizontal = 7.dp, vertical = 4.dp),
@@ -1117,7 +1243,7 @@ fun LiveSportEventCard(
                         ) {
                             Text(
                                 text = topTag,
-                                color = if (event.isLiveNow) CouchColors.AccentStarlight else CouchColors.TextPrimary,
+                                color = if (event.isLiveNow) accent.primary else Color(0xFFB4B4BE),
                                 fontSize = 9.5.sp,
                                 lineHeight = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1135,14 +1261,15 @@ fun LiveSportEventCard(
             LiveSportEventTitleText(
                 title = displayTitle,
                 focusedState = cardFocusedState,
+                isUpcoming = isUpcoming,
             )
             val sportLabel = event.sportCategory?.let { strings.sportLabel(it) }.orEmpty()
             val statusLabel = if (event.isLiveNow) strings.sportsLiveNow else (localizedStartTime ?: strings.sportsUpcomingBadge)
-            val metaLine = listOf(statusLabel, sportLabel).filter { it.isNotBlank() }.joinToString(" · ")
+            val metaLine = listOf(statusLabel, detectedLeague.ifBlank { sportLabel }).filter { it.isNotBlank() }.joinToString(" · ")
             if (metaLine.isNotBlank()) {
                 Text(
                     text = metaLine,
-                    color = CouchColors.TextMuted,
+                    color = if (isUpcoming) CouchColors.TextMuted.copy(alpha = 0.68f) else CouchColors.TextMuted,
                     fontSize = 11.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1174,15 +1301,435 @@ private fun FocusedTeamCaptionText(
 private fun LiveSportEventTitleText(
     title: String,
     focusedState: State<Boolean>,
+    isUpcoming: Boolean = false,
 ) {
     val focused = focusedState.value
     Text(
         text = title,
-        color = if (focused) CouchColors.FocusWhite else Color.White.copy(alpha = 0.90f),
+        color = when {
+            focused -> CouchColors.FocusWhite
+            isUpcoming -> Color.White.copy(alpha = 0.56f)
+            else -> Color.White.copy(alpha = 0.92f)
+        },
         fontSize = 13.5.sp,
         fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         lineHeight = 17.sp,
     )
+}
+
+private val UPCOMING_GRAYSCALE_FILTER: ColorFilter = ColorFilter.colorMatrix(
+    ColorMatrix().apply { setToSaturation(0.14f) },
+)
+
+private fun parseEspnHexColor(hex: String): Color? {
+    val clean = hex.trim().removePrefix("#")
+    if (clean.length != 6) return null
+    val rgb = clean.toLongOrNull(16) ?: return null
+    return Color((0xFF000000L or rgb).toInt())
+}
+
+private fun broadcastRichColor(base: Color): Color {
+    // Keep team colors deep & broadcast-rich so logos always pop cleanly on OLED displays
+    val lum = 0.2126f * base.red + 0.7152f * base.green + 0.0722f * base.blue
+    return when {
+        lum > 0.65f -> Color(
+            red = (base.red * 0.42f).coerceIn(0f, 1f),
+            green = (base.green * 0.42f).coerceIn(0f, 1f),
+            blue = (base.blue * 0.42f).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+        lum > 0.40f -> Color(
+            red = (base.red * 0.58f).coerceIn(0f, 1f),
+            green = (base.green * 0.58f).coerceIn(0f, 1f),
+            blue = (base.blue * 0.58f).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+        lum < 0.06f -> Color(
+            red = (base.red + 0.10f).coerceIn(0f, 1f),
+            green = (base.green + 0.10f).coerceIn(0f, 1f),
+            blue = (base.blue + 0.12f).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+        else -> Color(
+            red = (base.red * 0.76f).coerceIn(0f, 1f),
+            green = (base.green * 0.76f).coerceIn(0f, 1f),
+            blue = (base.blue * 0.76f).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+    }
+}
+
+private fun applyUpcomingDesaturation(color: Color, isUpcoming: Boolean): Color {
+    if (!isUpcoming) return color
+    val lum = (0.2126f * color.red + 0.7152f * color.green + 0.0722f * color.blue).coerceIn(0.08f, 0.34f)
+    val sat = 0.14f
+    val dim = 0.76f
+    return Color(
+        red = ((lum + (color.red - lum) * sat) * dim).coerceIn(0.06f, 0.28f),
+        green = ((lum + (color.green - lum) * sat) * dim).coerceIn(0.06f, 0.28f),
+        blue = ((lum + (color.blue - lum) * sat) * dim).coerceIn(0.07f, 0.30f),
+        alpha = 1f,
+    )
+}
+
+private fun colorDistance(a: Color, b: Color): Float {
+    val dr = a.red - b.red
+    val dg = a.green - b.green
+    val db = a.blue - b.blue
+    return kotlin.math.sqrt(dr * dr + dg * dg + db * db)
+}
+
+private fun resolvePairColors(
+    leftPrimaryHex: String,
+    leftAltHex: String,
+    rightPrimaryHex: String,
+    rightAltHex: String,
+    isUpcoming: Boolean,
+): Pair<Color, Color> {
+    val defaultLeft = Color(0xFF14294A)
+    val defaultRight = Color(0xFF4A161E)
+
+    val leftPrimary = parseEspnHexColor(leftPrimaryHex)
+    val leftAlt = parseEspnHexColor(leftAltHex)
+    val leftBase = broadcastRichColor(leftPrimary ?: leftAlt ?: defaultLeft)
+
+    val rightPrimary = parseEspnHexColor(rightPrimaryHex)
+    val rightAlt = parseEspnHexColor(rightAltHex)
+    var rightBase = broadcastRichColor(rightPrimary ?: rightAlt ?: defaultRight)
+
+    // If both sides share nearly identical primary colors (e.g., two red or two blue teams),
+    // switch the right half to its alternate color or a clean charcoal contrast.
+    if (colorDistance(leftBase, rightBase) < 0.22f) {
+        val altCand = rightAlt?.let { broadcastRichColor(it) }
+        rightBase = if (altCand != null && colorDistance(leftBase, altCand) >= 0.22f) {
+            altCand
+        } else {
+            Color(0xFF1C1C22)
+        }
+    }
+    return applyUpcomingDesaturation(leftBase, isUpcoming) to applyUpcomingDesaturation(rightBase, isUpcoming)
+}
+
+@Composable
+private fun BroadcastHalfBackground(
+    baseColor: Color,
+    watermark: String,
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .background(
+                Brush.verticalGradient(
+                    0.0f to baseColor.copy(
+                        red = (baseColor.red * 1.15f).coerceIn(0f, 1f),
+                        green = (baseColor.green * 1.15f).coerceIn(0f, 1f),
+                        blue = (baseColor.blue * 1.15f).coerceIn(0f, 1f),
+                    ),
+                    0.55f to baseColor,
+                    1.0f to baseColor.copy(
+                        red = (baseColor.red * 0.68f).coerceIn(0f, 1f),
+                        green = (baseColor.green * 0.68f).coerceIn(0f, 1f),
+                        blue = (baseColor.blue * 0.68f).coerceIn(0f, 1f),
+                    ),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (watermark.isNotBlank()) {
+            Text(
+                text = watermark.uppercase(),
+                color = Color.White.copy(alpha = 0.08f),
+                fontSize = if (isTv) 48.sp else 54.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-1.5).sp,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        content()
+    }
+}
+
+@Composable
+private fun BroadcastCenterMedallionAndFooter(
+    leagueLogoUrl: String?,
+    leagueLabel: String,
+    fallbackCode: String,
+    isUpcoming: Boolean,
+    isTv: Boolean,
+) {
+    val centerBadgeSize = if (isTv) 42.dp else 46.dp
+    val imgFilter = if (isUpcoming) UPCOMING_GRAYSCALE_FILTER else null
+    val imgAlpha = if (isUpcoming) 0.68f else 1f
+
+    // Subtle bottom vignette for crisp readability of corner league label
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.68f to Color.Transparent,
+                    1.0f to Color(0x6E000000),
+                ),
+            ),
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Centered Official League / Promotion Logo Medallion
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(centerBadgeSize)
+                .clip(CircleShape)
+                .background(Color(0xDE09090B))
+                .border(1.dp, Color(if (isUpcoming) 0x24FFFFFF else 0x38FFFFFF), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (leagueLogoUrl != null) {
+                AsyncImage(
+                    model = rememberOptimizedImageModel(leagueLogoUrl, tvWidthPx = 96, tvHeightPx = 96),
+                    contentDescription = leagueLabel,
+                    contentScale = ContentScale.Fit,
+                    colorFilter = imgFilter,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(7.dp)
+                        .alpha(imgAlpha),
+                )
+            } else {
+                Text(
+                    text = fallbackCode.ifBlank { "VS" }.take(5).uppercase(),
+                    color = Color.White.copy(alpha = if (isUpcoming) 0.65f else 0.95f),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.6.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        // Subtle bottom-left league tag
+        if (leagueLabel.isNotBlank()) {
+            Text(
+                text = leagueLabel.uppercase(),
+                color = Color.White.copy(alpha = if (isUpcoming) 0.48f else 0.76f),
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Mode 1: Uniform 50/50 split Country vs Country broadcast thumbnail powered by FlagCDN
+ * (e.g. Canada vs Sweden, USA vs Finland, France vs Argentina, Olympics / IIHF / World Cup).
+ */
+@Composable
+private fun LiveSportCountryBroadcastThumbnail(
+    leftCountry: SportsCountryEntity,
+    rightCountry: SportsCountryEntity,
+    leagueLabel: String,
+    sportId: String?,
+    eventTitle: String,
+    eventOverview: String,
+    isUpcoming: Boolean,
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val (leftColor, rightColor) = remember(leftCountry.iso2, rightCountry.iso2, isUpcoming) {
+        resolvePairColors(
+            leftPrimaryHex = leftCountry.primaryColorHex,
+            leftAltHex = leftCountry.alternateColorHex,
+            rightPrimaryHex = rightCountry.primaryColorHex,
+            rightAltHex = rightCountry.alternateColorHex,
+            isUpcoming = isUpcoming,
+        )
+    }
+    val leagueLogoUrl = remember(leagueLabel, sportId, eventTitle, eventOverview) {
+        EspnSportsDirectory.leagueLogoUrlFor(
+            leagueSlug = null,
+            leagueLabel = leagueLabel,
+            sportId = sportId,
+            eventTitle = eventTitle,
+            eventOverview = eventOverview,
+        )
+    }
+    val flagWidth = if (isTv) 72.dp else 80.dp
+    val flagHeight = if (isTv) 48.dp else 54.dp
+    val imgFilter = if (isUpcoming) UPCOMING_GRAYSCALE_FILTER else null
+    val imgAlpha = if (isUpcoming) 0.68f else 1f
+
+    Box(modifier = modifier) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            BroadcastHalfBackground(
+                baseColor = leftColor,
+                watermark = leftCountry.ioc3,
+                isTv = isTv,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 14.dp)
+                        .size(width = flagWidth, height = flagHeight)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0x33000000))
+                        .border(1.2.dp, Color(0x44FFFFFF), RoundedCornerShape(7.dp)),
+                ) {
+                    AsyncImage(
+                        model = rememberOptimizedImageModel(leftCountry.flagUrl, tvWidthPx = 200, tvHeightPx = 140),
+                        contentDescription = leftCountry.displayName,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = imgFilter,
+                        modifier = Modifier.fillMaxSize().alpha(imgAlpha),
+                    )
+                }
+            }
+
+            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Color(0x33FFFFFF)))
+
+            BroadcastHalfBackground(
+                baseColor = rightColor,
+                watermark = rightCountry.ioc3,
+                isTv = isTv,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 14.dp)
+                        .size(width = flagWidth, height = flagHeight)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0x33000000))
+                        .border(1.2.dp, Color(0x44FFFFFF), RoundedCornerShape(7.dp)),
+                ) {
+                    AsyncImage(
+                        model = rememberOptimizedImageModel(rightCountry.flagUrl, tvWidthPx = 200, tvHeightPx = 140),
+                        contentDescription = rightCountry.displayName,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = imgFilter,
+                        modifier = Modifier.fillMaxSize().alpha(imgAlpha),
+                    )
+                }
+            }
+        }
+
+        BroadcastCenterMedallionAndFooter(
+            leagueLogoUrl = leagueLogoUrl,
+            leagueLabel = leagueLabel.ifBlank { "INTERNATIONAL" },
+            fallbackCode = leagueLabel.ifBlank { "INTL" }.take(4),
+            isUpcoming = isUpcoming,
+            isTv = isTv,
+        )
+    }
+}
+
+/**
+ * Mode 2: Uniform 50/50 split Pro Team broadcast thumbnail powered by ESPN Team Colors, Dark Logos & League Logos.
+ */
+@Composable
+private fun LiveSportBroadcastThumbnail(
+    leftTeam: EspnTeam,
+    rightTeam: EspnTeam,
+    leagueOverride: String = "",
+    eventTitle: String,
+    eventOverview: String = "",
+    isUpcoming: Boolean = false,
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val (leftColor, rightColor) = remember(
+        leftTeam.id,
+        rightTeam.id,
+        leftTeam.primaryColorHex,
+        rightTeam.primaryColorHex,
+        isUpcoming,
+    ) {
+        resolvePairColors(
+            leftPrimaryHex = leftTeam.primaryColorHex,
+            leftAltHex = leftTeam.alternateColorHex,
+            rightPrimaryHex = rightTeam.primaryColorHex,
+            rightAltHex = rightTeam.alternateColorHex,
+            isUpcoming = isUpcoming,
+        )
+    }
+    val leagueLabel = remember(leagueOverride, leftTeam.league, rightTeam.league) {
+        leagueOverride.ifBlank { leftTeam.league.ifBlank { rightTeam.league } }
+    }
+    val leagueLogoUrl = remember(leftTeam.leagueSlug, rightTeam.leagueSlug, leagueLabel, leftTeam.sportId, eventTitle, eventOverview) {
+        EspnSportsDirectory.leagueLogoUrlFor(
+            leagueSlug = leftTeam.leagueSlug.ifBlank { rightTeam.leagueSlug },
+            leagueLabel = leagueLabel,
+            sportId = leftTeam.sportId,
+            eventTitle = eventTitle,
+            eventOverview = eventOverview,
+        )
+    }
+    val leftLogoUrl = remember(leftTeam.darkLogoUrl, leftTeam.logoUrl) {
+        leftTeam.darkLogoUrl.ifBlank { leftTeam.logoUrl }
+    }
+    val rightLogoUrl = remember(rightTeam.darkLogoUrl, rightTeam.logoUrl) {
+        rightTeam.darkLogoUrl.ifBlank { rightTeam.logoUrl }
+    }
+    val logoSize = if (isTv) 68.dp else 76.dp
+    val imgFilter = if (isUpcoming) UPCOMING_GRAYSCALE_FILTER else null
+    val imgAlpha = if (isUpcoming) 0.68f else 1f
+
+    Box(modifier = modifier) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            BroadcastHalfBackground(
+                baseColor = leftColor,
+                watermark = leftTeam.abbreviation,
+                isTv = isTv,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            ) {
+                AsyncImage(
+                    model = rememberOptimizedImageModel(leftLogoUrl, tvWidthPx = 160, tvHeightPx = 160),
+                    contentDescription = leftTeam.displayName,
+                    contentScale = ContentScale.Fit,
+                    colorFilter = imgFilter,
+                    modifier = Modifier
+                        .padding(end = 14.dp)
+                        .size(logoSize)
+                        .alpha(imgAlpha),
+                )
+            }
+
+            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Color(0x33FFFFFF)))
+
+            BroadcastHalfBackground(
+                baseColor = rightColor,
+                watermark = rightTeam.abbreviation,
+                isTv = isTv,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            ) {
+                AsyncImage(
+                    model = rememberOptimizedImageModel(rightLogoUrl, tvWidthPx = 160, tvHeightPx = 160),
+                    contentDescription = rightTeam.displayName,
+                    contentScale = ContentScale.Fit,
+                    colorFilter = imgFilter,
+                    modifier = Modifier
+                        .padding(start = 14.dp)
+                        .size(logoSize)
+                        .alpha(imgAlpha),
+                )
+            }
+        }
+
+        BroadcastCenterMedallionAndFooter(
+            leagueLogoUrl = leagueLogoUrl,
+            leagueLabel = leagueLabel,
+            fallbackCode = leagueLabel.ifBlank { "VS" }.take(4),
+            isUpcoming = isUpcoming,
+            isTv = isTv,
+        )
+    }
 }

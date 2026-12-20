@@ -112,7 +112,13 @@ object StreamMetadataParser {
         val lang = raw.audioLanguage.ifBlank { extractAudioLanguage(combined).ifBlank { "EN" } }
         val quality = normalizeQuality(raw.qualityTag.ifBlank { extractQuality(combined) }).ifBlank { "HD" }
         val fps = raw.fpsTag.ifBlank { extractFps(combined) }
-        val displayName = "Stream ${index + 1} — $lang"
+        val sourceLabel = raw.providerName.trim()
+            .takeIf { it.isNotBlank() && !it.equals("Live Sports", ignoreCase = true) }
+        val displayName = if (sourceLabel != null) {
+            "$sourceLabel · Stream ${index + 1} — $lang"
+        } else {
+            "Stream ${index + 1} — $lang"
+        }
         val cleanDesc = listOfNotNull(
             lang.takeIf { it.isNotBlank() },
             quality.takeIf { it.isNotBlank() },
@@ -421,10 +427,10 @@ object StreamMetadataParser {
     private fun extractQuality(text: String): String {
         val u = text.uppercase()
         return when {
-            Regex("\\b(2160P?|4K|UHD)\\b").containsMatchIn(u) -> "4K"
-            Regex("\\b(1080P?|FHD)\\b").containsMatchIn(u) -> "1080p"
-            Regex("\\b720P?\\b").containsMatchIn(u) -> "720p"
-            Regex("\\b480P?\\b").containsMatchIn(u) -> "480p"
+            Regex("\\b(2160P?|4K|UHD|3840X2160)\\b").containsMatchIn(u) -> "4K"
+            Regex("\\b(1080P?|FHD|1920X1080)\\b").containsMatchIn(u) -> "1080p"
+            Regex("\\b(720P?|1280X720)\\b").containsMatchIn(u) -> "720p"
+            Regex("\\b(480P?|854X480|640X480)\\b").containsMatchIn(u) -> "480p"
             Regex("\\b360P?\\b").containsMatchIn(u) -> "360p"
             else -> ""
         }
@@ -468,12 +474,14 @@ object StreamMetadataParser {
             Regex("\\b(SPANISH|LATINO|ESP)\\b").containsMatchIn(u)
         val hasJa = text.contains("🇯🇵") || Regex("\\b(JAPANESE|JPN|JP)\\b").containsMatchIn(u)
 
+        val hasFrSportsNetwork = Regex("\\b(TVA\\s*SPORTS?|RDS\\d?|BEIN\\s*SPORTS?\\s*FR|CANAL\\+\\s*SPORT)\\b").containsMatchIn(u)
+
         return when {
             sig.isVfq && (sig.isMulti || sig.isEnglish) -> "Multi · VFQ"
             sig.isVfq -> "VFQ"
             sig.isMulti && sig.isFrench && !sig.isEnglish -> "Multi · FR"
             sig.isMulti || (sig.isEnglish && sig.isFrench) -> "Multi"
-            sig.isFrench -> "FR"
+            sig.isFrench || hasFrSportsNetwork -> "FR"
             sig.isEnglish -> "EN"
             hasEs -> "ES"
             hasJa -> "JA"
@@ -489,8 +497,14 @@ object StreamMetadataParser {
     }
 
     private fun extractFps(text: String): String {
-        val m = Regex("\\b(60|50|30)\\s*fps\\b", RegexOption.IGNORE_CASE).find(text)
-        return m?.let { "${it.groupValues[1]}fps" }.orEmpty()
+        val m = Regex("\\b(60|59\\.94|50|30|29\\.97)\\s*fps\\b", RegexOption.IGNORE_CASE).find(text)
+            ?: return ""
+        val normalized = when (m.groupValues[1]) {
+            "59.94" -> "60"
+            "29.97" -> "30"
+            else -> m.groupValues[1]
+        }
+        return "${normalized}fps"
     }
 
     private fun extractSubtitleFlags(text: String, hasExternal: Boolean): Pair<Boolean, String> {

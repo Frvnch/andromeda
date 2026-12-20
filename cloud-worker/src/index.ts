@@ -738,9 +738,65 @@ export function normalizeStremioManifestUrl(raw: string): string {
   return clean;
 }
 
-async function fetchAndValidateSportsManifest(rawUrl: string): Promise<
-  { ok: true; manifest: ParsedStremioManifest } | { ok: false; error: string }
-> {
+function parseSportsManifestObject(
+  manifestUrl: string,
+  obj: Record<string, unknown>
+): { ok: true; manifest: ParsedStremioManifest } | { ok: false; error: string } {
+  const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 80) : "";
+  if (!name) {
+    return { ok: false, error: "Invalid Stremio manifest: missing add-on name." };
+  }
+  const version = typeof obj.version === "string" ? obj.version.trim().slice(0, 32) : "";
+  const description = typeof obj.description === "string" ? obj.description.trim().slice(0, 280) : "";
+  const iconRaw = typeof obj.logo === "string" ? obj.logo.trim() : typeof obj.icon === "string" ? obj.icon.trim() : "";
+  const iconUrl = /^https?:\/\//i.test(iconRaw) ? iconRaw : null;
+
+  const rawResources = Array.isArray(obj.resources) ? obj.resources : [];
+  const resources: string[] = [];
+  for (const r of rawResources) {
+    if (typeof r === "string") resources.push(r);
+    else if (r && typeof r === "object" && typeof (r as { name?: unknown }).name === "string") {
+      resources.push((r as { name: string }).name);
+    }
+  }
+  const types = Array.isArray(obj.types)
+    ? obj.types.filter((t): t is string => typeof t === "string")
+    : [];
+  const catalogs = Array.isArray(obj.catalogs) ? obj.catalogs : [];
+  const catalogNames = catalogs
+    .map((c) => {
+      if (!c || typeof c !== "object") return "";
+      const rec = c as Record<string, unknown>;
+      return typeof rec.name === "string" ? rec.name : typeof rec.id === "string" ? rec.id : "";
+    })
+    .filter(Boolean)
+    .slice(0, 12);
+
+  const supportsCatalog = resources.includes("catalog") || catalogs.length > 0;
+  const supportsStream = resources.includes("stream");
+
+  return {
+    ok: true,
+    manifest: {
+      manifestUrl,
+      name,
+      version,
+      iconUrl,
+      description,
+      resources: Array.from(new Set(resources)),
+      types: Array.from(new Set(types)),
+      catalogCount: catalogs.length,
+      catalogNames,
+      supportsCatalog,
+      supportsStream,
+    },
+  };
+}
+
+async function fetchAndValidateSportsManifest(
+  rawUrl: string,
+  clientManifestJson?: Record<string, unknown> | null
+): Promise<{ ok: true; manifest: ParsedStremioManifest } | { ok: false; error: string }> {
   const manifestUrl = normalizeStremioManifestUrl(rawUrl);
   const ssrf = isSsrfSafeHttpUrl(manifestUrl);
   if (!ssrf.ok) return { ok: false, error: ssrf.reason };
@@ -755,59 +811,21 @@ async function fetchAndValidateSportsManifest(rawUrl: string): Promise<
       7000
     );
     if (!resp.ok) {
+      // Some Stremio addons sit behind Cloudflare/WAF and return 403 to Worker datacenter IPs
+      // while working normally from client devices. Accept the Admin client's fetched manifest JSON.
+      if (clientManifestJson && typeof clientManifestJson === "object") {
+        const fallback = parseSportsManifestObject(manifestUrl, clientManifestJson);
+        if (fallback.ok) return fallback;
+      }
       return { ok: false, error: `Manifest returned HTTP ${resp.status}.` };
     }
     const obj = (await resp.json()) as Record<string, unknown>;
-    const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 80) : "";
-    if (!name) {
-      return { ok: false, error: "Invalid Stremio manifest: missing add-on name." };
-    }
-    const version = typeof obj.version === "string" ? obj.version.trim().slice(0, 32) : "";
-    const description = typeof obj.description === "string" ? obj.description.trim().slice(0, 280) : "";
-    const iconRaw = typeof obj.logo === "string" ? obj.logo.trim() : typeof obj.icon === "string" ? obj.icon.trim() : "";
-    const iconUrl = /^https?:\/\//i.test(iconRaw) ? iconRaw : null;
-
-    const rawResources = Array.isArray(obj.resources) ? obj.resources : [];
-    const resources: string[] = [];
-    for (const r of rawResources) {
-      if (typeof r === "string") resources.push(r);
-      else if (r && typeof r === "object" && typeof (r as { name?: unknown }).name === "string") {
-        resources.push((r as { name: string }).name);
-      }
-    }
-    const types = Array.isArray(obj.types)
-      ? obj.types.filter((t): t is string => typeof t === "string")
-      : [];
-    const catalogs = Array.isArray(obj.catalogs) ? obj.catalogs : [];
-    const catalogNames = catalogs
-      .map((c) => {
-        if (!c || typeof c !== "object") return "";
-        const rec = c as Record<string, unknown>;
-        return typeof rec.name === "string" ? rec.name : typeof rec.id === "string" ? rec.id : "";
-      })
-      .filter(Boolean)
-      .slice(0, 12);
-
-    const supportsCatalog = resources.includes("catalog") || catalogs.length > 0;
-    const supportsStream = resources.includes("stream");
-
-    return {
-      ok: true,
-      manifest: {
-        manifestUrl,
-        name,
-        version,
-        iconUrl,
-        description,
-        resources: Array.from(new Set(resources)),
-        types: Array.from(new Set(types)),
-        catalogCount: catalogs.length,
-        catalogNames,
-        supportsCatalog,
-        supportsStream,
-      },
-    };
+    return parseSportsManifestObject(manifestUrl, obj);
   } catch (e) {
+    if (clientManifestJson && typeof clientManifestJson === "object") {
+      const fallback = parseSportsManifestObject(manifestUrl, clientManifestJson);
+      if (fallback.ok) return fallback;
+    }
     return {
       ok: false,
       error: `Could not reach manifest: ${e instanceof Error ? e.message : "network error"}`,
@@ -2918,11 +2936,11 @@ export async function handleRequest(
     if (method === "POST" && path === "/v1/admin/sports-addons/verify") {
       const auth = await requireSession(request, env, "admin");
       if ("response" in auth) return auth.response;
-      const body = await readJsonBody<{ manifestUrl?: string }>(request);
+      const body = await readJsonBody<{ manifestUrl?: string; manifestJson?: Record<string, unknown> }>(request);
       const rawUrl = (body?.manifestUrl ?? "").trim();
       if (!rawUrl) return errorResponse("Enter a Stremio add-on manifest URL.", 400);
 
-      const checked = await fetchAndValidateSportsManifest(rawUrl);
+      const checked = await fetchAndValidateSportsManifest(rawUrl, body?.manifestJson ?? null);
       if (!checked.ok) return errorResponse(checked.error, 400, "invalid_manifest");
       return jsonResponse({ ok: true, manifest: checked.manifest });
     }
@@ -2930,11 +2948,11 @@ export async function handleRequest(
     if (method === "POST" && path === "/v1/admin/sports-addons") {
       const auth = await requireSession(request, env, "admin");
       if ("response" in auth) return auth.response;
-      const body = await readJsonBody<{ manifestUrl?: string }>(request);
+      const body = await readJsonBody<{ manifestUrl?: string; manifestJson?: Record<string, unknown> }>(request);
       const rawUrl = (body?.manifestUrl ?? "").trim();
       if (!rawUrl) return errorResponse("Enter a Stremio add-on manifest URL.", 400);
 
-      const checked = await fetchAndValidateSportsManifest(rawUrl);
+      const checked = await fetchAndValidateSportsManifest(rawUrl, body?.manifestJson ?? null);
       if (!checked.ok) return errorResponse(checked.error, 400, "invalid_manifest");
 
       const m = checked.manifest;

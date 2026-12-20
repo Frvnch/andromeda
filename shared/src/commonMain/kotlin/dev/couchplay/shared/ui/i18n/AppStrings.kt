@@ -87,6 +87,9 @@ interface AppStrings {
     val sportsUnconfiguredBody: String
     val sportsEmptyTitle: String
     val sportsPickStream: String
+    val sportsChooseProvider: String
+    val sportsProviderBackupHintTemplate: String
+    val sportsProviderOnlySourceHint: String
     val sportsSettingsHint: String
     val sportsCustomizeBtn: String
     val sportsAllTeams: String
@@ -865,6 +868,9 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val sportsUnconfiguredBody = "Ask an Admin to add a Stremio Live Sports add-on manifest URL inside Settings → Admin."
     override val sportsEmptyTitle = "No live or upcoming matches right now"
     override val sportsPickStream = "Choose Live Stream"
+    override val sportsChooseProvider = "Choose Provider"
+    override val sportsProviderBackupHintTemplate = "Auto-fallback to {backup} if unavailable"
+    override val sportsProviderOnlySourceHint = "Scan working English & French servers"
     override val sportsSettingsHint = "Customize visible sports, favorite teams, and country in Settings."
     override val sportsCustomizeBtn = "Customize Sports & Teams"
     override val sportsAllTeams = "All Teams"
@@ -1609,6 +1615,9 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val sportsUnconfiguredBody = "Demandez à un Admin d'ajouter un manifeste Stremio dans Paramètres → Admin."
     override val sportsEmptyTitle = "Aucun match en direct ou à venir pour l'instant"
     override val sportsPickStream = "Choisir le flux en direct"
+    override val sportsChooseProvider = "Choisir le fournisseur"
+    override val sportsProviderBackupHintTemplate = "Bascule auto vers {backup} si indisponible"
+    override val sportsProviderOnlySourceHint = "Recherche des serveurs anglais et français"
     override val sportsSettingsHint = "Personnalisez vos sports visibles, équipes favorites et pays dans les Paramètres."
     override val sportsCustomizeBtn = "Personnaliser sports et équipes"
     override val sportsAllTeams = "Toutes les équipes"

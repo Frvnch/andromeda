@@ -631,6 +631,29 @@ class CloudAccountClient(
         }
     }
 
+    private suspend fun fetchSportsManifestDirect(rawUrl: String): JsonObject? {
+        var clean = rawUrl.trim()
+        if (clean.isBlank()) return null
+        if (clean.startsWith("stremio://", ignoreCase = true)) {
+            clean = "https://" + clean.substring("stremio://".length)
+        }
+        if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
+            clean = "https://$clean"
+        }
+        clean = clean.trimEnd('/')
+        if (!clean.endsWith("/manifest.json", ignoreCase = true)) {
+            clean = "$clean/manifest.json"
+        }
+        return runCatching {
+            val resp = http.get(clean) {
+                header("Accept", "application/json")
+                header("User-Agent", "Andromeda/2.0")
+            }
+            if (!resp.status.isSuccess()) return@runCatching null
+            json.parseToJsonElement(resp.bodyAsText()).jsonObject
+        }.getOrNull()
+    }
+
     suspend fun verifySportsAddon(
         rawBaseUrl: String,
         adminToken: String,
@@ -639,7 +662,11 @@ class CloudAccountClient(
         val base = normalizeBaseUrl(rawBaseUrl)
         if (base.isBlank() || adminToken.isBlank()) return@withContext AdminSportsAddonsResult(false, error = "Admin sign-in required.")
         try {
-            val payload = buildJsonObject { put("manifestUrl", manifestUrl.trim()) }
+            val directManifest = fetchSportsManifestDirect(manifestUrl)
+            val payload = buildJsonObject {
+                put("manifestUrl", manifestUrl.trim())
+                if (directManifest != null) put("manifestJson", directManifest)
+            }
             val resp = http.post("$base/v1/admin/sports-addons/verify") {
                 contentType(ContentType.Application.Json)
                 header("Accept", "application/json")
@@ -667,7 +694,11 @@ class CloudAccountClient(
         val base = normalizeBaseUrl(rawBaseUrl)
         if (base.isBlank() || adminToken.isBlank()) return@withContext AdminSportsAddonsResult(false, error = "Admin sign-in required.")
         try {
-            val payload = buildJsonObject { put("manifestUrl", manifestUrl.trim()) }
+            val directManifest = fetchSportsManifestDirect(manifestUrl)
+            val payload = buildJsonObject {
+                put("manifestUrl", manifestUrl.trim())
+                if (directManifest != null) put("manifestJson", directManifest)
+            }
             val resp = http.post("$base/v1/admin/sports-addons") {
                 contentType(ContentType.Application.Json)
                 header("Accept", "application/json")
