@@ -1162,7 +1162,7 @@ private fun BrowseTabHost(
                     profileState.preferences,
                 )
             }
-            val continueWatching = remember(profileState.progress) {
+            val continueWatching = remember(profileState.progress, profileState.preferences.dismissedContinueWatching) {
                 controller.getContinueWatching()
             }
             HomeScreen(

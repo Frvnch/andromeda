@@ -6042,25 +6042,32 @@ class CouchPlayController(
         }
 
         scope.launch {
+            val resolvedItem = detail?.item ?: item
             val activePlayer = _destination.value as? AppDestination.Player
-            val alreadyInPlayer = activePlayer != null && activePlayer.item.canonicalKey() == item.canonicalKey()
+            val alreadyInPlayer = activePlayer != null && activePlayer.item.canonicalKey() == resolvedItem.canonicalKey()
             val candidateStreams: List<StreamSource>
             val resolvedStream: StreamSource? = if (alreadyInPlayer) {
                 candidateStreams = activePlayer!!.allStreams.ifEmpty { listOf(activePlayer.stream) }
                 activePlayer.stream
             } else {
+                val preferredLang = activeProfileState.value.preferences.contentLanguage
+                val preferredQ = activeProfileState.value.playerSettings.preferredQuality
                 val streams = runCatching {
-                    val preferredLang = activeProfileState.value.preferences.contentLanguage
                     val raw = sourceManager.loadStreams(
                         configs = activeProfileState.value.sources,
-                        item = item,
+                        item = resolvedItem,
                         season = season,
                         episode = episode,
                     )
                     TorBoxProvider.rankStreams(raw, preferredLanguage = preferredLang)
                 }.getOrDefault(emptyList())
-                candidateStreams = streams
-                streams.firstOrNull { !it.url.isNullOrBlank() }
+                val directPlayable = streams.filter { it.isDirectPlayable && !it.url.isNullOrBlank() }
+                candidateStreams = directPlayable.ifEmpty { streams }
+                StreamMetadataParser.pickBestStreamForPreferredQuality(
+                    streams = directPlayable,
+                    preferredQuality = preferredQ,
+                    preferredLanguage = preferredLang,
+                ) ?: directPlayable.firstOrNull()
             }
 
             val streamUrl = resolvedStream?.url?.trim().orEmpty()

@@ -254,18 +254,18 @@ class TorBoxProvider(
         episode: Int,
     ): List<StreamSource> {
         val entries = fetchCloudEntries()
-        val normTarget = normalizeTitle(item.title)
         val candidates = entries.filter { entry ->
-            val normEntry = normalizeTitle(entry.parsed.cleanTitle)
-            val titleMatches = normEntry == normTarget ||
-                (normTarget.length >= 4 && (normEntry.contains(normTarget) || normTarget.contains(normEntry)))
-            if (!titleMatches) return@filter false
-
-            if (item.type == MediaType.SERIES && season > 0 && episode > 0) {
-                entry.parsed.season == season && entry.parsed.episode == episode
-            } else {
-                true
-            }
+            matchesPersonalCloudEntry(
+                targetTitle = item.title,
+                targetYear = item.year,
+                mediaType = item.type,
+                entryCleanTitle = entry.parsed.cleanTitle,
+                entryYear = entry.parsed.year,
+                entrySeason = entry.parsed.season,
+                entryEpisode = entry.parsed.episode,
+                season = season,
+                episode = episode,
+            )
         }
 
         val out = ArrayList<StreamSource>()
@@ -957,5 +957,42 @@ class TorBoxProvider(
 
         fun normalizeTitle(s: String): String =
             s.lowercase().replace(Regex("[^a-z0-9]"), "")
+
+        internal fun matchesPersonalCloudEntry(
+            targetTitle: String,
+            targetYear: Int?,
+            mediaType: MediaType,
+            entryCleanTitle: String,
+            entryYear: Int?,
+            entrySeason: Int,
+            entryEpisode: Int,
+            season: Int,
+            episode: Int,
+        ): Boolean {
+            val normTarget = normalizeTitle(targetTitle)
+            val normEntry = normalizeTitle(entryCleanTitle)
+            if (normTarget.isBlank() || normEntry.isBlank()) return false
+
+            if (mediaType == MediaType.SERIES) {
+                if (season > 0 && episode > 0) {
+                    if (entrySeason != season || entryEpisode != episode) return false
+                } else if (entrySeason <= 0 && entryEpisode <= 0) {
+                    return false
+                }
+            } else {
+                // Never match a TV episode cloud file to a Movie
+                if (entrySeason > 0 && entryEpisode > 0) return false
+                if (targetYear != null && entryYear != null && kotlin.math.abs(targetYear - entryYear) > 1) {
+                    return false
+                }
+            }
+
+            if (normEntry == normTarget) return true
+            if (normTarget.length < 6 || normEntry.length < 6) return false
+            val shorter = minOf(normEntry.length, normTarget.length)
+            val longer = maxOf(normEntry.length, normTarget.length)
+            if (shorter * 4 < longer * 3) return false
+            return normEntry.contains(normTarget) || normTarget.contains(normEntry)
+        }
     }
 }

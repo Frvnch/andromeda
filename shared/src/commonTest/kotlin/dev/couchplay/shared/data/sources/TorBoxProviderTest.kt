@@ -343,4 +343,74 @@ class TorBoxProviderTest {
             TorBoxDurationValidator.validate(true, false, Double.POSITIVE_INFINITY, 7200).valid,
         )
     }
+
+    @Test
+    fun matchesPersonalCloudEntryRejectsShortAndUnrelatedTitles() {
+        // Short/badly parsed cloud filenames must NEVER match unrelated movies (e.g. Watch Party bug)
+        assertFalse(
+            TorBoxProvider.matchesPersonalCloudEntry(
+                targetTitle = "Spider-Man: Brand New Day",
+                targetYear = 2026,
+                mediaType = dev.couchplay.shared.model.MediaType.MOVIE,
+                entryCleanTitle = "a",
+                entryYear = null,
+                entrySeason = 0,
+                entryEpisode = 0,
+                season = 0,
+                episode = 0,
+            ),
+        )
+        assertFalse(
+            TorBoxProvider.matchesPersonalCloudEntry(
+                targetTitle = "Scream 7",
+                targetYear = 2026,
+                mediaType = dev.couchplay.shared.model.MediaType.MOVIE,
+                entryCleanTitle = "S",
+                entryYear = null,
+                entrySeason = 0,
+                entryEpisode = 0,
+                season = 0,
+                episode = 0,
+            ),
+        )
+        assertFalse(
+            TorBoxProvider.matchesPersonalCloudEntry(
+                targetTitle = "Spider-Man: Brand New Day",
+                targetYear = 2026,
+                mediaType = dev.couchplay.shared.model.MediaType.MOVIE,
+                entryCleanTitle = "Day",
+                entryYear = 2003,
+                entrySeason = 0,
+                entryEpisode = 0,
+                season = 0,
+                episode = 0,
+            ),
+        )
+        assertFalse(
+            TorBoxProvider.matchesPersonalCloudEntry(
+                targetTitle = "Dune: Part Two",
+                targetYear = 2024,
+                mediaType = dev.couchplay.shared.model.MediaType.MOVIE,
+                entryCleanTitle = "Dune",
+                entryYear = 2021,
+                entrySeason = 0,
+                entryEpisode = 0,
+                season = 0,
+                episode = 0,
+            ),
+        )
+        assertTrue(
+            TorBoxProvider.matchesPersonalCloudEntry(
+                targetTitle = "Pirates of the Caribbean: The Curse of the Black Pearl",
+                targetYear = 2003,
+                mediaType = dev.couchplay.shared.model.MediaType.MOVIE,
+                entryCleanTitle = "Pirates of the Caribbean The Curse of the Black Pearl",
+                entryYear = 2003,
+                entrySeason = 0,
+                entryEpisode = 0,
+                season = 0,
+                episode = 0,
+            ),
+        )
+    }
 }
