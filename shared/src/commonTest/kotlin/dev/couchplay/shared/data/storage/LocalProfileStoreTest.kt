@@ -39,7 +39,7 @@ class LocalProfileStoreTest {
                 canonicalId = "tt1254207",
                 mediaType = MediaType.MOVIE,
                 title = "Big Buck Bunny",
-                positionMs = 120_000L,
+                positionMs = 240_000L,
                 durationMs = 600_000L,
             ),
         )

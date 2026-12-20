@@ -108,7 +108,6 @@ import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
 import dev.couchplay.shared.data.sources.TorBoxDurationValidator
 import dev.couchplay.shared.data.sources.TorBoxProvider
-import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.model.CastMember
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.MediaDetail
