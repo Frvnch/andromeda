@@ -301,8 +301,7 @@ class StremioAddonProvider(
                 val epTitle = v["title"]?.jsonPrimitive?.contentOrNull
                     ?: v["name"]?.jsonPrimitive?.contentOrNull
                     ?: "Episode $eNum"
-                val epRuntimeMinutes = v["runtime"]?.jsonPrimitive?.contentOrNull
-                    ?.replace(Regex("[^0-9]"), "")?.toIntOrNull()?.takeIf { it > 0 }
+                val epRuntimeMinutes = parseRuntimeMinutes(v["runtime"]?.jsonPrimitive?.contentOrNull)
                 val ep = Episode(
                     id = epId,
                     season = sNum,
@@ -463,8 +462,7 @@ class StremioAddonProvider(
             ?: itemId.takeIf { it.startsWith("tt") }
         val tmdbId = m["moviedb_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: itemId.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
-        val runtime = m["runtime"]?.jsonPrimitive?.contentOrNull
-            ?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
+        val runtime = parseRuntimeMinutes(m["runtime"]?.jsonPrimitive?.contentOrNull)
         val rawPoster = cleanImageUrl(m["poster"]?.jsonPrimitive?.contentOrNull)
         val posterUrl = upgradePosterUrl(rawPoster)
         val backdropUrl = cleanImageUrl(m["background"]?.jsonPrimitive?.contentOrNull)
@@ -604,6 +602,49 @@ class StremioAddonProvider(
         fun extractSizeTag(text: String): String {
             val match = Regex("(\\d+(?:\\.\\d+)?)\\s*(GB|MB)", RegexOption.IGNORE_CASE).find(text)
             return match?.let { "${it.groupValues[1]} ${it.groupValues[2].uppercase()}" } ?: ""
+        }
+
+        fun parseRuntimeMinutes(raw: String?): Int? {
+            val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+
+            // ISO-8601 duration: e.g. "PT2H31M", "PT2H", "PT45M"
+            val isoMatch = Regex("^PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?$", RegexOption.IGNORE_CASE)
+                .matchEntire(text)
+            if (isoMatch != null) {
+                val h = isoMatch.groupValues[1].toIntOrNull() ?: 0
+                val m = isoMatch.groupValues[2].toIntOrNull() ?: 0
+                val s = isoMatch.groupValues[3].toIntOrNull() ?: 0
+                val total = h * 60 + m + if (s >= 30) 1 else 0
+                return total.takeIf { it > 0 }
+            }
+
+            // Colon format: "2:31" (H:MM) or "2:31:15" (H:MM:SS)
+            val colonMatch = Regex("^(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$").matchEntire(text)
+            if (colonMatch != null) {
+                val h = colonMatch.groupValues[1].toIntOrNull() ?: 0
+                val m = colonMatch.groupValues[2].toIntOrNull() ?: 0
+                val s = colonMatch.groupValues[3].toIntOrNull() ?: 0
+                val total = h * 60 + m + if (s >= 30) 1 else 0
+                return total.takeIf { it > 0 }
+            }
+
+            // Hours + optional minutes: "2h31min", "2h 31m", "2 hr 5 mins", "2h"
+            val hmMatch = Regex(
+                "(\\d+)\\s*(?:h|hr|hrs|hour|hours)(?:\\s*(\\d+)\\s*(?:m|min|mins|minute|minutes)?)?",
+                RegexOption.IGNORE_CASE,
+            ).find(text)
+            if (hmMatch != null) {
+                val h = hmMatch.groupValues[1].toIntOrNull() ?: 0
+                val m = hmMatch.groupValues[2].toIntOrNull() ?: 0
+                val total = h * 60 + m
+                return total.takeIf { it > 0 }
+            }
+
+            // Minutes only: "151 min", "151m", "151"
+            val minMatch = Regex("(\\d+)\\s*(?:m|min|mins|minute|minutes)?\\b", RegexOption.IGNORE_CASE)
+                .find(text)
+            val mins = minMatch?.groupValues?.get(1)?.toIntOrNull()
+            return mins?.takeIf { it > 0 }
         }
 
         private fun enc(v: String): String = urlEncode(v).replace("+", "%20")

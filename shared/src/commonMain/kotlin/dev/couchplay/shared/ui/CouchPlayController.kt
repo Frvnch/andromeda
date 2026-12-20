@@ -2520,7 +2520,7 @@ class CouchPlayController(
                     val updated = curDetail.copy(
                         item = curDetail.item.copy(
                             tmdbId = curDetail.item.tmdbId ?: extras.tmdbId,
-                            runtimeMinutes = curDetail.item.runtimeMinutes ?: extras.runtimeMinutes,
+                            runtimeMinutes = extras.runtimeMinutes ?: curDetail.item.runtimeMinutes,
                         ),
                         castMembers = extras.castMembers.ifEmpty { curDetail.castMembers },
                         collection = extras.collection ?: curDetail.collection,

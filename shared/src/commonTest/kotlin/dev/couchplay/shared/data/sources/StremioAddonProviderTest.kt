@@ -161,4 +161,23 @@ class StremioAddonProviderTest {
         assertEquals("https://image.tmdb.org/t/p/w500/poster.jpg", items[0].posterUrl)
         assertTrue(items[0].backdropUrl?.contains("originalnull") != true)
     }
+
+    @Test
+    fun parseRuntimeMinutesHandlesHoursMinutesAndPlainMinutes() {
+        assertEquals(151, StremioAddonProvider.parseRuntimeMinutes("2h31min"))
+        assertEquals(152, StremioAddonProvider.parseRuntimeMinutes("2h32min"))
+        assertEquals(167, StremioAddonProvider.parseRuntimeMinutes("2h 47m"))
+        assertEquals(125, StremioAddonProvider.parseRuntimeMinutes("2h5min"))
+        assertEquals(120, StremioAddonProvider.parseRuntimeMinutes("2h"))
+        assertEquals(120, StremioAddonProvider.parseRuntimeMinutes("2h 0 min"))
+        assertEquals(151, StremioAddonProvider.parseRuntimeMinutes("151 min"))
+        assertEquals(45, StremioAddonProvider.parseRuntimeMinutes("45m"))
+        assertEquals(98, StremioAddonProvider.parseRuntimeMinutes("98"))
+        assertEquals(151, StremioAddonProvider.parseRuntimeMinutes("PT2H31M"))
+        assertEquals(151, StremioAddonProvider.parseRuntimeMinutes("2:31"))
+        assertEquals(null, StremioAddonProvider.parseRuntimeMinutes("0 min"))
+        assertEquals(null, StremioAddonProvider.parseRuntimeMinutes("N/A"))
+        assertEquals(null, StremioAddonProvider.parseRuntimeMinutes(""))
+        assertEquals(null, StremioAddonProvider.parseRuntimeMinutes(null))
+    }
 }
