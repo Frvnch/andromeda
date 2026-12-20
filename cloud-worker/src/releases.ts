@@ -84,10 +84,10 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.3.2",
-  "versionCode": 17,
-  "pub_date": "2026-12-20T23:05:06Z",
-  "notes": "[feature] Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start\n[feature] Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide\n[feature] TorBox duration validation & automatic failover for downloading/wrong-length streams\n[feature] Multi-provider Live Sports with Choose Provider picker, automatic backup failover, and unified movie-style server scanner\n[feature] Major-league Live Sports filtering with English & French verified working streams only, plus International and Olympics support\n[ui] Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon\n[ui] Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, dynamic accent colors, and grayed-out upcoming games\n[fix] Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching\n[fix] Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF\n[fix] Fixed Live Sports refresh reliability, hidden 24/7 static channels, proxy fallback playback, and WAF-protected sports addon setup",
+  "version": "1.3.3",
+  "versionCode": 18,
+  "pub_date": "2026-12-20T23:44:31Z",
+  "notes": "[feature] Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start\n[feature] Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide\n[feature] TorBox duration validation & automatic failover for downloading/wrong-length streams\n[feature] Multi-provider Live Sports with Choose Provider picker, automatic backup failover, and unified movie-style server scanner\n[feature] Major-league Live Sports filtering with English & French verified working streams only, plus International and Olympics support\n[ui] Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon\n[ui] Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, globe icon for international games, dynamic accent colors, and grayed-out upcoming games\n[ui] Full Windows cinema player redesign with Pure OLED Black surfaces, dynamic accent colors, open full-width scrub bar, and sleek floating popovers\n[fix] Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching\n[fix] Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF\n[fix] Fixed Live Sports refresh reliability, hidden 24/7 static channels, proxy fallback playback, and WAF-protected sports addon setup\n[fix] Fixed Windows player flashing the old server-search box right after finding a stream",
   "changes": [
     {
       "category": "feature",
@@ -115,7 +115,11 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "category": "ui",
-      "en": "Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, dynamic accent colors, and grayed-out upcoming games"
+      "en": "Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, globe icon for international games, dynamic accent colors, and grayed-out upcoming games"
+    },
+    {
+      "category": "ui",
+      "en": "Full Windows cinema player redesign with Pure OLED Black surfaces, dynamic accent colors, open full-width scrub bar, and sleek floating popovers"
     },
     {
       "category": "fix",
@@ -128,6 +132,10 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     {
       "category": "fix",
       "en": "Fixed Live Sports refresh reliability, hidden 24/7 static channels, proxy fallback playback, and WAF-protected sports addon setup"
+    },
+    {
+      "category": "fix",
+      "en": "Fixed Windows player flashing the old server-search box right after finding a stream"
     }
   ],
   "platforms": {
