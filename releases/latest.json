@@ -1,44 +1,32 @@
 {
-  "version": "1.3.0",
-  "versionCode": 15,
-  "pub_date": "2026-12-15T01:55:00Z",
-  "notes": "[feature] Watch Together rooms with real-time playback sync, host controls, and guest-only room code login\n[feature] Skip Intro, Skip Recap, credits-timed Auto-Play Next Episode, and Pause X-Ray cast portraits\n[feature] Multi-source IMDb, Rotten Tomatoes & TMDB ratings, TMDB Collections, Actor filmographies, and Notification Center\n[feature] Customizable Home page layout with drag-to-reorder on Desktop and custom rows\n[option] Pure OLED Black theme with Solar Amber default and 6 live accent color presets\n[option] Reorganized Settings tabs, username changes, Admin announcements & Watch Party host permissions\n[performance] Smoother Android TV navigation, faster startup, and automatic commentary/audio-description filtering\n[ui] Redesigned Discover pill filters, cleaner Detail headers, and native glass player overlays across Mac, Windows & TV\n[fix] Fixed Mac fullscreen player resize, Continue Watching rewatch sync, and Android TV Settings D-pad focus",
+  "version": "1.3.1",
+  "versionCode": 16,
+  "pub_date": "2026-12-20T03:45:00Z",
+  "notes": "[feature] Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start\n[feature] Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide\n[feature] TorBox duration validation & automatic failover for downloading/wrong-length streams\n[ui] Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon\n[fix] Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching\n[fix] Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF",
   "changes": [
     {
       "category": "feature",
-      "en": "Watch Together rooms with real-time playback sync, host controls, and guest-only room code login"
+      "en": "Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start"
     },
     {
       "category": "feature",
-      "en": "Skip Intro, Skip Recap, credits-timed Auto-Play Next Episode, and Pause X-Ray cast portraits"
+      "en": "Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide"
     },
     {
       "category": "feature",
-      "en": "Multi-source IMDb, Rotten Tomatoes & TMDB ratings, TMDB Collections, Actor filmographies, and Notification Center"
-    },
-    {
-      "category": "feature",
-      "en": "Customizable Home page layout with drag-to-reorder on Desktop and custom rows"
-    },
-    {
-      "category": "option",
-      "en": "Pure OLED Black theme with Solar Amber default and 6 live accent color presets"
-    },
-    {
-      "category": "option",
-      "en": "Reorganized Settings tabs, username changes, Admin announcements & Watch Party host permissions"
-    },
-    {
-      "category": "performance",
-      "en": "Smoother Android TV navigation, faster startup, and automatic commentary/audio-description filtering"
+      "en": "TorBox duration validation & automatic failover for downloading/wrong-length streams"
     },
     {
       "category": "ui",
-      "en": "Redesigned Discover pill filters, cleaner Detail headers, and native glass player overlays across Mac, Windows & TV"
+      "en": "Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon"
     },
     {
       "category": "fix",
-      "en": "Fixed Mac fullscreen player resize, Continue Watching rewatch sync, and Android TV Settings D-pad focus"
+      "en": "Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching"
+    },
+    {
+      "category": "fix",
+      "en": "Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF"
     }
   ],
   "platforms": {
@@ -59,8 +47,8 @@
       "sizeBytes": 0
     },
     "androidTv": {
-      "version": "1.3.0",
-      "versionCode": 15,
+      "version": "1.3.1",
+      "versionCode": 16,
       "url": "",
       "downloadUrl": "",
       "latestUrl": "",
