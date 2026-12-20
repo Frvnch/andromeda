@@ -84,42 +84,50 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.2.3",
-  "versionCode": 14,
-  "pub_date": "2026-12-13T19:33:27Z",
-  "notes": "[feature] Smart AI Search, Episode Ratings heatmap, 30 profile avatars, and Rewatch mode\n[feature] Built-in Windows video player with floating controls and borderless fullscreen\n[feature] Full French localization across menus, player, titles, and synopses\n[option] Quebec Discover filters, VFQ-first French audio, and Live Sports favorites\n[performance] Faster Android TV & Chromecast scrolling, tab switching, and lower memory usage\n[performance] Smoother Live Sports with 10s live buffer and automatic server failover\n[ui] Redesigned Live Sports 16:9 cards, right-click actions, and dynamic Play / Resume buttons\n[fix] Android TV keyboard & focus fixes, Simkl watched sync, and Discover filter persistence",
+  "version": "1.3.2",
+  "versionCode": 17,
+  "pub_date": "2026-12-20T23:05:06Z",
+  "notes": "[feature] Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start\n[feature] Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide\n[feature] TorBox duration validation & automatic failover for downloading/wrong-length streams\n[feature] Multi-provider Live Sports with Choose Provider picker, automatic backup failover, and unified movie-style server scanner\n[feature] Major-league Live Sports filtering with English & French verified working streams only, plus International and Olympics support\n[ui] Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon\n[ui] Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, dynamic accent colors, and grayed-out upcoming games\n[fix] Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching\n[fix] Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF\n[fix] Fixed Live Sports refresh reliability, hidden 24/7 static channels, proxy fallback playback, and WAF-protected sports addon setup",
   "changes": [
     {
       "category": "feature",
-      "en": "Smart AI Search, Episode Ratings heatmap, 30 profile avatars, and Rewatch mode"
+      "en": "Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start"
     },
     {
       "category": "feature",
-      "en": "Built-in Windows video player with floating controls and borderless fullscreen"
+      "en": "Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide"
     },
     {
       "category": "feature",
-      "en": "Full French localization across menus, player, titles, and synopses"
+      "en": "TorBox duration validation & automatic failover for downloading/wrong-length streams"
     },
     {
-      "category": "option",
-      "en": "Quebec Discover filters, VFQ-first French audio, and Live Sports favorites"
+      "category": "feature",
+      "en": "Multi-provider Live Sports with Choose Provider picker, automatic backup failover, and unified movie-style server scanner"
     },
     {
-      "category": "performance",
-      "en": "Faster Android TV & Chromecast scrolling, tab switching, and lower memory usage"
-    },
-    {
-      "category": "performance",
-      "en": "Smoother Live Sports with 10s live buffer and automatic server failover"
+      "category": "feature",
+      "en": "Major-league Live Sports filtering with English & French verified working streams only, plus International and Olympics support"
     },
     {
       "category": "ui",
-      "en": "Redesigned Live Sports 16:9 cards, right-click actions, and dynamic Play / Resume buttons"
+      "en": "Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon"
+    },
+    {
+      "category": "ui",
+      "en": "Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, dynamic accent colors, and grayed-out upcoming games"
     },
     {
       "category": "fix",
-      "en": "Android TV keyboard & focus fixes, Simkl watched sync, and Discover filter persistence"
+      "en": "Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching"
+    },
+    {
+      "category": "fix",
+      "en": "Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF"
+    },
+    {
+      "category": "fix",
+      "en": "Fixed Live Sports refresh reliability, hidden 24/7 static channels, proxy fallback playback, and WAF-protected sports addon setup"
     }
   ],
   "platforms": {
@@ -140,11 +148,11 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
       "sizeBytes": 0
     },
     "androidTv": {
-      "version": "1.1.3",
-      "versionCode": 10,
+      "version": "1.3.1",
+      "versionCode": 16,
       "url": "",
       "downloadUrl": "",
-      "latestUrl": "https://github.com/Frvnch/andromeda/releases/latest/download/Andromeda-TV.apk",
+      "latestUrl": "",
       "sha256": "",
       "sizeBytes": 0
     }
