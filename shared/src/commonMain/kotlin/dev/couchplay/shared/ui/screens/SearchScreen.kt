@@ -1,8 +1,6 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -77,7 +75,7 @@ import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.platform.rememberPlatformImeController
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
-import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.FluidShelfSection
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
@@ -86,7 +84,7 @@ import dev.couchplay.shared.ui.components.PosterCard
 import dev.couchplay.shared.ui.components.RegisterTvTextEditBackHandler
 import dev.couchplay.shared.ui.components.SegmentedPillRow
 import dev.couchplay.shared.ui.components.isTvSelectKey
-import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -215,7 +213,7 @@ fun SearchScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        CrtWarpBackground(intensity = 0.12f)
+        PixelStarsBackground(intensity = 0.12f)
 
         Column(
             modifier = Modifier
@@ -258,11 +256,7 @@ fun SearchScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
-                            .liquidGlassSurface(
-                                shape = RoundedCornerShape(22.dp),
-                                tint = Color(0xCC12141C),
-                                highlighted = inputFocused,
-                            )
+                            .background(if (inputFocused) Color(0xFF404040) else Color(0xFF252525), RoundedCornerShape(15.dp))
                             .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -335,19 +329,17 @@ fun SearchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val searchBorderColor = when {
-                            tvEditing -> CouchColors.AccentStarlight
-                            inputFocused -> Color.White
-                            else -> Color(0x2EFFFFFF)
+                        val searchFill = when {
+                            tvEditing -> Color(0xFF505050)
+                            inputFocused -> Color(0xFF414141)
+                            else -> Color(0xFF252525)
                         }
-                        val searchBorderWidth = if (inputFocused || tvEditing) 3.dp else 1.dp
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(if (tvEditing) Color(0xFF181C28) else Color(0xFF12141C))
-                                .border(searchBorderWidth, searchBorderColor, RoundedCornerShape(24.dp))
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(searchFill)
                                 .then(
                                     if (!tvEditing) {
                                         Modifier
@@ -515,8 +507,6 @@ fun SearchScreen(
                                 shape = CircleShape,
                                 containerColor = Color(0xCC161822),
                                 focusedContainerColor = Color.White,
-                                border = BorderStroke(0.75.dp, Color(0x30FFFFFF)),
-                                focusedBorder = BorderStroke(2.dp, Color.White),
                                 scaleOnFocus = 1.06f,
                                 contentAlignment = Alignment.Center,
                             ) { highlighted ->
@@ -551,11 +541,6 @@ fun SearchScreen(
                         else -> Color(0x9912141C)
                     },
                     focusedContainerColor = Color.White,
-                    border = BorderStroke(
-                        width = if (aiPillActive) 1.25.dp else 0.75.dp,
-                        color = if (aiPillActive) CouchColors.AccentStarlight.copy(alpha = 0.85f) else Color(0x30FFFFFF),
-                    ),
-                    focusedBorder = BorderStroke(2.dp, Color.White),
                     scaleOnFocus = if (isTv) 1.04f else 1.02f,
                     contentAlignment = Alignment.Center,
                 ) { highlighted ->

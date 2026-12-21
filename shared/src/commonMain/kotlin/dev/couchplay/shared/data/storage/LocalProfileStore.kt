@@ -589,7 +589,7 @@ class LocalProfileStore(
         }
     }
 
-    override fun getContinueWatching(): List<WatchProgress> {
+    override fun getContinueWatching(includeCompletedSeries: Boolean): List<WatchProgress> {
         val state = _activeProfileState.value
         val all = state.progress
         val dismissed = state.preferences.dismissedContinueWatching
@@ -597,9 +597,14 @@ class LocalProfileStore(
         val result = ArrayList<WatchProgress>()
         for (p in all.sortedByDescending { it.updatedAtMs }) {
             if (isLiveSportsProgress(p)) continue
-            if (p.completed) continue
-            if (!p.isRewatch && p.positionMs < MIN_CONTINUE_WATCHING_MS) continue
-            if (isProgressDismissed(p, dismissed)) continue
+            if (p.completed) {
+                if (!includeCompletedSeries || state.simkl.connected || p.mediaType != MediaType.SERIES ||
+                    p.season <= 0 || p.episode <= 0
+                ) continue
+            } else if (!p.isRewatch && p.positionMs < MIN_CONTINUE_WATCHING_MS) {
+                continue
+            }
+            if (isProgressDismissed(p, dismissed, includeCompletedSeries)) continue
             if (p.mediaType == MediaType.SERIES) {
                 if (!seenSeries.add(p.canonicalId)) continue
             }
@@ -631,8 +636,12 @@ class LocalProfileStore(
     override fun getAllProgressForItem(item: MediaItem): List<WatchProgress> =
         _activeProfileState.value.progress.filter { ShowProgressResolver.matchesProgress(it, item) }
 
-    private fun isProgressDismissed(wp: WatchProgress, dismissed: Map<String, Long>): Boolean {
-        if (dismissed.isEmpty() || wp.completed) return false
+    private fun isProgressDismissed(
+        wp: WatchProgress,
+        dismissed: Map<String, Long>,
+        includeCompleted: Boolean = false,
+    ): Boolean {
+        if (dismissed.isEmpty() || (wp.completed && !includeCompleted)) return false
         val keys = buildList {
             if (wp.canonicalId.isNotBlank()) add(wp.canonicalId)
             wp.imdbId?.takeIf { it.isNotBlank() }?.let { add(it) }

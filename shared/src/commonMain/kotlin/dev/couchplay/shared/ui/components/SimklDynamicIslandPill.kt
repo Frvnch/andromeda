@@ -103,11 +103,9 @@ fun SimklDynamicIslandPill(
         Row(
             modifier = Modifier
                 .height(48.dp)
-                .liquidGlassSurface(
+                .matteSurface(
                     shape = RoundedCornerShape(24.dp),
-                    tint = Color(0xDC11131B),
-                    highlighted = confirmed,
-                    elevation = 16.dp,
+                    tint = Color(0xFF222222),
                 )
                 .clickable(enabled = !confirmed, onClick = onClickConfirm)
                 .padding(start = 9.dp, end = 10.dp),

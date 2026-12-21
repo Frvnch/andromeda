@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -257,8 +256,6 @@ fun UpdatePromptModal(
                             shape = RoundedCornerShape(999.dp),
                             containerColor = Color(0x14FFFFFF),
                             focusedContainerColor = Color(0x30FFFFFF),
-                            border = null,
-                            focusedBorder = BorderStroke(1.5.dp, Color.White),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -655,8 +652,6 @@ private fun ChangelogItemRow(
             shape = RoundedCornerShape(10.dp),
             containerColor = Color(0x0AFFFFFF),
             focusedContainerColor = Color(0x1EFFFFFF),
-            border = null,
-            focusedBorder = BorderStroke(1.5.dp, Color.White),
             scaleOnFocus = 1.0f,
         ) { focused ->
             rowContent(focused)

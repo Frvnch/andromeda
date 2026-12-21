@@ -107,8 +107,11 @@ interface AppStrings {
     val libraryConnectTitle: String
     val libraryConnectBody: String
     val libraryConnectButton: String
+    val statMovieWatched: String
     val statMoviesWatched: String
+    val statEpisodeWatched: String
     val statEpisodesWatched: String
+    val statHourWatched: String
     val statHoursWatched: String
     val filterWatchlist: String
     val filterWatched: String
@@ -434,6 +437,17 @@ interface AppStrings {
     val scrollRightDesc: String
     // Onboarding & Sources
     val onboardingWelcomeTitle: String
+    val onboardingSignUp: String
+    val onboardingEntryDescription: String
+    val onboardingCodeDescription: String
+    val onboardingNeedCode: String
+    val onboardingRequestSent: String
+    val onboardingAdminTitle: String
+    val onboardingPartyDescription: String
+    val onboardingRoomCodeError: String
+    val onboardingGuestNameError: String
+    val onboardingPartyJoinError: String
+    val onboardingOptionalSimkl: String
     val onboardingSubtitleAccountRestored: String
     val onboardingSubtitleSimkl: String
     val onboardingSubtitleReturning: String
@@ -887,9 +901,12 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val libraryConnectTitle = "Connect Your Simkl Account"
     override val libraryConnectBody = "Connect your personal Simkl account to view your watch stats, watchlist, watched history, and ranked favorites."
     override val libraryConnectButton = "Connect to Simkl"
-    override val statMoviesWatched = "Total Movies Watched"
-    override val statEpisodesWatched = "Total Episodes Watched"
-    override val statHoursWatched = "Total Hours Watched"
+    override val statMovieWatched = "movie watched"
+    override val statMoviesWatched = "movies watched"
+    override val statEpisodeWatched = "episode watched"
+    override val statEpisodesWatched = "episodes watched"
+    override val statHourWatched = "hour watched"
+    override val statHoursWatched = "hours watched"
     override val filterWatchlist = "Watchlist"
     override val filterWatched = "Watched"
     override val filterFavorites = "Favorites"
@@ -1201,6 +1218,17 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val scrollLeftDesc = "Scroll left"
     override val scrollRightDesc = "Scroll right"
     override val onboardingWelcomeTitle = "Welcome to Andromeda"
+    override val onboardingSignUp = "Sign up"
+    override val onboardingEntryDescription = "Andromeda is invite-only. New viewers can request an access code."
+    override val onboardingCodeDescription = "Enter the one-time access code from your admin."
+    override val onboardingNeedCode = "Need a new code?"
+    override val onboardingRequestSent = "Request sent. Enter your code here when your admin sends it."
+    override val onboardingAdminTitle = "Admin sign-in"
+    override val onboardingPartyDescription = "Ask your host for the room code."
+    override val onboardingRoomCodeError = "Enter a 6-character room code."
+    override val onboardingGuestNameError = "Enter a display name with at least 2 characters."
+    override val onboardingPartyJoinError = "Could not join the Watch Party."
+    override val onboardingOptionalSimkl = "Connect SIMKL"
     override val onboardingSubtitleAccountRestored = "Account Restored"
     override val onboardingSubtitleSimkl = "Optional Simkl Watch Tracking"
     override val onboardingSubtitleReturning = "Returning Viewer Sign-In"
@@ -1634,9 +1662,12 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val libraryConnectTitle = "Connectez votre compte Simkl"
     override val libraryConnectBody = "Connectez votre compte Simkl personnel pour voir vos statistiques, votre liste à voir, votre historique et vos favoris."
     override val libraryConnectButton = "Connecter à Simkl"
-    override val statMoviesWatched = "Films visionnés"
-    override val statEpisodesWatched = "Épisodes visionnés"
-    override val statHoursWatched = "Heures visionnées"
+    override val statMovieWatched = "film visionné"
+    override val statMoviesWatched = "films visionnés"
+    override val statEpisodeWatched = "épisode visionné"
+    override val statEpisodesWatched = "épisodes visionnés"
+    override val statHourWatched = "heure visionnée"
+    override val statHoursWatched = "heures visionnées"
     override val filterWatchlist = "À voir"
     override val filterWatched = "Vus"
     override val filterFavorites = "Favoris"
@@ -1948,6 +1979,17 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val scrollLeftDesc = "Défiler à gauche"
     override val scrollRightDesc = "Défiler à droite"
     override val onboardingWelcomeTitle = "Bienvenue sur Andromeda"
+    override val onboardingSignUp = "Créer un compte"
+    override val onboardingEntryDescription = "Andromeda est accessible sur invitation. Demandez un code d’accès pour créer un compte."
+    override val onboardingCodeDescription = "Saisissez le code d’accès unique fourni par votre administrateur."
+    override val onboardingNeedCode = "Besoin d’un nouveau code ?"
+    override val onboardingRequestSent = "Demande envoyée. Saisissez votre code ici lorsque votre administrateur vous le transmet."
+    override val onboardingAdminTitle = "Connexion administrateur"
+    override val onboardingPartyDescription = "Demandez le code de la salle à l’hôte."
+    override val onboardingRoomCodeError = "Saisissez un code de salle de 6 caractères."
+    override val onboardingGuestNameError = "Saisissez un nom d’au moins 2 caractères."
+    override val onboardingPartyJoinError = "Impossible de rejoindre la soirée cinéma."
+    override val onboardingOptionalSimkl = "Connecter SIMKL"
     override val onboardingSubtitleAccountRestored = "Compte restauré"
     override val onboardingSubtitleSimkl = "Suivi Simkl (facultatif)"
     override val onboardingSubtitleReturning = "Connexion membre existant"

@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +41,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -168,12 +168,8 @@ fun PosterCard(
                 shape = RoundedCornerShape(12.dp),
                 containerColor = CouchColors.SurfaceDark,
                 focusedContainerColor = CouchColors.SurfaceElevated,
-                border = BorderStroke(0.5.dp, Color(0x14FFFFFF)),
-                focusedBorder = BorderStroke(if (isTv) 3.dp else 2.dp, CouchColors.FocusWhite),
                 scaleOnFocus = if (isTv) 1.045f else 1.045f,
-                showGlassSheen = false,
                 recomposeContentOnFocus = false,
-                outlineOffsetDp = if (isTv && reduceAnimations) 2.dp else 0.dp,
                 onFocusedChange = { isF ->
                     focusedState.value = isF
                     if (isF) onFocused(item)
@@ -302,34 +298,8 @@ fun PosterCard(
                         }
                     }
 
-                    // Top-right crisp frosted emerald pill when movie or show is already watched
                     if (isWatched && !item.isUnreleased && onRemove == null) {
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xD90A0B0F))
-                                .border(0.75.dp, Color(0x9930D158), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = strings.badgeWatched,
-                                tint = CouchColors.WatchedEmerald,
-                                modifier = Modifier.size(11.dp),
-                            )
-                            Text(
-                                text = strings.badgeWatchedUpper,
-                                color = CouchColors.WatchedEmerald,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.4.sp,
-                                lineHeight = 11.sp,
-                            )
-                        }
+                        WatchedCheckBadge(Modifier.align(Alignment.TopEnd).padding(8.dp))
                     }
                 }
             }
@@ -458,6 +428,22 @@ fun UnreleasedBadge(
     }
 }
 
+@Composable
+internal fun WatchedCheckBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.size(23.dp)
+            .background(Color(0xED102A18), RoundedCornerShape(6.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Check,
+            contentDescription = LocalAppStrings.current.badgeWatched,
+            tint = CouchColors.WatchedEmerald,
+            modifier = Modifier.size(15.dp),
+        )
+    }
+}
+
 /**
  * Prominent frosted emerald indicator for Hero Showcase & Detail Screen whenever a movie or show is already watched.
  */
@@ -507,10 +493,7 @@ fun RemoveWatchingChipButton(
         shape = CircleShape,
         containerColor = Color(0xC40A0B0F),
         focusedContainerColor = Color.White,
-        border = BorderStroke(0.75.dp, Color(0x55FFFFFF)),
-        focusedBorder = BorderStroke(1.5.dp, Color.White),
         scaleOnFocus = 1.12f,
-        showGlassSheen = false,
         contentAlignment = Alignment.Center,
     ) { highlighted ->
         Icon(
@@ -538,6 +521,9 @@ fun ContinueWatchingCard(
     val remainMin = ((progress.durationMs - progress.positionMs).coerceAtLeast(0L) / 60_000L)
     val sub = buildString {
         if (progress.mediaType == MediaType.SERIES && progress.season > 0 && progress.episode > 0) {
+            if (!progress.isRewatch && progress.positionMs == 0L && progress.durationMs == 0L) {
+                append("${strings.simklPlayNextBtn} · ")
+            }
             append("S${progress.season} E${progress.episode}")
             if (progress.episodeTitle.isNotBlank()) append(" · ${progress.episodeTitle}")
             if (remainMin > 0) {
@@ -653,11 +639,8 @@ fun CurrentlyWatchingCard(
             shape = RoundedCornerShape(14.dp),
             containerColor = CouchColors.SurfaceDark,
             focusedContainerColor = CouchColors.SurfaceElevated,
-            border = BorderStroke(0.75.dp, Color(0x14FFFFFF)),
-            focusedBorder = BorderStroke(if (isTv) 3.dp else 2.dp, CouchColors.FocusWhite),
             scaleOnFocus = if (isTv) 1.045f else 1.045f,
             recomposeContentOnFocus = false,
-            outlineOffsetDp = if (isTv && reduceAnimations) 2.dp else 0.dp,
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 if (artUrl != null) {
@@ -795,28 +778,20 @@ fun TvActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isTv = LocalIsTvDevice.current
     val accent = LocalAndromedaAccent.current
-    val baseBg = if (primary) accent.primary else CouchColors.GlassPill
-    val focusBg = if (primary) accent.primary.copy(alpha = 0.88f) else accent.primary
+    val baseBg = if (primary) accent.primary else Color(0xFF262328)
+    val focusBg = if (primary) lerp(accent.primary, accent.onPrimary, 0.14f) else Color(0xFF484848)
 
     FocusableSurface(
         onClick = onClick,
         modifier = modifier.height(if (compact) 36.dp else 44.dp),
-        shape = RoundedCornerShape(if (compact) 18.dp else 22.dp),
+        shape = RoundedCornerShape(if (compact) 11.dp else 14.dp),
         containerColor = baseBg,
         focusedContainerColor = focusBg,
-        border = if (primary) null else BorderStroke(0.75.dp, CouchColors.GlassRimTop),
-        focusedBorder = if (isTv && primary) {
-            BorderStroke(2.5.dp, Color.White)
-        } else {
-            BorderStroke(2.dp, if (primary) Color.White else accent.primary)
-        },
-        scaleOnFocus = if (isTv) 1.035f else 1.04f,
-        showGlassSheen = !primary,
+        scaleOnFocus = 1f,
         contentAlignment = Alignment.Center,
-    ) { highlighted ->
-        val fg = if (highlighted || primary) accent.onPrimary else CouchColors.TextPrimary
+    ) { _ ->
+        val fg = if (primary) accent.onPrimary else CouchColors.TextPrimary
         Row(
             modifier = Modifier
                 .fillMaxHeight()
@@ -865,7 +840,6 @@ fun TvIconCircleButton(
     modifier: Modifier = Modifier,
     sizeDp: Int = 40,
 ) {
-    val isTv = LocalIsTvDevice.current
     val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
@@ -873,10 +847,7 @@ fun TvIconCircleButton(
         shape = CircleShape,
         containerColor = Color(0xB3121215),
         focusedContainerColor = accent.primary,
-        border = BorderStroke(0.75.dp, CouchColors.GlassRimTop),
-        focusedBorder = BorderStroke(if (isTv) 3.dp else 2.dp, accent.primary),
         scaleOnFocus = 1.06f,
-        showGlassSheen = !isTv,
         contentAlignment = Alignment.Center,
     ) { highlighted ->
         Icon(
@@ -913,13 +884,12 @@ fun <T> SegmentedPillRow(
         onSelect = onSelect,
         modifier = modifier,
         height = 38.dp,
-        cornerRadius = 12.dp,
-        trackTint = Color(0xFF0C0E14),
-        thumbColor = Color(0x2EFFFFFF),
+        cornerRadius = 16.dp,
+        trackTint = Color(0xFF1B181D),
+        thumbColor = Color(0xFF353039),
         activeContentColor = Color.White,
         inactiveContentColor = CouchColors.TextSecondary,
         horizontalItemPadding = 13.dp,
-        glassTrack = false,
         autoSelectOnFocus = autoSelectOnFocus,
         blockLeftAtStart = blockLeftAtStart,
         blockRightAtEnd = blockRightAtEnd,

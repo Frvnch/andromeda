@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -102,7 +101,7 @@ import dev.couchplay.shared.ui.components.TvDialogWrapper
 import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
-import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.theme.CouchColors
@@ -595,8 +594,6 @@ fun DetailScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = Color(0xCC18181D),
                                     focusedContainerColor = accent.primary,
-                                    border = BorderStroke(1.dp, Color(0x38FFFFFF)),
-                                    focusedBorder = BorderStroke(2.dp, Color.White),
                                     scaleOnFocus = 1.06f,
                                 ) { focused ->
                                     Box(
@@ -1017,8 +1014,6 @@ private fun EpisodeRow(
             shape = RoundedCornerShape(14.dp),
             containerColor = Color(0xDE14161F),
             focusedContainerColor = CouchColors.SurfaceElevated,
-            border = BorderStroke(0.75.dp, Color(0x1CFFFFFF)),
-            focusedBorder = BorderStroke(2.dp, CouchColors.FocusWhite),
             scaleOnFocus = 1.015f,
             recomposeContentOnFocus = false,
             contentAlignment = Alignment.CenterStart,
@@ -1222,8 +1217,6 @@ fun StreamPickerModal(
                             shape = RoundedCornerShape(999.dp),
                             containerColor = if (active) accent.primary else CouchColors.SurfaceDark,
                             focusedContainerColor = accent.primary,
-                            border = BorderStroke(1.dp, if (active) accent.primary else Color(0x1CFFFFFF)),
-                            focusedBorder = BorderStroke(2.dp, Color.White),
                             scaleOnFocus = 1.03f,
                             contentAlignment = Alignment.Center,
                         ) { highlighted ->
@@ -1287,8 +1280,6 @@ fun StreamPickerModal(
                                 shape = RoundedCornerShape(14.dp),
                                 containerColor = CouchColors.SurfaceDark,
                                 focusedContainerColor = accent.primary,
-                                border = BorderStroke(1.dp, Color(0x18FFFFFF)),
-                                focusedBorder = BorderStroke(2.dp, Color.White),
                                 scaleOnFocus = 1.02f,
                                 contentAlignment = Alignment.CenterStart,
                             ) { highlighted ->
@@ -1496,8 +1487,6 @@ private fun DetailTabButton(
         shape = RoundedCornerShape(8.dp),
         containerColor = Color.Transparent,
         focusedContainerColor = Color(0x1EFFFFFF),
-        border = null,
-        focusedBorder = BorderStroke(1.5.dp, CouchColors.FocusWhite),
         scaleOnFocus = 1.04f,
         contentAlignment = Alignment.Center,
     ) {
@@ -1560,12 +1549,6 @@ private fun MovieCollectionSection(
                         shape = RoundedCornerShape(12.dp),
                         containerColor = Color(0xFF1A1D26),
                         focusedContainerColor = Color(0xFF252938),
-                        border = if (isCurrent) {
-                            BorderStroke(2.dp, Color.White.copy(alpha = 0.85f))
-                        } else {
-                            BorderStroke(0.75.dp, Color(0x20FFFFFF))
-                        },
-                        focusedBorder = BorderStroke(2.2.dp, CouchColors.FocusWhite),
                         scaleOnFocus = 1.04f,
                         recomposeContentOnFocus = false,
                         modifier = Modifier
@@ -1654,8 +1637,6 @@ private fun SimilarTitlesSection(
                     shape = RoundedCornerShape(10.dp),
                     containerColor = Color(0xFF1A1D26),
                     focusedContainerColor = Color(0xFF252938),
-                    border = BorderStroke(0.75.dp, Color(0x1CFFFFFF)),
-                    focusedBorder = BorderStroke(2.dp, CouchColors.FocusWhite),
                     scaleOnFocus = 1.05f,
                     recomposeContentOnFocus = false,
                     modifier = Modifier
@@ -1701,8 +1682,6 @@ private fun CastCircleCard(
         shape = RoundedCornerShape(14.dp),
         containerColor = Color.Transparent,
         focusedContainerColor = Color(0x1EFFFFFF),
-        border = null,
-        focusedBorder = BorderStroke(1.8.dp, CouchColors.FocusWhite),
         scaleOnFocus = 1.05f,
         recomposeContentOnFocus = false,
         contentAlignment = Alignment.TopCenter,

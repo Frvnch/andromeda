@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -126,10 +125,7 @@ fun SkipSegmentOverlayPill(
         shape = RoundedCornerShape(999.dp),
         containerColor = Color(0xEB0A0A0E),
         focusedContainerColor = accent.primary,
-        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
-        focusedBorder = BorderStroke(2.dp, Color.White),
         scaleOnFocus = 1.05f,
-        showGlassSheen = false,
         contentAlignment = Alignment.Center,
     ) { focused ->
         val fg = if (focused) accent.onPrimary else Color.White
@@ -290,10 +286,7 @@ fun SubtitleDelayControlsRow(
                     shape = RoundedCornerShape(10.dp),
                     containerColor = if (isResetActive) Color(0x30FFFFFF) else Color(0x14FFFFFF),
                     focusedContainerColor = CouchColors.FocusWhite,
-                    border = BorderStroke(0.75.dp, Color(0x22FFFFFF)),
-                    focusedBorder = BorderStroke(1.5.dp, Color.White),
                     scaleOnFocus = 1.04f,
-                    showGlassSheen = false,
                     contentAlignment = Alignment.Center,
                 ) { focused ->
                     Text(

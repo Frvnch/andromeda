@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -22,8 +21,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -144,16 +141,9 @@ fun WatchPartyCreateModal(
                             fontSize = 13.5.sp,
                             modifier = Modifier.weight(1f).padding(end = 12.dp),
                         )
-                        Switch(
+                        InsetSwitch(
                             checked = allowGuestControls,
                             onCheckedChange = { allowGuestControls = it },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = accent.onPrimary,
-                                checkedTrackColor = accent.primary,
-                                uncheckedThumbColor = Color(0xCCFFFFFF),
-                                uncheckedTrackColor = Color(0x33FFFFFF),
-                                uncheckedBorderColor = Color.Transparent,
-                            ),
                         )
                     }
 
@@ -168,16 +158,9 @@ fun WatchPartyCreateModal(
                             fontSize = 13.5.sp,
                             modifier = Modifier.weight(1f).padding(end = 12.dp),
                         )
-                        Switch(
+                        InsetSwitch(
                             checked = allowAccountMembers,
                             onCheckedChange = { allowAccountMembers = it },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = accent.onPrimary,
-                                checkedTrackColor = accent.primary,
-                                uncheckedThumbColor = Color(0xCCFFFFFF),
-                                uncheckedTrackColor = Color(0x33FFFFFF),
-                                uncheckedBorderColor = Color.Transparent,
-                            ),
                         )
                     }
                 }
@@ -324,7 +307,6 @@ fun WatchPartyPlayerHudPill(
                     shape = RoundedCornerShape(999.dp),
                     containerColor = Color.Transparent,
                     focusedContainerColor = accent.primary,
-                    focusedBorder = BorderStroke(1.5.dp, Color.White),
                     contentAlignment = Alignment.Center,
                 ) { highlighted ->
                     roomBadgeContent(highlighted)
@@ -343,11 +325,6 @@ fun WatchPartyPlayerHudPill(
                     shape = RoundedCornerShape(999.dp),
                     containerColor = if (copied) CouchColors.WatchedEmerald.copy(alpha = 0.24f) else Color(0x1FFFFFFF),
                     focusedContainerColor = accent.primary,
-                    border = BorderStroke(
-                        1.dp,
-                        if (copied) CouchColors.WatchedEmerald.copy(alpha = 0.65f) else Color(0x28FFFFFF),
-                    ),
-                    focusedBorder = BorderStroke(1.5.dp, Color.White),
                     contentAlignment = Alignment.Center,
                 ) { highlighted ->
                     Row(
@@ -386,8 +363,6 @@ fun WatchPartyPlayerHudPill(
                 shape = RoundedCornerShape(999.dp),
                 containerColor = Color(0x2EFF453A),
                 focusedContainerColor = CouchColors.DangerCoral,
-                border = BorderStroke(1.dp, Color(0x55FF453A)),
-                focusedBorder = BorderStroke(1.5.dp, Color.White),
                 contentAlignment = Alignment.Center,
             ) { highlighted ->
                 Row(

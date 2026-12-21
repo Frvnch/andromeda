@@ -1,6 +1,14 @@
 package dev.couchplay.shared.ui
 
-import androidx.compose.foundation.BorderStroke
+import dev.couchplay.shared.ui.components.InsetToast
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import dev.couchplay.shared.ui.components.InsetToastStack
+import dev.couchplay.shared.model.AppNotificationCategory
+import dev.couchplay.shared.model.AppNotificationItem
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -64,6 +73,7 @@ import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.ShowWatchedHistory
 import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.model.WatchedIndex
+import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.model.WatchedTitleRecord
 import dev.couchplay.shared.ui.components.AppPlatform
 import dev.couchplay.shared.ui.components.CardQuickActionsController
@@ -87,7 +97,6 @@ import dev.couchplay.shared.ui.components.PlatformConfig
 import dev.couchplay.shared.ui.components.PlaybackLoadingOverlay
 import dev.couchplay.shared.ui.components.PlaybackReturnFocusHolder
 import dev.couchplay.shared.ui.components.ProfileAvatarView
-import dev.couchplay.shared.ui.components.ReleaseNotificationsOverlay
 import dev.couchplay.shared.ui.components.RubberSegmentFocusController
 import dev.couchplay.shared.ui.components.TopNavBar
 import dev.couchplay.shared.ui.components.TopNavScrollState
@@ -99,7 +108,7 @@ import dev.couchplay.shared.ui.components.TvPivotBringIntoViewSpec
 import dev.couchplay.shared.ui.components.UpdatePromptModal
 import dev.couchplay.shared.ui.components.blockFocusWhen
 import dev.couchplay.shared.ui.components.desktopScrollAxisCoordinator
-import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.i18n.stringsForLanguage
 import dev.couchplay.shared.ui.screens.AdminFeedbackToastBanner
@@ -148,7 +157,6 @@ fun CouchPlayApp(
         val readNotificationIds by controller.readNotificationIds.collectAsState()
         val simklCompletedIndex by controller.simklCompletedIndex.collectAsState()
         val statusBanner by controller.statusBanner.collectAsState()
-        val adminUiTop by controller.adminUi.collectAsState()
         val adminFeedbackToast by controller.adminFeedbackToast.collectAsState()
         val onboardingUi by controller.onboardingUi.collectAsState()
         val cloudBaseUrl by controller.cloudBaseUrl.collectAsState()
@@ -192,24 +200,48 @@ fun CouchPlayApp(
         val combinedReadNotifIds = remember(readNotificationIds, profileState.preferences.readAppNotificationIds) {
             readNotificationIds + profileState.preferences.readAppNotificationIds
         }
-        val activeAppNotifications = remember(appNotifications, profileState.preferences.clearedAppNotificationIds) {
-            val cleared = profileState.preferences.clearedAppNotificationIds
-            if (cleared.isEmpty()) appNotifications else appNotifications.filterNot { it.id in cleared }
-        }
-        val unreadNotifCount = remember(activeAppNotifications, combinedReadNotifIds) {
-            activeAppNotifications.count { it.isReleased && it.id !in combinedReadNotifIds }
-        }
-
-        // Keep the unified Notification Center fresh when Simkl updates or when returning from playback
-        LaunchedEffect(simklReleaseNotifications, destination is AppDestination.Player, profileState.profile.id) {
-            if (destination !is AppDestination.Player) {
-                controller.refreshAppNotifications(force = simklReleaseNotifications.isNotEmpty())
+        val activeAppNotifications = remember(appNotifications, profileState.preferences) {
+            val preferences = profileState.preferences
+            appNotifications.filter {
+                it.id !in preferences.clearedAppNotificationIds &&
+                    preferences.notificationPreferences.isCategoryEnabled(it.category)
             }
+        }
+        val unreadNotifCount = activeAppNotifications.count { it.isReleased && it.id !in combinedReadNotifIds }
+        val toasts = remember(profileState.profile.id) { mutableStateListOf<InsetToast>() }
+        var toastId by remember { mutableStateOf(0L) }
+        var seenNotificationIds by remember(profileState.profile.id) { mutableStateOf<Set<String>?>(null) }
+        val frenchUi = profileState.preferences.uiLanguage == "fr"
+        val watching = destination is AppDestination.Player || destination is AppDestination.Trailer
+
+        LaunchedEffect(profileState.profile.id, watching, selectedTab == NavTab.HOME, onboardingUi.active) {
+            if (!watching && !onboardingUi.active) {
+                while (true) {
+                    controller.refreshAppNotifications(force = true)
+                    delay(60_000L)
+                }
+            }
+        }
+        LaunchedEffect(simklReleaseNotifications) {
+            if (!watching) controller.refreshAppNotifications()
         }
 
         var showProfileSwitcher by remember { mutableStateOf(false) }
         var showQuickAvatarPicker by remember { mutableStateOf(false) }
-        var showNotifications by remember { mutableStateOf(false) }
+        LaunchedEffect(activeAppNotifications, watching, showProfileSwitcher) {
+            if (watching) return@LaunchedEffect
+            val released = activeAppNotifications.filter { it.isReleased }
+            val previous = seenNotificationIds
+            if (previous != null && !showProfileSwitcher) {
+                released.filter { it.id !in previous && it.id !in combinedReadNotifIds }.take(3).asReversed()
+                    .forEach { toasts.add(0, InsetToast(++toastId, it.title, it.category.displayLabel(frenchUi))) }
+            }
+            seenNotificationIds = (previous.orEmpty() + released.map { it.id }).toList().takeLast(500).toSet()
+            if (showProfileSwitcher && activeAppNotifications.any { it.id !in combinedReadNotifIds }) {
+                controller.markAllNotificationsRead()
+            }
+            while (toasts.size > 3) toasts.removeAt(toasts.lastIndex)
+        }
         var activeQuickActions by remember { mutableStateOf<CardQuickActionsRequest?>(null) }
         var pendingQuickActionDetail by remember { mutableStateOf<MediaItem?>(null) }
 
@@ -231,14 +263,14 @@ fun CouchPlayApp(
         }
 
         val profileBtnFocus = remember { FocusRequester() }
-        val notificationsBtnFocus = remember { FocusRequester() }
         val cardQuickActionsController = remember {
             CardQuickActionsController { req -> activeQuickActions = req }
         }
 
         LaunchedEffect(statusBanner) {
-            if (statusBanner != null) {
-                delay(3600L)
+            statusBanner?.let { message ->
+                toasts.add(0, InsetToast(++toastId, message))
+                while (toasts.size > 3) toasts.removeAt(toasts.lastIndex)
                 controller.clearStatusBanner()
             }
         }
@@ -405,7 +437,6 @@ fun CouchPlayApp(
                                 val activeTabFocusRequester = remember { FocusRequester() }
                                 val navTabsFocusController = remember { RubberSegmentFocusController() }
                                 val searchBtnFocus = remember { FocusRequester() }
-                                val settingsBtnFocus = remember { FocusRequester() }
 
                                 val topNavScrollState = remember { TopNavScrollState() }
                                 var navBarHasFocus by remember { mutableStateOf(false) }
@@ -486,9 +517,9 @@ fun CouchPlayApp(
                                 }
 
                                 // Pointer / Trackpad top-edge hover intent (Mac Desktop only)
-                                LaunchedEffect(topEdgeHovered, navBarHovered, showNotifications, showProfileSwitcher, showQuickAvatarPicker, isTvDevice) {
+                                LaunchedEffect(topEdgeHovered, navBarHovered, showProfileSwitcher, showQuickAvatarPicker, isTvDevice) {
                                     if (!isTvDevice) {
-                                        if (showNotifications || showProfileSwitcher || showQuickAvatarPicker) {
+                                        if (showProfileSwitcher || showQuickAvatarPicker) {
                                             topNavScrollState.reveal()
                                         } else {
                                             topNavScrollState.onTopHoverChanged(topEdgeHovered || navBarHovered)
@@ -504,7 +535,7 @@ fun CouchPlayApp(
                                         val focusActiveNav: () -> Boolean = {
                                             when (selectedTab) {
                                                 NavTab.SEARCH -> runCatching { searchBtnFocus.requestFocus(); true }.getOrDefault(false)
-                                                NavTab.SETTINGS -> runCatching { settingsBtnFocus.requestFocus(); true }.getOrDefault(false)
+                                                NavTab.SETTINGS -> runCatching { profileBtnFocus.requestFocus(); true }.getOrDefault(false)
                                                 else -> navTabsFocusController.requestActiveItemFocus()
                                             }
                                         }
@@ -568,7 +599,7 @@ fun CouchPlayApp(
                                             companionUrl = companionUrl,
                                             onStartCompanion = onStartCompanion,
                                             onStopCompanion = onStopCompanion,
-                                            onOpenNotifications = { showNotifications = true },
+                                            onOpenNotifications = { showProfileSwitcher = true },
                                         )
                                     }
 
@@ -583,42 +614,21 @@ fun CouchPlayApp(
                                         )
                                     }
 
-                                    val canAccessAdminTop = controller.isCurrentProfileAdminCapable()
-                                    val adminSettingsBadgeCount = if (canAccessAdminTop && adminUiTop.signedIn) {
-                                        adminUiTop.feedbackUnreadCount
-                                    } else {
-                                        0
-                                    }
-                                    val currentSettingsSection by controller.settingsInitialSection.collectAsState()
                                     TopNavBar(
                                         selectedTab = selectedTab,
                                         activeProfile = profileState.profile,
                                         preferences = profileState.preferences,
                                         unreadNotificationCount = unreadNotifCount,
-                                        settingsBadgeCount = adminSettingsBadgeCount,
-                                        notificationsOpen = showNotifications,
                                         onSelectTab = {
-                                            showNotifications = false
+                                            showProfileSwitcher = false
                                             controller.selectTab(it)
                                         },
-                                        onToggleNotifications = { showNotifications = !showNotifications },
-                                        onOpenFeedback = {
-                                            showNotifications = false
-                                            controller.openSettingsSection("FEEDBACK")
-                                        },
-                                        feedbackActive = selectedTab == NavTab.SETTINGS &&
-                                            currentSettingsSection.equals("FEEDBACK", ignoreCase = true),
-                                        onOpenProfileSwitcher = {
-                                            showNotifications = false
-                                            showProfileSwitcher = true
-                                        },
+                                        onOpenProfileSwitcher = { showProfileSwitcher = true },
                                         topStartInset = topStartInset,
                                         downFocusRequester = null,
                                         activeTabFocusRequester = activeTabFocusRequester,
                                         navTabsFocusController = navTabsFocusController,
                                         searchFocusRequester = searchBtnFocus,
-                                        notificationsFocusRequester = notificationsBtnFocus,
-                                        settingsFocusRequester = settingsBtnFocus,
                                         profileFocusRequester = profileBtnFocus,
                                         onDownPressed = {
                                             val moved = tvNavCoordinator.focusFirstContent() ||
@@ -640,7 +650,7 @@ fun CouchPlayApp(
                                                 }
                                             }
                                         },
-                                        hidden = topNavScrollState.isHidden && !navBarHasFocus && !showNotifications && !showProfileSwitcher && !showQuickAvatarPicker,
+                                        hidden = topNavScrollState.isHidden && !navBarHasFocus && !showProfileSwitcher && !showQuickAvatarPicker,
                                         modifier = Modifier.align(Alignment.TopCenter),
                                     )
                                 }
@@ -650,32 +660,6 @@ fun CouchPlayApp(
                 }
 
                 // Overlays live ABOVE the focus-blocked background layer so focus is 100% trapped inside them.
-                if (showNotifications && destination == AppDestination.Browse) {
-                    ReleaseNotificationsOverlay(
-                        simklConnected = profileState.simkl.connected,
-                        notifications = activeAppNotifications,
-                        readIds = combinedReadNotifIds,
-                        onSelectNotification = { notif ->
-                            controller.markNotificationRead(notif.id)
-                            showNotifications = false
-                            if (notif.id.startsWith("wp_active:")) {
-                                controller.joinWatchPartyAsMember(notif.id.removePrefix("wp_active:"))
-                            } else {
-                                notif.mediaItem?.let { controller.openDetail(it) }
-                            }
-                        },
-                        onMarkAllRead = { controller.markAllNotificationsRead() },
-                        onClearVisible = { ids -> controller.clearNotifications(ids) },
-                        onRefresh = {
-                            if (profileState.simkl.connected) controller.syncSimklWatching()
-                            controller.refreshAppNotifications(force = true)
-                        },
-                        onConnectSimkl = { controller.openSettingsSection("CONNECTIONS") },
-                        onClose = { showNotifications = false },
-                        returnFocusRequester = notificationsBtnFocus,
-                    )
-                }
-
                 if (showProfileSwitcher) {
                     val switcherProfiles = remember(allProfiles, showProfileSwitcher) {
                         controller.getSelectableSavedProfiles()
@@ -683,6 +667,21 @@ fun CouchPlayApp(
                     ProfileSwitcherModal(
                         profiles = switcherProfiles,
                         activeProfile = profileState.profile,
+                        notifications = activeAppNotifications,
+                        onClearNotifications = { controller.clearNotifications(activeAppNotifications.map { it.id }) },
+                        onDeleteNotification = { controller.clearNotifications(listOf(it.id)) },
+                        onOpenNotification = { item ->
+                            showProfileSwitcher = false
+                            if (item.id.startsWith("wp_active:")) {
+                                controller.joinWatchPartyAsMember(item.id.removePrefix("wp_active:"))
+                            } else {
+                                item.mediaItem?.let(controller::openDetail)
+                            }
+                        },
+                        onSettings = { section ->
+                            showProfileSwitcher = false
+                            controller.openSettingsSection(section)
+                        },
                         onSelect = {
                             showProfileSwitcher = false
                             controller.switchProfile(it.id)
@@ -726,16 +725,12 @@ fun CouchPlayApp(
                         onSelectSavedProfile = { controller.selectSavedProfileFromOnboarding(it.id) },
                         simklConfig = profileState.simkl,
                         simklAuthUi = simklAuthUi,
-                        companionUrl = companionUrl,
-                        onStartCompanion = onStartCompanion,
-                        onStopCompanion = onStopCompanion,
                         onSelectMode = { mode -> controller.setOnboardingMode(mode) },
-                        onSetRequestSheetOpen = { open -> controller.setCodeRequestSheetOpen(open) },
                         onSubmitCodeRequest = { name, mode, note, url ->
                             controller.submitCodeRequest(name, mode, note, url)
                         },
-                        onRedeemCode = { code, mode, url ->
-                            controller.redeemOneTimeAccessCode(code, mode, url)
+                        onRedeemCode = { code, url ->
+                            controller.redeemOneTimeAccessCode(code, url)
                         },
                         onAdminSignIn = { url, pass ->
                             controller.adminLogin(url, pass, fromOnboarding = true)
@@ -744,6 +739,7 @@ fun CouchPlayApp(
                             controller.completeOnboardingAvatarStep(avatarId)
                         },
                         onUpdatePreferences = { controller.updateUserPreferences(it) },
+                        onBackToPreferences = { controller.returnToOnboardingPreferences() },
                         onContinueToSimklStep = { controller.advanceOnboardingToSimklStep() },
                         onConnectSimklWithKey = { cid ->
                             controller.saveClientIdAndStartSimklSignIn(cid)
@@ -754,6 +750,7 @@ fun CouchPlayApp(
                         },
                         onFinish = { controller.finishOnboarding() },
                         onCancel = { controller.cancelOnboarding() },
+                        returnFocusRequester = profileBtnFocus,
                     )
                 }
 
@@ -890,21 +887,12 @@ fun CouchPlayApp(
                     }
                 }
 
-                statusBanner?.let { msg ->
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 26.dp)
-                            .focusProperties { canFocus = false }
-                            .liquidGlassSurface(
-                                shape = RoundedCornerShape(20.dp),
-                                tint = Color(0xEA09090B),
-                                elevation = 16.dp,
-                            )
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                    ) {
-                        Text(msg, style = MaterialTheme.typography.labelLarge, color = Color.White)
-                    }
+                if (!watching) {
+                    InsetToastStack(
+                        items = toasts,
+                        onDismiss = { id -> toasts.removeAll { it.id == id } },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 26.dp),
+                    )
                 }
 
                 // Subtle non-focusable indicator when simulating TV mode on Mac Desktop (`--mode=tv` / `?mode=tv` / Cmd+Shift+T)
@@ -1162,8 +1150,23 @@ private fun BrowseTabHost(
                     profileState.preferences,
                 )
             }
-            val continueWatching = remember(profileState.progress, profileState.preferences.dismissedContinueWatching) {
+            val simklConnected = profileState.simkl.connected
+            val dismissed = profileState.preferences.dismissedContinueWatching
+            val resumeRows = remember(profileState.profile.id, profileState.progress, dismissed) {
                 controller.getContinueWatching()
+            }
+            val nextEpisodeSeeds = remember(profileState.profile.id, profileState.progress, dismissed, simklConnected) {
+                if (simklConnected) emptyList() else controller.getLocalNextEpisodeSeeds()
+            }
+            val metadataLanguage = profileState.preferences.tmdbLanguageTag()
+            var nextEpisodes by remember(profileState.profile.id, resumeRows, nextEpisodeSeeds, profileState.sources, metadataLanguage) {
+                mutableStateOf(emptyList<WatchProgress>())
+            }
+            LaunchedEffect(profileState.profile.id, resumeRows, nextEpisodeSeeds, profileState.sources, metadataLanguage) {
+                nextEpisodes = controller.resolveLocalNextEpisodes(nextEpisodeSeeds, resumeRows, profileState)
+            }
+            val continueWatching = remember(resumeRows, nextEpisodes) {
+                (resumeRows + nextEpisodes).sortedByDescending { it.updatedAtMs }.take(25)
             }
             HomeScreen(
                 rows = homeRows,
@@ -1437,6 +1440,11 @@ private fun BrowseTabHost(
 private fun ProfileSwitcherModal(
     profiles: List<UserProfile>,
     activeProfile: UserProfile,
+    notifications: List<AppNotificationItem>,
+    onClearNotifications: () -> Unit,
+    onDeleteNotification: (AppNotificationItem) -> Unit,
+    onOpenNotification: (AppNotificationItem) -> Unit,
+    onSettings: (String) -> Unit,
     onSelect: (UserProfile) -> Unit,
     onChangeAvatar: () -> Unit,
     onJoinWithInvite: () -> Unit,
@@ -1445,46 +1453,74 @@ private fun ProfileSwitcherModal(
 ) {
     val strings = LocalAppStrings.current
     val initialFocus = remember { FocusRequester() }
-    val targetIndex = remember(profiles, activeProfile.id) {
-        profiles.indexOfFirst { it.id == activeProfile.id }.takeIf { it >= 0 } ?: 0
-    }
+    val isTv = dev.couchplay.shared.ui.components.LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
 
-    TvDialogWrapper(
-        onDismissRequest = onClose,
-        overlayId = "profile_switcher",
-        returnFocusRequester = returnFocusRequester,
-    ) {
+    TvDialogWrapper(onDismissRequest = onClose, overlayId = "profile_switcher", returnFocusRequester = returnFocusRequester) {
         TvModalFocusEffect(initialFocus)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.72f)),
-            contentAlignment = Alignment.Center,
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (isTv) 0.62f else 0.22f)),
+            contentAlignment = if (isTv) Alignment.Center else Alignment.TopEnd,
         ) {
+            val top = if (isTv) 0.dp else 72.dp
             Column(
-                modifier = Modifier
-                    .width(520.dp)
-                    .liquidGlassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        tint = Color(0xF209090B),
-                        elevation = 24.dp,
-                    )
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                Modifier.padding(start = 16.dp, end = 23.dp, top = top)
+                    .width(455.dp).heightIn(max = (maxHeight - top - 18.dp).coerceAtLeast(160.dp))
+                    .background(Color(0xFF19171B), RoundedCornerShape(20.dp))
+                    .verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                Text(strings.switchProfileTitle, style = MaterialTheme.typography.titleLarge)
-                profiles.forEachIndexed { idx, prof ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ProfileAvatarView(profile = activeProfile, size = 40.dp)
+                    Text(activeProfile.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TvActionButton(strings.closeBtn, compact = true, onClick = onClose, modifier = Modifier.focusRequester(initialFocus))
+                }
+                listOf(strings.navSettings to "GENERAL", strings.settingsFeedback to "FEEDBACK").forEach { (label, section) ->
+                    TvActionButton(label, compact = true, onClick = { onSettings(section) }, modifier = Modifier.fillMaxWidth())
+                }
+                HorizontalDivider(color = CouchColors.GlassRimTop)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(strings.notifCenterTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    if (notifications.isNotEmpty()) TvActionButton(strings.clearBtn, compact = true, onClick = onClearNotifications)
+                }
+                if (notifications.isEmpty()) Text(strings.notifEmptyAll, color = CouchColors.TextSecondary)
+                notifications.forEach { item ->
+                    Row(
+                        Modifier.fillMaxWidth().background(Color(0xFF252226), RoundedCornerShape(13.dp)).padding(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        val canOpen = item.mediaItem != null || item.id.startsWith("wp_active:")
+                        FocusableSurface(
+                            onClick = { onOpenNotification(item) }, enabled = canOpen,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp), containerColor = Color.Transparent,
+                            contentAlignment = Alignment.CenterStart, scaleOnFocus = 1f,
+                        ) {
+                            Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(item.category.displayLabel(strings.isFrench), color = accent.primary, style = MaterialTheme.typography.labelMedium)
+                                Text(item.title, style = MaterialTheme.typography.titleSmall, color = CouchColors.TextPrimary)
+                                listOf(item.subtitle, item.body).filter { it.isNotBlank() }.distinct().forEach {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = CouchColors.TextSecondary)
+                                }
+                            }
+                        }
+                        TvActionButton(
+                            label = if (strings.isFrench) "Supprimer" else "Delete",
+                            compact = true, onClick = { onDeleteNotification(item) },
+                        )
+                    }
+                }
+                HorizontalDivider(color = CouchColors.GlassRimTop)
+                if (profiles.isNotEmpty()) Text(strings.switchProfileTitle, style = MaterialTheme.typography.titleSmall, color = CouchColors.TextPrimary)
+                profiles.forEach { prof ->
                     val isSel = prof.id == activeProfile.id
                     FocusableSurface(
                         onClick = { onSelect(prof) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (idx == targetIndex) Modifier.focusRequester(initialFocus) else Modifier),
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
-                        containerColor = if (isSel) Color(0x22FFFFFF) else CouchColors.SurfaceDark,
+                        containerColor = if (isSel) Color(0xFF3A373C) else Color(0xFF28262A),
                         focusedContainerColor = CouchColors.FocusWhite,
-                        border = BorderStroke(0.75.dp, Color(0x14FFFFFF)),
-                        focusedBorder = BorderStroke(2.dp, Color.White),
                         scaleOnFocus = 1.02f,
                         contentAlignment = Alignment.CenterStart,
                     ) { highlighted ->
@@ -1532,15 +1568,17 @@ private fun ProfileSwitcherModal(
                         compact = true,
                         onClick = onJoinWithInvite,
                     )
-                    Spacer(Modifier.weight(1f))
-                    TvActionButton(
-                        label = strings.closeBtn,
-                        compact = true,
-                        onClick = onClose,
-                        modifier = if (profiles.isEmpty()) Modifier.focusRequester(initialFocus) else Modifier,
-                    )
                 }
             }
         }
     }
+}
+
+
+private fun AppNotificationCategory.displayLabel(french: Boolean): String = when (this) {
+    AppNotificationCategory.ADMIN_UPDATE -> if (french) "Administration" else "Admin"
+    AppNotificationCategory.WATCH_PARTY -> if (french) "Soirée cinéma" else "Watch Party"
+    AppNotificationCategory.FUN_RECOMMENDATION -> if (french) "Recommandation" else "Recommendation"
+    AppNotificationCategory.NEW_EPISODE -> if (french) "Nouvel épisode" else "New episode"
+    AppNotificationCategory.NEW_FILM_RELEASE -> if (french) "Nouveau film" else "New film"
 }

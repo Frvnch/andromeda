@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -112,19 +111,19 @@ private val RATING_TIERS = listOf(
     ),
     RatingTierStyle(
         background = Color(0xFF2BB656),
-        foreground = Color(0xFF0D1117),
+        foreground = Color(0xFF111111),
         label = { it.ratingTierGreat },
         rangeText = "8.0–8.9",
     ),
     RatingTierStyle(
         background = Color(0xFFF5CE3D),
-        foreground = Color(0xFF0D1117),
+        foreground = Color(0xFF111111),
         label = { it.ratingTierGood },
         rangeText = "7.0–7.9",
     ),
     RatingTierStyle(
         background = Color(0xFFEE9214),
-        foreground = Color(0xFF0D1117),
+        foreground = Color(0xFF111111),
         label = { it.ratingTierAverage },
         rangeText = "6.0–6.9",
     ),
@@ -143,7 +142,7 @@ private val RATING_TIERS = listOf(
 )
 
 private val UNRATED_TILE_BG = Color(0xFFBDBDBD)
-private val UNRATED_TILE_FG = Color(0xFF1A1D24)
+private val UNRATED_TILE_FG = Color(0xFF1D1D1D)
 
 private fun tierStyleForRating(rating: Double): RatingTierStyle = when {
     rating >= 9.0 -> RATING_TIERS[0]
@@ -545,7 +544,7 @@ fun EpisodeRatingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(7.dp))
-                        .background(Color(0xFF14161F))
+                        .background(Color(0xFF202020))
                         .border(0.75.dp, Color(0x18FFFFFF), RoundedCornerShape(7.dp))
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
@@ -621,7 +620,7 @@ fun EpisodeRatingsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF14161F))
+                            .background(Color(0xFF202020))
                             .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(16.dp))
                             .padding(horizontal = 28.dp, vertical = 22.dp),
                     ) {
@@ -657,7 +656,7 @@ fun EpisodeRatingsScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF101219))
+                        .background(Color(0xFF181818))
                         .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(16.dp))
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
@@ -789,8 +788,6 @@ fun EpisodeRatingsScreen(
                                                         shape = RoundedCornerShape(6.dp),
                                                         containerColor = tileBg,
                                                         focusedContainerColor = tileBg,
-                                                        border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.20f)),
-                                                        focusedBorder = BorderStroke(2.5.dp, Color.White),
                                                         scaleOnFocus = if (isTv) 1.06f else 1.05f,
                                                         recomposeContentOnFocus = false,
                                                         onFocusedChange = { focused ->
@@ -1060,7 +1057,7 @@ private fun EpisodeInspectionStrip(
             .fillMaxWidth()
             .height(66.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF14161F))
+            .background(Color(0xFF202020))
             .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(14.dp))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1170,7 +1167,7 @@ private fun SeriesGraphAttributionBadge(
 ) {
     val pillModifier = Modifier
         .clip(RoundedCornerShape(10.dp))
-        .background(Color(0xFF14161F))
+        .background(Color(0xFF202020))
         .border(0.75.dp, Color(0x24FFFFFF), RoundedCornerShape(10.dp))
         .then(
             if (isTv) {

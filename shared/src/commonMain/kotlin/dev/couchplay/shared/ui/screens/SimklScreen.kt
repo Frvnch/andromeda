@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -69,7 +69,13 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,17 +98,18 @@ import dev.couchplay.shared.ui.LibraryTypeFilter
 import dev.couchplay.shared.ui.LibraryUiState
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
-import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
 import dev.couchplay.shared.ui.components.TvActionButton
-import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
 import dev.couchplay.shared.ui.rememberPersistentLazyGridState
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.launch
 
@@ -309,7 +316,7 @@ fun SimklScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        CrtWarpBackground(intensity = 0.09f)
+        PixelStarsBackground(intensity = 0.09f)
 
         // Disconnected State: "Connect to Simkl" navigates directly to Settings > Connections
         if (!simklConfig.connected) {
@@ -322,10 +329,9 @@ fun SimklScreen(
                 Column(
                     modifier = Modifier
                         .widthIn(max = 540.dp)
-                        .liquidGlassSurface(
+                        .matteSurface(
                             shape = RoundedCornerShape(24.dp),
-                            tint = Color(0xDC11141E),
-                            elevation = 22.dp,
+                            tint = Color(0xFF222222),
                         )
                         .padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -334,7 +340,7 @@ fun SimklScreen(
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = CouchColors.AccentStarlight,
+                        tint = LocalAndromedaAccent.current.primary,
                         modifier = Modifier.size(40.dp),
                     )
                     Text(
@@ -548,31 +554,25 @@ fun SimklScreen(
                 }
             }
 
-            // Strictly 3 Simkl API Stat Cards
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 SimklStatCard(
-                    label = strings.statMoviesWatched,
-                    value = userStats.moviesWatched.toString(),
+                    label = if (userStats.moviesWatched == 1) strings.statMovieWatched else strings.statMoviesWatched,
+                    value = userStats.moviesWatched,
                     icon = Icons.Rounded.Movie,
-                    accent = Color(0xFFFF4D6D),
-                    modifier = Modifier.weight(1f),
                 )
                 SimklStatCard(
-                    label = strings.statEpisodesWatched,
-                    value = userStats.episodesWatched.toString(),
+                    label = if (userStats.episodesWatched == 1) strings.statEpisodeWatched else strings.statEpisodesWatched,
+                    value = userStats.episodesWatched,
                     icon = Icons.Rounded.Tv,
-                    accent = Color(0xFFA855F7),
-                    modifier = Modifier.weight(1f),
                 )
                 SimklStatCard(
-                    label = strings.statHoursWatched,
-                    value = "${userStats.totalHoursWatched}h",
+                    label = if (userStats.totalHoursWatched == 1) strings.statHourWatched else strings.statHoursWatched,
+                    value = userStats.totalHoursWatched,
                     icon = Icons.Rounded.Schedule,
-                    accent = Color(0xFF38BDF8),
-                    modifier = Modifier.weight(1f),
                 )
             }
 
@@ -610,9 +610,9 @@ fun SimklScreen(
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
                         .height(if (isTv) 46.dp else 42.dp)
-                        .then(if (!isTv) Modifier.clip(RoundedCornerShape(999.dp)) else Modifier)
-                        .background(Color(0xFF10121A), RoundedCornerShape(999.dp))
-                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(999.dp))
+                        .then(if (!isTv) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier)
+                        .background(Color(0xFF211E23), RoundedCornerShape(14.dp))
+                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
                         .padding(horizontal = if (isTv) 6.dp else 4.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -697,9 +697,9 @@ fun SimklScreen(
                         .height(if (isTv) 46.dp else 42.dp)
                         .alpha(if (typeRowEnabled) 1f else 0.36f)
                         .focusProperties { canFocus = typeRowEnabled }
-                        .then(if (!isTv) Modifier.clip(RoundedCornerShape(999.dp)) else Modifier)
-                        .background(Color(0xFF10121A), RoundedCornerShape(999.dp))
-                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(999.dp))
+                        .then(if (!isTv) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier)
+                        .background(Color(0xFF211E23), RoundedCornerShape(14.dp))
+                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
                         .padding(horizontal = if (isTv) 6.dp else 4.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1124,43 +1124,37 @@ fun SimklScreen(
 @Composable
 private fun SimklStatCard(
     label: String,
-    value: String,
+    value: Int,
     icon: ImageVector,
-    accent: Color,
-    modifier: Modifier = Modifier,
 ) {
-    val isTv = LocalIsTvDevice.current
+    val countColor = LocalAndromedaAccent.current.primary
     Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF12141E))
-            .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(16.dp))
-            .padding(horizontal = 18.dp, vertical = if (isTv) 10.dp else 14.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF211E23))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(accent.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = value,
-                color = Color.White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = label,
-                color = CouchColors.TextSecondary,
-                fontSize = 12.sp,
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = CouchColors.TextSecondary,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = buildAnnotatedString {
+                withStyle(SpanStyle(color = countColor, fontWeight = FontWeight.Bold)) {
+                    append(value.toString())
+                }
+                append(" ")
+                append(label)
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = CouchColors.TextSecondary,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -1176,41 +1170,56 @@ private fun LibraryFilterPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val labelSize = 13.sp
+    val labelCenterFromBaseline = with(LocalDensity.current) { (labelSize * 0.36f).roundToPx() }
     val pillContent: @Composable () -> Unit = {
-        Row(
-            modifier = Modifier
-                .height(34.dp)
-                .padding(horizontal = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Box(
+            modifier = Modifier.height(34.dp).padding(horizontal = 13.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected && enabled) Color.White else (iconTint ?: CouchColors.TextSecondary),
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            Text(
-                text = label,
-                color = if (selected && enabled) Color.White else CouchColors.TextSecondary,
-                fontSize = 13.sp,
-                fontWeight = if (selected && enabled) FontWeight.SemiBold else FontWeight.Medium,
-            )
-            if (count != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (selected && enabled) Color(0x33000000) else Color(0x1CFFFFFF))
-                        .padding(horizontal = 7.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        text = count.toString(),
-                        color = if (selected && enabled) Color.White else CouchColors.TextMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (selected && enabled) Color.White else (iconTint ?: CouchColors.TextSecondary),
+                        modifier = Modifier.size(14.dp).alignBy { it.measuredHeight / 2 },
                     )
+                }
+                Text(
+                    text = label,
+                    color = if (selected && enabled) Color.White else CouchColors.TextSecondary,
+                    fontSize = labelSize,
+                    fontWeight = if (selected && enabled) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier.alignBy { it[FirstBaseline] - labelCenterFromBaseline },
+                )
+                if (count != null) {
+                    val countSize = 11.sp
+                    Box(
+                        modifier = Modifier
+                            .alignBy { it.measuredHeight / 2 }
+                            .sizeIn(minWidth = 23.dp, minHeight = 23.dp)
+                            .background(if (selected && enabled) Color(0x33000000) else Color(0x1CFFFFFF), CircleShape)
+                            .padding(horizontal = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = count.toString(),
+                            color = if (selected && enabled) Color.White else CouchColors.TextMuted,
+                            fontSize = countSize,
+                            lineHeight = countSize,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.layout { measurable, constraints ->
+                                val text = measurable.measure(constraints)
+                                val digitCenter = text[FirstBaseline] - (countSize * 0.36f).roundToPx()
+                                layout(text.width, text.height) {
+                                    text.placeRelative(0, text.height / 2 - digitCenter)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1220,7 +1229,7 @@ private fun LibraryFilterPill(
         Box(
             modifier = modifier
                 .focusProperties { canFocus = false }
-                .clip(RoundedCornerShape(999.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
@@ -1229,15 +1238,12 @@ private fun LibraryFilterPill(
         return
     }
 
-    val isTv = LocalIsTvDevice.current
     FocusableSurface(
         onClick = onClick,
         modifier = modifier,
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(14.dp),
         containerColor = if (selected) selectedBg else Color.Transparent,
         focusedContainerColor = if (selected) selectedBg else Color(0x28FFFFFF),
-        border = null,
-        focusedBorder = BorderStroke(if (isTv) 3.dp else 1.5.dp, Color.White),
         scaleOnFocus = 1.03f,
         recomposeContentOnFocus = false,
     ) {

@@ -58,6 +58,16 @@ data class MediaItem(
         genres.any { it.equals("Animation", ignoreCase = true) }
 }
 
+// This planned TMDB entry can be incorrectly matched to streams for the original film.
+internal const val WAR_MACHINE_SEQUEL_TMDB_ID = "1707175"
+
+internal fun MediaItem.isHiddenCatalogPlaceholder(): Boolean =
+    type == MediaType.MOVIE && (
+        tmdbId == WAR_MACHINE_SEQUEL_TMDB_ID ||
+            id == "tmdb:$WAR_MACHINE_SEQUEL_TMDB_ID" ||
+            title.trim().equals("Untitled War Machine Sequel", ignoreCase = true)
+        )
+
 @Serializable
 data class Episode(
     val id: String,

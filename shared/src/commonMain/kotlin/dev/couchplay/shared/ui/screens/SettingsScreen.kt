@@ -1,6 +1,16 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import dev.couchplay.shared.ui.components.LocalReduceAnimations
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,7 +67,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -108,7 +117,7 @@ import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.platform.formatEpochDateTime
 import dev.couchplay.shared.ui.OnboardingMode
 import dev.couchplay.shared.ui.components.CategoryThumbnailPicker
-import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.CharacterAvatarPickerModal
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.HomeCustomizeContent
@@ -363,7 +372,7 @@ fun SettingsScreen(
     val simkl = profileState.simkl
 
     Box(modifier = modifier.fillMaxSize()) {
-        CrtWarpBackground(intensity = 0.10f)
+        PixelStarsBackground(intensity = 0.10f)
 
         // Centered CineLite Two-Column Dark Modal Container
         Box(
@@ -407,8 +416,6 @@ fun SettingsScreen(
                             shape = CircleShape,
                             containerColor = Color.Transparent,
                             focusedContainerColor = Color(0x24FFFFFF),
-                            border = null,
-                            focusedBorder = BorderStroke(1.5.dp, Color.White),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -466,77 +473,94 @@ fun SettingsScreen(
 
                     Spacer(Modifier.height(4.dp))
 
-                    visibleTabs.forEach { tab ->
-                        val selected = activeTab == tab
-                        val label = when (tab) {
-                            SettingsTab.PROFILE -> strings.settingsProfile
-                            SettingsTab.APPEARANCE -> strings.settingsAppearance
-                            SettingsTab.GENERAL -> strings.settingsGeneral
-                            SettingsTab.PLAYER -> strings.settingsPlayer
-                            SettingsTab.LIVE_SPORTS -> strings.settingsLiveSports
-                            SettingsTab.CONNECTIONS -> strings.settingsConnections
-                            SettingsTab.FEEDBACK -> strings.settingsFeedback
-                            SettingsTab.ADMIN -> strings.settingsAdmin
-                        }
-                        val badgeCount = if (tab == SettingsTab.ADMIN && canAccessAdmin && adminUi.signedIn) {
-                            adminUi.feedbackUnreadCount
-                        } else {
-                            0
-                        }
-                        val tabFocusRequester = tabFocusRequesters[tab]
-                        FocusableSurface(
-                            onClick = { activeTab = tab },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(if (tabFocusRequester != null) Modifier.focusRequester(tabFocusRequester) else Modifier)
-                                .onFocusChanged { if (it.isFocused && isTv) activeTab = tab },
-                            shape = RoundedCornerShape(11.dp),
-                            containerColor = if (selected) accent.soft else Color.Transparent,
-                            focusedContainerColor = CouchColors.SurfaceElevated,
-                            border = if (selected) BorderStroke(1.dp, accent.border) else null,
-                            focusedBorder = BorderStroke(1.5.dp, accent.primary),
-                            scaleOnFocus = 1.01f,
-                        ) { focused ->
-                            Row(
+                    val tabBounds = remember { mutableStateMapOf<SettingsTab, Pair<Float, Int>>() }
+                    val bounds = tabBounds[activeTab]
+                    val reduced = LocalReduceAnimations.current
+                    val selectionTop by animateFloatAsState(bounds?.first ?: 0f, if (reduced) snap() else tween(210), label = "settingsTab")
+                    Column(
+                        Modifier.fillMaxWidth().drawWithContent {
+                            drawContent()
+                            if (bounds != null) drawRoundRect(
+                                color = accent.primary,
+                                topLeft = Offset(2.dp.toPx(), selectionTop + 8.dp.toPx()),
+                                size = Size(2.dp.toPx(), (bounds.second - 16.dp.toPx()).coerceAtLeast(1f)),
+                                cornerRadius = CornerRadius(1.dp.toPx()),
+                            )
+                        },
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        visibleTabs.forEach { tab ->
+                            val selected = activeTab == tab
+                            val label = when (tab) {
+                                SettingsTab.PROFILE -> strings.settingsProfile
+                                SettingsTab.APPEARANCE -> strings.settingsAppearance
+                                SettingsTab.GENERAL -> strings.settingsGeneral
+                                SettingsTab.PLAYER -> strings.settingsPlayer
+                                SettingsTab.LIVE_SPORTS -> strings.settingsLiveSports
+                                SettingsTab.CONNECTIONS -> strings.settingsConnections
+                                SettingsTab.FEEDBACK -> strings.settingsFeedback
+                                SettingsTab.ADMIN -> strings.settingsAdmin
+                            }
+                            val badgeCount = if (tab == SettingsTab.ADMIN && canAccessAdmin && adminUi.signedIn) {
+                                adminUi.feedbackUnreadCount
+                            } else {
+                                0
+                            }
+                            val tabFocusRequester = tabFocusRequesters[tab]
+                            FocusableSurface(
+                                onClick = { activeTab = tab },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = null,
-                                    tint = if (selected) accent.primary else if (focused) Color.White else CouchColors.TextSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = label,
-                                    color = if (selected || focused) Color.White else CouchColors.TextSecondary,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (badgeCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(Color(0xFFFF3B5C))
-                                            .padding(horizontal = 7.dp, vertical = 1.5.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = if (badgeCount > 99) "99+" else badgeCount.toString(),
-                                            color = Color.White,
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        )
+                                    .onGloballyPositioned { tabBounds[tab] = it.positionInParent().y to it.size.height }
+                                    .then(if (tabFocusRequester != null) Modifier.focusRequester(tabFocusRequester) else Modifier)
+                                    .onFocusChanged { if (it.isFocused && isTv) activeTab = tab },
+                                shape = RoundedCornerShape(11.dp),
+                                containerColor = if (selected) Color(0xFF363436) else Color.Transparent,
+                                focusedContainerColor = CouchColors.SurfaceElevated,
+                                scaleOnFocus = 1f,
+                            ) { focused ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = null,
+                                        tint = if (selected || focused) Color.White else CouchColors.TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = label,
+                                        color = if (selected || focused) Color.White else CouchColors.TextSecondary,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (badgeCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(Color(0xFFFF3B5C))
+                                                .padding(horizontal = 7.dp, vertical = 1.5.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                                                color = Color.White,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+
                     }
 
                     Spacer(Modifier.weight(1f))
@@ -550,8 +574,6 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(11.dp),
                         containerColor = Color(0x14FF6B6B),
                         focusedContainerColor = Color(0x38FF6B6B),
-                        border = BorderStroke(1.dp, Color(0x26FF6B6B)),
-                        focusedBorder = BorderStroke(1.5.dp, Color.White),
                         scaleOnFocus = 1.01f,
                     ) { focused ->
                         Row(
@@ -846,11 +868,6 @@ fun SettingsScreen(
                                                         shape = RoundedCornerShape(12.dp),
                                                         containerColor = if (isSelected) preset.color.copy(alpha = 0.16f) else CouchColors.BgDeep,
                                                         focusedContainerColor = CouchColors.SurfaceElevated,
-                                                        border = BorderStroke(
-                                                            width = if (isSelected) 1.5.dp else 1.dp,
-                                                            color = if (isSelected) preset.color else Color(0x1CFFFFFF),
-                                                        ),
-                                                        focusedBorder = BorderStroke(2.dp, preset.color),
                                                         scaleOnFocus = 1.02f,
                                                     ) {
                                                         Row(
@@ -1310,7 +1327,7 @@ fun SettingsScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .groupedSurface(RoundedCornerShape(14.dp), Color(0xFF171822))
+                                            .groupedSurface(RoundedCornerShape(14.dp), Color(0xFF242224))
                                             .padding(16.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
@@ -1329,8 +1346,6 @@ fun SettingsScreen(
                                                 shape = RoundedCornerShape(8.dp),
                                                 containerColor = Color.Transparent,
                                                 focusedContainerColor = Color.White,
-                                                border = null,
-                                                focusedBorder = BorderStroke(1.5.dp, Color.White),
                                             ) { focused ->
                                                 Text(
                                                     text = if (showSimklGuide) {
@@ -1338,7 +1353,7 @@ fun SettingsScreen(
                                                     } else {
                                                         strings.settingsSimklShowGuide
                                                     },
-                                                    color = if (focused) CouchColors.BgVoid else CouchColors.AccentStarlight,
+                                                    color = if (focused) CouchColors.BgVoid else CouchColors.TextPrimary,
                                                     fontSize = 12.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1376,10 +1391,9 @@ fun SettingsScreen(
                                     }
 
                                     // PIN Authorization Card with scannable QR code (shown right under Client ID so it needs zero scrolling)
-                                    val accentColor = parseHexColor(playerSettings.accentColorHex)
                                     SimklPinAuthorizationCard(
                                         simklAuthUi = simklAuthUi,
-                                        accentColor = accentColor,
+                                        accentColor = CouchColors.TextPrimary,
                                         onRegenerate = { onStartSimklSignIn(simklClientIdInput) },
                                         onCancel = onCancelSimklSignIn,
                                         onNotifyStatus = onNotifyStatus,
@@ -1554,8 +1568,6 @@ fun SettingsScreen(
                                                 shape = CircleShape,
                                                 containerColor = swatchColor,
                                                 focusedContainerColor = swatchColor,
-                                                border = if (selected) BorderStroke(2.5.dp, Color.White) else BorderStroke(1.dp, Color(0x28FFFFFF)),
-                                                focusedBorder = BorderStroke(2.5.dp, Color.White),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 if (selected) {
@@ -1655,7 +1667,7 @@ fun SettingsScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF242224))
                                             .padding(20.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
@@ -1901,7 +1913,7 @@ fun SettingsScreen(
                                                         Text(
                                                             "${strings.adminPendingRequests} (${adminUi.pendingRequests.size})",
                                                             style = MaterialTheme.typography.labelMedium,
-                                                            color = CouchColors.AccentStarlight,
+                                                            color = CouchColors.TextPrimary,
                                                         )
                                                         adminUi.pendingRequests.forEach { req ->
                                                             Row(
@@ -2080,7 +2092,7 @@ fun SettingsScreen(
                                                 AdminKpiCard(
                                                     label = strings.adminOverviewOpenReports,
                                                     value = openReports.toString(),
-                                                    accentColor = if (openReports > 0) CouchColors.AccentStarlight else CouchColors.WatchedEmerald,
+                                                    accentColor = if (openReports > 0) CouchColors.TextPrimary else CouchColors.WatchedEmerald,
                                                     modifier = Modifier.weight(1f),
                                                 )
                                             }
@@ -2104,7 +2116,7 @@ fun SettingsScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                Icon(Icons.Rounded.Key, null, tint = CouchColors.AccentStarlight, modifier = Modifier.size(18.dp))
+                                                Icon(Icons.Rounded.Key, null, tint = CouchColors.TextPrimary, modifier = Modifier.size(18.dp))
                                                 Text(strings.adminTorboxTitle, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
                                             }
                                             StatusPill(
@@ -2192,7 +2204,7 @@ fun SettingsScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                                            .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF242224))
                                             .padding(20.dp),
                                         verticalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
@@ -2526,8 +2538,6 @@ private fun ReorderArrowButton(
         shape = CircleShape,
         containerColor = if (enabled) Color(0x18FFFFFF) else Color.Transparent,
         focusedContainerColor = Color.White,
-        border = null,
-        focusedBorder = BorderStroke(1.5.dp, Color.White),
         contentAlignment = Alignment.Center,
     ) { focused ->
         Icon(
@@ -2737,48 +2747,8 @@ private fun TvToggleSwitch(
     accentHex: String,
     modifier: Modifier = Modifier,
 ) {
-    val isTv = LocalIsTvDevice.current
-    if (!isTv) {
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = cineLiteSwitchColors(accentHex),
-            modifier = modifier,
-        )
-        return
-    }
-    val accent = remember(accentHex) { parseHexColor(accentHex) }
-    FocusableSurface(
-        onClick = { onCheckedChange(!checked) },
-        modifier = modifier
-            .width(54.dp)
-            .height(30.dp),
-        shape = CircleShape,
-        containerColor = if (checked) accent else Color(0x33FFFFFF),
-        focusedContainerColor = if (checked) accent else Color(0x55FFFFFF),
-        border = BorderStroke(1.dp, Color(0x28FFFFFF)),
-        focusedBorder = BorderStroke(2.5.dp, Color.White),
-        scaleOnFocus = 1.07f,
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(Color.White),
-        )
-    }
-}
-
-@Composable
-private fun cineLiteSwitchColors(accentHex: String): androidx.compose.material3.SwitchColors {
-    val preset = AndromedaAccentPreset.fromHexOrId(accentHex)
-    return SwitchDefaults.colors(
-        checkedThumbColor = preset.onColor,
-        checkedTrackColor = preset.color,
-        uncheckedThumbColor = Color(0xCCFFFFFF),
-        uncheckedTrackColor = Color(0x33FFFFFF),
-        uncheckedBorderColor = Color.Transparent,
+    val accent = remember(accentHex) { AndromedaAccentPreset.fromHexOrId(accentHex) }
+    dev.couchplay.shared.ui.components.InsetSwitch(
+        checked, onCheckedChange, modifier, accent.color, accent.onColor,
     )
 }

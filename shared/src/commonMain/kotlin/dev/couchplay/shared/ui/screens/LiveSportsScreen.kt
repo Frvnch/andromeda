@@ -1,6 +1,9 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -88,7 +91,7 @@ import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.platform.formatEpochDateTime
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
-import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
@@ -273,7 +276,7 @@ fun LiveSportsScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        CrtWarpBackground(intensity = 0.08f)
+        PixelStarsBackground(intensity = 0.08f)
 
         if (!snapshot.configured && !loading) {
             Box(
@@ -462,16 +465,15 @@ fun LiveSportsScreen(
                         FocusableSurface(
                             onClick = { onSelectSportId(sportId) },
                             modifier = if (isAnchor) Modifier.focusRequester(topSportFocus) else Modifier,
-                            shape = RoundedCornerShape(999.dp),
-                            containerColor = if (selected) Color.White else CouchColors.SurfaceDark,
-                            focusedContainerColor = Color.White,
-                            border = BorderStroke(1.dp, if (selected) Color.White else CouchColors.GlassRimSoft),
-                            focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, accent.primary),
-                            scaleOnFocus = 1.03f,
+                            shape = RoundedCornerShape(13.dp),
+                            containerColor = if (selected) Color(0xFF393739) else Color(0xFF252325),
+                            focusedContainerColor = Color(0xFF424042),
+
+                            scaleOnFocus = 1f,
                         ) { focused ->
                             Text(
                                 text = strings.sportLabel(sportId),
-                                color = if (selected || focused) CouchColors.BgVoid else CouchColors.TextSecondary,
+                                color = if (selected || focused) CouchColors.TextPrimary else CouchColors.TextSecondary,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                                 fontSize = 13.sp,
                                 maxLines = 1,
@@ -834,8 +836,6 @@ fun LiveSportsScreen(
                                 shape = CircleShape,
                                 containerColor = CouchColors.SurfaceElevated,
                                 focusedContainerColor = Color.White,
-                                border = BorderStroke(1.dp, CouchColors.GlassRimSoft),
-                                focusedBorder = BorderStroke(1.5.dp, accent.primary),
                                 contentAlignment = Alignment.Center,
                             ) { focused ->
                                 Icon(
@@ -876,8 +876,6 @@ fun LiveSportsScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     containerColor = CouchColors.SurfaceDark,
                                     focusedContainerColor = CouchColors.SurfaceElevated,
-                                    border = BorderStroke(1.dp, CouchColors.GlassRimSoft),
-                                    focusedBorder = BorderStroke(2.dp, accent.primary),
                                     scaleOnFocus = 1.02f,
                                 ) { focused ->
                                     Row(
@@ -941,21 +939,18 @@ private fun TeamFilterTextChip(
     onFocusChange: (Boolean) -> Unit = {},
 ) {
     val isTv = LocalIsTvDevice.current
-    val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
         modifier = if (fullWidth) Modifier.fillMaxWidth() else Modifier,
-        shape = RoundedCornerShape(if (fullWidth) 10.dp else 999.dp),
-        containerColor = if (selected) Color.White else CouchColors.SurfaceDark,
-        focusedContainerColor = Color.White,
-        border = BorderStroke(1.dp, if (selected) Color.White else CouchColors.GlassRimSoft),
-        focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, accent.primary),
-        scaleOnFocus = if (fullWidth) 1.02f else 1.03f,
+        shape = RoundedCornerShape(12.dp),
+        containerColor = if (selected) Color(0xFF3D3B3D) else Color(0xFF252325),
+        focusedContainerColor = Color(0xFF424042),
+        scaleOnFocus = 1f,
         onFocusedChange = onFocusChange,
     ) { focused ->
         Text(
             text = label,
-            color = if (selected || focused) CouchColors.BgVoid else CouchColors.TextSecondary,
+            color = if (selected || focused) CouchColors.TextPrimary else CouchColors.TextSecondary,
             fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
@@ -973,7 +968,6 @@ private fun TeamLogoFilterPill(
     onFocusedChange: (Boolean) -> Unit,
 ) {
     val isTv = LocalIsTvDevice.current
-    val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
         modifier = Modifier
@@ -981,15 +975,9 @@ private fun TeamLogoFilterPill(
             .aspectRatio(1f)
             .semantics { contentDescription = "${team.displayName} (${team.league})" },
         shape = RoundedCornerShape(12.dp),
-        containerColor = if (selected) Color(0x28FFFFFF) else CouchColors.SurfaceDark,
-        focusedContainerColor = CouchColors.SurfaceElevated,
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) accent.primary else CouchColors.GlassRimSoft,
-        ),
-        focusedBorder = BorderStroke(if (isTv) 2.5.dp else 2.dp, Color.White),
-        scaleOnFocus = 1.06f,
-        showGlassSheen = false,
+        containerColor = if (selected) Color(0xFF777477) else Color(0xFF535154),
+        focusedContainerColor = Color(0xFF6B686C),
+        scaleOnFocus = 1f,
         recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
         onFocusedChange = onFocusedChange,
@@ -1088,11 +1076,6 @@ fun LiveSportEventCard(
                 shape = RoundedCornerShape(12.dp),
                 containerColor = CouchColors.SurfaceDark,
                 focusedContainerColor = CouchColors.SurfaceElevated,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (isUpcoming) Color(0x16FFFFFF) else CouchColors.GlassRimSoft,
-                ),
-                focusedBorder = BorderStroke(if (isTv) 3.dp else 2.5.dp, Color.White),
                 scaleOnFocus = 1.04f,
                 recomposeContentOnFocus = false,
                 onFocusedChange = { cardFocusedState.value = it },

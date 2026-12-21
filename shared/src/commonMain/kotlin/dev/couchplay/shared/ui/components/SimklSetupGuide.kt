@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -106,6 +105,7 @@ fun SimklSetupGuideCard(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     onNotifyStatus: (String) -> Unit = {},
+    accentColor: Color = CouchColors.TextPrimary,
 ) {
     val strings = LocalAppStrings.current
     val isFrench = strings.isFrench
@@ -116,7 +116,7 @@ fun SimklSetupGuideCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .groupedSurface(RoundedCornerShape(14.dp), Color(0x990A0C12))
+            .groupedSurface(RoundedCornerShape(14.dp), Color(0xB21D1B1D))
             .padding(if (compact) 14.dp else 18.dp),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
     ) {
@@ -128,17 +128,17 @@ fun SimklSetupGuideCard(
             Text(
                 text = if (isFrench) "COMMENT OBTENIR VOTRE CLIENT ID SIMKL" else "HOW TO GET YOUR SIMKL CLIENT ID",
                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
-                color = CouchColors.AccentStarlight,
+                color = accentColor,
             )
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0x248AB4F8))
+                    .background(accentColor.copy(alpha = 0.14f))
                     .padding(horizontal = 10.dp, vertical = 3.dp),
             ) {
                 Text(
                     text = if (isFrench) "Type : TV, devices & command line" else "App Type: TV, devices & command line",
-                    color = CouchColors.AccentStarlight,
+                    color = accentColor,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -165,12 +165,12 @@ fun SimklSetupGuideCard(
                                 .padding(top = 2.dp)
                                 .size(22.dp)
                                 .clip(CircleShape)
-                                .background(Color(0x268AB4F8)),
+                                .background(accentColor.copy(alpha = 0.15f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = step.number,
-                                color = CouchColors.AccentStarlight,
+                                color = accentColor,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -209,10 +209,8 @@ fun SimklSetupGuideCard(
                         )
                     },
                     shape = RoundedCornerShape(10.dp),
-                    containerColor = Color(0x1C8AB4F8),
+                    containerColor = accentColor.copy(alpha = 0.11f),
                     focusedContainerColor = Color.White,
-                    border = BorderStroke(1.dp, Color(0x388AB4F8)),
-                    focusedBorder = BorderStroke(1.5.dp, Color.White),
                 ) { focused ->
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -221,14 +219,14 @@ fun SimklSetupGuideCard(
                     ) {
                         Text(
                             text = if (isFrench) "Ouvrir simkl.com/settings/developer" else "Open simkl.com/settings/developer",
-                            color = if (focused) CouchColors.BgVoid else CouchColors.AccentStarlight,
+                            color = if (focused) CouchColors.BgVoid else accentColor,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = null,
-                            tint = if (focused) CouchColors.BgVoid else CouchColors.AccentStarlight,
+                            tint = if (focused) CouchColors.BgVoid else accentColor,
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -276,7 +274,7 @@ fun SimklSetupGuideCard(
 @Composable
 fun SimklPinAuthorizationCard(
     simklAuthUi: SimklAuthUiState,
-    accentColor: Color = CouchColors.AccentStarlight,
+    accentColor: Color = CouchColors.TextPrimary,
     onRegenerate: () -> Unit,
     onCancel: () -> Unit,
     onNotifyStatus: (String) -> Unit = {},
@@ -297,7 +295,7 @@ fun SimklPinAuthorizationCard(
                 modifier = modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF181922))
+                    .background(Color(0xFF232123))
                     .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(16.dp))
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -352,7 +350,7 @@ fun SimklPinAuthorizationCard(
                 modifier = modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF181922))
+                    .background(Color(0xFF232123))
                     .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -415,8 +413,6 @@ fun SimklPinAuthorizationCard(
                                 shape = RoundedCornerShape(10.dp),
                                 containerColor = Color(0x18FFFFFF),
                                 focusedContainerColor = Color.White,
-                                border = BorderStroke(1.dp, Color(0x28FFFFFF)),
-                                focusedBorder = BorderStroke(1.5.dp, Color.White),
                             ) { focused ->
                                 Row(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -452,7 +448,7 @@ fun SimklPinAuthorizationCard(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0xFF282A36))
+                                        .background(Color(0xFF302E30))
                                         .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp))
                                         .padding(horizontal = 20.dp, vertical = 11.dp),
                                 ) {
@@ -475,10 +471,8 @@ fun SimklPinAuthorizationCard(
                                     },
                                     modifier = Modifier.size(46.dp),
                                     shape = RoundedCornerShape(12.dp),
-                                    containerColor = Color(0xFF282A36),
+                                    containerColor = Color(0xFF302E30),
                                     focusedContainerColor = Color.White,
-                                    border = BorderStroke(1.dp, Color(0x28FFFFFF)),
-                                    focusedBorder = BorderStroke(1.5.dp, Color.White),
                                     contentAlignment = Alignment.Center,
                                 ) { focused ->
                                     Icon(

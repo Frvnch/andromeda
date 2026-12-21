@@ -2,6 +2,12 @@ package dev.couchplay.shared.data.storage
 
 import dev.couchplay.shared.data.cloud.CloudProfileSnapshot
 import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.Episode
+import dev.couchplay.shared.model.EpisodeKey
+import dev.couchplay.shared.model.MediaDetail
+import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.Season
+import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.WatchProgress
@@ -12,9 +18,53 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LocalProfileStoreTest {
+
+    @Test
+    fun localSeriesSeedsNextAiredEpisodeAndKeepsWatchHistoryAfterDismissal() = runTest {
+        val store = LocalProfileStore(InMemoryFileStore(), InMemorySecretStore())
+        store.completeOnboardingProfile("Viewer", "#30D158", replaceInitialProfile = true)
+        val watched = WatchProgress(
+            canonicalId = "tmdb:100",
+            mediaType = MediaType.SERIES,
+            title = "Example Show",
+            season = 1,
+            episode = 3,
+            completed = true,
+        )
+        store.upsertProgress(watched)
+        store.upsertProgress(watched.copy(canonicalId = "tmdb:200", mediaType = MediaType.MOVIE))
+        assertTrue(store.getContinueWatching().isEmpty())
+        val seed = store.getContinueWatching(includeCompletedSeries = true).single()
+        assertEquals(3, seed.episode)
+
+        val future = Episode("s2e1", 2, 1, "Return", released = "2027-01-01")
+        val detail = MediaDetail(
+            item = MediaItem(id = "tmdb:100", sourceId = "tmdb", title = "Example Show", type = MediaType.SERIES),
+            seasons = listOf(
+                Season(0, "Specials", listOf(Episode("special", 0, 1, "Special"))),
+                Season(1, "Season 1", listOf(Episode("s1e3", 1, 3, "Finale"))),
+                Season(2, "Season 2", listOf(future)),
+            ),
+        )
+        assertNull(ShowProgressResolver.nextAiredRegularEpisode(detail, EpisodeKey(1, 3), "2026-12-21"))
+        assertEquals(future, ShowProgressResolver.nextAiredRegularEpisode(detail, EpisodeKey(1, 3), "2027-01-01"))
+        assertNull(ShowProgressResolver.nextAiredRegularEpisode(detail, EpisodeKey(2, 1), "2027-01-01"))
+
+        val inProgress = watched.copy(episode = 4, completed = false, positionMs = 200_000L, durationMs = 600_000L)
+        store.upsertProgress(inProgress)
+        assertEquals(4, store.getContinueWatching(includeCompletedSeries = true).single().episode)
+        assertEquals(4, store.getContinueWatching().single().episode)
+
+        store.updateUserPreferences(store.activeProfileState.value.preferences.copy(
+            dismissedContinueWatching = mapOf(watched.canonicalId to Long.MAX_VALUE),
+        ))
+        assertTrue(store.getContinueWatching(includeCompletedSeries = true).isEmpty())
+        assertTrue(store.getProgressFor(watched.canonicalId, 1, 3)?.completed == true)
+    }
 
     @Test
     fun isolatesProgressAndSimklSettingsPerProfile() = runTest {

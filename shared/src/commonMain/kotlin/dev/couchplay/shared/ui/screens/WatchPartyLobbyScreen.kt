@@ -1,6 +1,6 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import dev.couchplay.shared.ui.components.InsetSwitch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -38,8 +38,6 @@ import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -262,8 +260,6 @@ fun WatchPartyLobbyScreen(
                     shape = RoundedCornerShape(999.dp),
                     containerColor = Color(0x28FF453A),
                     focusedContainerColor = CouchColors.DangerCoral,
-                    border = BorderStroke(1.dp, Color(0x55FF453A)),
-                    focusedBorder = BorderStroke(1.5.dp, Color.White),
                     contentAlignment = Alignment.Center,
                 ) { highlighted ->
                     Row(
@@ -408,11 +404,6 @@ fun WatchPartyLobbyScreen(
                                             accent.soft
                                         },
                                         focusedContainerColor = accent.primary,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (copied) CouchColors.WatchedEmerald.copy(alpha = 0.65f) else accent.border,
-                                        ),
-                                        focusedBorder = BorderStroke(1.5.dp, Color.White),
                                         contentAlignment = Alignment.Center,
                                     ) { highlighted ->
                                         Row(
@@ -592,16 +583,9 @@ fun WatchPartyLobbyScreen(
                                     fontSize = 13.sp,
                                     modifier = Modifier.weight(1f).padding(end = 12.dp),
                                 )
-                                Switch(
+                                InsetSwitch(
                                     checked = session.allowGuestControls,
                                     onCheckedChange = onToggleGuestControls,
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = accent.onPrimary,
-                                        checkedTrackColor = accent.primary,
-                                        uncheckedThumbColor = Color(0xCCFFFFFF),
-                                        uncheckedTrackColor = Color(0x33FFFFFF),
-                                        uncheckedBorderColor = Color.Transparent,
-                                    ),
                                 )
                             }
                         }
@@ -770,8 +754,6 @@ fun WatchPartyLobbyScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = Color(0x14FFFFFF),
                                     focusedContainerColor = accent.primary,
-                                    border = BorderStroke(0.75.dp, Color(0x22FFFFFF)),
-                                    focusedBorder = BorderStroke(1.5.dp, Color.White),
                                     contentAlignment = Alignment.Center,
                                 ) { focused ->
                                     Text(
@@ -817,11 +799,6 @@ fun WatchPartyLobbyScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 containerColor = if (canSend) accent.primary else Color(0x1CFFFFFF),
                                 focusedContainerColor = Color.White,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (canSend) accent.border else Color(0x22FFFFFF),
-                                ),
-                                focusedBorder = BorderStroke(1.5.dp, Color.White),
                                 contentAlignment = Alignment.Center,
                             ) { focused ->
                                 Row(

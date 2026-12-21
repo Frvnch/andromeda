@@ -4,9 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
@@ -34,15 +32,11 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -58,12 +52,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.ui.theme.CouchColors
-import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -168,14 +159,8 @@ internal fun isTvCancelLongPressKey(key: Key): Boolean =
         key == Key.Escape
 
 /**
- * Unified Apple tvOS / macOS focusable & hoverable surface.
- * - When [enabled] is false, automatically skips D-pad / keyboard focus (`canFocus = false`) and disables clicks.
- * - When Reduced Animations is active (default ON in TV mode), uses an instant zero-transition,
- *   zero-`graphicsLayer`, zero-scale solid focus outline (`3dp` crisp `#FFFFFF` with optional
- *   [outlineOffsetDp]) so rapid D-pad navigation never exhausts Chromecast GPU memory or triggers
- *   multi-frame transitions. When [recomposeContentOnFocus] is false (used by media cards), focus
- *   updates stay strictly in Compose's Draw Phase with ZERO card/row recomposition.
- * - On Mac Desktop with Reduced Animations OFF, preserves the exact spring hover + Liquid Glass sheen.
+ * Shared hover and D-pad surface. Reduced-motion TV focus draws immediately, with
+ * no scale layer or card recomposition when [recomposeContentOnFocus] is false.
  */
 @Composable
 fun FocusableSurface(
@@ -184,13 +169,9 @@ fun FocusableSurface(
     enabled: Boolean = true,
     shape: Shape = RoundedCornerShape(14.dp),
     containerColor: Color = CouchColors.GlassDark,
-    focusedContainerColor: Color = CouchColors.GlassElevated,
-    border: BorderStroke? = null,
-    focusedBorder: BorderStroke = BorderStroke(2.dp, LocalAndromedaAccent.current.primary),
+    focusedContainerColor: Color = Color(0xFF414141),
     scaleOnFocus: Float = 1.05f,
-    showGlassSheen: Boolean = false,
     recomposeContentOnFocus: Boolean = true,
-    outlineOffsetDp: Dp = 0.dp,
     contentAlignment: Alignment = Alignment.Center,
     onFocusedChange: (Boolean) -> Unit = {},
     onLongClick: (() -> Unit)? = null,
@@ -203,8 +184,7 @@ fun FocusableSurface(
             modifier = modifier
                 .focusProperties { canFocus = false }
                 .clip(shape)
-                .background(containerColor)
-                .then(if (border != null) Modifier.border(border, shape) else Modifier),
+                .background(containerColor),
         ) {
             content(false)
         }
@@ -214,13 +194,14 @@ fun FocusableSurface(
     val isTv = LocalIsTvDevice.current
     val reduceAnimations = LocalReduceAnimations.current
     val interactionSource = remember { MutableInteractionSource() }
+    val focusFill = if (focusedContainerColor == containerColor) {
+        val contrast = if (containerColor.luminance() > 0.45f) Color.Black else Color.White
+        lerp(containerColor, contrast, 0.26f)
+    } else {
+        focusedContainerColor
+    }
 
     if (isTv && reduceAnimations) {
-        // Chromecast / Android TV Reduced-Animations zero-lag fast path:
-        // - Zero graphicsLayer allocation per card (no blanket `will-change: transform` GPU memory pressure)
-        // - Zero scale transform, zero zIndex resorting, zero transition delay
-        // - Instant high-contrast 3dp solid outline (offset outward by `outlineOffsetDp` when requested)
-        // - When `recomposeContentOnFocus == false`, focus state is read ONLY in draw phase (0 recompositions)
         val isFocusedState = remember { mutableStateOf(false) }
         val currentOnFocusedChange by rememberUpdatedState(onFocusedChange)
         val currentOnClick by rememberUpdatedState(onClick)
@@ -234,9 +215,6 @@ fun FocusableSurface(
                 onDispose { longPressState.cancel() }
             }
         }
-        val focusRingDp = if (focusedBorder.width < 3.dp) 3.dp else focusedBorder.width
-        val hasOuterOffset = outlineOffsetDp > 0.dp
-
         Box(
             contentAlignment = contentAlignment,
             modifier = modifier
@@ -273,82 +251,19 @@ fun FocusableSurface(
                     },
                 )
                 .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-                .then(if (!hasOuterOffset) Modifier.clip(shape) else Modifier)
+                .clip(shape)
                 .drawBehind {
-                    val fill = if (isFocusedState.value) focusedContainerColor else containerColor
-                    if (fill.alpha > 0f) {
-                        if (hasOuterOffset) {
-                            drawOutline(
-                                outline = shape.createOutline(size, layoutDirection, this),
-                                color = fill,
-                            )
-                        } else {
-                            drawRect(fill)
-                        }
-                    }
+                    val fill = if (isFocusedState.value) focusFill else containerColor
+                    if (fill.alpha > 0f) drawRect(fill)
                 }
-                .drawWithContent {
-                    drawContent()
-                    if (isFocusedState.value) {
-                        val ringPx = focusRingDp.toPx()
-                        if (hasOuterOffset) {
-                            val offsetPx = outlineOffsetDp.toPx()
-                            val expand = offsetPx + ringPx * 0.5f
-                            val outline = shape.createOutline(size, layoutDirection, this)
-                            val radius = when (outline) {
-                                is Outline.Rounded -> outline.roundRect.topLeftCornerRadius.x + expand
-                                else -> 0f
-                            }
-                            drawRoundRect(
-                                brush = focusedBorder.brush,
-                                topLeft = Offset(-expand, -expand),
-                                size = Size(size.width + expand * 2f, size.height + expand * 2f),
-                                cornerRadius = CornerRadius(radius, radius),
-                                style = Stroke(width = ringPx),
-                            )
-                        } else {
-                            val outline = shape.createOutline(size, layoutDirection, this)
-                            drawOutline(
-                                outline = outline,
-                                color = Color(0xCC000000),
-                                style = Stroke(width = (ringPx + 1.dp.toPx()) * 2f),
-                            )
-                            drawOutline(
-                                outline = outline,
-                                brush = focusedBorder.brush,
-                                style = Stroke(width = ringPx * 2f),
-                            )
-                        }
-                    } else if (border != null) {
-                        val outline = shape.createOutline(size, layoutDirection, this)
-                        drawOutline(
-                            outline = outline,
-                            brush = border.brush,
-                            style = Stroke(width = if (hasOuterOffset) border.width.toPx() else border.width.toPx() * 2f),
-                        )
-                    }
-                },
+                .artworkFocusTint(!recomposeContentOnFocus) { isFocusedState.value },
         ) {
-            if (hasOuterOffset) {
-                Box(
-                    contentAlignment = contentAlignment,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clip(shape),
-                ) {
-                    content(if (recomposeContentOnFocus) isFocusedState.value else false)
-                }
-            } else {
-                content(if (recomposeContentOnFocus) isFocusedState.value else false)
-            }
+            content(if (recomposeContentOnFocus) isFocusedState.value else false)
         }
         return
     }
 
     if (isTv) {
-        // Android TV path when user explicitly turned "Reduce Animations" OFF in Settings > General:
-        // Keeps GPU-composited scale + crisp focus ring with zero recomposition on focus changes
-        // (reading focus state strictly in placement / graphicsLayer / draw phases).
         val isFocusedState = remember { mutableStateOf(false) }
         val currentOnFocusedChange by rememberUpdatedState(onFocusedChange)
         val currentOnClick by rememberUpdatedState(onClick)
@@ -362,8 +277,6 @@ fun FocusableSurface(
                 onDispose { longPressState.cancel() }
             }
         }
-        val effectiveFocusScale = scaleOnFocus.coerceAtLeast(1.04f)
-        val focusRingDp = if (focusedBorder.width < 3.dp) 3.dp else focusedBorder.width
 
         Box(
             contentAlignment = contentAlignment,
@@ -375,14 +288,14 @@ fun FocusableSurface(
                     }
                 }
                 .graphicsLayer {
-                    val s = if (isFocusedState.value) effectiveFocusScale else 1f
+                    val s = if (isFocusedState.value) scaleOnFocus else 1f
                     scaleX = s
                     scaleY = s
                     this.shape = shape
                     clip = true
                 }
                 .drawBehind {
-                    val fill = if (isFocusedState.value) focusedContainerColor else containerColor
+                    val fill = if (isFocusedState.value) focusFill else containerColor
                     if (fill.alpha > 0f) {
                         drawRect(fill)
                     }
@@ -420,38 +333,13 @@ fun FocusableSurface(
                     },
                 )
                 .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-                .drawWithContent {
-                    drawContent()
-                    if (isFocusedState.value) {
-                        val outline = shape.createOutline(size, layoutDirection, this)
-                        val ringPx = focusRingDp.toPx()
-                        drawOutline(
-                            outline = outline,
-                            color = Color(0xCC000000),
-                            style = Stroke(width = (ringPx + 1.dp.toPx()) * 2f),
-                        )
-                        drawOutline(
-                            outline = outline,
-                            brush = focusedBorder.brush,
-                            style = Stroke(width = ringPx * 2f),
-                        )
-                    } else if (border != null) {
-                        val outline = shape.createOutline(size, layoutDirection, this)
-                        drawOutline(
-                            outline = outline,
-                            brush = border.brush,
-                            style = Stroke(width = border.width.toPx() * 2f),
-                        )
-                    }
-                },
+                .artworkFocusTint(!recomposeContentOnFocus) { isFocusedState.value },
         ) {
             content(if (recomposeContentOnFocus) isFocusedState.value else false)
         }
         return
     }
 
-    // Mac Desktop implementation — preserves spring hover, glass sheen, and keyboard activation
-    // (or snaps instantaneously without spring scaling if the user manually enables Reduce Animations).
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -475,27 +363,13 @@ fun FocusableSurface(
         ).value
     }
     val bg = if (reduceAnimations) {
-        if (highlighted) focusedContainerColor else containerColor
+        if (highlighted) focusFill else containerColor
     } else {
         animateColorAsState(
-            targetValue = if (highlighted) focusedContainerColor else containerColor,
+            targetValue = if (highlighted) focusFill else containerColor,
             label = "fsBg",
         ).value
     }
-    val activeBorder = if (highlighted) focusedBorder else border
-
-    val glassTopSheen = Brush.verticalGradient(
-        0.0f to Color(if (highlighted) 0x20FFFFFF else 0x10FFFFFF),
-        0.45f to Color(0x04FFFFFF),
-        1.0f to Color.Transparent,
-    )
-    val focusGlint = Brush.linearGradient(
-        0.0f to Color.Transparent,
-        0.42f to Color(0x1EFFFFFF),
-        0.58f to Color(0x06FFFFFF),
-        1.0f to Color.Transparent,
-    )
-
     val currentOnSecondaryClick by rememberUpdatedState(onSecondaryClick)
     var desktopCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
@@ -512,9 +386,7 @@ fun FocusableSurface(
             .then(if (scale != 1f) Modifier.scale(scale) else Modifier)
             .clip(shape)
             .background(bg)
-            .then(if (showGlassSheen && !reduceAnimations) Modifier.background(glassTopSheen) else Modifier)
-            .then(if (highlighted && !reduceAnimations) Modifier.background(focusGlint) else Modifier)
-            .then(if (activeBorder != null) Modifier.border(activeBorder, shape) else Modifier)
+            .artworkFocusTint(!recomposeContentOnFocus) { isFocused }
             .hoverable(interactionSource)
             .focusable(interactionSource = interactionSource)
             .then(
@@ -558,5 +430,14 @@ fun FocusableSurface(
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
     ) {
         content(highlighted)
+    }
+}
+
+
+private fun Modifier.artworkFocusTint(enabled: Boolean, focused: () -> Boolean): Modifier {
+    if (!enabled) return this
+    return drawWithContent {
+        drawContent()
+        if (focused()) drawRect(Color(0x55000000))
     }
 }

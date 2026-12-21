@@ -1,8 +1,7 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import dev.couchplay.shared.ui.components.InsetSwitch
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -35,8 +34,6 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -83,7 +80,7 @@ import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.groupedSurface
 import dev.couchplay.shared.ui.components.isTvSelectKey
-import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.delay
@@ -219,16 +216,9 @@ fun SourcesScreen(
                                     Text(sub, style = MaterialTheme.typography.bodyMedium, color = CouchColors.TextMuted)
                                 }
 
-                                Switch(
+                                InsetSwitch(
                                     checked = src.enabled,
                                     onCheckedChange = { onToggleSource(src.id, it) },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = CouchColors.BgVoid,
-                                        checkedTrackColor = Color.White,
-                                        uncheckedThumbColor = CouchColors.TextSecondary,
-                                        uncheckedTrackColor = Color(0xFF262936),
-                                        uncheckedBorderColor = Color(0x28FFFFFF),
-                                    ),
                                 )
 
                                 if (src.type != SourceType.DEMO) {
@@ -405,7 +395,7 @@ fun SourcesScreen(
                     Column(
                         modifier = Modifier
                             .width(520.dp)
-                            .liquidGlassSurface(shape = RoundedCornerShape(22.dp), tint = Color(0xEA12141C))
+                            .matteSurface(shape = RoundedCornerShape(22.dp), tint = Color(0xEA12141C))
                             .padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -473,15 +463,8 @@ fun TvTextField(
             modifier = modifier
                 .fillMaxWidth()
                 .then(desktopHeightMod)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF0C0D12))
-                .border(
-                    BorderStroke(
-                        width = if (focused) 1.5.dp else 0.75.dp,
-                        color = if (focused) Color.White else Color(0x1CFFFFFF),
-                    ),
-                    RoundedCornerShape(10.dp),
-                )
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (focused) Color(0xFF414141) else Color(0xFF252525))
                 .padding(horizontal = 14.dp, vertical = if (singleLine) 0.dp else 11.dp),
             contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
         ) {
@@ -564,21 +547,19 @@ fun TvTextField(
         }
     }
 
-    val borderColor = when {
-        isEditing -> CouchColors.AccentStarlight
-        containerFocused -> Color.White
-        else -> Color(0x1CFFFFFF)
+    val fieldFill = when {
+        isEditing -> Color(0xFF505050)
+        containerFocused -> Color(0xFF414141)
+        else -> Color(0xFF252525)
     }
-    val borderWidth = if (isEditing || containerFocused) 3.dp else 0.75.dp
 
     val tvHeightMod = if (singleLine) Modifier.height(44.dp) else Modifier.heightIn(min = minHeight)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .then(tvHeightMod)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (isEditing) Color(0xFF141722) else Color(0xFF0C0D12))
-            .border(BorderStroke(borderWidth, borderColor), RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(fieldFill)
             .then(
                 if (!isEditing) {
                     Modifier

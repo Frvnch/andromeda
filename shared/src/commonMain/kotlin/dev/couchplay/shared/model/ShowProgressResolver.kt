@@ -50,6 +50,17 @@ object ShowProgressResolver {
         return date > todayIso
     }
 
+    fun nextAiredRegularEpisode(
+        detail: MediaDetail,
+        after: EpisodeKey,
+        todayIso: String = localDateIsoToday(),
+    ): Episode? = detail.seasons.asSequence()
+        .filter { it.number > 0 }
+        .flatMap { it.episodes.asSequence() }
+        .filter { it.season > 0 && it.episode > 0 }
+        .filter { EpisodeKey(it.season, it.episode) > after && !isEpisodeUnaired(it.released, todayIso) }
+        .minByOrNull { EpisodeKey(it.season, it.episode) }
+
     fun matchesProgress(progress: WatchProgress, item: MediaItem): Boolean {
         if (progress.mediaType != item.type) return false
         val itemCanon = item.canonicalKey()

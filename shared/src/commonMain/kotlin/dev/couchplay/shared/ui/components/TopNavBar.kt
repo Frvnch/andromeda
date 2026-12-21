@@ -3,7 +3,6 @@ package dev.couchplay.shared.ui.components
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -298,10 +297,7 @@ class TopNavScrollState(
  *   (no click handler, default cursor, excluded from D-pad navigation; pressing Left from `Home`
  *   stops cleanly at `Home`).
  * - Inline animated tabs (`RubberSegmentControl`) in the center and utility controls on the right.
- * - Soft stationary vertical top-down gradient fade (`#090A0E` -> `transparent`) extending cleanly
- *   over the hero artwork with zero solid box or cutoff edge.
- * - Strictly GPU-accelerated slide/fade (`graphicsLayer` `translationY` + `alpha`) on both Mac
- *   Desktop and Android TV / Chromecast.
+ * - The background fades into the artwork below, and the header slides away when hidden.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -310,20 +306,13 @@ fun TopNavBar(
     activeProfile: UserProfile,
     preferences: UserPreferences = UserPreferences(),
     unreadNotificationCount: Int = 0,
-    settingsBadgeCount: Int = 0,
-    notificationsOpen: Boolean = false,
     onSelectTab: (NavTab) -> Unit,
-    onToggleNotifications: () -> Unit = {},
-    onOpenFeedback: (() -> Unit)? = null,
-    feedbackActive: Boolean = false,
     onOpenProfileSwitcher: () -> Unit,
     topStartInset: Dp = 0.dp,
     downFocusRequester: FocusRequester? = null,
     activeTabFocusRequester: FocusRequester? = null,
     navTabsFocusController: RubberSegmentFocusController? = null,
     searchFocusRequester: FocusRequester? = null,
-    notificationsFocusRequester: FocusRequester? = null,
-    settingsFocusRequester: FocusRequester? = null,
     profileFocusRequester: FocusRequester? = null,
     onDownPressed: (() -> Boolean)? = null,
     onBarHoverChanged: (Boolean) -> Unit = {},
@@ -450,7 +439,7 @@ fun TopNavBar(
                             if (direction == FocusDirection.Up || direction == FocusDirection.Enter) {
                                 when (currentSelectedTab) {
                                     NavTab.SEARCH -> searchFocusRequester ?: FocusRequester.Default
-                                    NavTab.SETTINGS -> settingsFocusRequester ?: FocusRequester.Default
+                                    NavTab.SETTINGS -> profileFocusRequester ?: FocusRequester.Default
                                     else -> effectiveTabsFocusController.activeFocusRequester() ?: FocusRequester.Default
                                 }
                             } else {
@@ -557,7 +546,6 @@ fun TopNavBar(
                         navItems.size >= 7 -> if (isTv) 12.5.sp else 13.sp
                         else -> if (isTv) 13.5.sp else 14.sp
                     },
-                    glassTrack = false,
                     autoSelectOnFocus = isTv,
                     blockLeftAtStart = true,
                     activeItemFocusRequester = activeTabFocusRequester,
@@ -565,7 +553,7 @@ fun TopNavBar(
                 )
             }
 
-            // Right: Utility Icons (Search · Notifications · Settings · Profile Avatar)
+            // Search and profile menu
             Row(
                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 4.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -578,32 +566,9 @@ fun TopNavBar(
                     modifier = if (searchFocusRequester != null) Modifier.focusRequester(searchFocusRequester) else Modifier,
                 )
 
-                HeaderBellButton(
-                    unreadCount = unreadNotificationCount,
-                    active = notificationsOpen,
-                    onClick = onToggleNotifications,
-                    modifier = if (notificationsFocusRequester != null) Modifier.focusRequester(notificationsFocusRequester) else Modifier,
-                )
-
-                if (onOpenFeedback != null) {
-                    HeaderUtilityIcon(
-                        icon = Icons.Rounded.Feedback,
-                        contentDescription = strings.settingsTabFeedback,
-                        active = feedbackActive,
-                        onClick = onOpenFeedback,
-                    )
-                }
-
-                HeaderSettingsButton(
-                    badgeCount = settingsBadgeCount,
-                    active = selectedTab == NavTab.SETTINGS && !feedbackActive,
-                    onClick = { onSelectTab(NavTab.SETTINGS) },
-                    modifier = if (settingsFocusRequester != null) Modifier.focusRequester(settingsFocusRequester) else Modifier,
-                )
-
-                Spacer(Modifier.width(2.dp))
                 ProfileAvatarButton(
                     profile = activeProfile,
+                    unread = unreadNotificationCount > 0,
                     onClick = onOpenProfileSwitcher,
                     modifier = if (profileFocusRequester != null) Modifier.focusRequester(profileFocusRequester) else Modifier,
                 )
@@ -620,7 +585,6 @@ private fun HeaderUtilityIcon(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isTv = LocalIsTvDevice.current
     val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
@@ -628,14 +592,7 @@ private fun HeaderUtilityIcon(
         shape = CircleShape,
         containerColor = if (active) accent.primary else Color.Transparent,
         focusedContainerColor = accent.primary,
-        border = null,
-        focusedBorder = if (isTv && active) {
-            BorderStroke(2.5.dp, Color.White)
-        } else {
-            BorderStroke(2.dp, accent.primary)
-        },
         scaleOnFocus = 1.07f,
-        showGlassSheen = false,
         contentAlignment = Alignment.Center,
     ) { highlighted ->
         Icon(
@@ -647,106 +604,6 @@ private fun HeaderUtilityIcon(
     }
 }
 
-@Composable
-private fun HeaderSettingsButton(
-    badgeCount: Int,
-    active: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val strings = LocalAppStrings.current
-    Box(contentAlignment = Alignment.Center) {
-        HeaderUtilityIcon(
-            icon = Icons.Rounded.Settings,
-            contentDescription = strings.navSettings,
-            active = active,
-            onClick = onClick,
-            modifier = modifier,
-        )
-        if (badgeCount > 0) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 1.dp, y = (-1).dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFFF3B5C))
-                    .border(1.dp, Color(0xFF0D0F16), CircleShape)
-                    .padding(horizontal = if (badgeCount >= 10) 4.dp else 5.dp, vertical = 1.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (badgeCount > 9) "9+" else badgeCount.toString(),
-                    color = Color.White,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = 11.sp,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HeaderBellButton(
-    unreadCount: Int,
-    active: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val isTv = LocalIsTvDevice.current
-    val strings = LocalAppStrings.current
-    Box(contentAlignment = Alignment.Center) {
-        FocusableSurface(
-            onClick = onClick,
-            modifier = modifier.size(40.dp),
-            shape = CircleShape,
-            containerColor = if (active) Color.White else Color.Transparent,
-            focusedContainerColor = Color.White,
-            border = null,
-            focusedBorder = if (isTv && active) {
-                BorderStroke(2.5.dp, CouchColors.AccentStarlight)
-            } else {
-                BorderStroke(2.dp, Color.White)
-            },
-            scaleOnFocus = 1.07f,
-            showGlassSheen = false,
-            contentAlignment = Alignment.Center,
-        ) { highlighted ->
-            Icon(
-                imageVector = if (unreadCount > 0 || active) Icons.Rounded.Notifications else Icons.Rounded.NotificationsNone,
-                contentDescription = strings.navReleaseAlertsDesc,
-                tint = if (active || highlighted) CouchColors.BgVoid else Color(0xE8EEF1F8),
-                modifier = Modifier.size(23.dp),
-            )
-        }
-        if (unreadCount > 0) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 1.dp, y = (-1).dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFFF3B5C))
-                    .border(1.dp, Color(0xFF0D0F16), CircleShape)
-                    .padding(horizontal = if (unreadCount >= 10) 4.dp else 5.dp, vertical = 1.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (unreadCount > 9) "9+" else unreadCount.toString(),
-                    color = Color.White,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = 11.sp,
-                )
-            }
-        }
-    }
-}
-
-/**
- * Shared Netflix-style rounded-square character avatar renderer.
- * Uses the profile's validated character [UserProfile.avatarId] with graceful fallback
- * to `classic_red_smile` for legacy profiles without a chosen character.
- */
 @Composable
 fun ProfileAvatarView(
     profile: UserProfile,
@@ -767,6 +624,7 @@ fun ProfileAvatarView(
 @Composable
 private fun ProfileAvatarButton(
     profile: UserProfile,
+    unread: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -776,17 +634,18 @@ private fun ProfileAvatarButton(
         shape = RoundedCornerShape(10.dp),
         containerColor = Color(0x28FFFFFF),
         focusedContainerColor = CouchColors.FocusWhite,
-        border = BorderStroke(0.75.dp, Color(0x38FFFFFF)),
-        focusedBorder = BorderStroke(2.dp, CouchColors.FocusWhite),
         scaleOnFocus = 1.07f,
-        showGlassSheen = false,
         recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
     ) {
-        ProfileAvatarView(
-            profile = profile,
-            size = 33.dp,
-        )
+        ProfileAvatarView(profile = profile, size = 33.dp)
+        if (unread) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp)
+                    .background(LocalAndromedaAccent.current.primary, CircleShape)
+                    .border(1.dp, Color.Black, CircleShape),
+            )
+        }
     }
 }
 
@@ -840,10 +699,9 @@ fun ReleaseNotificationsOverlay(
                 modifier = Modifier
                     .padding(top = if (isTv) 0.dp else 72.dp, start = 24.dp, end = 28.dp)
                     .width(500.dp)
-                    .liquidGlassSurface(
+                    .matteSurface(
                         shape = RoundedCornerShape(22.dp),
                         tint = Color(0xF010121A),
-                        elevation = 28.dp,
                     )
                     .then(if (isTv) Modifier else Modifier.clickable(enabled = false) {})
                     .padding(20.dp),
@@ -934,10 +792,7 @@ fun ReleaseNotificationsOverlay(
                                     shape = RoundedCornerShape(12.dp),
                                     containerColor = if (selected) Color(0x30FFFFFF) else Color(0x10FFFFFF),
                                     focusedContainerColor = CouchColors.FocusWhite,
-                                    border = BorderStroke(0.75.dp, if (selected) Color(0x60FFFFFF) else Color(0x18FFFFFF)),
-                                    focusedBorder = BorderStroke(1.5.dp, Color.White),
                                     scaleOnFocus = 1.03f,
-                                    showGlassSheen = false,
                                     contentAlignment = Alignment.Center,
                                 ) { focused ->
                                     Text(
@@ -1020,10 +875,7 @@ fun ReleaseNotificationsOverlay(
                                     shape = RoundedCornerShape(14.dp),
                                     containerColor = if (unread) Color(0x20FFFFFF) else Color(0x0DFFFFFF),
                                     focusedContainerColor = CouchColors.FocusWhite,
-                                    border = BorderStroke(0.75.dp, if (unread) Color(0x30FFFFFF) else Color(0x12FFFFFF)),
-                                    focusedBorder = BorderStroke(2.dp, Color.White),
                                     scaleOnFocus = 1.015f,
-                                    showGlassSheen = false,
                                     contentAlignment = Alignment.CenterStart,
                                 ) { highlighted ->
                                     val fg = if (highlighted) CouchColors.BgVoid else Color.White

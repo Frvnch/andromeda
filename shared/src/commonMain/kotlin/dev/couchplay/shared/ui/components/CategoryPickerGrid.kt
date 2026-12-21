@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -94,20 +92,10 @@ private fun CategoryVisualCard(
         shape = RoundedCornerShape(14.dp),
         containerColor = bgEnd,
         focusedContainerColor = bgStart,
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) Color.White else Color(0x22FFFFFF),
-        ),
-        focusedBorder = BorderStroke(2.dp, CouchColors.AccentStarlight),
         scaleOnFocus = 1.03f,
         recomposeContentOnFocus = false,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.linearGradient(listOf(bgStart, bgEnd))),
-            )
             if (!artworkUrl.isNullOrBlank()) {
                 val model = rememberOptimizedImageModel(artworkUrl, tvWidthPx = 420, tvHeightPx = 236)
                 AsyncImage(
@@ -121,13 +109,7 @@ private fun CategoryVisualCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color(if (selected) 0x30090A0E else 0x88090A0E),
-                            0.65f to Color(if (selected) 0x7A090A0E else 0xBA090A0E),
-                            1.0f to Color(0xEB090A0E),
-                        ),
-                    ),
+                    .background(if (selected) Color(0x70000000) else Color(0x99000000)),
             )
 
             // Top-right selection badge

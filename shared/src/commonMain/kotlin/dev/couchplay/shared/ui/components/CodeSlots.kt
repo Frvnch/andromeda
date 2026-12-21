@@ -1,12 +1,9 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -270,25 +267,19 @@ private fun CodeSlotCell(
 ) {
     val isTv = LocalIsTvDevice.current
     val reduceAnimations = LocalReduceAnimations.current
+    val fill = when {
+        active -> Color(0xFF505050)
+        filled -> Color(0xFF333333)
+        else -> Color(0xFF222222)
+    }
     if (isTv || reduceAnimations) {
-        val bg = when {
-            filled -> Color(0xFF1F2330)
-            active -> Color(0xFF181B26)
-            else -> Color(0xFF11131B)
-        }
-        val borderCol = when {
-            active -> Color.White
-            filled -> Color(0x40FFFFFF)
-            else -> Color(0x1CFFFFFF)
-        }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .width(width)
                 .height(height)
                 .clip(RoundedCornerShape(12.dp))
-                .background(bg)
-                .border(BorderStroke(if (active) 2.dp else 1.dp, borderCol), RoundedCornerShape(12.dp)),
+                .background(fill),
         ) {
             Text(
                 text = char,
@@ -306,23 +297,6 @@ private fun CodeSlotCell(
         animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
         label = "slotPop",
     )
-    val bg by animateColorAsState(
-        targetValue = when {
-            filled -> Color(0xFF1F2330)
-            active -> Color(0xFF181B26)
-            else -> Color(0xFF11131B)
-        },
-        label = "slotBg",
-    )
-    val borderCol by animateColorAsState(
-        targetValue = when {
-            active -> Color.White
-            filled -> Color(0x40FFFFFF)
-            else -> Color(0x1CFFFFFF)
-        },
-        label = "slotBorder",
-    )
-
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -330,8 +304,7 @@ private fun CodeSlotCell(
             .height(height)
             .scale(popScale)
             .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .border(BorderStroke(if (active) 1.75.dp else 1.dp, borderCol), RoundedCornerShape(12.dp)),
+            .background(fill),
     ) {
         Text(
             text = char,

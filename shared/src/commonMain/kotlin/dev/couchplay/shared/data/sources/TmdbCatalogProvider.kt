@@ -9,6 +9,8 @@ import dev.couchplay.shared.model.CustomHomeRow
 import dev.couchplay.shared.model.CustomRowMediaType
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.WAR_MACHINE_SEQUEL_TMDB_ID
+import dev.couchplay.shared.model.isHiddenCatalogPlaceholder
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.MovieCollectionInfo
 import dev.couchplay.shared.model.PersonFilmography
@@ -3382,6 +3384,7 @@ class TmdbCatalogProvider(
             obj["first_air_date"] != null -> MediaType.SERIES
             else -> MediaType.MOVIE
         }
+        if (type == MediaType.MOVIE && tmdbIdNum.toString() == WAR_MACHINE_SEQUEL_TMDB_ID) return null
         val title = (if (type == MediaType.SERIES) obj["name"] else obj["title"])?.jsonPrimitive?.contentOrNull
             ?: obj["title"]?.jsonPrimitive?.contentOrNull
             ?: obj["name"]?.jsonPrimitive?.contentOrNull
@@ -4005,6 +4008,7 @@ class TmdbCatalogProvider(
          */
         fun filterByPreferences(items: List<MediaItem>, prefs: UserPreferences): List<MediaItem> =
             items.filter { item ->
+                if (item.isHiddenCatalogPlaceholder()) return@filter false
                 if (!prefs.isCategoryEnabled(ContentCategory.ANIMATION) && item.isAnimationGenre()) {
                     return@filter false
                 }

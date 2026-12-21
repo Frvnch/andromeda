@@ -24,7 +24,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -180,7 +179,7 @@ import androidx.compose.ui.text.font.FontFamily
 import dev.couchplay.shared.ui.components.activeSkippableSegment
 import dev.couchplay.shared.ui.components.blockFocusWhen
 import dev.couchplay.shared.ui.components.effectiveCreditsStartMs
-import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.components.resolvePlayerHudFocusAction
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
@@ -1896,7 +1895,7 @@ fun AndroidMedia3Player(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(72.dp)
-                    .liquidGlassSurface(CircleShape, Color(0xCC11131B)),
+                    .matteSurface(CircleShape, Color(0xCC11131B)),
                 contentAlignment = Alignment.Center,
             ) {
                 WiseBatCubeLoader(size = 42.dp)
@@ -1920,8 +1919,6 @@ fun AndroidMedia3Player(
                 shape = CircleShape,
                 containerColor = Color(0xCC11131B),
                 focusedContainerColor = Color.White,
-                border = BorderStroke(1.dp, Color(0x38FFFFFF)),
-                focusedBorder = BorderStroke(2.5.dp, Color.White),
                 scaleOnFocus = 1.08f,
                 contentAlignment = Alignment.Center,
             ) { highlighted ->
@@ -2062,7 +2059,7 @@ fun AndroidMedia3Player(
                 Column(
                     modifier = Modifier
                         .width(248.dp)
-                        .liquidGlassSurface(RoundedCornerShape(20.dp), Color(0xE611131B))
+                        .matteSurface(RoundedCornerShape(20.dp), Color(0xE611131B))
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2244,10 +2241,9 @@ fun AndroidMedia3Player(
                     Box(
                         modifier = Modifier
                             .matchParentSize()
-                            .liquidGlassSurface(
+                            .matteSurface(
                                 shape = RoundedCornerShape(24.dp),
                                 tint = Color(0xDC11131B),
-                                elevation = 20.dp,
                             ),
                     )
                     Column(
@@ -2550,11 +2546,6 @@ private fun HudLivePillButton(
         shape = RoundedCornerShape(999.dp),
         containerColor = if (isBehindLive) Color(0x30FFFFFF) else Color(0xFFE50914),
         focusedContainerColor = Color.White,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isBehindLive) Color(0x66FFFFFF) else Color(0x55FF8A8E),
-        ),
-        focusedBorder = BorderStroke(2.5.dp, Color.White),
         scaleOnFocus = 1.07f,
         contentAlignment = Alignment.Center,
     ) { highlighted ->
@@ -2776,8 +2767,6 @@ private fun HudPrimaryPlayButton(
         shape = CircleShape,
         containerColor = accentColor,
         focusedContainerColor = Color.White,
-        border = null,
-        focusedBorder = BorderStroke(2.5.dp, Color.White),
         scaleOnFocus = 1.08f,
     ) { focused ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2918,10 +2907,9 @@ private fun PlayerSideSheet(
                     .padding(18.dp)
                     .width(380.dp)
                     .fillMaxHeight()
-                    .liquidGlassSurface(
+                    .matteSurface(
                         shape = RoundedCornerShape(22.dp),
                         tint = Color(0xEA12141C),
-                        elevation = 24.dp,
                     )
                     .padding(22.dp),
             ) {
@@ -3282,8 +3270,6 @@ private fun SheetChoiceRow(
         shape = RoundedCornerShape(12.dp),
         containerColor = if (selected) Color(0x22FFFFFF) else CouchColors.SurfaceDark,
         focusedContainerColor = CouchColors.FocusWhite,
-        border = BorderStroke(0.75.dp, Color(0x14FFFFFF)),
-        focusedBorder = BorderStroke(2.dp, Color.White),
         scaleOnFocus = 1.02f,
     ) { highlighted ->
         val fg = if (highlighted) CouchColors.BgVoid else Color.White

@@ -28,7 +28,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.WiseBatCubeLoader
-import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.matteSurface
 
 /**
  * In-App Trailer Player for Chromecast / Android TV (plays inline with zero external browser launch).
@@ -93,7 +93,7 @@ fun AndroidTrailerPlayer(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 28.dp, top = 20.dp)
-                .liquidGlassSurface(RoundedCornerShape(22.dp), Color(0xCC11131B))
+                .matteSurface(RoundedCornerShape(22.dp), Color(0xCC11131B))
                 .padding(start = 6.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),

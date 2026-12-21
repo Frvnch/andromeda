@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -336,7 +335,7 @@ internal fun LazyListScope.liveSportsSettingsItems(
             if (!focusedTeamCaption.isNullOrBlank()) {
                 Text(
                     text = focusedTeamCaption,
-                    color = CouchColors.AccentStarlight,
+                    color = CouchColors.TextSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -415,10 +414,8 @@ private fun CountryChoicePill(
     FocusableSurface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        containerColor = if (selected) Color.White else Color(0xFF171923),
+        containerColor = if (selected) Color.White else Color(0xFF252325),
         focusedContainerColor = Color.White,
-        border = BorderStroke(1.dp, if (selected) Color.White else Color(0x20FFFFFF)),
-        focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, CouchColors.AccentStarlight),
         scaleOnFocus = 1.03f,
     ) { focused ->
         Text(
@@ -449,15 +446,9 @@ private fun CompactTeamLogoTile(
             .semantics { contentDescription = "${team.displayName} (${team.league})" }
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
         shape = RoundedCornerShape(12.dp),
-        containerColor = if (selected) Color(0x2830D158) else Color(0xFF171924),
-        focusedContainerColor = Color(0xFF282D40),
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) CouchColors.WatchedEmerald else Color(0x1AFFFFFF),
-        ),
-        focusedBorder = BorderStroke(if (isTv) 2.5.dp else 2.dp, Color.White),
+        containerColor = if (selected) Color(0x2830D158) else Color(0xFF252325),
+        focusedContainerColor = Color(0xFF3E3C3E),
         scaleOnFocus = 1.07f,
-        showGlassSheen = false,
         onFocusedChange = onFocusedChange,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -568,7 +559,7 @@ private fun LiveSportsTeamSearchBar(
                 .fillMaxWidth()
                 .height(42.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF10121B))
+                .background(Color(0xFF201E20))
                 .border(
                     width = if (inputFocused) 1.5.dp else 1.dp,
                     color = if (inputFocused) Color.White else Color(0x20FFFFFF),
@@ -634,19 +625,17 @@ private fun LiveSportsTeamSearchBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val borderColor = when {
-                tvEditing -> CouchColors.AccentStarlight
-                inputFocused -> Color.White
-                else -> Color(0x26FFFFFF)
+            val searchFill = when {
+                tvEditing -> Color(0xFF505050)
+                inputFocused -> Color(0xFF414141)
+                else -> Color(0xFF252525)
             }
-            val borderWidth = if (inputFocused || tvEditing) 2.5.dp else 1.dp
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (tvEditing) Color(0xFF181C28) else Color(0xFF10121B))
-                    .border(borderWidth, borderColor, RoundedCornerShape(12.dp))
+                    .background(searchFill)
                     .then(
                         if (!tvEditing) {
                             Modifier
@@ -794,10 +783,8 @@ private fun LiveSportsTeamSearchBar(
                     onClick = { onQueryChange("") },
                     modifier = Modifier.size(36.dp),
                     shape = CircleShape,
-                    containerColor = Color(0xFF171923),
+                    containerColor = Color(0xFF252325),
                     focusedContainerColor = Color.White,
-                    border = BorderStroke(1.dp, Color(0x28FFFFFF)),
-                    focusedBorder = BorderStroke(2.dp, Color.White),
                     scaleOnFocus = 1.06f,
                     contentAlignment = Alignment.Center,
                 ) { highlighted ->

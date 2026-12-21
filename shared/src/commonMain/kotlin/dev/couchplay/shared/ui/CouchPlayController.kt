@@ -62,6 +62,7 @@ import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.isHiddenCatalogPlaceholder
 import dev.couchplay.shared.model.MediaSegment
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.MediaSourceConfig
@@ -102,6 +103,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -135,10 +139,9 @@ data class OnboardingUiState(
     val loggedOut: Boolean = false,
     val verifying: Boolean = false,
     val errorMessage: String = "",
-    val requestSheetOpen: Boolean = false,
     val requestSubmitting: Boolean = false,
     val requestErrorMessage: String = "",
-    val requestSuccessMessage: String = "",
+    val codeRequestCompleted: Boolean = false,
     val activatedProfileName: String = "",
     val activatedAvatarId: String? = null,
     val needsAvatarSelection: Boolean = false,
@@ -505,6 +508,7 @@ class CouchPlayController(
     private val _appNotifications = MutableStateFlow<List<AppNotificationItem>>(emptyList())
     val appNotifications: StateFlow<List<AppNotificationItem>> = _appNotifications.asStateFlow()
     private var appNotificationsJob: Job? = null
+    private var appNotificationProfileId: String? = null
     private var lastAppNotifRefreshMs: Long = 0L
 
     private val _playerSegments = MutableStateFlow<List<MediaSegment>>(emptyList())
@@ -2151,6 +2155,13 @@ class CouchPlayController(
         _onboardingUi.value = _onboardingUi.value.copy(step = OnboardingUiState.STEP_SIMKL)
     }
 
+    fun returnToOnboardingPreferences() {
+        if (_onboardingUi.value.step == OnboardingUiState.STEP_SIMKL) {
+            simklManager.cancelDeviceSignIn()
+            _onboardingUi.value = _onboardingUi.value.copy(step = OnboardingUiState.STEP_PREFERENCES)
+        }
+    }
+
     fun completeOnboardingAvatarStep(avatarId: String) {
         val resolvedId = ProfileAvatarCatalog.resolveOrDefault(avatarId)
         val cur = _onboardingUi.value
@@ -2630,6 +2641,7 @@ class CouchPlayController(
     }
 
     fun openDetail(item: MediaItem, pushToBackStack: Boolean = true) {
+        if (item.isHiddenCatalogPlaceholder()) return
         if (item.isLiveEvent) {
             playLiveEventFromProvider(item, preferredAddonId = null)
             return
@@ -3818,8 +3830,8 @@ class CouchPlayController(
             title = item.title,
         )
         scope.launch {
-            // Active playback past 3 minutes clears any prior Continue Watching dismissal for this title.
-            if (!reachedThreshold && clampedPos >= LocalProfileStore.MIN_CONTINUE_WATCHING_MS) {
+            // Resuming meaningful playback clears a prior shelf dismissal.
+            if (reachedThreshold || clampedPos >= LocalProfileStore.MIN_CONTINUE_WATCHING_MS) {
                 clearContinueWatchingDismissal(tombstoneKeys)
             }
 
@@ -3879,7 +3891,7 @@ class CouchPlayController(
                 val activeDetail = _detailState.value?.takeIf {
                     it.item.canonicalKey() == item.canonicalKey() && it.seasons.isNotEmpty()
                 }
-                val nextEp = activeDetail?.let { findNextAiredRegularEpisode(it, season, episode) }
+                val nextEp = activeDetail?.let { ShowProgressResolver.nextAiredRegularEpisode(it, EpisodeKey(season, episode)) }
                 if (nextEp != null) {
                     val existingNext = store.getProgressForItem(item, nextEp.season, nextEp.episode)
                     store.upsertProgress(
@@ -3917,16 +3929,6 @@ class CouchPlayController(
                 }
             }
         }
-    }
-
-    private fun findNextAiredRegularEpisode(detail: MediaDetail, currentSeason: Int, currentEpisode: Int): Episode? {
-        val ordered = detail.seasons
-            .filter { it.number > 0 }
-            .sortedBy { it.number }
-            .flatMap { s -> s.episodes.sortedBy { it.episode } }
-            .filter { !ShowProgressResolver.isEpisodeUnaired(it.released) }
-        val curKey = EpisodeKey(currentSeason, currentEpisode)
-        return ordered.firstOrNull { EpisodeKey(it.season, it.episode) > curKey }
     }
 
     /**
@@ -4065,6 +4067,72 @@ class CouchPlayController(
     }
 
     fun getContinueWatching(): List<WatchProgress> = store.getContinueWatching()
+    fun getLocalNextEpisodeSeeds(): List<WatchProgress> =
+        store.getContinueWatching(includeCompletedSeries = true).filter { it.completed }
+
+    suspend fun resolveLocalNextEpisodes(
+        seeds: List<WatchProgress>,
+        resumeRows: List<WatchProgress>,
+        profile: ProfileDataState,
+    ): List<WatchProgress> = coroutineScope {
+        val metadataRequests = Semaphore(3)
+        seeds.map { seed ->
+            async {
+                val show = MediaItem(
+                    id = seed.canonicalId,
+                    sourceId = seed.sourceId.ifBlank { LocalProfileStore.BUILTIN_TMDB_SOURCE_ID },
+                    type = MediaType.SERIES,
+                    title = seed.title,
+                    posterUrl = seed.posterUrl,
+                    backdropUrl = seed.backdropUrl,
+                    imdbId = seed.imdbId ?: seed.canonicalId.takeIf { it.startsWith("tt") },
+                    tmdbId = seed.tmdbId ?: seed.canonicalId.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:"),
+                )
+                if (resumeRows.any { ShowProgressResolver.matchesProgress(it, show) }) return@async null
+                val language = profile.preferences.tmdbLanguageTag()
+                val key = "${show.type}:${show.canonicalKey()}:$language"
+                val detail = metadataRequests.withPermit {
+                    detailCache[key]?.takeIf {
+                        it.value.seasons.isNotEmpty() && currentTimeMillis() - it.cachedAtMs < DETAIL_CACHE_TTL_MS
+                    }?.value ?: try {
+                        sourceManager.loadDetail(profile.sources, show, language).also { loaded ->
+                            ensureActive()
+                            if (loaded.seasons.isNotEmpty()) {
+                                if (detailCache.size >= MAX_DETAIL_CACHE_ENTRIES) {
+                                    detailCache.keys.firstOrNull()?.let { detailCache.remove(it) }
+                                }
+                                detailCache[key] = TimedCacheEntry(loaded, currentTimeMillis())
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        return@async null
+                    }
+                }
+                val lastWatched = profile.progress.asSequence()
+                    .filter { (it.completed || it.previouslyWatched) && it.season > 0 && it.episode > 0 }
+                    .filter { ShowProgressResolver.matchesProgress(it, show) }
+                    .map { EpisodeKey(it.season, it.episode) }
+                    .maxOrNull() ?: EpisodeKey(seed.season, seed.episode)
+                val next = ShowProgressResolver.nextAiredRegularEpisode(detail, lastWatched) ?: return@async null
+                // This is a Home card, not a progress record. Playback will save real progress.
+                seed.copy(
+                    season = next.season,
+                    episode = next.episode,
+                    episodeTitle = next.title,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    completed = false,
+                    isRewatch = false,
+                    rewatchStartedAtMs = 0L,
+                    previouslyWatched = false,
+                    streamUrlHint = "",
+                )
+            }
+        }.awaitAll().filterNotNull().distinctBy { it.imdbId ?: it.tmdbId?.let { id -> "tmdb:$id" } ?: it.canonicalId }
+    }
+
     fun getProgressFor(canonicalId: String, season: Int = 0, episode: Int = 0): WatchProgress? =
         store.getProgressFor(canonicalId, season, episode)
     fun getProgressForItem(item: MediaItem, season: Int = 0, episode: Int = 0): WatchProgress? =
@@ -4081,6 +4149,10 @@ class CouchPlayController(
             }
             if (wp.isRewatch) {
                 store.clearRewatch(wp.canonicalId)
+            } else if (wp.mediaType == MediaType.SERIES && !activeProfileState.value.simkl.connected) {
+                allMatching.filterNot { it.completed }.forEach { row ->
+                    store.removeProgress(row.canonicalId, row.season, row.episode)
+                }
             } else {
                 allMatching.map { it.canonicalId }.distinct().forEach { cid ->
                     store.removeProgress(cid)
@@ -4336,17 +4408,8 @@ class CouchPlayController(
         _onboardingUi.value = _onboardingUi.value.copy(
             mode = mode,
             errorMessage = "",
-            requestSheetOpen = false,
             requestErrorMessage = "",
-            requestSuccessMessage = "",
-        )
-    }
-
-    fun setCodeRequestSheetOpen(open: Boolean) {
-        _onboardingUi.value = _onboardingUi.value.copy(
-            requestSheetOpen = open,
-            requestErrorMessage = "",
-            requestSuccessMessage = "",
+            codeRequestCompleted = false,
         )
     }
 
@@ -4356,6 +4419,7 @@ class CouchPlayController(
         note: String,
         serverUrlOverride: String = "",
     ) {
+        if (_onboardingUi.value.requestSubmitting) return
         val cleanName = realName.trim()
         if (cleanName.length < 2) {
             _onboardingUi.value = _onboardingUi.value.copy(
@@ -4375,7 +4439,7 @@ class CouchPlayController(
         _onboardingUi.value = _onboardingUi.value.copy(
             requestSubmitting = true,
             requestErrorMessage = "",
-            requestSuccessMessage = "",
+            codeRequestCompleted = false,
         )
         scope.launch {
             if (effectiveBaseUrl != store.cloudBaseUrl.value) {
@@ -4399,7 +4463,7 @@ class CouchPlayController(
             _onboardingUi.value = _onboardingUi.value.copy(
                 requestSubmitting = false,
                 requestErrorMessage = "",
-                requestSuccessMessage = res.message,
+                codeRequestCompleted = true,
             )
         }
     }
@@ -4432,9 +4496,9 @@ class CouchPlayController(
 
     fun redeemOneTimeAccessCode(
         rawCode: String,
-        mode: OnboardingMode,
         serverUrlOverride: String = "",
     ) {
+        if (_onboardingUi.value.verifying) return
         val cleanCode = rawCode.trim()
         if (cleanCode.isEmpty()) {
             _onboardingUi.value = _onboardingUi.value.copy(
@@ -4458,11 +4522,9 @@ class CouchPlayController(
             if (effectiveBaseUrl != store.cloudBaseUrl.value) {
                 store.setCloudBaseUrl(effectiveBaseUrl)
             }
-            val modeParam = if (mode == OnboardingMode.RETURNING_VIEWER) "returning" else "new"
             val res = cloudClient.redeemOneTimeCode(
                 rawBaseUrl = effectiveBaseUrl,
                 code = cleanCode,
-                mode = modeParam,
                 deviceName = platformDeviceLabel,
             )
             if (!res.success || res.user == null) {
@@ -4502,8 +4564,7 @@ class CouchPlayController(
 
             refreshHome()
 
-            val isReturning = mode == OnboardingMode.RETURNING_VIEWER ||
-                (res.isReturningUser && res.profileState.simkl.connected)
+            val isReturning = res.isReturningUser
             val effectiveAvatarId = ProfileAvatarCatalog.sanitizeAvatarId(profile.avatarId)
             val needsAvatarStep = effectiveAvatarId == null
 
@@ -6969,16 +7030,16 @@ class CouchPlayController(
         }
     }
 
-    /**
-     * Rebuilds the unified, per-profile deduplicated Notification Center feed (instant, silent dot-only;
-     * no sound, no pop-ups, completely paused during active video playback):
-     * 1. New Episodes — strictly from Simkl / currently watching shows
-     * 2. New Film Releases — strictly from Simkl watchlist movies
-     * 3. Watch Party — active rooms & invites
-     * 4. From Admin — announcements & updates on submitted feedback reports
-     */
+    /** Refreshes the signed-in profile's notification feed without interrupting playback. */
     fun refreshAppNotifications(force: Boolean = false) {
-        if (_destination.value is AppDestination.Player) return
+        if (_destination.value is AppDestination.Player || _destination.value is AppDestination.Trailer) return
+        val profileId = activeProfileState.value.profile.id
+        if (appNotificationProfileId == profileId && appNotificationsJob?.isActive == true) return
+        if (appNotificationProfileId != profileId) {
+            appNotificationProfileId = profileId
+            _appNotifications.value = emptyList()
+            lastAppNotifRefreshMs = 0L
+        }
         val now = currentTimeMillis()
         if (!force && (now - lastAppNotifRefreshMs) < 30_000L) return
         lastAppNotifRefreshMs = now
@@ -7126,7 +7187,11 @@ class CouchPlayController(
                     }
             }
 
-            _appNotifications.value = combined.values.sortedByDescending { it.createdAtMs }
+            if (profileId == activeProfileState.value.profile.id &&
+                _destination.value !is AppDestination.Player && _destination.value !is AppDestination.Trailer
+            ) {
+                _appNotifications.value = combined.values.sortedByDescending { it.createdAtMs }
+            }
         }
     }
 
@@ -7150,7 +7215,7 @@ class CouchPlayController(
         simklManager.markAllNotificationsRead()
         val cur = activeProfileState.value.preferences
         val allIds = _appNotifications.value.map { it.id }.toSet()
-        if (allIds.isNotEmpty()) {
+        if (allIds.any { it !in cur.readAppNotificationIds }) {
             val nextSet = (cur.readAppNotificationIds + allIds).toList().takeLast(300).toSet()
             scope.launch {
                 store.updateUserPreferences(
@@ -7337,6 +7402,7 @@ class CouchPlayController(
     // ── Cloud Version Check & In-App Update Lifecycle ────────────────────────
 
     fun checkForUpdates(manual: Boolean = false, bypassThrottle: Boolean = false) {
+        if (platformUpdater === NoOpPlatformAppUpdater) return
         val current = _updateUi.value
         if (current.checking || current.isBusy) return
 

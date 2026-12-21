@@ -73,7 +73,7 @@ interface SyncRepository {
     suspend fun upsertProgress(progress: WatchProgress)
     suspend fun removeProgress(canonicalId: String, season: Int = 0, episode: Int = 0)
     suspend fun clearRewatch(canonicalId: String) {}
-    fun getContinueWatching(): List<WatchProgress>
+    fun getContinueWatching(includeCompletedSeries: Boolean = false): List<WatchProgress>
     fun getProgressFor(canonicalId: String, season: Int = 0, episode: Int = 0): WatchProgress?
     fun getProgressForItem(item: MediaItem, season: Int = 0, episode: Int = 0): WatchProgress? =
         getProgressFor(item.canonicalKey(), season, episode)

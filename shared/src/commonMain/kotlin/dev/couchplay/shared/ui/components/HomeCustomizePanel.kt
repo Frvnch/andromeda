@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -408,14 +407,7 @@ fun HomeCustomizeContent(
                                 }
                             }
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (isDragging) Color(0xFF1A1A22) else Color.Transparent)
-                            .then(
-                                if (isDragging) {
-                                    Modifier.border(1.5.dp, accent.primary, RoundedCornerShape(10.dp))
-                                } else {
-                                    Modifier
-                                },
-                            )
+                            .background(if (isDragging) Color(0xFF3A3A3A) else Color.Transparent)
                             .then(dragModifier)
                             .padding(horizontal = if (isDragging) 8.dp else 2.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -643,8 +635,10 @@ private fun CustomRowBuilderCard(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = Color.White,
                 unfocusedTextColor = Color.White,
-                focusedBorderColor = Color.White,
-                unfocusedBorderColor = Color(0x33FFFFFF),
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent,
+                focusedContainerColor = Color(0xFF414141),
+                unfocusedContainerColor = Color(0xFF252525),
                 cursorColor = Color.White,
             ),
             modifier = Modifier.fillMaxWidth(),
@@ -863,8 +857,6 @@ private fun BuilderChip(
         shape = RoundedCornerShape(999.dp),
         containerColor = if (selected) Color.White else Color(0xFF1F2333),
         focusedContainerColor = Color.White,
-        border = BorderStroke(1.dp, if (selected) Color.White else Color(0x22FFFFFF)),
-        focusedBorder = BorderStroke(1.5.dp, Color.White),
         scaleOnFocus = 1.03f,
     ) { focused ->
         Text(
@@ -893,8 +885,6 @@ private fun CustomizeIconButton(
         shape = CircleShape,
         containerColor = if (enabled) Color(0xFF1A1D2A) else Color(0xFF11131C),
         focusedContainerColor = Color.White,
-        border = BorderStroke(1.dp, if (enabled) Color(0x22FFFFFF) else Color(0x0EFFFFFF)),
-        focusedBorder = BorderStroke(1.5.dp, Color.White),
         contentAlignment = Alignment.Center,
     ) { focused ->
         Icon(

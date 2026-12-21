@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -72,9 +71,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -99,8 +100,9 @@ import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
 import dev.couchplay.shared.ui.components.BrandLogoAssets
 import dev.couchplay.shared.ui.components.BrandLogoImage
-import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.WatchedCheckBadge
 import dev.couchplay.shared.ui.components.LocalCardQuickActions
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
@@ -126,6 +128,7 @@ import org.jetbrains.compose.resources.painterResource
  * - Infinite vertical poster grid with title, IMDb star rating, year, and Movie/Series label
  */
 private enum class OpenDiscoverDropdown {
+    SORT,
     GENRE,
     YEAR,
     SERVICE,
@@ -308,7 +311,7 @@ fun DiscoverScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        CrtWarpBackground(intensity = 0.08f)
+        PixelStarsBackground(intensity = 0.08f)
 
         Column(
             modifier = Modifier
@@ -397,20 +400,33 @@ fun DiscoverScreen(
                         },
                         activeItemFocusRequester = topFilterFocus,
                     )
-                    TvActionButton(
+                    val availableSorts = DiscoverSortOption.entries.filter {
+                        mediaFilter != DiscoverMediaFilter.TV_SHOWS || it != DiscoverSortOption.SHORTEST_RUNTIME
+                    }
+                    DiscoverDropdownPill(
                         label = discoverSortLabel(sortOption, strings),
-                        leadingIcon = Icons.Rounded.FilterList,
-                        compact = true,
-                        onClick = {
-                            openDropdown = null
-                            val entries = DiscoverSortOption.entries.filter { opt ->
-                                mediaFilter != DiscoverMediaFilter.TV_SHOWS || opt != DiscoverSortOption.SHORTEST_RUNTIME
+                        active = false,
+                        expanded = openDropdown == OpenDiscoverDropdown.SORT,
+                        onToggle = {
+                            if (isTv) {
+                                openDropdown = null
+                                val current = availableSorts.indexOf(sortOption).coerceAtLeast(0)
+                                triggerReload(nextSort = availableSorts[(current + 1) % availableSorts.size])
+                            } else {
+                                openDropdown = if (openDropdown == OpenDiscoverDropdown.SORT) null else OpenDiscoverDropdown.SORT
                             }
-                            val curIdx = entries.indexOf(sortOption).coerceAtLeast(0)
-                            val next = entries[(curIdx + 1) % entries.size]
-                            triggerReload(nextSort = next)
                         },
-                    )
+                        onDismiss = { openDropdown = null },
+                    ) {
+                        Column(Modifier.width(214.dp)) {
+                            availableSorts.forEach { choice ->
+                                DropdownOptionCell(discoverSortLabel(choice, strings), choice == sortOption, onClick = {
+                                    openDropdown = null
+                                    triggerReload(nextSort = choice)
+                                })
+                            }
+                        }
+                    }
                 }
             }
 
@@ -570,11 +586,9 @@ fun DiscoverScreen(
                                 nextMinRating = null,
                             )
                         },
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(14.dp),
                         containerColor = Color(0x22FFFFFF),
                         focusedContainerColor = Color.White,
-                        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
-                        focusedBorder = BorderStroke(1.5.dp, Color.White),
                         scaleOnFocus = 1.03f,
                     ) { focused ->
                         Row(
@@ -803,47 +817,38 @@ private fun DiscoverDropdownPill(
     Box {
         FocusableSurface(
             onClick = onToggle,
-            shape = RoundedCornerShape(999.dp),
-            containerColor = when {
-                expanded -> Color(0xFF2B2E3D)
-                active -> Color.White
-                else -> Color(0xFF171923)
-            },
-            focusedContainerColor = Color.White,
-            border = BorderStroke(
-                1.dp,
-                when {
-                    expanded || active -> Color.White.copy(alpha = 0.85f)
-                    else -> Color(0x24FFFFFF)
-                },
-            ),
-            focusedBorder = BorderStroke(1.5.dp, Color.White),
-            scaleOnFocus = 1.03f,
+            shape = RoundedCornerShape(14.dp),
+            containerColor = if (active || expanded) Color(0xFF393639) else Color(0xFF252325),
+            focusedContainerColor = Color(0xFF3E3C3E),
+            scaleOnFocus = 1f,
         ) { focused ->
-            val fg = when {
-                focused -> CouchColors.BgVoid
-                active && !expanded -> CouchColors.BgVoid
-                expanded -> Color.White
-                else -> CouchColors.TextSecondary
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            val fg = if (active || expanded || focused) Color.White else CouchColors.TextSecondary
+            val labelFontSize = 12.5.sp
+            // Center the chevron on the letters rather than on the font's line box.
+            val labelCenterFromBaseline = with(LocalDensity.current) { (labelFontSize * 0.36f).roundToPx() }
+            Box(
+                modifier = Modifier.height(36.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = label,
-                    color = fg,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (active || expanded) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                )
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(16.dp),
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 17.5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = fg,
+                        fontSize = labelFontSize,
+                        fontWeight = if (active || expanded) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier.alignBy { it[FirstBaseline] - labelCenterFromBaseline },
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(15.dp).alignBy { it.measuredHeight / 2 },
+                    )
+                }
             }
         }
 
@@ -857,7 +862,7 @@ private fun DiscoverDropdownPill(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xF214161F))
+                        .background(Color(0xFF211E24))
                         .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
                         .padding(10.dp),
                 ) {
@@ -880,11 +885,9 @@ private fun DropdownOptionCell(
         onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(10.dp),
-        containerColor = if (selected) Color(0x24FFFFFF) else Color.Transparent,
-        focusedContainerColor = Color(0x36FFFFFF),
-        border = BorderStroke(0.dp, Color.Transparent),
-        focusedBorder = BorderStroke(1.dp, Color.White.copy(alpha = 0.85f)),
-        scaleOnFocus = 1.01f,
+        containerColor = if (selected) Color(0xFF393639) else Color.Transparent,
+        focusedContainerColor = Color(0xFF3E3C3E),
+        scaleOnFocus = 1f,
     ) { _ ->
         Row(
             modifier = Modifier
@@ -912,7 +915,7 @@ private fun DropdownOptionCell(
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = CouchColors.TextPrimary,
                     modifier = Modifier.size(14.dp),
                 )
             }
@@ -1010,8 +1013,6 @@ private fun YearDropdownContent(
                     shape = RoundedCornerShape(8.dp),
                     containerColor = if (isTab) Color(0x28FFFFFF) else Color.Transparent,
                     focusedContainerColor = Color(0x38FFFFFF),
-                    border = BorderStroke(0.dp, Color.Transparent),
-                    focusedBorder = BorderStroke(1.dp, Color.White),
                 ) { _ ->
                     Text(
                         text = "${dec}s",
@@ -1274,10 +1275,7 @@ fun BrandLogoCard(
         shape = RoundedCornerShape(16.dp),
         containerColor = Color(0xFF141722),
         focusedContainerColor = Color(0xFF1D2130),
-        border = BorderStroke(1.dp, Color(0x1CFFFFFF)),
-        focusedBorder = BorderStroke(2.dp, Color.White),
         scaleOnFocus = 1.04f,
-        showGlassSheen = false,
         recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
     ) {
@@ -1358,8 +1356,6 @@ fun VerticalDiscoverPosterCard(
                 shape = RoundedCornerShape(12.dp),
                 containerColor = Color(0xFF151722),
                 focusedContainerColor = Color(0xFF1E2130),
-                border = BorderStroke(1.dp, Color(0x14FFFFFF)),
-                focusedBorder = BorderStroke(if (isTv) 3.dp else 2.5.dp, Color.White),
                 scaleOnFocus = 1.045f,
                 recomposeContentOnFocus = false,
                 onFocusedChange = { cardFocusedState.value = it },
@@ -1440,16 +1436,7 @@ fun VerticalDiscoverPosterCard(
                         }
                     }
                     if (isWatched && !item.isUnreleased) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xD9102A18))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        ) {
-                            Text("✓", color = CouchColors.WatchedEmerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
+                        WatchedCheckBadge(Modifier.align(Alignment.TopEnd).padding(8.dp))
                     }
                 }
             }
@@ -1543,16 +1530,15 @@ private fun GenreChipButton(
 ) {
     FocusableSurface(
         onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        containerColor = if (selected) Color.White else Color(0xFF171923),
-        focusedContainerColor = Color.White,
-        border = BorderStroke(1.dp, if (selected) Color.White else Color(0x1FFFFFFF)),
-        focusedBorder = BorderStroke(1.5.dp, Color.White),
-        scaleOnFocus = 1.03f,
+        shape = RoundedCornerShape(14.dp),
+        containerColor = if (selected) Color(0xFF393639) else Color(0xFF252325),
+        focusedContainerColor = Color(0xFF3E3C3E),
+
+        scaleOnFocus = 1f,
     ) { focused ->
         Text(
             text = label,
-            color = if (selected || focused) CouchColors.BgVoid else CouchColors.TextSecondary,
+            color = if (selected || focused) Color.White else CouchColors.TextSecondary,
             fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -1568,8 +1554,6 @@ private fun GenreScrollArrow(icon: androidx.compose.ui.graphics.vector.ImageVect
         shape = CircleShape,
         containerColor = Color(0xFF1A1C26),
         focusedContainerColor = Color.White,
-        border = BorderStroke(1.dp, Color(0x1EFFFFFF)),
-        focusedBorder = BorderStroke(1.5.dp, Color.White),
         contentAlignment = Alignment.Center,
     ) { focused ->
         Icon(

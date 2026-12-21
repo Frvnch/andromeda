@@ -47,7 +47,7 @@ import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.BrandLogoAssets
 import dev.couchplay.shared.ui.components.BrandLogoImage
-import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.RequestInitialFocusEffect
 import dev.couchplay.shared.ui.components.SegmentedPillRow
@@ -92,7 +92,7 @@ fun BrandCatalogScreen(
     )
 
     Box(modifier = modifier.fillMaxSize()) {
-        CrtWarpBackground(intensity = 0.08f)
+        PixelStarsBackground(intensity = 0.08f)
 
         Column(
             modifier = Modifier

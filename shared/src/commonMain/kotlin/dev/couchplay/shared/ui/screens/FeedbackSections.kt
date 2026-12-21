@@ -1,6 +1,6 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import dev.couchplay.shared.ui.components.InsetError
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -282,22 +282,7 @@ fun LazyListScope.userFeedbackSettingsItems(
                 )
             }
 
-            if (!feedbackError.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0x22FF6B6B))
-                        .border(1.dp, Color(0x4DFF6B6B), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = feedbackError.orEmpty(),
-                        color = CouchColors.DangerCoral,
-                        fontSize = 13.sp,
-                    )
-                }
-            }
+            feedbackError?.takeIf { it.isNotBlank() }?.let { InsetError(it) }
 
             if (!feedbackSuccess.isNullOrBlank()) {
                 Row(
@@ -731,13 +716,10 @@ private fun AdminFeedbackReportCard(
             if (!confirmDelete) {
                 FocusableSurface(
                     onClick = { confirmDelete = true },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(13.dp),
                     containerColor = Color(0x1CFF6B6B),
                     focusedContainerColor = Color(0x40FF6B6B),
-                    border = BorderStroke(1.dp, Color(0x38FF6B6B)),
-                    focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, Color.White),
                     scaleOnFocus = 1.03f,
-                    showGlassSheen = false,
                     recomposeContentOnFocus = false,
                 ) {
                     Row(
@@ -765,13 +747,10 @@ private fun AdminFeedbackReportCard(
                         confirmDelete = false
                         onDelete()
                     },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(13.dp),
                     containerColor = CouchColors.DangerCoral,
                     focusedContainerColor = Color.White,
-                    border = null,
-                    focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, Color.White),
                     scaleOnFocus = 1.04f,
-                    showGlassSheen = false,
                 ) { focused ->
                     Text(
                         text = strings.adminFeedbackConfirmDeleteBtn,
@@ -839,13 +818,10 @@ private fun FeedbackSelectableChip(
     }
     FocusableSurface(
         onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = bg,
         focusedContainerColor = if (selected) Color.White else Color(0xFF2B3044),
-        border = BorderStroke(1.dp, borderColor),
-        focusedBorder = BorderStroke(if (isTv) 2.5.dp else 1.5.dp, Color.White),
         scaleOnFocus = 1.03f,
-        showGlassSheen = false,
     ) { focused ->
         val fg = when {
             selected -> CouchColors.BgVoid
@@ -953,8 +929,6 @@ fun AdminFeedbackToastBanner(
             shape = CircleShape,
             containerColor = Color(0x18FFFFFF),
             focusedContainerColor = Color.White,
-            border = null,
-            focusedBorder = BorderStroke(if (isTv) 2.dp else 1.5.dp, Color.White),
             contentAlignment = Alignment.Center,
         ) { focused ->
             Icon(

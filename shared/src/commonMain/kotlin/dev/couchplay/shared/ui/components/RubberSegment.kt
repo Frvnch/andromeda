@@ -5,9 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.hoverable
@@ -51,7 +49,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -161,7 +158,6 @@ fun <T> RubberSegmentControl(
     inactiveContentColor: Color = CouchColors.TextSecondary,
     horizontalItemPadding: Dp = 14.dp,
     fontSize: TextUnit = 13.sp,
-    glassTrack: Boolean = true,
     autoSelectOnFocus: Boolean = false,
     blockLeftAtStart: Boolean = false,
     activeItemFocusRequester: FocusRequester? = null,
@@ -305,32 +301,12 @@ fun <T> RubberSegmentControl(
         }
     }
 
-    val trackModifier = if (glassTrack) {
-        modifier
-            .height(height)
-            .liquidGlassSurface(
-                shape = RoundedCornerShape(cornerRadius),
-                tint = trackTint,
-                elevation = 10.dp,
-            )
-            .padding(inset)
-    } else {
-        modifier
+    Box(
+        modifier = modifier
             .height(height)
             .clip(RoundedCornerShape(cornerRadius))
             .background(trackTint)
-            .then(
-                if (trackTint.alpha > 0f) {
-                    Modifier.border(BorderStroke(0.75.dp, Color(0x1AFFFFFF)), RoundedCornerShape(cornerRadius))
-                } else {
-                    Modifier
-                },
-            )
             .padding(if (trackTint.alpha > 0f) inset else 2.dp)
-    }
-
-    Box(
-        modifier = trackModifier
             .onPlaced { coords ->
                 if (coords.size.width != containerWidthPx) {
                     containerWidthPx = coords.size.width
@@ -511,44 +487,15 @@ fun <T> RubberSegmentControl(
                             .drawWithContent {
                                 val r = minOf(thumbRadiusPx, size.height / 2f)
                                 val cr = CornerRadius(r, r)
-                                if (focused && !isSelected && isTv) {
-                                    drawRoundRect(
-                                        color = Color(0x28FFFFFF),
-                                        cornerRadius = cr,
-                                    )
-                                } else if (!isTv && hovered && !isSelected) {
-                                    drawRoundRect(
-                                        color = Color(0x16FFFFFF),
-                                        cornerRadius = cr,
-                                    )
+                                if (focused || (hovered && !isSelected)) {
+                                    val fill = when {
+                                        focused && isSelected -> activeContentColor.copy(alpha = 0.20f)
+                                        focused -> Color(0xFF494949)
+                                        else -> Color(0xFF303030)
+                                    }
+                                    drawRoundRect(color = fill, cornerRadius = cr)
                                 }
                                 drawContent()
-                                if (focused) {
-                                    val borderColor = if (isSelected) {
-                                        CouchColors.AccentStarlight
-                                    } else {
-                                        Color.White.copy(alpha = 0.96f)
-                                    }
-                                    val strokeDp = if (isSelected) {
-                                        if (isTv) 3.dp else 2.dp
-                                    } else {
-                                        if (isTv) 2.5.dp else 1.5.dp
-                                    }
-                                    val strokePx = strokeDp.toPx()
-                                    drawRoundRect(
-                                        color = borderColor,
-                                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
-                                        size = Size(
-                                            (size.width - strokePx).coerceAtLeast(0f),
-                                            (size.height - strokePx).coerceAtLeast(0f),
-                                        ),
-                                        cornerRadius = CornerRadius(
-                                            (r - strokePx / 2f).coerceAtLeast(0f),
-                                            (r - strokePx / 2f).coerceAtLeast(0f),
-                                        ),
-                                        style = Stroke(width = strokePx),
-                                    )
-                                }
                             }
                             .padding(horizontal = horizontalItemPadding),
                     ) {

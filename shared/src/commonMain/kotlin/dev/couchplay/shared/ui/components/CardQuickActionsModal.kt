@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -587,7 +586,7 @@ fun DesktopCardContextMenu(
                 }
                 .shadow(24.dp, RoundedCornerShape(14.dp), ambientColor = Color.Black, spotColor = Color.Black)
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xF5141724))
+                .background(Color(0xFA211E24))
                 .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(14.dp))
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -704,10 +703,7 @@ private fun DesktopContextMenuRow(
         shape = RoundedCornerShape(9.dp),
         containerColor = Color.Transparent,
         focusedContainerColor = if (destructive) Color(0x38FF453A) else Color(0x28FFFFFF),
-        border = null,
-        focusedBorder = BorderStroke(1.dp, if (destructive) Color(0x66FF453A) else Color(0x33FFFFFF)),
         scaleOnFocus = 1.0f,
-        showGlassSheen = false,
         contentAlignment = Alignment.CenterStart,
     ) {
         Row(
@@ -751,10 +747,8 @@ private fun QuickActionRowButton(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        containerColor = if (destructive) Color(0x22FF453A) else Color(0xFF1B1F2E),
-        focusedContainerColor = if (destructive) Color(0xFF3E1C1E) else Color(0xFF2B3146),
-        border = BorderStroke(0.75.dp, if (destructive) Color(0x45FF453A) else Color(0x1EFFFFFF)),
-        focusedBorder = BorderStroke(if (isTv) 3.dp else 2.dp, Color.White),
+        containerColor = if (destructive) Color(0x22FF453A) else Color.Transparent,
+        focusedContainerColor = if (destructive) Color(0xFF3E1C1E) else Color(0xFF38333C),
         scaleOnFocus = 1.02f,
         contentAlignment = Alignment.CenterStart,
     ) {

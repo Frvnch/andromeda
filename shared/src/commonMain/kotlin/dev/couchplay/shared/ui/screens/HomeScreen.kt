@@ -1,13 +1,18 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -20,7 +25,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -69,6 +73,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -110,7 +116,8 @@ import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
 import dev.couchplay.shared.ui.rememberPersistentLazyListState
 import dev.couchplay.shared.ui.components.ContinueWatchingCard
-import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.CurrentlyWatchingCard
 import dev.couchplay.shared.ui.components.FluidShelfSection
 import dev.couchplay.shared.ui.components.HomeCustomizeModal
@@ -122,10 +129,9 @@ import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
 import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.PosterCard
 import dev.couchplay.shared.ui.components.TvActionButton
-import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.UnreleasedBadge
 import dev.couchplay.shared.ui.components.WatchedBadge
-import dev.couchplay.shared.ui.components.liquidGlassSurface
+import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.components.preloadOptimizedImage
 import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.theme.CouchColors
@@ -335,7 +341,7 @@ fun HomeScreen(
             modifier = modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
-            CrtWarpBackground(intensity = 0.16f)
+            PixelStarsBackground(intensity = 0.16f)
             CircularProgressIndicator(
                 color = Color.White.copy(alpha = 0.72f),
                 strokeWidth = 2.dp,
@@ -354,6 +360,7 @@ fun HomeScreen(
             .fillMaxSize()
             .background(CouchColors.BgVoid),
     ) {
+        PixelStarsBackground(intensity = 0.24f)
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -812,11 +819,17 @@ private fun HomeHeroShowcase(
     var committedHero by remember { mutableStateOf<MediaItem?>(null) }
     val activeHero: MediaItem? = committedHero ?: targetHero
 
-    LaunchedEffect(heroSlides.size, safeIndex, heroHovered, focusedShelfHero, isHeroVisible) {
+    val slideProgress = remember(heroSlides, safeIndex) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(heroSlides, safeIndex, heroHovered, focusedShelfHero, isHeroVisible, reduceAnimations) {
         if (heroSlides.size <= 1 || heroHovered || focusedShelfHero != null || !isHeroVisible) {
             return@LaunchedEffect
         }
-        delay(7_500L)
+        val remaining = ((1f - slideProgress.value) * 7_500).toInt()
+        if (reduceAnimations) {
+            delay(remaining.toLong())
+        } else {
+            slideProgress.animateTo(1f, tween(remaining, easing = androidx.compose.animation.core.LinearEasing))
+        }
         carouselIndex = (safeIndex + 1) % heroSlides.size
     }
 
@@ -909,133 +922,64 @@ private fun HomeHeroShowcase(
             .align(Alignment.BottomStart)
             .padding(start = 48.dp, end = 240.dp, bottom = 28.dp)
             .widthIn(max = 580.dp)
-        if (isTv || reduceAnimations) {
-            HeroShowcaseOverlay(
-                item = activeHero,
-                playFocusRequester = heroPrimaryFocus,
-                onUpToTopNav = onUpToTopNav,
-                onPlay = {
-                    playbackReturnFocus.requester = heroPrimaryFocus
-                    activeHero?.let(onPlayNow)
-                },
-                onTrailer = {
-                    val yt = activeHero?.trailerYoutubeId
-                    if (activeHero != null && !yt.isNullOrBlank()) onPlayTrailer(activeHero, yt)
-                },
-                onMoreInfo = { activeHero?.let(onOpenDetail) },
-                modifier = heroOverlayModifier,
-            )
-        } else {
-            Crossfade(
-                targetState = activeHero,
-                animationSpec = tween(durationMillis = 280),
-                label = "heroMeta",
-                modifier = heroOverlayModifier,
-            ) { shownHero ->
-                HeroShowcaseOverlay(
-                    item = shownHero,
-                    playFocusRequester = heroPrimaryFocus,
-                    onUpToTopNav = onUpToTopNav,
-                    onPlay = {
-                        playbackReturnFocus.requester = heroPrimaryFocus
-                        shownHero?.let(onPlayNow)
-                    },
-                    onTrailer = {
-                        val yt = shownHero?.trailerYoutubeId
-                        if (shownHero != null && !yt.isNullOrBlank()) onPlayTrailer(shownHero, yt)
-                    },
-                    onMoreInfo = { shownHero?.let(onOpenDetail) },
-                )
-            }
-        }
+        HeroShowcaseOverlay(
+            item = activeHero,
+            reduceAnimations = reduceAnimations,
+            playFocusRequester = heroPrimaryFocus,
+            onUpToTopNav = onUpToTopNav,
+            onPlay = {
+                playbackReturnFocus.requester = heroPrimaryFocus
+                activeHero?.let(onPlayNow)
+            },
+            onTrailer = {
+                val yt = activeHero?.trailerYoutubeId
+                if (activeHero != null && !yt.isNullOrBlank()) onPlayTrailer(activeHero, yt)
+            },
+            onMoreInfo = { activeHero?.let(onOpenDetail) },
+            modifier = heroOverlayModifier,
+        )
 
-        // Interactive Carousel Controls: Previous · Animated Pill Dots · Next
         if (heroSlides.size > 1) {
-            Row(
+            FocusableSurface(
+                onClick = {
+                    focusedShelfHero = null
+                    pendingFocusHeroState.value = null
+                    carouselIndex = (safeIndex + 1) % heroSlides.size
+                },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 48.dp, bottom = 32.dp)
+                    .semantics { contentDescription = "${strings.homeNextSlideDesc} · ${safeIndex + 1}/${heroSlides.size}" }
                     .then(
-                        if (isTv) {
-                            Modifier.onPreviewKeyEvent { ev ->
-                                if (ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
-                                    onUpToTopNav()
-                                } else {
-                                    false
-                                }
-                            }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .liquidGlassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        tint = Color(0xA60D0F16),
-                        elevation = 10.dp,
-                    )
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        if (isTv) Modifier.onPreviewKeyEvent { ev ->
+                            ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown && onUpToTopNav()
+                        } else Modifier,
+                    ),
+                shape = RoundedCornerShape(12.dp),
+                containerColor = Color(0xCF191719),
+                focusedContainerColor = Color(0xF3312F31),
+                scaleOnFocus = 1f,
             ) {
-                TvIconCircleButton(
-                    icon = Icons.Rounded.ChevronLeft,
-                    contentDescription = strings.homePrevSlideDesc,
-                    sizeDp = 30,
-                    onClick = {
-                        focusedShelfHero = null
-                        pendingFocusHeroState.value = null
-                        carouselIndex = (safeIndex - 1 + heroSlides.size) % heroSlides.size
-                    },
-                )
-
                 Row(
+                    modifier = Modifier.padding(horizontal = 9.dp).height(29.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    heroSlides.indices.forEach { idx ->
-                        val selected = focusedShelfHero == null && idx == safeIndex
-                        val pillWidth = if (reduceAnimations) {
-                            if (selected) 22.dp else 7.dp
-                        } else {
-                            animateDpAsState(
-                                targetValue = if (selected) 22.dp else 7.dp,
-                                animationSpec = tween(durationMillis = 260),
-                                label = "heroDotW",
-                            ).value
+                    heroSlides.indices.forEach { index ->
+                        val fraction = when {
+                            index < safeIndex -> 1f
+                            index == safeIndex && focusedShelfHero == null -> slideProgress.value
+                            else -> 0f
                         }
                         Box(
-                            modifier = Modifier
-                                .width(pillWidth)
-                                .height(7.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) Color.White else Color(0x55FFFFFF))
-                                .then(
-                                    if (isTv) {
-                                        // Prevent 7 invisible 7dp focus stops on TV remote
-                                        Modifier.focusProperties { canFocus = false }
-                                    } else {
-                                        Modifier.clickable {
-                                            focusedShelfHero = null
-                                            pendingFocusHeroState.value = null
-                                            carouselIndex = idx
-                                        }
-                                    },
-                                ),
-                        )
+                            modifier = Modifier.width(if (isTv) 19.dp else 23.dp).height(3.dp)
+                                .background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(2.dp)),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(Color.White, RoundedCornerShape(2.dp)))
+                        }
                     }
                 }
-
-                TvIconCircleButton(
-                    icon = Icons.Rounded.ChevronRight,
-                    contentDescription = strings.homeNextSlideDesc,
-                    sizeDp = 30,
-                    onClick = {
-                        focusedShelfHero = null
-                        pendingFocusHeroState.value = null
-                        carouselIndex = (safeIndex + 1) % heroSlides.size
-                    },
-                )
             }
         }
     }
@@ -1174,10 +1118,9 @@ private fun SimklWatchlistPromptCard(
         modifier = Modifier
             .padding(start = 48.dp, end = 48.dp, top = 28.dp)
             .fillMaxWidth()
-            .liquidGlassSurface(
+            .matteSurface(
                 shape = RoundedCornerShape(18.dp),
-                tint = Color(0xA6141722),
-                elevation = 8.dp,
+                tint = Color(0xFF222222),
             )
             .padding(horizontal = 22.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1217,6 +1160,7 @@ private fun SimklWatchlistPromptCard(
 @Composable
 private fun HeroShowcaseOverlay(
     item: MediaItem?,
+    reduceAnimations: Boolean,
     playFocusRequester: FocusRequester? = null,
     onUpToTopNav: (() -> Boolean)? = null,
     onPlay: () -> Unit,
@@ -1227,59 +1171,27 @@ private fun HeroShowcaseOverlay(
     if (item == null) return
     val isTv = LocalIsTvDevice.current
     val strings = LocalAppStrings.current
-    var logoFailed by remember(item.logoUrl) { mutableStateOf(false) }
-
-    val logoModel = rememberOptimizedImageModel(item.logoUrl, tvWidthPx = 480, tvHeightPx = 140)
     Column(modifier = modifier) {
-        if (logoModel != null && !logoFailed) {
-            AsyncImage(
-                model = logoModel,
-                contentDescription = item.title,
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.BottomStart,
-                onError = { logoFailed = true },
-                modifier = Modifier
-                    .widthIn(max = 320.dp)
-                    .heightIn(max = 86.dp),
-            )
-            Spacer(Modifier.height(12.dp))
+        if (reduceAnimations) {
+            HeroMetadataPanel(item)
         } else {
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.displaySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(10.dp))
+            AnimatedContent(
+                targetState = item,
+                contentKey = { it.canonicalKey() },
+                transitionSpec = {
+                    (fadeIn(tween(240)) togetherWith fadeOut(tween(150))).using(SizeTransform(clip = false))
+                },
+                label = "heroMetadata",
+            ) { HeroMetadataPanel(it) }
         }
-
-        InlineHeroMetadata(item = item)
-
-        if (item.overview.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = item.overview,
-                style = MaterialTheme.typography.bodyLarge,
-                color = CouchColors.TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(14.dp))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
             modifier = if (isTv && onUpToTopNav != null) {
                 Modifier.onPreviewKeyEvent { ev ->
-                    if (ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
-                        onUpToTopNav()
-                    } else {
-                        false
-                    }
+                    ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown && onUpToTopNav()
                 }
-            } else {
-                Modifier
-            },
+            } else Modifier,
         ) {
             TvActionButton(
                 label = strings.heroPlay,
@@ -1288,20 +1200,62 @@ private fun HeroShowcaseOverlay(
                 modifier = if (playFocusRequester != null) Modifier.focusRequester(playFocusRequester) else Modifier,
                 onClick = onPlay,
             )
-            if (!item.trailerYoutubeId.isNullOrBlank()) {
+            val hasTrailer = !item.trailerYoutubeId.isNullOrBlank()
+            AnimatedVisibility(
+                visible = hasTrailer,
+                enter = if (reduceAnimations) androidx.compose.animation.EnterTransition.None else expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
+                exit = if (reduceAnimations) androidx.compose.animation.ExitTransition.None else shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
+            ) {
                 TvActionButton(
                     label = strings.heroTrailer,
-                    primary = false,
                     leadingIcon = Icons.Rounded.PlayCircleOutline,
+                    modifier = Modifier.padding(start = 12.dp).focusProperties { canFocus = hasTrailer },
                     onClick = onTrailer,
                 )
             }
             TvActionButton(
                 label = strings.heroDetails,
-                primary = false,
                 leadingIcon = Icons.Rounded.Info,
+                modifier = Modifier.padding(start = 12.dp),
                 onClick = onMoreInfo,
             )
+        }
+    }
+}
+
+@Composable
+private fun HeroMetadataPanel(item: MediaItem) {
+    var logoFailed by remember(item.logoUrl) { mutableStateOf(false) }
+    val logoModel = rememberOptimizedImageModel(item.logoUrl, tvWidthPx = 480, tvHeightPx = 140)
+    Column {
+        Box(Modifier.height(88.dp), contentAlignment = Alignment.BottomStart) {
+            if (logoModel != null && !logoFailed) {
+                AsyncImage(
+                    model = logoModel,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.BottomStart,
+                    onError = { logoFailed = true },
+                    modifier = Modifier.widthIn(max = 320.dp).height(86.dp),
+                )
+            } else {
+                Text(item.title, style = MaterialTheme.typography.displaySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+            InlineHeroMetadata(item = item)
+        }
+        Box(Modifier.height(58.dp).padding(top = 7.dp)) {
+            if (item.overview.isNotBlank()) {
+                Text(
+                    text = item.overview,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = CouchColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1581,7 +1535,7 @@ private fun ZeroBlinkHeroBackdrop(
 
     Box(modifier = modifier) {
         if (slot0Url == null && slot1Url == null) {
-            CrtWarpBackground(intensity = 0.18f)
+            PixelStarsBackground(intensity = 0.18f)
         }
 
         // Persistent Backdrop Layer 0 (dedicated hardware layer)

@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -211,8 +210,6 @@ fun PersonScreen(
                                         shape = RoundedCornerShape(8.dp),
                                         containerColor = Color.Transparent,
                                         focusedContainerColor = Color(0x28FFFFFF),
-                                        border = null,
-                                        focusedBorder = BorderStroke(1.5.dp, CouchColors.FocusWhite),
                                         scaleOnFocus = 1.04f,
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -339,8 +336,6 @@ private fun PersonTabItem(
         shape = RoundedCornerShape(8.dp),
         containerColor = Color.Transparent,
         focusedContainerColor = Color(0x1EFFFFFF),
-        border = null,
-        focusedBorder = BorderStroke(1.5.dp, CouchColors.FocusWhite),
         scaleOnFocus = 1.04f,
         contentAlignment = Alignment.Center,
     ) {
@@ -378,8 +373,6 @@ private fun PersonPosterCard(
             shape = RoundedCornerShape(12.dp),
             containerColor = Color(0xFF1A1D26),
             focusedContainerColor = Color(0xFF252938),
-            border = BorderStroke(0.75.dp, Color(0x1EFFFFFF)),
-            focusedBorder = BorderStroke(2.dp, CouchColors.FocusWhite),
             scaleOnFocus = 1.05f,
             recomposeContentOnFocus = false,
             modifier = Modifier

@@ -38,7 +38,7 @@ import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.ui.CategoryGridUiState
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.components.AndromedaIcons
-import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.RequestInitialFocusEffect
 import dev.couchplay.shared.ui.components.TvActionButton
@@ -82,7 +82,7 @@ fun CategoryGridScreen(
     )
 
     Box(modifier = modifier.fillMaxSize()) {
-        CrtWarpBackground(intensity = 0.08f)
+        PixelStarsBackground(intensity = 0.08f)
 
         Column(
             modifier = Modifier

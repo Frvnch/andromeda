@@ -480,7 +480,7 @@ class CloudAccountClient(
     suspend fun redeemOneTimeCode(
         rawBaseUrl: String,
         code: String,
-        mode: String,
+        mode: String? = null,
         deviceName: String,
     ): RedeemInviteResult = withContext(Dispatchers.Default) {
         val base = normalizeBaseUrl(rawBaseUrl)
@@ -494,7 +494,7 @@ class CloudAccountClient(
         try {
             val payload = buildJsonObject {
                 put("code", code.trim())
-                put("mode", mode)
+                if (mode != null) put("mode", mode)
                 put("deviceName", deviceName)
             }
             val resp = http.post("$base/v1/auth/redeem") {

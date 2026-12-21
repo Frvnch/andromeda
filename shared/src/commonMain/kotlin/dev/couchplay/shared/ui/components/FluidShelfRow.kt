@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -331,10 +330,7 @@ private fun ShelfChevronButton(
         shape = CircleShape,
         containerColor = if (enabled) Color(0x88141722) else Color(0x33141722),
         focusedContainerColor = CouchColors.FocusWhite,
-        border = BorderStroke(0.75.dp, if (enabled) Color(0x26FFFFFF) else Color(0x10FFFFFF)),
-        focusedBorder = BorderStroke(1.5.dp, Color.White),
         scaleOnFocus = if (enabled) 1.06f else 1.0f,
-        showGlassSheen = false,
         contentAlignment = Alignment.Center,
     ) { highlighted ->
         Icon(

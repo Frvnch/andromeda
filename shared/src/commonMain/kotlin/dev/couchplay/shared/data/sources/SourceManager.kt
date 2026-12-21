@@ -4,6 +4,7 @@ import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.isHiddenCatalogPlaceholder
 import dev.couchplay.shared.model.MediaSourceConfig
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.SourceType
@@ -84,7 +85,7 @@ class SourceManager(
         val discovery = discoveryDef.await()
 
         val annotatedRows = allProviderRows.map { row ->
-            row.copy(items = row.items.map { discoveryProvider.annotateUpcoming(it) })
+            row.copy(items = row.items.filterNot { it.isHiddenCatalogPlaceholder() }.map { discoveryProvider.annotateUpcoming(it) })
         }
 
         val popularRows = annotatedRows.filter {
@@ -137,7 +138,7 @@ class SourceManager(
             }
         }.awaitAll().flatten().distinctBy { "${it.type}:${it.canonicalKey()}" }
         upcomingDef.await()
-        rawItems.map { discoveryProvider.annotateUpcoming(it) }
+        rawItems.filterNot { it.isHiddenCatalogPlaceholder() }.map { discoveryProvider.annotateUpcoming(it) }
     }
 
     suspend fun searchAll(
@@ -158,6 +159,7 @@ class SourceManager(
         val providerLists = providerDefs.awaitAll()
         upcomingDef.await()
         rankSearchResults(query = query, imdbHits = imdbHits, providerLists = providerLists)
+            .filterNot { it.isHiddenCatalogPlaceholder() }
             .map { discoveryProvider.annotateUpcoming(it) }
     }
 
@@ -208,6 +210,7 @@ class SourceManager(
         season: Int = 0,
         episode: Int = 0,
     ): List<StreamSource> = coroutineScope {
+        if (item.isHiddenCatalogPlaceholder()) return@coroutineScope emptyList()
         // Resolve IMDb tt-ID automatically for TMDB/Simkl items so Stremio stream addons always match
         val resolvedItem = if (item.imdbId.isNullOrBlank()) {
             runCatching { imdbEnricher.enrichDetail(item).item }.getOrDefault(item)

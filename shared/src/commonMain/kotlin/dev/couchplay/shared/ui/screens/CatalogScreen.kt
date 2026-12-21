@@ -1,6 +1,5 @@
 package dev.couchplay.shared.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,7 +44,7 @@ import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.ui.CategoryGridSource
 import dev.couchplay.shared.ui.CategoryGridSpec
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
-import dev.couchplay.shared.ui.components.CrtWarpBackground
+import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.FluidShelfSection
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
@@ -113,7 +112,7 @@ fun CatalogScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        CrtWarpBackground(intensity = 0.09f)
+        PixelStarsBackground(intensity = 0.09f)
 
         when {
             loading && nonEmptyRows.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -324,8 +323,6 @@ private fun CatalogFilterPill(
         shape = RoundedCornerShape(999.dp),
         containerColor = if (selected) Color.White else Color(0xFF171923),
         focusedContainerColor = Color.White,
-        border = BorderStroke(1.dp, if (selected) Color.White else Color(0x1FFFFFFF)),
-        focusedBorder = BorderStroke(1.5.dp, Color.White),
         scaleOnFocus = 1.03f,
     ) { focused ->
         Text(
