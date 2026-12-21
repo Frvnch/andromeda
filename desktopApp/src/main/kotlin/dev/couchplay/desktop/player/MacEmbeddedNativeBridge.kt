@@ -349,6 +349,10 @@ class EmbeddedMacPlayerSession(
                 val isSeek = obj["isSeek"]?.jsonPrimitive?.booleanOrNull ?: false
                 scope.launch(Dispatchers.Main) { listener.onWatchPartyUserAction(playing, posMs, isSeek) }
             }
+            "watchPartyCaption" -> {
+                val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                scope.launch(Dispatchers.Main) { listener.onWatchPartyCaption(text) }
+            }
             "watchPartyBuffering" -> {
                 val buf = obj["buffering"]?.jsonPrimitive?.booleanOrNull ?: false
                 scope.launch(Dispatchers.Main) { listener.onWatchPartyBuffering(buf) }
@@ -490,6 +494,7 @@ class EmbeddedMacPlayerSession(
                 put("roomCode", session.roomCode)
                 put("connected", session.connected)
                 put("isHost", session.isHost)
+                put("caption", session.caption)
                 put("canControl", session.canControlPlayback)
                 put("allowGuestControls", session.allowGuestControls)
                 put("bufferingBy", session.bufferingBy.orEmpty())

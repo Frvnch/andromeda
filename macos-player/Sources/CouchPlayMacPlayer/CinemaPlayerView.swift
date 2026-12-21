@@ -1622,17 +1622,18 @@ final class CinemaRootView: NSView {
             tint: normalTint
         )
 
-        if vm.currentSubtitleText.isEmpty {
+        let visibleCaption = vm.wpActive && !vm.wpIsHost ? vm.partyCaption : vm.currentSubtitleText
+        if visibleCaption.isEmpty {
             subContainer.isHidden = true
         } else {
             let displaySub = vm.subOneLine
-                ? vm.currentSubtitleText
+                ? visibleCaption
                     .replacingOccurrences(of: "\r\n", with: "\n")
                     .components(separatedBy: .newlines)
                     .map { $0.trimmingCharacters(in: .whitespaces) }
                     .filter { !$0.isEmpty }
                     .joined(separator: "  ·  ")
-                : vm.currentSubtitleText
+                : visibleCaption
             subTextLabel.stringValue = displaySub
             subTextLabel.maximumNumberOfLines = vm.subOneLine ? 1 : 0
             subTextLabel.font = NSFont.systemFont(ofSize: CGFloat(vm.subSize), weight: .semibold)

@@ -257,6 +257,7 @@ internal fun WindowsEmbeddedPlayerScreen(
     onWatchPartyMediaReady: () -> Unit = {},
     onWatchPartyUserAction: (isPlaying: Boolean, positionMs: Long, isSeek: Boolean) -> Unit = { _, _, _ -> },
     onWatchPartyLocalPlaybackState: (isPlaying: Boolean, positionMs: Long) -> Unit = { _, _ -> },
+    onWatchPartyCaption: (String) -> Unit = {},
     onWatchPartyLocalBuffering: (isBuffering: Boolean) -> Unit = {},
     onWatchPartyToggleGuestControls: (allow: Boolean) -> Unit = {},
     onWatchPartyEndOrLeave: () -> Unit = {},
@@ -421,6 +422,7 @@ internal fun WindowsEmbeddedPlayerScreen(
     val latestOnWatchPartyMediaReady by rememberUpdatedState(onWatchPartyMediaReady)
     val latestOnWatchPartyUserAction by rememberUpdatedState(onWatchPartyUserAction)
     val latestOnWatchPartyLocalPlaybackState by rememberUpdatedState(onWatchPartyLocalPlaybackState)
+    val latestOnWatchPartyCaption by rememberUpdatedState(onWatchPartyCaption)
     val latestOnWatchPartyLocalBuffering by rememberUpdatedState(onWatchPartyLocalBuffering)
     val latestOnWatchPartyToggleGuestControls by rememberUpdatedState(onWatchPartyToggleGuestControls)
     val latestOnWatchPartyEndOrLeave by rememberUpdatedState(onWatchPartyEndOrLeave)
@@ -439,7 +441,7 @@ internal fun WindowsEmbeddedPlayerScreen(
         var wasPlaying = true
         WindowsMpvEngine(
             preferredAudioLang = effectivePrefLang,
-            preferredSubLang = playerSettings.preferredSubLang,
+            preferredSubLang = if (watchPartySession?.isHost == false) "off" else playerSettings.preferredSubLang,
             onFirstFrame = {
                 scope.launch(Dispatchers.Main) {
                     if (currentStreamDurationRejectedRef.get()) return@launch
@@ -565,6 +567,17 @@ internal fun WindowsEmbeddedPlayerScreen(
 
     // Structural state ONLY (never changes on per-second playback ticks -> 0 root recompositions)
     val playbackState by engine.state.collectAsState()
+    LaunchedEffect(engine, watchPartySession?.isHost, watchPartySession?.connected) {
+        if (watchPartySession?.isHost != true || !watchPartySession.connected) return@LaunchedEffect
+        var previous: String? = null
+        while (true) {
+            val text = kotlinx.coroutines.withContext(Dispatchers.IO) { engine.currentCaption() }
+            if (previous != text) latestOnWatchPartyCaption(text)
+            previous = text
+            delay(100)
+        }
+    }
+
     val isLiveStream = initialIsLive
     val fatalErrorMessage = playbackState.errorMessage ?: allServersFailedError
     val hasFatalError = fatalErrorMessage != null
@@ -846,6 +859,7 @@ internal fun WindowsEmbeddedPlayerScreen(
     }
 
     fun toggleSubtitles() {
+        if (latestWatchPartySession?.isHost == false) return
         val st = engine.state.value
         val activeEmb = st.subtitleTracks.firstOrNull { it.selected && !it.external }
         val activeExtId = st.activeExternalSubId
@@ -1363,7 +1377,11 @@ internal fun WindowsEmbeddedPlayerScreen(
                     onScrubbingChanged = { active -> scrubbing = active },
                     onTogglePopover = { target ->
                         wakeControls()
-                        activePopover = if (activePopover == target) WinPlayerPopover.NONE else target
+                        if (target == WinPlayerPopover.SUBTITLES && latestWatchPartySession?.isHost == false) {
+                            showToast(Icons.Rounded.Groups, latestStrings.wpHostSubtitles)
+                        } else {
+                            activePopover = if (activePopover == target) WinPlayerPopover.NONE else target
+                        }
                     },
                     onClosePopover = {
                         activePopover = WinPlayerPopover.NONE
@@ -1384,13 +1402,15 @@ internal fun WindowsEmbeddedPlayerScreen(
                         activePopover = WinPlayerPopover.NONE
                         wakeControls()
                     },
-                    onSelectEmbeddedSub = { trackId ->
+                    onSelectEmbeddedSub = select@{ trackId ->
+                        if (latestWatchPartySession?.isHost == false) return@select
                         val chosen = trackId?.let { id -> engine.state.value.subtitleTracks.firstOrNull { it.id == id } }
                         engine.selectEmbeddedSubtitleTrack(trackId)
                         onRememberSubtitleTrack(chosen?.lang?.ifBlank { chosen.displayLabel }, trackId == null)
                         wakeControls()
                     },
-                    onSelectExternalSub = { sub ->
+                    onSelectExternalSub = select@{ sub ->
+                        if (latestWatchPartySession?.isHost == false) return@select
                         engine.loadExternalSubtitle(sub)
                         onRememberSubtitleTrack(sub.language.ifBlank { sub.label }, false)
                         wakeControls()
@@ -1930,6 +1950,18 @@ private fun WindowsFloatingPlayerHud(
         }
 
         // Standalone Watch Party buffering indicator (visible even when HUD fades out)
+        watchPartySession?.takeUnless { it.isHost }?.caption?.takeIf { it.isNotBlank() }?.let { caption ->
+            Text(
+                text = caption,
+                color = Color.White,
+                fontSize = 24.sp,
+                lineHeight = 29.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 36.dp, vertical = 64.dp)
+                    .background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 8.dp),
+            )
+        }
+
         watchPartySession?.bufferingBy?.takeIf { it.isNotBlank() && hudAlpha <= 0.01f }?.let { bufName ->
             WatchPartyBufferingBadge(
                 name = bufName,

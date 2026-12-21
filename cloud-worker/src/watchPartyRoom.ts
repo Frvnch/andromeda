@@ -37,6 +37,7 @@ export interface WatchPartyRoomState {
   bufferingPauseBy: string | null;
   bufferingPauseUntil: number;
   chatMessages?: WatchPartyChatMessage[];
+  caption?: string;
 }
 
 interface ParticipantAttachment {
@@ -137,6 +138,7 @@ export class WatchPartyRoom {
     const updatedBy = state.updatedBy ?? state.hostUserId;
     return {
       type: "state",
+      caption: state.caption ?? "",
       roomCode: state.roomCode,
       hostName: state.hostName,
       title: state.title,
@@ -323,6 +325,17 @@ export class WatchPartyRoom {
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
+
+    // Relay only the visible text. Guests never need a subtitle provider URL.
+    if (type === "caption") {
+      if (!att.isHost || state.phase !== "playing" || typeof msg.text !== "string") return;
+      const caption = msg.text.slice(0, 1200);
+      if (caption === (state.caption ?? "")) return;
+      state.caption = caption;
+      await this.saveState(state);
+      this.broadcast({ type: "caption", caption }, ws);
+      return;
+    }
 
     if (type === "ping") {
       ws.send(
@@ -548,6 +561,11 @@ export class WatchPartyRoom {
     const state = await this.loadState();
     const now = Date.now();
     if (state && !state.ended) {
+      if (att?.isHost && state.caption) {
+        state.caption = "";
+        await this.saveState(state);
+        this.broadcast({ type: "caption", caption: "" });
+      }
       // If the buffering participant disconnected, immediately release the buffer pause
       if (att && state.bufferingPauseBy === att.name) {
         state.bufferingPauseBy = null;

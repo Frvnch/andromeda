@@ -397,6 +397,12 @@ class TvModeAndNavigationTest {
             "https://image.tmdb.org/t/p/w1280/abc.jpg",
             optimizeTmdbUrlForTv("https://image.tmdb.org/t/p/original/abc.jpg", tvWidthPx = 1280),
         )
+        for (width in listOf(1920, 3840)) {
+            assertEquals(
+                "https://image.tmdb.org/t/p/original/abc.jpg",
+                optimizeTmdbUrlForTv("https://image.tmdb.org/t/p/w1280/abc.jpg", tvWidthPx = width),
+            )
+        }
         // Never upscales smaller CDN variants
         assertEquals(
             "https://image.tmdb.org/t/p/w185/abc.jpg",

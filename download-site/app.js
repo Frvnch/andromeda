@@ -305,6 +305,7 @@
     en: {
       pageTitleHome: "Andromeda — Download",
       pageTitleWhatsNew: "Andromeda — What's New",
+      navParty: "Watch Party",
       navDownload: "Download",
       navWhatsNew: "What's New",
       backToDownloads: "← Downloads",
@@ -366,6 +367,7 @@
     fr: {
       pageTitleHome: "Andromeda — Téléchargement",
       pageTitleWhatsNew: "Andromeda — Nouveautés",
+      navParty: "Soirée cinéma",
       navDownload: "Télécharger",
       navWhatsNew: "Nouveautés",
       backToDownloads: "← Téléchargements",

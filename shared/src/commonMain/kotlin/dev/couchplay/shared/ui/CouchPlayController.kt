@@ -6539,6 +6539,12 @@ class CouchPlayController(
         transitionWatchPartyLobbyToPlayer(lobby, startPositionMs = 0L)
     }
 
+    fun onWatchPartyCaption(text: String) {
+        if (_watchPartySession.value?.isHost != true) return
+        val socket = watchPartySocket ?: return
+        scope.launch { socket.sendCaption(text) }
+    }
+
     fun sendWatchPartyChatMessage(rawText: String) {
         val cur = _watchPartySession.value ?: return
         val clean = rawText.replace(Regex("\\s+"), " ").trim().take(300)
@@ -6743,6 +6749,10 @@ class CouchPlayController(
                 },
                 onStateMessage = { msg ->
                     val cur = _watchPartySession.value ?: return@connectRoomWebSocket
+                    if (msg.type == "caption") {
+                        if (!cur.isHost) _watchPartySession.value = cur.copy(caption = msg.caption.orEmpty())
+                        return@connectRoomWebSocket
+                    }
                     if (msg.type == "chat") {
                         val incoming = msg.chatMessage ?: return@connectRoomWebSocket
                         val merged = (cur.chatMessages + incoming).distinctBy { it.id }.takeLast(100)
@@ -6794,6 +6804,7 @@ class CouchPlayController(
                         phase = nextPhase,
                         participants = msg.participants ?: cur.participants,
                         chatMessages = mergedChat,
+                        caption = msg.caption ?: cur.caption,
                         bufferingBy = nextBuf,
                         allowGuestControls = msg.allowGuestControls ?: cur.allowGuestControls,
                         remoteIsPlaying = if (nextPhase == "lobby") false else (msg.isPlaying ?: cur.remoteIsPlaying),

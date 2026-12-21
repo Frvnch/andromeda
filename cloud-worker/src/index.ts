@@ -4534,12 +4534,11 @@ export async function handleRequest(
 
       // Forward Range/HTTP stream strictly for this room's single streamUrl
       const signedTok = await signStreamToken({ u: row.stream_url, k: "torbox" }, env.VAULT_ENCRYPTION_KEY);
-      const proxyUrl = new URL(`${url.origin}/v1/stream/proxy`);
-      proxyUrl.searchParams.set("t", signedTok);
+      const proxyUrl = buildProxiedStreamUrl(url.origin, signedTok);
       const proxyHeaders = new Headers();
       const rangeHeader = request.headers.get("Range");
       if (rangeHeader) proxyHeaders.set("Range", rangeHeader);
-      const proxyReq = new Request(proxyUrl.toString(), { method, headers: proxyHeaders });
+      const proxyReq = new Request(proxyUrl, { method, headers: proxyHeaders });
       return handleProxiedStreamRequest(proxyReq, url.origin, env.VAULT_ENCRYPTION_KEY);
     }
 

@@ -786,6 +786,8 @@ private fun HomeHeroShowcase(
     val platformContext = LocalPlatformContext.current
     val strings = LocalAppStrings.current
     val playbackReturnFocus = LocalPlaybackReturnFocus.current
+    val artWidth = if (isTv) dev.couchplay.shared.platform.homeBackdropWidthPx() else 1280
+    val artHeight = artWidth * 9 / 16
     val isHeroVisible = isHeroVisibleState.value
 
     val heroHorizontalScrim = remember {
@@ -833,7 +835,7 @@ private fun HomeHeroShowcase(
         carouselIndex = (safeIndex + 1) % heroSlides.size
     }
 
-    LaunchedEffect(baseHero?.id, safeIndex, heroSlides.size, isHeroVisible, isTv, platformContext) {
+    LaunchedEffect(baseHero?.id, safeIndex, heroSlides.size, isHeroVisible, isTv, platformContext, artWidth) {
         val cur = baseHero ?: return@LaunchedEffect
         val curKey = "${cur.type}:${cur.id}"
         val enrichedCur = if (curKey !in enrichedHeroMap) {
@@ -862,7 +864,7 @@ private fun HomeHeroShowcase(
             val nextArt = enrichedNext.backdropUrl ?: enrichedNext.posterUrl
             coroutineScope {
                 val artJob = async {
-                    preloadOptimizedImage(platformContext, nextArt, tvWidthPx = 1280, tvHeightPx = 720, isTv = isTv)
+                    preloadOptimizedImage(platformContext, nextArt, tvWidthPx = artWidth, tvHeightPx = artHeight, isTv = isTv)
                 }
                 val logoJob = async {
                     preloadOptimizedImage(platformContext, enrichedNext.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
@@ -902,6 +904,8 @@ private fun HomeHeroShowcase(
         ZeroBlinkHeroBackdrop(
             targetHero = targetHero,
             targetArtUrl = targetArtUrl,
+            artWidth = artWidth,
+            artHeight = artHeight,
             isTv = isTv,
             reduceAnimations = reduceAnimations,
             onCommitHero = { readyHero -> committedHero = readyHero },
@@ -1423,7 +1427,7 @@ fun InlineHeroMetadata(
  * Zero-blink dual-layer double-buffered Home Hero backdrop:
  * - Keeps two persistent GPU-composited backdrop layers mounted at all times (never unmounts the
  *   outgoing slide or swaps a single AsyncImage src while visible).
- * - Preloads & pre-decodes the incoming slide's w1280 backdrop + clearlogo into Coil's memory cache
+ * - Preloads & pre-decodes the incoming slide's display-sized backdrop + clearlogo into Coil's memory cache
  *   off the main thread, loads it into the hidden inactive slot, waits for its painter to report
  *   ready, and only then reveals the incoming top layer over the solidly opaque (`alpha = 1f`)
  *   outgoing layer underneath (instant 1-frame swap when Reduced Animations is ON; 280ms top-layer-only
@@ -1433,6 +1437,8 @@ fun InlineHeroMetadata(
 private fun ZeroBlinkHeroBackdrop(
     targetHero: MediaItem?,
     targetArtUrl: String?,
+    artWidth: Int,
+    artHeight: Int,
     isTv: Boolean,
     reduceAnimations: Boolean,
     onCommitHero: (MediaItem?) -> Unit,
@@ -1450,7 +1456,7 @@ private fun ZeroBlinkHeroBackdrop(
     var pendingUrl by remember { mutableStateOf<String?>(null) }
     var pendingReadyGate by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
 
-    LaunchedEffect(targetHero?.id, targetHero?.type, targetArtUrl, isTv, reduceAnimations, platformContext) {
+    LaunchedEffect(targetHero?.id, targetHero?.type, targetArtUrl, isTv, reduceAnimations, platformContext, artWidth) {
         val currentActiveUrl = if (activeSlot == 0) slot0Url else slot1Url
 
         if (targetArtUrl.isNullOrBlank()) {
@@ -1462,7 +1468,7 @@ private fun ZeroBlinkHeroBackdrop(
         if (currentActiveUrl == null) {
             coroutineScope {
                 val artJob = async {
-                    preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = 1280, tvHeightPx = 720, isTv = isTv)
+                    preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = artWidth, tvHeightPx = artHeight, isTv = isTv)
                 }
                 val logoJob = async {
                     preloadOptimizedImage(platformContext, targetHero?.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
@@ -1490,7 +1496,7 @@ private fun ZeroBlinkHeroBackdrop(
         // 1. Pre-decode incoming backdrop + clearlogo in background while outgoing slide stays 100% opaque
         coroutineScope {
             val artJob = async {
-                preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = 1280, tvHeightPx = 720, isTv = isTv)
+                preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = artWidth, tvHeightPx = artHeight, isTv = isTv)
             }
             val logoJob = async {
                 preloadOptimizedImage(platformContext, targetHero?.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
@@ -1530,8 +1536,8 @@ private fun ZeroBlinkHeroBackdrop(
         incomingAlpha.snapTo(0f)
     }
 
-    val model0 = rememberOptimizedImageModel(slot0Url, tvWidthPx = 1280, tvHeightPx = 720)
-    val model1 = rememberOptimizedImageModel(slot1Url, tvWidthPx = 1280, tvHeightPx = 720)
+    val model0 = rememberOptimizedImageModel(slot0Url, tvWidthPx = artWidth, tvHeightPx = artHeight)
+    val model1 = rememberOptimizedImageModel(slot1Url, tvWidthPx = artWidth, tvHeightPx = artHeight)
 
     Box(modifier = modifier) {
         if (slot0Url == null && slot1Url == null) {

@@ -63,6 +63,7 @@ data class WatchPartySession(
     val phase: String = "playing", // "lobby" | "playing"
     val participants: List<WatchPartyParticipant> = emptyList(),
     val chatMessages: List<WatchPartyChatMessage> = emptyList(),
+    val caption: String = "",
     val bufferingBy: String? = null,
     val connected: Boolean = false,
     val remoteIsPlaying: Boolean = true,

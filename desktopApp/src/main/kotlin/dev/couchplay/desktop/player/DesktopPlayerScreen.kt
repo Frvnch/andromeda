@@ -77,6 +77,7 @@ fun DesktopPlayerScreen(
     onWatchPartyMediaReady: () -> Unit = {},
     onWatchPartyUserAction: (isPlaying: Boolean, positionMs: Long, isSeek: Boolean) -> Unit = { _, _, _ -> },
     onWatchPartyLocalPlaybackState: (isPlaying: Boolean, positionMs: Long) -> Unit = { _, _ -> },
+    onWatchPartyCaption: (String) -> Unit = {},
     onWatchPartyLocalBuffering: (isBuffering: Boolean) -> Unit = {},
     onWatchPartyToggleGuestControls: (allow: Boolean) -> Unit = {},
     onWatchPartyEndOrLeave: () -> Unit = {},
@@ -117,6 +118,7 @@ fun DesktopPlayerScreen(
             onWatchPartyMediaReady = onWatchPartyMediaReady,
             onWatchPartyUserAction = onWatchPartyUserAction,
             onWatchPartyLocalPlaybackState = onWatchPartyLocalPlaybackState,
+            onWatchPartyCaption = onWatchPartyCaption,
             onWatchPartyLocalBuffering = onWatchPartyLocalBuffering,
             onWatchPartyToggleGuestControls = onWatchPartyToggleGuestControls,
             onWatchPartyEndOrLeave = onWatchPartyEndOrLeave,
@@ -149,6 +151,7 @@ fun DesktopPlayerScreen(
     val latestOnWatchPartyMediaReady by rememberUpdatedState(onWatchPartyMediaReady)
     val latestOnWatchPartyUserAction by rememberUpdatedState(onWatchPartyUserAction)
     val latestOnWatchPartyLocalPlaybackState by rememberUpdatedState(onWatchPartyLocalPlaybackState)
+    val latestOnWatchPartyCaption by rememberUpdatedState(onWatchPartyCaption)
     val latestOnWatchPartyLocalBuffering by rememberUpdatedState(onWatchPartyLocalBuffering)
     val latestOnWatchPartyToggleGuestControls by rememberUpdatedState(onWatchPartyToggleGuestControls)
     val latestOnWatchPartyEndOrLeave by rememberUpdatedState(onWatchPartyEndOrLeave)
@@ -407,6 +410,8 @@ fun DesktopPlayerScreen(
             override fun onWatchPartyUserAction(isPlaying: Boolean, posMs: Long, isSeek: Boolean) {
                 latestOnWatchPartyUserAction(isPlaying, posMs, isSeek)
             }
+
+            override fun onWatchPartyCaption(text: String) = latestOnWatchPartyCaption(text)
 
             override fun onWatchPartyBuffering(isBuffering: Boolean) {
                 latestOnWatchPartyLocalBuffering(isBuffering)

@@ -908,6 +908,12 @@ internal class WindowsMpvEngine(
         }
     }
 
+    fun currentCaption(): String = synchronized(lock) {
+        val mpv = lib ?: return@synchronized ""
+        val ctx = handle ?: return@synchronized ""
+        getPropLocked(mpv, ctx, "sub-text").orEmpty()
+    }
+
     fun selectEmbeddedSubtitleTrack(trackId: Int?) {
         _state.value = _state.value.copy(activeExternalSubId = null)
         runOffUiThread {

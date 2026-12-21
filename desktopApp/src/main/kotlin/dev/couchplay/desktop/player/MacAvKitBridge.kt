@@ -48,6 +48,7 @@ interface NativePlayerListener {
     fun onSimklConfirm() {}
     fun onAutoPlayCancel() {}
     fun onWatchPartyUserAction(isPlaying: Boolean, posMs: Long, isSeek: Boolean) {}
+    fun onWatchPartyCaption(text: String) {}
     fun onWatchPartyBuffering(isBuffering: Boolean) {}
     fun onWatchPartyEndOrLeave() {}
     fun onWatchPartyToggleGuestControls(allow: Boolean) {}

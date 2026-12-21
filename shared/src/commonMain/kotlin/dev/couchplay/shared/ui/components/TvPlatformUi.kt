@@ -271,6 +271,7 @@ private val TmdbSizeRegex = Regex("""(https?://image\.tmdb\.org/t/p/)(original|w
  */
 internal fun optimizeTmdbUrlForTv(url: String, tvWidthPx: Int): String {
     if (!url.contains("image.tmdb.org/t/p/")) return url
+    if (tvWidthPx > 1280) return TmdbSizeRegex.replace(url) { "${it.groupValues[1]}original/" }
     val targetBucket = when {
         tvWidthPx <= 200 -> "w185"
         tvWidthPx <= 360 -> "w342"
@@ -309,6 +310,7 @@ fun buildOptimizedImageRequest(
         .diskCachePolicy(CachePolicy.ENABLED)
         .networkCachePolicy(CachePolicy.ENABLED)
     if (isTv) {
+        if (tvWidthPx > 1280) dev.couchplay.shared.platform.configureBackdropColor(builder)
         builder.size(tvWidthPx, tvHeightPx).precision(Precision.INEXACT)
     }
     return builder.build()

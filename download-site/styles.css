@@ -1747,3 +1747,8 @@ body {
     font-size: 1.25rem;
   }
 }
+
+@media (max-width: 440px) {
+  .header-inner { height: auto; min-height: 54px; flex-wrap: wrap; padding-block: 8px; }
+  .header-actions { flex-wrap: wrap; gap: 6px 10px; }
+}

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Watch Together · Andromeda</title>
+  <link rel="icon" href="../assets/andromeda-icon.svg">
+  <link rel="stylesheet" href="watch.css">
+  <script defer src="watch.js"></script>
+</head>
+<body>
+  <main>
+    <section id="entry">
+      <div class="row">
+        <span class="brand"><svg width="31" height="31" viewBox="0 0 1024 1024" aria-hidden="true"><defs>
+    <linearGradient id="c1-arc" x1="15%" y1="10%" x2="88%" y2="88%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#B5BCC9"/>
+      <stop offset="100%" stop-color="#6B7280"/>
+    </linearGradient>
+  </defs>
+  <path d="M 797.67 408.03 A 304 304 0 1 1 369.28 243.58" fill="none" stroke="url(#c1-arc)" stroke-width="22" stroke-linecap="butt"/>
+  <circle cx="711.44" cy="282.57" r="20" fill="#F0F2F6"/>
+  <path d="M 342 678 L 486 306 L 538 306 L 682 678 L 622 678 L 512 384 L 402 678 Z" fill="#FFFFFF"/>
+</svg>ANDROMEDA</span>
+        <a class="back" href="../index.html">← <span data-t="back">Back</span></a>
+      </div>
+      <h1 data-t="title">Join a Watch Party</h1>
+      <p data-t="intro">Ask your host for the room code.</p>
+      <form id="join">
+        <label for="code" data-t="code">6-Character Room Code</label>
+        <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="e.g. DUNE42" required>
+        <label for="name" data-t="name">Guest Display Name</label>
+        <input id="name" autocomplete="nickname" maxlength="28" placeholder="e.g. Alex">
+        <button class="primary" id="submit" data-t="join">Join Watch Party</button>
+        <div id="notice" role="status"></div>
+      </form>
+      <button id="language" type="button">FR</button>
+    </section>
+    <section id="room" hidden>
+      <div class="row">
+        <div><h2 id="title"></h2><span id="host"></span></div>
+        <button id="leave" data-t="leave">Leave</button>
+      </div>
+      <div class="layout">
+        <div>
+          <div id="screen">
+            <video playsinline disablepictureinpicture></video>
+            <div id="caption" dir="auto"></div>
+            <div id="overlay">
+              <p id="message" role="status"></p>
+              <button class="primary" id="action" hidden></button>
+            </div>
+            <div id="controls" class="row" hidden>
+              <button id="sound"></button>
+              <button id="full" data-t="full">Full screen</button>
+            </div>
+          </div>
+          <p id="status" role="status"></p>
+        </div>
+        <aside>
+          <strong id="count"></strong>
+          <div id="people"></div>
+          <div id="messages" role="log"></div>
+          <form id="chat">
+            <input id="text" maxlength="300" autocomplete="off" required>
+            <button data-t="send">Send</button>
+          </form>
+        </aside>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

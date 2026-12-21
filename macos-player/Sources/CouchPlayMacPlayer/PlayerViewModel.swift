@@ -241,7 +241,7 @@ private struct ProbedMediaInfo {
     let textSubStreams: [ProbedSubStream]
 }
 
-final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
+final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVPlayerItemLegibleOutputPushDelegate {
     let config: EmbeddedPlayerConfig
     let player = AVPlayer()
 
@@ -301,7 +301,31 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     var castStripActors: [CastStripActor] = []
     private var didAutoSelectExternalSub: Bool = false
     private var lastEnabledSubKey: String? = nil
-    var currentSubtitleText: String = ""
+    var currentSubtitleText: String = "" {
+        didSet { if oldValue != currentSubtitleText { publishCaption() } }
+    }
+    var partyCaption = ""
+    private var embeddedCaption = ""
+    private var publishedCaption: String?
+
+    private func publishCaption() {
+        guard wpActive, wpIsHost, wpConnected else {
+            publishedCaption = nil
+            return
+        }
+        let text = selectedSubKey == "off" ? "" :
+            (selectedSubKey.hasPrefix("emb:") && !isUsingRemux ? embeddedCaption : currentSubtitleText)
+        guard publishedCaption != text else { return }
+        publishedCaption = text
+        emitJson(["type": "watchPartyCaption", "text": text])
+    }
+
+    func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
+                       nativeSampleBuffers: [Any], forItemTime itemTime: CMTime) {
+        guard player.currentItem?.outputs.contains(output) == true else { return }
+        embeddedCaption = strings.map { $0.string }.joined(separator: "\n")
+        publishCaption()
+    }
 
     // Watch Party (Authoritative Sync + HUD State)
     struct WatchPartyParticipantEntry: Equatable {
@@ -880,6 +904,11 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             self.notifyState()
         }
 
+        engine.onCaptionChanged = { [weak self] text in
+            guard let self, !self.isCleanedUp else { return }
+            self.embeddedCaption = text
+            self.publishCaption()
+        }
         engine.onPauseChanged = { [weak self] paused in
             guard let self, !self.isCleanedUp else { return }
             self.isPlaying = !paused
@@ -1028,6 +1057,12 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func setPopover(_ next: PlayerPopover?) {
+        if next == .subtitles, wpActive && !wpIsHost {
+            showToast(symbol: "captions.bubble", text: config.isFrench
+                ? "L’hôte choisit les sous-titres pour tout le monde."
+                : "The host chooses subtitles for everyone.")
+            return
+        }
         activePopover = (activePopover == next) ? nil : next
         if activePopover != nil {
             revealHud(autoHide: false)
@@ -1476,6 +1511,12 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func toggleSubtitles() {
+        if wpActive && !wpIsHost {
+            showToast(symbol: "captions.bubble", text: config.isFrench
+                ? "L’hôte choisit les sous-titres pour tout le monde."
+                : "The host chooses subtitles for everyone.")
+            return
+        }
         if selectedSubKey != "off" {
             lastEnabledSubKey = selectedSubKey
             disableSubtitles()
@@ -1715,6 +1756,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func disableSubtitles() {
+        guard !wpActive || wpIsHost else { return }
+        embeddedCaption = ""
+        defer { publishCaption() }
         selectedSubKey = "off"
         selectedEmbeddedSubOrdinal = nil
         stopSubtitleExtraction()
@@ -1734,6 +1778,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func selectExternalSubtitle(_ sub: SessionSubOption, remember: Bool = true) {
+        guard !wpActive || wpIsHost else { return }
+        embeddedCaption = ""
+        defer { publishCaption() }
         selectedSubKey = "ext:\(sub.url)"
         lastEnabledSubKey = selectedSubKey
         selectedEmbeddedSubOrdinal = nil
@@ -1758,6 +1805,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func selectEmbeddedSubtitle(index: Int) {
+        guard !wpActive || wpIsHost else { return }
+        embeddedCaption = ""
+        defer { publishCaption() }
         selectedSubKey = "emb:\(index)"
         lastEnabledSubKey = selectedSubKey
         stopSubtitleExtraction()
@@ -1950,6 +2000,8 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
                 wpParticipants = []
                 if activePopover == .watchParty { closePopover() }
             }
+            partyCaption = obj["caption"] as? String ?? ""
+            publishCaption()
             if activePopover == .watchParty { onPopoverChanged?() }
         case "watchPartyApplySync":
             let targetPlaying = (obj["isPlaying"] as? Bool) ?? isPlaying
@@ -2760,6 +2812,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate {
             ? AVURLAsset(url: mediaUrl, options: ["AVURLAssetHTTPHeaderFieldsKey": config.headers])
             : AVURLAsset(url: mediaUrl)
         let item = AVPlayerItem(asset: asset)
+        let captions = AVPlayerItemLegibleOutput()
+        captions.setDelegate(self, queue: .main)
+        item.add(captions)
         item.audioTimePitchAlgorithm = .spectral
         if isLiveStream {
             item.preferredForwardBufferDuration = 10.0

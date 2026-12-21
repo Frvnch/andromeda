@@ -254,6 +254,7 @@ class WatchPartyClient(
         val phase: String? = null,
         val participants: List<WatchPartyParticipant>? = null,
         val chatMessages: List<WatchPartyChatMessage>? = null,
+        val caption: String? = null,
         val chatMessage: WatchPartyChatMessage? = null,
         val bufferingBy: String? = null,
         val clearBuffering: Boolean = false,
@@ -273,6 +274,13 @@ class WatchPartyClient(
         private val ws: DefaultClientWebSocketSession,
         private val listenerJob: Job,
     ) {
+        suspend fun sendCaption(text: String) {
+            sendJson(buildJsonObject {
+                put("type", "caption")
+                put("text", text.take(1200))
+            }.toString())
+        }
+
         suspend fun sendSync(isPlaying: Boolean, positionSec: Double, playbackRate: Double = 1.0) {
             val clamped = positionSec.coerceAtLeast(0.0)
             sendJson(
@@ -411,6 +419,10 @@ class WatchPartyClient(
                         val revision = obj["revision"]?.jsonPrimitive?.longOrNull
                         val updatedBy = obj["updatedBy"]?.jsonPrimitive?.contentOrNull
                         when (type) {
+                            "caption" -> onStateMessage(WatchPartySocketMessage(
+                                type = type,
+                                caption = obj["caption"]?.jsonPrimitive?.contentOrNull,
+                            ))
                             "pong" -> {
                                 if (serverNowMs != null && serverNowMs > 0L) {
                                     onClockSample(serverNowMs, obj["clientSentAtMs"]?.jsonPrimitive?.longOrNull)
@@ -435,6 +447,7 @@ class WatchPartyClient(
                                         phase = phase,
                                         participants = participants,
                                         chatMessages = chatMessages,
+                                        caption = obj["caption"]?.jsonPrimitive?.contentOrNull,
                                         bufferingBy = bufBy,
                                         clearBuffering = bufBy == null,
                                         allowGuestControls = obj["allowGuestControls"]?.jsonPrimitive?.booleanOrNull,

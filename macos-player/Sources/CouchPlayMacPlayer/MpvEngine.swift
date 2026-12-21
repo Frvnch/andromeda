@@ -647,6 +647,7 @@ final class MpvEngine {
     var onDurationChanged: ((Double) -> Void)?
     var onLiveMetricsChanged: ((_ cacheEndSec: Double, _ seekable: Bool, _ detectedLive: Bool) -> Void)?
     var onPauseChanged: ((Bool) -> Void)?
+    var onCaptionChanged: ((String) -> Void)?
     var onBufferingChanged: ((Bool) -> Void)?
     var onTracksUpdated: ((_ audio: [TrackOption], _ subs: [TrackOption]) -> Void)?
     var onVideoDimensions: ((Int, Int) -> Void)?
@@ -779,6 +780,7 @@ final class MpvEngine {
         _ = api.observeProperty(handle, 8, "dheight", MPV_FORMAT_INT64)
         _ = api.observeProperty(handle, 9, "demuxer-cache-time", MPV_FORMAT_DOUBLE)
         _ = api.observeProperty(handle, 10, "seekable", MPV_FORMAT_FLAG)
+        _ = api.observeProperty(handle, 11, "sub-text", MPV_FORMAT_STRING)
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
         api.setWakeupCallback(handle, mpvEventWakeupTrampoline, selfPtr)
@@ -1212,6 +1214,11 @@ final class MpvEngine {
                             }
                         }
                     }
+                case "sub-text":
+                    let text = prop.format == MPV_FORMAT_STRING
+                        ? prop.data?.assumingMemoryBound(to: UnsafePointer<CChar>?.self).pointee.map { String(cString: $0) } ?? ""
+                        : ""
+                    DispatchQueue.main.async { [weak self] in self?.onCaptionChanged?(text) }
                 case "pause":
                     if prop.format == MPV_FORMAT_FLAG, let f = prop.data?.assumingMemoryBound(to: Int32.self).pointee {
                         DispatchQueue.main.async { [weak self] in self?.onPauseChanged?(f != 0) }

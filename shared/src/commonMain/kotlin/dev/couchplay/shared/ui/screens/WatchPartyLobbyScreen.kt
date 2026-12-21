@@ -50,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -71,11 +70,10 @@ import dev.couchplay.shared.data.cloud.WatchPartyChatMessage
 import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
-import dev.couchplay.shared.ui.components.AndromedaIcons
+import dev.couchplay.shared.ui.components.AndromedaEmblem
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.TvActionButton
-import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
@@ -138,10 +136,6 @@ fun WatchPartyLobbyScreen(
         }
     }
 
-    val spacedRoomCode = remember(session.roomCode) {
-        session.roomCode.uppercase().toCharArray().joinToString(" ")
-    }
-
     val quickReplies = remember(strings.isFrench) {
         if (strings.isFrench) {
             listOf("Salut ! 👋", "Prêt ! 🍿", "2 min svp", "C'est parti ! 🔥", "Test audio 🔊")
@@ -163,32 +157,6 @@ fun WatchPartyLobbyScreen(
             .fillMaxSize()
             .background(CouchColors.BgVoid),
     ) {
-        // Subtle cinematic dimmed backdrop
-        val backdrop = session.backdropUrl.ifBlank { item.backdropUrl.orEmpty() }
-            .ifBlank { session.posterUrl.ifBlank { item.posterUrl.orEmpty() } }
-        if (backdrop.isNotBlank()) {
-            AsyncImage(
-                model = backdrop,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                alpha = 0.22f,
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xD9000000),
-                            Color(0xCC000000),
-                            Color(0xF5000000),
-                        ),
-                    ),
-                ),
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -212,53 +180,37 @@ fun WatchPartyLobbyScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    TvIconCircleButton(
-                        icon = AndromedaIcons.BackArrow,
-                        contentDescription = if (session.isHost) strings.wpEndPartyBtn else strings.wpLeavePartyBtn,
-                        sizeDp = 38,
-                        onClick = onEndOrLeave,
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(accent.soft)
-                            .border(1.dp, accent.border, RoundedCornerShape(999.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (session.connected) CouchColors.WatchedEmerald else accent.primary),
+                    AndromedaEmblem(Modifier.size(32.dp))
+                    Column {
+                        Text(
+                            text = "ANDROMEDA",
+                            color = CouchColors.TextSecondary,
+                            fontSize = 11.sp,
+                            letterSpacing = 2.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             text = strings.wpLobbyBadge,
-                            color = accent.primary,
-                            fontSize = 11.5.sp,
+                            color = CouchColors.TextPrimary,
+                            style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp,
-                        )
-                        Text(
-                            text = "·",
-                            color = accent.primary.copy(alpha = 0.6f),
-                            fontSize = 12.sp,
-                        )
-                        Text(
-                            text = if (session.connected) strings.wpLobbyConnected else strings.wpLobbyConnecting,
-                            color = if (session.connected) CouchColors.WatchedEmerald else CouchColors.TextSecondary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
                         )
                     }
+                    Box(
+                        modifier = Modifier.size(7.dp).clip(CircleShape)
+                            .background(if (session.connected) CouchColors.WatchedEmerald else accent.primary),
+                    )
+                    Text(
+                        text = if (session.connected) strings.wpLobbyConnected else strings.wpLobbyConnecting,
+                        color = CouchColors.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
 
                 FocusableSurface(
                     onClick = onEndOrLeave,
-                    shape = RoundedCornerShape(999.dp),
-                    containerColor = Color(0x28FF453A),
+                    shape = RoundedCornerShape(12.dp),
+                    containerColor = CouchColors.SurfaceElevated,
                     focusedContainerColor = CouchColors.DangerCoral,
                     contentAlignment = Alignment.Center,
                 ) { highlighted ->
@@ -309,8 +261,7 @@ fun WatchPartyLobbyScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xCC0A0A0D))
-                                .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(18.dp))
+                                .background(CouchColors.SurfaceDark)
                                 .padding(14.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -374,8 +325,7 @@ fun WatchPartyLobbyScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0xE009090C))
-                                .border(1.25.dp, accent.border.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
+                                .background(CouchColors.SurfaceDark)
                                 .padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -385,7 +335,7 @@ fun WatchPartyLobbyScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = strings.wpRoomCodeLabel.uppercase(),
+                                    text = strings.wpRoomCodeLabel,
                                     color = accent.primary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -394,7 +344,7 @@ fun WatchPartyLobbyScreen(
                                 if (!isTv) {
                                     FocusableSurface(
                                         onClick = {
-                                            clipboard.setText(AnnotatedString(session.roomCode))
+                                            clipboard.setText(AnnotatedString("https://frvnch.github.io/andromeda/watch/#${session.roomCode}"))
                                             copied = true
                                         },
                                         shape = RoundedCornerShape(999.dp),
@@ -413,7 +363,7 @@ fun WatchPartyLobbyScreen(
                                         ) {
                                             Icon(
                                                 imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                                contentDescription = strings.wpCopyCodeBtn,
+                                                contentDescription = strings.wpCopyLink,
                                                 tint = when {
                                                     highlighted -> accent.onPrimary
                                                     copied -> CouchColors.WatchedEmerald
@@ -422,7 +372,7 @@ fun WatchPartyLobbyScreen(
                                                 modifier = Modifier.size(14.dp),
                                             )
                                             Text(
-                                                text = if (copied) strings.wpCopiedFeedback else strings.wpCopyCodeBtn,
+                                                text = if (copied) strings.wpCopiedFeedback else strings.wpCopyLink,
                                                 color = when {
                                                     highlighted -> accent.onPrimary
                                                     copied -> CouchColors.WatchedEmerald
@@ -440,13 +390,12 @@ fun WatchPartyLobbyScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF040406))
-                                    .border(1.dp, Color(0x1EFFFFFF), RoundedCornerShape(14.dp))
+                                    .background(CouchColors.SurfaceElevated)
                                     .padding(vertical = 14.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = spacedRoomCode,
+                                    text = session.roomCode,
                                     color = Color.White,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.ExtraBold,
@@ -456,7 +405,7 @@ fun WatchPartyLobbyScreen(
                             }
 
                             Text(
-                                text = strings.wpLobbyShareHint,
+                                text = strings.wpLobbyShareHint + " " + strings.wpHostSubtitles,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = CouchColors.TextSecondary,
                                 lineHeight = 18.sp,
@@ -478,8 +427,7 @@ fun WatchPartyLobbyScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xCC0A0A0D))
-                                .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(18.dp))
+                                .background(CouchColors.SurfaceDark)
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -571,8 +519,7 @@ fun WatchPartyLobbyScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xCC0A0A0D))
-                                    .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(14.dp))
+                                    .background(CouchColors.SurfaceDark)
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -644,8 +591,7 @@ fun WatchPartyLobbyScreen(
                             .weight(0.54f)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(22.dp))
-                            .background(Color(0xE009090C))
-                            .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(22.dp))
+                            .background(CouchColors.SurfaceDark)
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

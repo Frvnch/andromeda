@@ -663,6 +663,8 @@ interface AppStrings {
     val wpCreateLobbyBtn: String
     val wpCreatingLobbyBtn: String
     val wpLobbyBadge: String
+    val wpCopyLink: String
+    val wpHostSubtitles: String
     val wpLobbyShareHint: String
     val wpLobbyStartMovieBtn: String
     val wpLobbyStartEpisodeBtn: String
@@ -1447,8 +1449,10 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val wpStartingPartyBtn = "Starting..."
     override val wpCreateLobbyBtn = "Create Waiting Room"
     override val wpCreatingLobbyBtn = "Creating Room..."
-    override val wpLobbyBadge = "WAITING ROOM"
-    override val wpLobbyShareHint = "Share this code with friends — they can enter it on Sign In → Join a Watch Party."
+    override val wpLobbyBadge = "Waiting Room"
+    override val wpCopyLink = "Copy invite link"
+    override val wpHostSubtitles = "The host chooses subtitles for everyone."
+    override val wpLobbyShareHint = "Enter this code at frvnch.github.io/andromeda/watch/ or in the app. No account needed."
     override val wpLobbyStartMovieBtn = "Start Movie"
     override val wpLobbyStartEpisodeBtn = "Start Episode"
     override val wpLobbyWaitingForHostFmt = "Waiting for %s to start the show..."
@@ -2214,8 +2218,10 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val wpStartingPartyBtn = "Démarrage..."
     override val wpCreateLobbyBtn = "Créer la salle d'attente"
     override val wpCreatingLobbyBtn = "Création..."
-    override val wpLobbyBadge = "SALLE D'ATTENTE"
-    override val wpLobbyShareHint = "Partagez ce code avec vos proches — ils peuvent l'entrer dans Connexion → Rejoindre une soirée."
+    override val wpLobbyBadge = "Salle d’attente"
+    override val wpCopyLink = "Copier le lien"
+    override val wpHostSubtitles = "L’hôte choisit les sous-titres pour tout le monde."
+    override val wpLobbyShareHint = "Entrez ce code sur frvnch.github.io/andromeda/watch/ ou dans l’appli, sans compte."
     override val wpLobbyStartMovieBtn = "Démarrer le film"
     override val wpLobbyStartEpisodeBtn = "Démarrer l'épisode"
     override val wpLobbyWaitingForHostFmt = "En attente que %s lance la lecture..."

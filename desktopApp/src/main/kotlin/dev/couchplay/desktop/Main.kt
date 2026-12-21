@@ -224,7 +224,7 @@ fun main(args: Array<String>) {
                         episodeTitle = dest.episodeTitle,
                         startPositionMs = dest.startPositionMs,
                         expectedRuntimeSec = dest.expectedRuntimeSec,
-                        playerSettings = effectivePlayerSettings,
+                        playerSettings = if (watchPartySession?.isHost == false) effectivePlayerSettings.copy(preferredSubLang = "off") else effectivePlayerSettings,
                         preferredLanguage = profileState.preferences.contentLanguage,
                         simklConfig = profileState.simkl,
                         segments = playerSegments,
@@ -238,6 +238,7 @@ fun main(args: Array<String>) {
                         onWatchPartyLocalPlaybackState = { playing, posMs ->
                             controller.onWatchPartyLocalPlaybackState(playing, posMs)
                         },
+                        onWatchPartyCaption = controller::onWatchPartyCaption,
                         onWatchPartyLocalBuffering = { buf -> controller.onWatchPartyLocalBuffering(buf) },
                         onWatchPartyToggleGuestControls = { allow -> controller.toggleWatchPartyGuestControls(allow) },
                         onWatchPartyEndOrLeave = { controller.endOrLeaveWatchParty() },

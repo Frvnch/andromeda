@@ -301,6 +301,7 @@ fun AndroidMedia3Player(
     onWatchPartyMediaReady: () -> Unit = {},
     onWatchPartyUserAction: (isPlaying: Boolean, positionMs: Long, isSeek: Boolean) -> Unit = { _, _, _ -> },
     onWatchPartyLocalPlaybackState: (isPlaying: Boolean, positionMs: Long) -> Unit = { _, _ -> },
+    onWatchPartyCaption: (String) -> Unit = {},
     onWatchPartyLocalBuffering: (isBuffering: Boolean) -> Unit = {},
     onWatchPartyToggleGuestControls: (allow: Boolean) -> Unit = {},
     onWatchPartyEndOrLeave: () -> Unit = {},
@@ -423,6 +424,7 @@ fun AndroidMedia3Player(
     val latestOnWatchPartyMediaReady by rememberUpdatedState(onWatchPartyMediaReady)
     val latestOnWatchPartyUserAction by rememberUpdatedState(onWatchPartyUserAction)
     val latestOnWatchPartyLocalPlaybackState by rememberUpdatedState(onWatchPartyLocalPlaybackState)
+    val latestOnWatchPartyCaption by rememberUpdatedState(onWatchPartyCaption)
     val latestOnWatchPartyLocalBuffering by rememberUpdatedState(onWatchPartyLocalBuffering)
     val latestOnWatchPartyToggleGuestControls by rememberUpdatedState(onWatchPartyToggleGuestControls)
     val latestOnWatchPartyEndOrLeave by rememberUpdatedState(onWatchPartyEndOrLeave)
@@ -966,6 +968,9 @@ fun AndroidMedia3Player(
             }
 
             override fun onCues(cueGroup: CueGroup) {
+                if (latestWatchPartySession?.isHost == true) {
+                    latestOnWatchPartyCaption(cueGroup.cues.mapNotNull { it.text }.joinToString("\n"))
+                }
                 val style = latestPlayerSettings.subtitleStyle
                 val sv = playerViewRef?.subtitleView ?: return
                 if (!style.oneLineSubtitles && style.syncOffsetMs == 0L) return
@@ -1822,6 +1827,8 @@ fun AndroidMedia3Player(
             update = { pv ->
                 if (pv.player !== exoPlayer) pv.player = exoPlayer
                 pv.keepScreenOn = true
+                pv.subtitleView?.visibility = if (watchPartySession?.isHost == false)
+                    android.view.View.INVISIBLE else android.view.View.VISIBLE
                 pv.subtitleView?.let { applySubtitleStyle(it, playerSettings.subtitleStyle) }
             },
             modifier = Modifier.fillMaxSize(),
@@ -2117,6 +2124,18 @@ fun AndroidMedia3Player(
         )
 
         // Watch Party buffering badge visible even when HUD is auto-hidden on TV
+        watchPartySession?.takeUnless { it.isHost }?.caption?.takeIf { it.isNotBlank() }?.let { caption ->
+            Text(
+                text = caption,
+                color = Color.White,
+                fontSize = 24.sp,
+                lineHeight = 29.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 36.dp, vertical = 64.dp)
+                    .background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 8.dp),
+            )
+        }
+
         watchPartySession?.bufferingBy?.takeIf { it.isNotBlank() && !hudVisible }?.let { bufName ->
             WatchPartyBufferingBadge(
                 name = bufName,
@@ -2389,7 +2408,11 @@ fun AndroidMedia3Player(
                             HudIconCircle(
                                 icon = Icons.Rounded.Subtitles,
                                 contentDescription = strings.playerSubtitles,
-                                onClick = { openPlayerSheet(PlayerSheet.SUBTITLES) },
+                                onClick = {
+                                    if (watchPartySession?.isHost == false) {
+                                        android.widget.Toast.makeText(context, strings.wpHostSubtitles, android.widget.Toast.LENGTH_SHORT).show()
+                                    } else openPlayerSheet(PlayerSheet.SUBTITLES)
+                                },
                                 modifier = hudControlModifier(PlayerHudControlId.SUBTITLES),
                             )
                             HudIconCircle(
