@@ -85,86 +85,31 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.3.4",
-  "versionCode": 19,
-  "pub_date": "2026-12-21T20:47:11Z",
-  "notes": "[feature] Continue Watching now automatically queues the next aired episode for profiles without SIMKL and preserves your watched history if you dismiss a show\n[feature] Unified Profile menu bringing together Notifications, Settings, Feedback, avatar changes, and profile switching, with auto-read notifications and action confirmations\n[ui] Redesigned split-screen Sign In, Sign Up, and Watch Party onboarding with a smarter ANDR invite code box (accepts full pasted codes) and all 30 avatars on one screen\n[ui] Updated Home spotlight carousel with a clickable segmented progress bar and a subtle pixel-star background\n[ui] Cleaner flat buttons, switches, search fields, and dialogs styled with your accent color, removing distracting focus outlines and corner dots\n[ui] Polished Discover filter pills, square watched badges, compact Library stats & filter pills, and neutral-toned Series Graph & SIMKL cards\n[fix] Filtered out the placeholder \"Untitled War Machine Sequel\" entry from browse and search while keeping the original movie\n[feature] Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start\n[feature] Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide\n[feature] TorBox duration validation & automatic failover for downloading/wrong-length streams\n[feature] Multi-provider Live Sports with Choose Provider picker, automatic backup failover, and unified movie-style server scanner\n[feature] Major-league Live Sports filtering with English & French verified working streams only, plus International and Olympics support\n[ui] Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon\n[ui] Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, globe icon for international games, dynamic accent colors, and grayed-out upcoming games\n[ui] Full Windows cinema player redesign with Pure OLED Black surfaces, dynamic accent colors, open full-width scrub bar, and sleek floating popovers\n[fix] Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching\n[fix] Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF\n[fix] Fixed Live Sports refresh reliability, hidden 24/7 static channels, proxy fallback playback, and WAF-protected sports addon setup\n[fix] Fixed Windows player flashing the old server-search box right after finding a stream",
+  "version": "1.4.0",
+  "versionCode": 21,
+  "pub_date": "2026-12-21T23:17:45Z",
+  "silent": true,
+  "notes": "[feature] Friends can now join your Watch Party right from their web browser with just a 6-character code — no app download required\n[feature] Synchronized host-controlled subtitles in Watch Party across macOS, Windows, Android TV, and web guests\n[ui] Redesigned Watch Party waiting room with a cleaner layout, compact room code, quick invite link copying, and live connection status\n[ui] Sharper full-resolution homepage spotlight artwork on Android TV\n[fix] Fixed Watch Party guest stream playback errors so invited friends can stream reliably",
   "changes": [
     {
       "category": "feature",
-      "en": "Continue Watching now automatically queues the next aired episode for profiles without SIMKL and preserves your watched history if you dismiss a show"
+      "en": "Friends can now join your Watch Party right from their web browser with just a 6-character code — no app download required"
     },
     {
       "category": "feature",
-      "en": "Unified Profile menu bringing together Notifications, Settings, Feedback, avatar changes, and profile switching, with auto-read notifications and action confirmations"
+      "en": "Synchronized host-controlled subtitles in Watch Party across macOS, Windows, Android TV, and web guests"
     },
     {
       "category": "ui",
-      "en": "Redesigned split-screen Sign In, Sign Up, and Watch Party onboarding with a smarter ANDR invite code box (accepts full pasted codes) and all 30 avatars on one screen"
+      "en": "Redesigned Watch Party waiting room with a cleaner layout, compact room code, quick invite link copying, and live connection status"
     },
     {
       "category": "ui",
-      "en": "Updated Home spotlight carousel with a clickable segmented progress bar and a subtle pixel-star background"
-    },
-    {
-      "category": "ui",
-      "en": "Cleaner flat buttons, switches, search fields, and dialogs styled with your accent color, removing distracting focus outlines and corner dots"
-    },
-    {
-      "category": "ui",
-      "en": "Polished Discover filter pills, square watched badges, compact Library stats & filter pills, and neutral-toned Series Graph & SIMKL cards"
+      "en": "Sharper full-resolution homepage spotlight artwork on Android TV"
     },
     {
       "category": "fix",
-      "en": "Filtered out the placeholder \"Untitled War Machine Sequel\" entry from browse and search while keeping the original movie"
-    },
-    {
-      "category": "feature",
-      "en": "Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start"
-    },
-    {
-      "category": "feature",
-      "en": "Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide"
-    },
-    {
-      "category": "feature",
-      "en": "TorBox duration validation & automatic failover for downloading/wrong-length streams"
-    },
-    {
-      "category": "feature",
-      "en": "Multi-provider Live Sports with Choose Provider picker, automatic backup failover, and unified movie-style server scanner"
-    },
-    {
-      "category": "feature",
-      "en": "Major-league Live Sports filtering with English & French verified working streams only, plus International and Olympics support"
-    },
-    {
-      "category": "ui",
-      "en": "Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon"
-    },
-    {
-      "category": "ui",
-      "en": "Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, globe icon for international games, dynamic accent colors, and grayed-out upcoming games"
-    },
-    {
-      "category": "ui",
-      "en": "Full Windows cinema player redesign with Pure OLED Black surfaces, dynamic accent colors, open full-width scrub bar, and sleek floating popovers"
-    },
-    {
-      "category": "fix",
-      "en": "Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching"
-    },
-    {
-      "category": "fix",
-      "en": "Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF"
-    },
-    {
-      "category": "fix",
-      "en": "Fixed Live Sports refresh reliability, hidden 24/7 static channels, proxy fallback playback, and WAF-protected sports addon setup"
-    },
-    {
-      "category": "fix",
-      "en": "Fixed Windows player flashing the old server-search box right after finding a stream"
+      "en": "Fixed Watch Party guest stream playback errors so invited friends can stream reliably"
     }
   ],
   "platforms": {
