@@ -641,6 +641,134 @@ async function verifyWatchPartyGuestToken(
   }
 }
 
+function isHostStreamLikelyBrowserCompatible(streamUrl: string, streamTitle: string): boolean {
+  const combined = `${streamUrl} ${streamTitle}`;
+  if (/\b(4k|2160p|dv|dovi|dolby[\s.]?vision|hdr(?:10\+?)?|hevc|x265|h\.?265|remux|mkv)\b/i.test(combined)) {
+    return false;
+  }
+  return /\.mp4(\?|$)/i.test(streamUrl) || /\bmp4\b/i.test(streamTitle);
+}
+
+function scoreBrowserStreamCandidate(rawUrl: string, rawTitle: string): number {
+  const text = `${rawUrl} ${rawTitle}`;
+  // Reject cams, telesyncs, screener rips, and Dolby Vision MKV files that browsers cannot decode
+  if (/\b(cam|hdcam|ts|telesync|tc|telecine|screener|scr|r5|workprint)\b/i.test(rawTitle)) {
+    return -999;
+  }
+  const isMp4 = /\.mp4(\?|$)/i.test(rawUrl) || /\bmp4\b/i.test(rawTitle);
+  const isMkv = /\.mkv(\?|$)/i.test(rawUrl) || /\bmkv\b/i.test(rawTitle);
+  const isH264 = /\b(x264|h\.?264|avc)\b/i.test(rawTitle);
+  const isHevc = /\b(x265|h\.?265|hevc)\b/i.test(rawTitle);
+  const isDv = /\b(dv|dovi|dolby[\s.]?vision)\b/i.test(rawTitle);
+  const isHdr = /\bhdr(?:10\+?)?\b/i.test(rawTitle);
+  const isRemux = /\bremux\b/i.test(rawTitle);
+  const isAac = /\baac\b/i.test(rawTitle);
+  const hasBadAudio = /\b(dts(?:-hd)?|truehd|atmos)\b/i.test(rawTitle);
+  const hasAc3 = /\b(e?ac3|ddp\d|dd5\.?1|dd\+)\b/i.test(rawTitle);
+
+  if (isDv && !isMp4) return -999;
+  if (isRemux) return -999;
+
+  let score = 0;
+  if (isMp4) score += 110;
+  else if (isMkv) score -= 10;
+
+  if (isH264) score += 70;
+  else if (isHevc) score -= 35;
+
+  if (isAac) score += 30;
+  if (hasBadAudio) score -= 45;
+  if (hasAc3) score -= 18;
+  if (isDv) score -= 65;
+  if (isHdr) score -= 25;
+
+  if (/\b1080p\b/i.test(text)) score += 22;
+  else if (/\b720p\b/i.test(text)) score += 14;
+  else if (/\b(2160p|4k)\b/i.test(text)) score += 4;
+
+  // Prefer smaller streams that buffer quickly in web browsers
+  const gbMatch = /(\d+(?:\.\d+)?)\s*GB/i.exec(rawTitle);
+  if (gbMatch) {
+    const gb = Number(gbMatch[1]);
+    if (Number.isFinite(gb) && gb > 12) score -= 25;
+    else if (Number.isFinite(gb) && gb <= 4) score += 10;
+  }
+
+  return score;
+}
+
+async function resolveBrowserFriendlyWatchPartyStreams(
+  row: WatchPartyRow,
+  env: Env,
+  origin: string,
+  ttlMs: number
+): Promise<string[]> {
+  const imdbId = (row.imdb_id ?? "").trim();
+  if (!/^tt\d+$/i.test(imdbId)) return [];
+
+  const vault = await getVaultTorboxKey(env).catch(() => ({ apiKey: "" }));
+  const apiKey = vault.apiKey?.trim() ?? "";
+  if (!apiKey) return [];
+
+  const mediaType = row.media_type.toUpperCase() === "SERIES" ? "series" : "movie";
+  const season = Number(row.season) || 0;
+  const episode = Number(row.episode) || 0;
+  if (mediaType === "series" && (season <= 0 || episode <= 0)) return [];
+
+  const streamId = mediaType === "series" ? `${imdbId}:${season}:${episode}` : imdbId;
+  const cleanKey = encodeURIComponent(apiKey);
+  const torrentioUrl = `https://torrentio.strem.fun/sort=qualitysize|debridoptions=nodownloadlinks|torbox=${cleanKey}/stream/${mediaType}/${encodeURIComponent(streamId)}.json`;
+  const cometCfg = btoa(
+    JSON.stringify({
+      maxResultsPerResolution: 6,
+      maxSize: 0,
+      cachedOnly: true,
+      removeTrash: true,
+      resultFormat: ["all"],
+      debridServices: [{ service: "torbox", apiKey }],
+    })
+  );
+  const cometUrl = `https://comet.elfhosted.com/${cometCfg}/stream/${mediaType}/${encodeURIComponent(streamId)}.json`;
+
+  const fetchCandidates = async (endpoint: string) => {
+    try {
+      const r = await fetchWithTimeout(endpoint, { method: "GET", headers: { Accept: "application/json" } }, 4500);
+      if (!r.ok) return [] as Array<{ rawUrl: string; score: number }>;
+      const d = (await r.json()) as { streams?: Array<Record<string, unknown>> };
+      return (d.streams ?? [])
+        .filter((s) => typeof s.url === "string" && (s.url as string).startsWith("http"))
+        .map((s) => {
+          const rawUrl = String(s.url);
+          const rawTitle = `${String(s.name ?? "")} ${String(s.title ?? s.description ?? "")}`;
+          return { rawUrl, score: scoreBrowserStreamCandidate(rawUrl, rawTitle) };
+        })
+        .filter((s) => s.score > 0);
+    } catch {
+      return [] as Array<{ rawUrl: string; score: number }>;
+    }
+  };
+
+  const [torrentio, comet] = await Promise.all([fetchCandidates(torrentioUrl), fetchCandidates(cometUrl)]);
+  const seen = new Set<string>([row.stream_url]);
+  const ranked = [...comet, ...torrentio]
+    .filter((s) => {
+      if (seen.has(s.rawUrl)) return false;
+      const ssrf = isSsrfSafeHttpUrl(s.rawUrl);
+      if (!ssrf.ok || !isAllowedTorBoxHost(ssrf.parsed.hostname)) return false;
+      seen.add(s.rawUrl);
+      return true;
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5);
+
+  const signedUrls: string[] = [];
+  for (const cand of ranked) {
+    const tok = await signStreamToken({ u: cand.rawUrl, k: "torbox", ttlMs }, env.VAULT_ENCRYPTION_KEY);
+    signedUrls.push(buildProxiedStreamUrl(origin, tok));
+  }
+  return signedUrls;
+}
+
 let feedbackTableEnsured = false;
 
 async function ensureFeedbackTable(env: Env): Promise<void> {
@@ -4299,7 +4427,8 @@ export async function handleRequest(
       }
 
       await ensureWatchPartiesTable(env);
-      const body = await readJsonBody<{ roomCode?: string; guestName?: string }>(request);
+      const body = await readJsonBody<{ roomCode?: string; guestName?: string; client?: string }>(request);
+      const isWebClient = (body?.client ?? "").trim().toLowerCase() === "web";
       const roomCode = (body?.roomCode ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
       if (roomCode.length !== 6) {
         return errorResponse("Please enter a valid 6-character room code.", 400, "invalid_room_code");
@@ -4353,9 +4482,34 @@ export async function handleRequest(
       }
 
       // Sign a scoped single-stream proxy URL for guests (never exposes raw debrid keys or other catalog items)
-      const scopedStreamUrl = isGuest
+      const roomStreamUrl = isGuest
         ? `${url.origin}/v1/watch-party/${encodeURIComponent(row.room_code)}/stream?token=${encodeURIComponent(wsToken)}`
         : row.stream_url;
+
+      let scopedStreamUrl = roomStreamUrl;
+      let fallbackStreamUrls: string[] = [];
+
+      // Browser <video> cannot decode 4K Dolby Vision / HDR10 MKV streams that desktop/TV mpv plays.
+      // For web guests, resolve browser-playable MP4/H.264 streams for this exact room title from the
+      // existing TorBox vault key so the host stays in full quality while web friends can actually watch.
+      if (isGuest && isWebClient) {
+        const webCandidates = await resolveBrowserFriendlyWatchPartyStreams(
+          row,
+          env,
+          url.origin,
+          Math.max(60_000, row.expires_at - now)
+        );
+        if (webCandidates.length > 0) {
+          const hostLooksBrowserReady = isHostStreamLikelyBrowserCompatible(row.stream_url, row.stream_title);
+          if (hostLooksBrowserReady) {
+            scopedStreamUrl = roomStreamUrl;
+            fallbackStreamUrls = webCandidates;
+          } else {
+            scopedStreamUrl = webCandidates[0];
+            fallbackStreamUrls = [...webCandidates.slice(1), roomStreamUrl];
+          }
+        }
+      }
 
       // Fetch live authoritative playback snapshot from Durable Object so late joiners land at exact room time
       let livePhase: "lobby" | "playing" = "playing";
@@ -4428,6 +4582,7 @@ export async function handleRequest(
         posterUrl: row.poster_url,
         backdropUrl: row.backdrop_url,
         streamUrl: scopedStreamUrl,
+        fallbackStreamUrls,
         streamTitle: row.stream_title,
         allowGuestControls: liveAllowGuestControls,
         allowAccountMembers: Boolean(row.allow_account_members),

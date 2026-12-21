@@ -730,6 +730,15 @@ class CouchPlayController(
                 delay(5_000L)
                 // Always run a fresh cache-busted startup check on macOS, Windows & Android TV
                 checkForUpdates(manual = false, bypassThrottle = true)
+                // Keep checking periodically while idle on browse screens so long-running TV sessions
+                // still surface new releases without needing a fresh app restart.
+                while (true) {
+                    delay(30 * 60_000L)
+                    val dest = _destination.value
+                    if (dest !is AppDestination.Player && dest !is AppDestination.Trailer) {
+                        checkForUpdates(manual = false, bypassThrottle = true)
+                    }
+                }
             }
         }
     }
@@ -6575,6 +6584,18 @@ class CouchPlayController(
         watchPartyMediaReady = false
         watchPartyLastPosMs = startPositionMs.coerceAtLeast(0L)
         watchPartyLastPlaying = true
+        val expectedRuntimeMin = if (lobby.season > 0 && lobby.episode > 0) {
+            lobby.detail?.seasons
+                ?.firstOrNull { it.number == lobby.season }
+                ?.episodes
+                ?.firstOrNull { it.episode == lobby.episode }
+                ?.runtimeMinutes
+                ?: lobby.detail?.item?.runtimeMinutes
+                ?: lobby.item.runtimeMinutes
+        } else {
+            lobby.detail?.item?.runtimeMinutes ?: lobby.item.runtimeMinutes
+        }
+        val expectedRuntimeSec = expectedRuntimeMin?.takeIf { it > 0 }?.times(60)
         _destination.value = AppDestination.Player(
             item = lobby.item,
             detail = lobby.detail,
@@ -6585,6 +6606,7 @@ class CouchPlayController(
             episode = lobby.episode,
             episodeTitle = lobby.episodeTitle,
             startPositionMs = startPositionMs.coerceAtLeast(0L),
+            expectedRuntimeSec = expectedRuntimeSec,
         )
         ensureCastMembersForActivePlayer(lobby.item, lobby.detail)
     }
@@ -7483,6 +7505,25 @@ class CouchPlayController(
 
     private var silentUpdateStageJob: Job? = null
     private var silentStagedVersionCode: Int = 0
+    private var lastForegroundUpdateCheckMs: Long = 0L
+
+    /**
+     * Triggered when Android TV (or Desktop) returns to the foreground after being backgrounded
+     * (e.g., pressing Home on the Android TV remote and reopening Andromeda). Immediately checks
+     * for app updates without requiring a cold restart, while never interrupting active playback
+     * or an in-progress install/permission round-trip.
+     */
+    fun onAppReturnedToForeground() {
+        if (platformUpdater === NoOpPlatformAppUpdater) return
+        val dest = _destination.value
+        if (dest is AppDestination.Player || dest is AppDestination.Trailer) return
+        val ui = _updateUi.value
+        if (ui.modalVisible || ui.checking || ui.isBusy) return
+        val now = currentTimeMillis()
+        if (now - lastForegroundUpdateCheckMs < 30_000L) return
+        lastForegroundUpdateCheckMs = now
+        checkForUpdates(manual = false, bypassThrottle = true)
+    }
 
     fun checkForUpdates(manual: Boolean = false, bypassThrottle: Boolean = false) {
         if (platformUpdater === NoOpPlatformAppUpdater) return

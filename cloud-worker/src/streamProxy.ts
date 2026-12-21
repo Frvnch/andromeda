@@ -207,7 +207,41 @@ function isHlsPlaylist(url: string, contentType: string): boolean {
   }
 }
 
-export function inferMediaContentType(upstreamUrl: string, rawContentType: string | null): string {
+function extractFilenameFromContentDisposition(header: string | null | undefined): string {
+  if (!header) return "";
+  const extMatch = /filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;\r\n]+)/i.exec(header);
+  if (extMatch?.[1]) {
+    const raw = extMatch[1].trim().replace(/^["']|["']$/g, "");
+    try {
+      return decodeURIComponent(raw).toLowerCase();
+    } catch {
+      return raw.toLowerCase();
+    }
+  }
+  const plainMatch = /filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\r\n]+)/i.exec(header);
+  return (plainMatch?.[1] || plainMatch?.[2] || "").trim().replace(/^["']|["']$/g, "").toLowerCase();
+}
+
+function inferContentTypeFromPathLike(pathLike: string): string | null {
+  const lower = pathLike.toLowerCase();
+  if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+  if (lower.endsWith(".mkv")) return "video/x-matroska";
+  if (lower.endsWith(".webm")) return "video/webm";
+  if (lower.endsWith(".mov")) return "video/quicktime";
+  if (lower.endsWith(".ts") || lower.endsWith(".m2ts")) return "video/mp2t";
+  if (lower.endsWith(".avi")) return "video/x-msvideo";
+  if (lower.endsWith(".m3u8") || lower.endsWith(".m3u")) return "application/vnd.apple.mpegurl; charset=utf-8";
+  if (lower.endsWith(".mpd")) return "application/dash+xml";
+  if (lower.endsWith(".vtt")) return "text/vtt; charset=utf-8";
+  if (lower.endsWith(".srt")) return "application/x-subrip; charset=utf-8";
+  return null;
+}
+
+export function inferMediaContentType(
+  upstreamUrl: string,
+  rawContentType: string | null,
+  contentDisposition?: string | null
+): string {
   const normalized = (rawContentType ?? "").trim();
   const lower = normalized.toLowerCase();
   const isGenericBinary =
@@ -220,18 +254,16 @@ export function inferMediaContentType(upstreamUrl: string, rawContentType: strin
     return normalized;
   }
 
+  const dispositionFile = extractFilenameFromContentDisposition(contentDisposition);
+  if (dispositionFile) {
+    const fromDisposition = inferContentTypeFromPathLike(dispositionFile);
+    if (fromDisposition) return fromDisposition;
+  }
+
   try {
     const pathname = new URL(upstreamUrl).pathname.toLowerCase();
-    if (pathname.endsWith(".mp4") || pathname.endsWith(".m4v")) return "video/mp4";
-    if (pathname.endsWith(".mkv")) return "video/x-matroska";
-    if (pathname.endsWith(".webm")) return "video/webm";
-    if (pathname.endsWith(".mov")) return "video/quicktime";
-    if (pathname.endsWith(".ts") || pathname.endsWith(".m2ts")) return "video/mp2t";
-    if (pathname.endsWith(".avi")) return "video/x-msvideo";
-    if (pathname.endsWith(".m3u8") || pathname.endsWith(".m3u")) return "application/vnd.apple.mpegurl; charset=utf-8";
-    if (pathname.endsWith(".mpd")) return "application/dash+xml";
-    if (pathname.endsWith(".vtt")) return "text/vtt; charset=utf-8";
-    if (pathname.endsWith(".srt")) return "application/x-subrip; charset=utf-8";
+    const fromPath = inferContentTypeFromPathLike(pathname);
+    if (fromPath) return fromPath;
   } catch {
     // Fall back to video/mp4 if URL cannot be parsed
   }
@@ -395,7 +427,11 @@ export async function handleProxiedStreamRequest(
   }
 
   const finalUpstreamUrl = upstream.url || verified.u;
-  const contentType = inferMediaContentType(finalUpstreamUrl, upstream.headers.get("Content-Type"));
+  const contentType = inferMediaContentType(
+    finalUpstreamUrl,
+    upstream.headers.get("Content-Type"),
+    upstream.headers.get("Content-Disposition")
+  );
 
   // Rewrite HLS .m3u8 playlists so segments & sub-manifests route through the proxy too
   if (request.method === "GET" && upstream.ok && isHlsPlaylist(finalUpstreamUrl, contentType)) {

@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var controller: CouchPlayController
     private lateinit var companionServer: TvCompanionServer
     private lateinit var androidUpdater: AndroidAppUpdater
+    private var wasBackgrounded: Boolean = false
 
     private fun detectAndroidPlatform(): PlatformConfig {
         val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -286,6 +287,21 @@ class MainActivity : ComponentActivity() {
         }
         // Solid black window background ensures SurfaceView video hole-punching renders cleanly on Android TV
         window.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (wasBackgrounded) {
+            wasBackgrounded = false
+            if (::controller.isInitialized) {
+                controller.onAppReturnedToForeground()
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        wasBackgrounded = true
     }
 
     override fun onResume() {

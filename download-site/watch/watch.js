@@ -21,10 +21,12 @@ const labels = {
   people: ["In the room", "Dans la salle"], joined: ["joined", "a rejoint la salle"],
   hosted: ["Hosted by", "Séance de"], you: ["You", "Vous"],
   waiting: ["Waiting for the host to start", "En attente du lancement par l’hôte"],
+  loading: ["Loading video…", "Chargement de la vidéo…"],
+  switching: ["Trying another stream…", "Essai d’un autre flux…"],
   paused: ["Paused", "En pause"], playing: ["Following the host", "Lecture synchronisée avec l’hôte"],
   buffering: ["Buffering", "Mise en mémoire tampon"], connect: ["Connecting…", "Connexion…"],
   reconnect: ["Reconnecting…", "Reconnexion…"], start: ["Tap to watch", "Appuyez pour regarder"],
-  unsupported: ["Playback failed. Retry or ask the host for a browser-compatible source such as H.264/AAC MP4.", "Lecture impossible. Réessayez ou demandez une source compatible comme un MP4 H.264/AAC."],
+  unsupported: ["This browser couldn’t play this movie’s video format. Retry, or join using the Andromeda app.", "Ce navigateur ne peut pas lire ce format vidéo. Réessayez ou rejoignez via l’application Andromeda."],
   retry: ["Retry", "Réessayer"], mute: ["Mute", "Couper le son"], sound: ["Unmute", "Activer le son"],
   full: ["Full screen", "Plein écran"], exit: ["Exit full screen", "Quitter le plein écran"]
 };
@@ -70,14 +72,18 @@ function render() {
   el("chat").querySelector("button").disabled = !s.ready;
   el("sound").textContent = t(video.muted ? "sound" : "mute");
   el("full").textContent = t(document.fullscreenElement || screenBox.classList.contains("expanded") ? "exit" : "full");
-  el("controls").hidden = !s.loaded || !!video.error || s.blocked;
-  el("caption").textContent = s.ready && s.loaded && !video.error && !s.blocked ? s.caption : "";
+  el("controls").hidden = !s.hasVideo || s.failed || s.blocked;
+  el("caption").textContent = s.ready && s.hasVideo && !s.failed && !s.blocked ? s.caption : "";
   const state = !s.ready ? (s.retries ? "reconnect" : "connect") :
-    s.phase === "lobby" ? "waiting" : s.buffering ? "buffering" : s.isPlaying ? "playing" : "paused";
-  el("status").textContent = video.error ? t("unsupported") : t(state);
+    s.phase === "lobby" ? "waiting" :
+    s.failed ? "unsupported" :
+    !s.hasVideo ? (s.sourceIndex > 0 ? "switching" : "loading") :
+    s.buffering ? "buffering" : s.isPlaying ? "playing" : "paused";
+  el("status").textContent = t(state);
   if (!s.ready || s.phase === "lobby") overlay(state);
-  else if (video.error) overlay("", "retry");
+  else if (s.failed) overlay("unsupported", "retry");
   else if (s.blocked) overlay("", "start");
+  else if (!s.hasVideo) overlay(state);
   else overlay("");
 }
 
@@ -96,6 +102,7 @@ function leave(reason = "") {
   const s = session;
   session = null;
   clearTimeout(s?.retry);
+  clearTimeout(s?.loadTimer);
   clearInterval(s?.timer);
   s?.socket?.close();
   video.pause();
@@ -112,13 +119,51 @@ function leave(reason = "") {
   el("code").focus();
 }
 
+function armSourceWatchdog(s, ms) {
+  clearTimeout(s.loadTimer);
+  s.loadTimer = setTimeout(() => {
+    if (session !== s || s.hasVideo || s.failed || s.phase !== "playing") return;
+    tryNextSource(s);
+  }, ms);
+}
+
+function loadCurrentSource(s) {
+  const src = s.sources[s.sourceIndex];
+  if (!src) {
+    s.failed = true;
+    clearTimeout(s.loadTimer);
+    render();
+    return;
+  }
+  s.loaded = true;
+  s.hasVideo = false;
+  s.failed = false;
+  video.src = src;
+  video.load();
+  armSourceWatchdog(s, 12000);
+  render();
+}
+
+function tryNextSource(s) {
+  if (session !== s || s.failed) return;
+  clearTimeout(s.loadTimer);
+  if (s.sourceIndex + 1 < s.sources.length) {
+    s.sourceIndex += 1;
+    loadCurrentSource(s);
+    follow(true);
+  } else {
+    s.failed = true;
+    video.pause();
+    render();
+  }
+}
+
 // Room snapshots already project position to serverNowMs. Advance only by local elapsed time.
 function follow(force = false) {
   const s = session;
-  if (!s?.ready || s.phase !== "playing" || video.error) return;
+  if (!s?.ready || s.phase !== "playing" || s.failed) return;
   if (!s.loaded) {
-    s.loaded = true;
-    video.src = s.streamUrl;
+    loadCurrentSource(s);
   }
   const target = s.position + (s.isPlaying ? (performance.now() - s.received) * s.rate / 1000 : 0);
   if (video.readyState && Math.abs(target - video.currentTime) > (force ? 0.15 : 1.25)) {
@@ -129,6 +174,7 @@ function follow(force = false) {
   else if (video.paused && !s.blocked && !video.ended) {
     video.play().catch(error => {
       if (s !== session || error.name === "AbortError") return;
+      if (error.name === "NotSupportedError") return tryNextSource(s);
       s.blocked = true;
       render();
     });
@@ -211,7 +257,11 @@ el("join").onsubmit = async event => {
   try {
     const response = await fetch(api + "/join", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({roomCode, guestName: name || (language === "fr" ? "Invité " : "Guest ") + Math.floor(1000 + Math.random() * 9000)}),
+      body: JSON.stringify({
+        roomCode,
+        client: "web",
+        guestName: name || (language === "fr" ? "Invité " : "Guest ") + Math.floor(1000 + Math.random() * 9000)
+      }),
       signal: AbortSignal.timeout(15000)
     });
     if (!response.ok) {
@@ -220,7 +270,12 @@ el("join").onsubmit = async event => {
     }
     const data = await response.json();
     if (!data.isGuest || !data.wsToken || !data.streamUrl) throw Error();
-    const s = session = {...data, ready:false, participants:[], retries:0, caption:"", loaded:false, blocked:false};
+    const sources = [data.streamUrl, ...(Array.isArray(data.fallbackStreamUrls) ? data.fallbackStreamUrls : [])]
+      .filter((u, i, arr) => typeof u === "string" && u && arr.indexOf(u) === i);
+    const s = session = {
+      ...data, sources, sourceIndex: 0, ready: false, participants: [], retries: 0,
+      caption: "", loaded: false, hasVideo: false, failed: false, blocked: false, loadTimer: null
+    };
     el("entry").hidden = true;
     el("room").hidden = false;
     connect(s);
@@ -245,8 +300,17 @@ el("chat").onsubmit = event => {
 };
 el("leave").onclick = () => leave();
 el("action").onclick = () => {
-  if (video.error) video.load();
-  session.blocked = false;
+  const s = session;
+  if (!s) return;
+  if (s.failed) {
+    s.sourceIndex = 0;
+    s.failed = false;
+    s.blocked = false;
+    loadCurrentSource(s);
+    follow(true);
+    return;
+  }
+  s.blocked = false;
   follow(true);
   render();
 };
@@ -264,7 +328,25 @@ document.onfullscreenchange = render;
 document.onvisibilitychange = () => {
   if (!document.hidden && session?.ready) session.socket.send(JSON.stringify({type:"request_state"}));
 };
-video.onloadedmetadata = () => follow(true);
-video.onerror = render;
+function checkVideoFrame() {
+  const s = session;
+  if (!s) return;
+  if (video.videoWidth > 0 && video.videoHeight > 0) {
+    s.hasVideo = true;
+    clearTimeout(s.loadTimer);
+    render();
+  }
+}
+video.onloadedmetadata = () => {
+  const s = session;
+  if (!s) return;
+  checkVideoFrame();
+  if (!s.hasVideo) armSourceWatchdog(s, 3000);
+  follow(true);
+};
+video.onloadeddata = () => { checkVideoFrame(); follow(true); };
+video.oncanplay = checkVideoFrame;
+video.onplaying = checkVideoFrame;
+video.onerror = () => { if (session) tryNextSource(session); };
 window.addEventListener("pagehide", () => { if (session) leave(); });
 translate();

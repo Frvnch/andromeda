@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { encryptSecret } from "../src/crypto";
 import { handleRequest, type Env } from "../src/index";
 import { WatchPartyRoom } from "../src/watchPartyRoom";
 
@@ -66,5 +67,93 @@ it("lets an anonymous guest seek through the room stream without exposing the so
     expect(upstream).toHaveBeenCalledTimes(1);
   } finally {
     upstream.mockRestore();
+  }
+});
+
+it("infers video/x-matroska from Content-Disposition when upstream returns application/octet-stream", async () => {
+  const row = {
+    room_code: "MKV123", host_name: "Host", media_type: "MOVIE", title: "Movie",
+    stream_url: "https://nexus-404.ecan.tb-cdn.io/dld/uuid-without-ext?token=abc",
+    expires_at: Date.now() + 60000, ended_at: null,
+  };
+  const env = {
+    VAULT_ENCRYPTION_KEY: "watch-party-test",
+    DB: { prepare: () => ({ run: async () => ({}), bind: () => ({ first: async () => row }) }) },
+  } as unknown as Env;
+  const join = await handleRequest(new Request("https://cloud.test/v1/watch-party/join", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode: row.room_code, guestName: "Guest" }),
+  }), env);
+  const data = await join.json<{ streamUrl: string }>();
+  const upstream = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("mkvbytes", {
+    status: 206,
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": 'attachment; filename="Movie.2026.2160P.DV.HDR10.mkv"',
+      "Content-Range": "bytes 0-7/8",
+    },
+  }));
+  try {
+    const stream = await handleRequest(new Request(data.streamUrl, { headers: { Range: "bytes=0-7" } }), env);
+    expect(stream.status).toBe(206);
+    expect(stream.headers.get("Content-Type")).toBe("video/x-matroska");
+  } finally {
+    upstream.mockRestore();
+  }
+});
+
+it("gives web Watch Party guests a browser-friendly MP4 stream ahead of a 4K MKV host stream", async () => {
+  const row = {
+    room_code: "WEB4K1", host_name: "Host", media_type: "MOVIE", imdb_id: "tt37510326",
+    season: 0, episode: 0, title: "The Social Reckoning", stream_title: "TorBox Cloud · 4K",
+    stream_url: "https://nexus-404.ecan.tb-cdn.io/dld/host-4k-dv-mkv",
+    expires_at: Date.now() + 60000, ended_at: null,
+  };
+  const mp4Url = "https://cdn.torbox.app/social-reckoning-1080p-x264-aac.mp4";
+  const encryptedKey = await encryptSecret("tb-test-key", "watch-party-test");
+  const env = {
+    VAULT_ENCRYPTION_KEY: "watch-party-test",
+    DB: {
+      prepare: (sql: string) => ({
+        run: async () => ({}),
+        bind: () => ({
+          first: async () => {
+            if (sql.includes("FROM app_vault")) return { key: "torbox_api_key", encrypted_value: encryptedKey, updated_at: 1 };
+            if (sql.includes("FROM watch_parties")) return row;
+            return null;
+          },
+          all: async () => ({ results: [] }),
+        }),
+        first: async () => (sql.includes("FROM app_vault") ? { key: "torbox_api_key", encrypted_value: encryptedKey, updated_at: 1 } : null),
+      }),
+    },
+  } as unknown as Env;
+
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("torrentio.strem.fun") || url.includes("comet.elfhosted.com")) {
+      return new Response(JSON.stringify({
+        streams: [
+          { name: "TorBox 4K", title: "Movie.2160p.DV.HDR10.HEVC.mkv", url: "https://cdn.torbox.app/dv.mkv" },
+          { name: "TorBox 1080p", title: "Movie.1080p.WEB-DL.x264.AAC.mp4", url: mp4Url },
+        ],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("mp4data", { status: 206, headers: { "Content-Type": "video/mp4", "Content-Range": "bytes 0-6/7" } });
+  });
+
+  try {
+    const join = await handleRequest(new Request("https://cloud.test/v1/watch-party/join", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomCode: row.room_code, guestName: "WebFriend", client: "web" }),
+    }), env);
+    expect(join.status).toBe(200);
+    const data = await join.json<{ streamUrl: string; fallbackStreamUrls: string[] }>();
+    expect(data.streamUrl).toContain("/v1/stream/proxy?token=");
+    expect(data.fallbackStreamUrls.some((u) => u.includes("/v1/watch-party/WEB4K1/stream"))).toBe(true);
+    expect(JSON.stringify(data)).not.toContain("tb-test-key");
+    expect(JSON.stringify(data)).not.toContain(mp4Url);
+  } finally {
+    fetchMock.mockRestore();
   }
 });
