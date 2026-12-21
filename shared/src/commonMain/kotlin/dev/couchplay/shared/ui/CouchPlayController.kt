@@ -63,6 +63,7 @@ import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.HiddenCatalogRegistry
 import dev.couchplay.shared.model.isHiddenCatalogPlaceholder
 import dev.couchplay.shared.model.MediaSegment
 import dev.couchplay.shared.model.MediaType
@@ -709,6 +710,7 @@ class CouchPlayController(
 
     init {
         simklManager.onStateChanged = { scheduleCloudBackup() }
+        refreshHiddenCatalogTitles()
         if (!requiresAuthenticationGate()) {
             refreshHome()
             if (isCurrentProfileAdminCapable() &&
@@ -4776,10 +4778,12 @@ class CouchPlayController(
                 pendingRequests = res.pendingRequests,
                 users = res.users,
                 announcements = res.announcements,
+                hiddenTitles = res.hiddenTitles,
                 feedbackUnreadCount = res.feedbackUnreadCount,
                 feedbackOpenCount = res.feedbackOpenCount,
                 errorMessage = "",
             )
+            HiddenCatalogRegistry.updateDynamicRules(res.hiddenTitles)
             _streamRoutingMode.value = res.streamRoutingMode
             _runtimeSportsAddons.value = res.sportsAddons.filter { it.enabled }
         }
@@ -5945,6 +5949,71 @@ class CouchPlayController(
         }
     }
 
+    fun refreshHiddenCatalogTitles() {
+        val baseUrl = store.cloudBaseUrl.value
+        if (baseUrl.isBlank()) return
+        scope.launch {
+            val rules = runCatching { cloudClient.fetchHiddenCatalogTitles(baseUrl) }.getOrDefault(emptyList())
+            if (rules.isNotEmpty()) {
+                HiddenCatalogRegistry.updateDynamicRules(rules)
+            }
+        }
+    }
+
+    fun adminAddHiddenTitle(titleInput: String, idInput: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        val cleanTitle = titleInput.trim()
+        val cleanId = idInput.trim()
+        val imdbId = if (cleanId.startsWith("tt", ignoreCase = true)) cleanId.lowercase() else ""
+        val tmdbId = if (imdbId.isEmpty()) cleanId.removePrefix("tmdb:").filter { it.isDigit() } else ""
+        if (cleanTitle.isEmpty() && tmdbId.isEmpty() && imdbId.isEmpty()) return
+
+        _adminUi.value = _adminUi.value.copy(hiddenTitlesLoading = true, errorMessage = "", statusMessage = "")
+        scope.launch {
+            val (ok, payload) = cloudClient.adminCreateHiddenCatalogTitle(
+                rawBaseUrl = baseUrl,
+                adminToken = adminToken,
+                title = cleanTitle,
+                tmdbId = tmdbId,
+                imdbId = imdbId,
+            )
+            val (rule, err) = payload
+            if (!ok || rule == null) {
+                _adminUi.value = _adminUi.value.copy(
+                    hiddenTitlesLoading = false,
+                    errorMessage = err.ifBlank { "Failed to hide title." },
+                )
+                return@launch
+            }
+            val updated = listOf(rule) + _adminUi.value.hiddenTitles.filterNot { it.id == rule.id }
+            HiddenCatalogRegistry.updateDynamicRules(updated)
+            _adminUi.value = _adminUi.value.copy(
+                hiddenTitlesLoading = false,
+                hiddenTitles = updated,
+                statusMessage = if (isUiFrench()) "Titre masqué pour tous les utilisateurs." else "Title hidden across all users.",
+                errorMessage = "",
+            )
+        }
+    }
+
+    fun adminDeleteHiddenTitle(ruleId: String) {
+        if (!isCurrentProfileAdminCapable()) return
+        val baseUrl = store.cloudBaseUrl.value
+        val adminToken = secretStore.getSecret(KEY_ADMIN_TOKEN)
+        scope.launch {
+            val res = cloudClient.adminDeleteHiddenCatalogTitle(baseUrl, adminToken, ruleId)
+            if (!res.success) {
+                _adminUi.value = _adminUi.value.copy(errorMessage = res.error)
+                return@launch
+            }
+            val updated = _adminUi.value.hiddenTitles.filterNot { it.id == ruleId }
+            HiddenCatalogRegistry.updateDynamicRules(updated)
+            _adminUi.value = _adminUi.value.copy(hiddenTitles = updated)
+        }
+    }
+
     fun updatePlayerSettings(settings: PlayerSettings) {
         scope.launch {
             store.updatePlayerSettings(settings)
@@ -6251,10 +6320,12 @@ class CouchPlayController(
     fun syncSimklWatching() {
         scope.launch {
             val count = simklManager.syncWatchingNow(forceRefreshUpcoming = true)
+            val todayIso = dev.couchplay.shared.platform.localDateIsoToday()
+            val releasedAlertCount = filterReleasedSimklAlerts(simklReleaseNotifications.value, todayIso).size
             _statusBanner.value = if (isUiFrench()) {
-                "Simkl synchronisé ($count en cours · ${simklReleaseNotifications.value.size} alertes de sorties)"
+                "Simkl synchronisé ($count en cours · $releasedAlertCount alertes de sorties)"
             } else {
-                "Synced Simkl ($count watching · ${simklReleaseNotifications.value.size} release alerts)"
+                "Synced Simkl ($count watching · $releasedAlertCount release alerts)"
             }
         }
     }
@@ -7050,8 +7121,10 @@ class CouchPlayController(
             val isFr = isUiFrench()
             val combined = LinkedHashMap<String, AppNotificationItem>()
 
-            // 1. New Episodes (TV) & New Film Releases (Movies) — strictly from Simkl / currently watching
-            simklReleaseNotifications.value.forEach { rel ->
+            val todayIso = dev.couchplay.shared.platform.localDateIsoToday()
+
+            // 1. New Episodes (TV) & New Film Releases (Movies) — strictly already-released items (never future dates)
+            filterReleasedSimklAlerts(simklReleaseNotifications.value, todayIso).forEach { rel ->
                 val isMovie = rel.mediaItem.type == MediaType.MOVIE
                 combined[rel.id] = AppNotificationItem(
                     id = rel.id,
@@ -7063,15 +7136,11 @@ class CouchPlayController(
                     title = rel.title,
                     subtitle = rel.subtitle,
                     body = rel.airDateLabel,
-                    badgeLabel = if (rel.isReleased) {
-                        if (isFr) "DISPO" else "OUT"
-                    } else {
-                        if (isFr) "BIENTÔT" else "SOON"
-                    },
+                    badgeLabel = if (isFr) "DISPO" else "OUT",
                     posterUrl = rel.mediaItem.backdropUrl ?: rel.mediaItem.posterUrl,
                     mediaItem = rel.mediaItem,
                     createdAtMs = now,
-                    isReleased = rel.isReleased,
+                    isReleased = true,
                 )
             }
 
@@ -7081,7 +7150,6 @@ class CouchPlayController(
             }
 
             // 3. New Film Releases — strictly from Simkl Plan-to-Watch / currently watching movies
-            val todayIso = dev.couchplay.shared.platform.localDateIsoToday()
             val simklMovies = simklPlanToWatch.value.movies
                 .filter { it.type == MediaType.MOVIE && !it.isUnreleased }
                 .distinctBy { it.canonicalKey() }
@@ -7841,4 +7909,16 @@ class CouchPlayController(
         updateInstallJob?.cancel()
         scope.cancel()
     }
+}
+
+/**
+ * Keeps only already-aired / released-today Simkl alerts for the Notification Center inbox.
+ * Upcoming future episodes (e.g. airing next month) remain available in the Library's Upcoming view
+ * without firing premature "New episode" notifications.
+ */
+internal fun filterReleasedSimklAlerts(
+    notifications: List<SimklReleaseNotification>,
+    todayIso: String,
+): List<SimklReleaseNotification> = notifications.filter { rel ->
+    rel.isReleased && (rel.airDateIso.length != 10 || rel.airDateIso <= todayIso)
 }

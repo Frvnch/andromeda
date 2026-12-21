@@ -140,3 +140,16 @@ CREATE INDEX IF NOT EXISTS idx_feedback_reports_status_read
 
 CREATE INDEX IF NOT EXISTS idx_feedback_reports_user_created
     ON feedback_reports(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS hidden_catalog_titles (
+    id TEXT PRIMARY KEY,
+    tmdb_id TEXT NOT NULL DEFAULT '',
+    imdb_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    media_type TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_hidden_catalog_titles_created
+    ON hidden_catalog_titles(created_at DESC);

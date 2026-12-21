@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsHockey
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -219,6 +220,8 @@ fun SettingsScreen(
     onAdminSetUserCanHostWatchParty: (userId: String, canHost: Boolean) -> Unit = { _, _ -> },
     onAdminSendAnnouncement: (title: String, message: String) -> Unit = { _, _ -> },
     onAdminDeleteAnnouncement: (announcementId: String) -> Unit = {},
+    onAdminAddHiddenTitle: (title: String, idInput: String) -> Unit = { _, _ -> },
+    onAdminDeleteHiddenTitle: (ruleId: String) -> Unit = {},
     onAdminGenerateNewCode: (userId: String, username: String) -> Unit = { _, _ -> },
     onAdminSetUserRevoked: (userId: String, revoked: Boolean) -> Unit = { _, _ -> },
     onAdminDeleteUser: (userId: String, username: String) -> Unit = { _, _ -> },
@@ -285,9 +288,11 @@ fun SettingsScreen(
     var usernameStatusMsg by remember { mutableStateOf<String?>(null) }
     var usernameIsError by remember { mutableStateOf(false) }
 
-    // Admin announcement form state
+    // Admin announcement & hidden titles form state
     var adminAnnTitleDraft by remember { mutableStateOf("") }
     var adminAnnMessageDraft by remember { mutableStateOf("") }
+    var adminHiddenTitleDraft by remember { mutableStateOf("") }
+    var adminHiddenIdDraft by remember { mutableStateOf("") }
 
     var adminSubTab by remember(initialCategoryKey, canAccessAdmin) {
         mutableStateOf(
@@ -1881,6 +1886,113 @@ fun SettingsScreen(
                                                                 label = strings.adminDeleteBtn,
                                                                 compact = true,
                                                                 onClick = { onAdminDeleteAnnouncement(ann.id) },
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        item(key = "admin_hidden_titles") {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
+                                                    .padding(20.dp),
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(Icons.Rounded.VisibilityOff, null, tint = accent.primary, modifier = Modifier.size(20.dp))
+                                                    Text(
+                                                        text = strings.adminHiddenTitlesTitle,
+                                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = Color.White,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = strings.adminHiddenTitlesSubtitle,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = CouchColors.TextSecondary,
+                                                )
+                                                TvTextField(
+                                                    value = adminHiddenTitleDraft,
+                                                    onValueChange = { adminHiddenTitleDraft = it },
+                                                    placeholder = strings.adminHiddenTitlePlaceholder,
+                                                )
+                                                TvTextField(
+                                                    value = adminHiddenIdDraft,
+                                                    onValueChange = { adminHiddenIdDraft = it },
+                                                    placeholder = strings.adminHiddenTmdbPlaceholder,
+                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.End,
+                                                ) {
+                                                    TvActionButton(
+                                                        label = strings.adminHiddenAddBtn,
+                                                        leadingIcon = Icons.Rounded.VisibilityOff,
+                                                        primary = true,
+                                                        compact = true,
+                                                        onClick = {
+                                                            val t = adminHiddenTitleDraft.trim()
+                                                            val id = adminHiddenIdDraft.trim()
+                                                            if ((t.isNotBlank() || id.isNotBlank()) && !adminUi.hiddenTitlesLoading) {
+                                                                onAdminAddHiddenTitle(t, id)
+                                                                adminHiddenTitleDraft = ""
+                                                                adminHiddenIdDraft = ""
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                                if (adminUi.hiddenTitles.isEmpty()) {
+                                                    Text(
+                                                        text = strings.adminHiddenTitlesEmpty,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = CouchColors.TextMuted,
+                                                    )
+                                                } else {
+                                                    adminUi.hiddenTitles.forEach { rule ->
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(12.dp))
+                                                                .background(CouchColors.BgDeep)
+                                                                .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(12.dp))
+                                                                .padding(14.dp),
+                                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(
+                                                                modifier = Modifier.weight(1f),
+                                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = rule.title.ifBlank {
+                                                                        rule.imdbId.ifBlank { "TMDB ${rule.tmdbId}" }
+                                                                    },
+                                                                    color = Color.White,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    fontSize = 14.sp,
+                                                                )
+                                                                val meta = listOfNotNull(
+                                                                    rule.tmdbId.takeIf { it.isNotBlank() }?.let { "TMDB $it" },
+                                                                    rule.imdbId.takeIf { it.isNotBlank() },
+                                                                ).joinToString(" · ")
+                                                                if (meta.isNotBlank()) {
+                                                                    Text(
+                                                                        text = meta,
+                                                                        color = CouchColors.TextMuted,
+                                                                        fontSize = 11.5.sp,
+                                                                    )
+                                                                }
+                                                            }
+                                                            TvActionButton(
+                                                                label = strings.adminDeleteBtn,
+                                                                compact = true,
+                                                                onClick = { onAdminDeleteHiddenTitle(rule.id) },
                                                             )
                                                         }
                                                     }

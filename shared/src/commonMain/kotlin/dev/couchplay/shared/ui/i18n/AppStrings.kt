@@ -638,6 +638,12 @@ interface AppStrings {
     val adminAnnouncementMessagePlaceholder: String
     val adminAnnouncementSendBtn: String
     val adminAnnouncementsEmpty: String
+    val adminHiddenTitlesTitle: String
+    val adminHiddenTitlesSubtitle: String
+    val adminHiddenTitlePlaceholder: String
+    val adminHiddenTmdbPlaceholder: String
+    val adminHiddenAddBtn: String
+    val adminHiddenTitlesEmpty: String
     val loginTabSignIn: String
     val loginTabJoinWatchParty: String
     val wpGuestBadge: String
@@ -1417,6 +1423,12 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val adminAnnouncementMessagePlaceholder = "Write your message for friends and family..."
     override val adminAnnouncementSendBtn = "Send Notification"
     override val adminAnnouncementsEmpty = "No active announcements yet."
+    override val adminHiddenTitlesTitle = "Hidden Catalog Titles"
+    override val adminHiddenTitlesSubtitle = "Hide unwanted or unreleased movies and shows across all users instantly without an app update."
+    override val adminHiddenTitlePlaceholder = "Exact title to hide (e.g. Helldivers)"
+    override val adminHiddenTmdbPlaceholder = "Optional TMDB or IMDb ID (e.g. 1707175 or tt1234567)"
+    override val adminHiddenAddBtn = "Hide Title"
+    override val adminHiddenTitlesEmpty = "No custom hidden titles yet."
     override val loginTabSignIn = "Sign In"
     override val loginTabJoinWatchParty = "Join a Watch Party"
     override val wpGuestBadge = "One-time guest access • No account needed"
@@ -2178,6 +2190,12 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val adminAnnouncementMessagePlaceholder = "Écrivez votre message pour vos proches..."
     override val adminAnnouncementSendBtn = "Envoyer la notification"
     override val adminAnnouncementsEmpty = "Aucune annonce active pour le moment."
+    override val adminHiddenTitlesTitle = "Titres masqués du catalogue"
+    override val adminHiddenTitlesSubtitle = "Masquez instantanément des films ou séries indésirables pour tous les utilisateurs sans mise à jour."
+    override val adminHiddenTitlePlaceholder = "Titre exact à masquer (ex. Helldivers)"
+    override val adminHiddenTmdbPlaceholder = "ID TMDB ou IMDb optionnel (ex. 1707175 ou tt1234567)"
+    override val adminHiddenAddBtn = "Masquer"
+    override val adminHiddenTitlesEmpty = "Aucun titre masqué personnalisé."
     override val loginTabSignIn = "Connexion"
     override val loginTabJoinWatchParty = "Rejoindre une soirée cinéma"
     override val wpGuestBadge = "Accès invité unique • Aucun compte requis"

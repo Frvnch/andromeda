@@ -170,12 +170,13 @@ fun DiscoverScreen(
     val viewStateStore = LocalBrowseViewStateStore.current
     val navCoordinator = LocalTvBrowseNavCoordinator.current
     val topFilterFocus = remember { FocusRequester() }
+    val genreFilterFocus = remember { FocusRequester() }
     var openDropdown by remember { mutableStateOf<OpenDiscoverDropdown?>(null) }
 
-    DisposableEffect(navCoordinator, topFilterFocus) {
-        navCoordinator.firstContentFocusRequester = topFilterFocus
+    DisposableEffect(navCoordinator, genreFilterFocus) {
+        navCoordinator.firstContentFocusRequester = genreFilterFocus
         onDispose {
-            if (navCoordinator.firstContentFocusRequester === topFilterFocus) {
+            if (navCoordinator.firstContentFocusRequester === genreFilterFocus) {
                 navCoordinator.firstContentFocusRequester = null
             }
         }
@@ -441,7 +442,21 @@ fun DiscoverScreen(
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 44.dp),
+                    .padding(horizontal = 44.dp)
+                    .then(
+                        if (isTv) {
+                            Modifier.onPreviewKeyEvent { ev ->
+                                if (openDropdown == null && ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
+                                    runCatching { topFilterFocus.requestFocus(); true }
+                                        .getOrElse { navCoordinator.focusTopNav() }
+                                } else {
+                                    false
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -450,6 +465,7 @@ fun DiscoverScreen(
                     label = genrePillLabel,
                     active = selectedGenreId != null || quebecOnly,
                     expanded = openDropdown == OpenDiscoverDropdown.GENRE,
+                    triggerModifier = Modifier.focusRequester(genreFilterFocus),
                     onToggle = {
                         openDropdown = if (openDropdown == OpenDiscoverDropdown.GENRE) null else OpenDiscoverDropdown.GENRE
                     },
@@ -812,11 +828,13 @@ private fun DiscoverDropdownPill(
     expanded: Boolean,
     onToggle: () -> Unit,
     onDismiss: () -> Unit,
+    triggerModifier: Modifier = Modifier,
     dropdownContent: @Composable () -> Unit,
 ) {
     Box {
         FocusableSurface(
             onClick = onToggle,
+            modifier = triggerModifier,
             shape = RoundedCornerShape(14.dp),
             containerColor = if (active || expanded) Color(0xFF393639) else Color(0xFF252325),
             focusedContainerColor = Color(0xFF3E3C3E),

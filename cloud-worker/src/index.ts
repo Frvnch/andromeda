@@ -309,6 +309,199 @@ async function ensureAnnouncementsTable(env: Env): Promise<void> {
   announcementsTableEnsured = true;
 }
 
+interface HiddenCatalogTitleRow {
+  id: string;
+  tmdb_id: string;
+  imdb_id: string;
+  title: string;
+  media_type: string;
+  reason: string;
+  created_at: number;
+}
+
+interface HiddenCatalogRuleDto {
+  id: string;
+  tmdbId: string;
+  imdbId: string;
+  title: string;
+  mediaType: string;
+  reason: string;
+  createdAt: number;
+  builtIn?: boolean;
+}
+
+const BUILTIN_HIDDEN_CATALOG_RULES: HiddenCatalogRuleDto[] = [
+  {
+    id: "builtin_war_machine_sequel",
+    tmdbId: "1707175",
+    imdbId: "",
+    title: "Untitled War Machine Sequel",
+    mediaType: "movie",
+    reason: "Planned placeholder entry",
+    createdAt: 0,
+    builtIn: true,
+  },
+  {
+    id: "builtin_helldivers_2028",
+    tmdbId: "",
+    imdbId: "",
+    title: "Helldivers",
+    mediaType: "",
+    reason: "Far-future unreleased placeholder",
+    createdAt: 0,
+    builtIn: true,
+  },
+];
+
+let hiddenTitlesTableEnsured = false;
+let hiddenTitlesCache: { expiresAt: number; rules: HiddenCatalogRuleDto[] } | null = null;
+
+async function ensureHiddenTitlesTable(env: Env): Promise<void> {
+  if (hiddenTitlesTableEnsured) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS hidden_catalog_titles (
+        id TEXT PRIMARY KEY,
+        tmdb_id TEXT NOT NULL DEFAULT '',
+        imdb_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        media_type TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      )`
+    ).run();
+    await env.DB.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_hidden_catalog_titles_created ON hidden_catalog_titles(created_at DESC)"
+    ).run();
+  } catch {
+    // Already exists
+  }
+  hiddenTitlesTableEnsured = true;
+}
+
+async function loadCustomHiddenCatalogRules(env: Env): Promise<HiddenCatalogRuleDto[]> {
+  const now = Date.now();
+  if (hiddenTitlesCache && hiddenTitlesCache.expiresAt > now) {
+    return hiddenTitlesCache.rules;
+  }
+  try {
+    await ensureHiddenTitlesTable(env);
+    const res = await env.DB.prepare(
+      "SELECT id, tmdb_id, imdb_id, title, media_type, reason, created_at FROM hidden_catalog_titles ORDER BY created_at DESC LIMIT 200"
+    ).all<HiddenCatalogTitleRow>();
+    const rules: HiddenCatalogRuleDto[] = (res.results ?? []).map((row) => ({
+      id: row.id,
+      tmdbId: row.tmdb_id || "",
+      imdbId: row.imdb_id || "",
+      title: row.title || "",
+      mediaType: row.media_type || "",
+      reason: row.reason || "",
+      createdAt: Number(row.created_at) || 0,
+      builtIn: false,
+    }));
+    hiddenTitlesCache = { expiresAt: now + 60_000, rules };
+    return rules;
+  } catch {
+    return [];
+  }
+}
+
+function matchesHiddenCatalogRule(
+  item: Record<string, unknown>,
+  rules: HiddenCatalogRuleDto[],
+  defaultMediaType: "" | "movie" | "series"
+): boolean {
+  const rawId = item.id != null ? String(item.id).trim() : "";
+  const rawMediaType = typeof item.media_type === "string" ? item.media_type.toLowerCase() : "";
+  const itemType =
+    rawMediaType === "tv" ? "series" : rawMediaType === "movie" ? "movie" : defaultMediaType;
+  const rawTitle = (
+    typeof item.title === "string"
+      ? item.title
+      : typeof item.name === "string"
+        ? item.name
+        : ""
+  )
+    .trim()
+    .toLowerCase();
+
+  for (const rule of rules) {
+    const rt = (rule.mediaType || "").trim().toLowerCase();
+    if (rt && itemType) {
+      const normalizedRuleType = rt === "tv" ? "series" : rt;
+      if (normalizedRuleType !== itemType) continue;
+    }
+    const ruleTmdb = (rule.tmdbId || "").trim().replace(/^tmdb:/i, "");
+    if (ruleTmdb && rawId && ruleTmdb === rawId) return true;
+    const ruleTitle = (rule.title || "").trim().toLowerCase();
+    if (ruleTitle && rawTitle && ruleTitle === rawTitle) return true;
+  }
+  return false;
+}
+
+function filterTmdbProxyPayload(
+  rawText: string,
+  tmdbSubPath: string,
+  rules: HiddenCatalogRuleDto[]
+): string {
+  try {
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return rawText;
+    const isRecommendationPath = /\/(recommendations|similar)(\/|$)/.test(tmdbSubPath);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const defaultType: "" | "movie" | "series" = tmdbSubPath.includes("/tv")
+      ? "series"
+      : tmdbSubPath.includes("/movie")
+        ? "movie"
+        : "";
+
+    const filterArray = (arr: unknown[]): unknown[] =>
+      arr.filter((entry) => {
+        if (!entry || typeof entry !== "object") return true;
+        const obj = entry as Record<string, unknown>;
+        if (matchesHiddenCatalogRule(obj, rules, defaultType)) return false;
+        if (isRecommendationPath) {
+          const rd =
+            typeof obj.release_date === "string"
+              ? obj.release_date.slice(0, 10)
+              : typeof obj.first_air_date === "string"
+                ? obj.first_air_date.slice(0, 10)
+                : "";
+          if (rd.length === 10 && rd > todayIso) return false;
+          if (!obj.backdrop_path) return false;
+        }
+        return true;
+      });
+
+    let changed = false;
+    if (Array.isArray(parsed.results)) {
+      parsed.results = filterArray(parsed.results);
+      changed = true;
+    }
+    if (Array.isArray(parsed.parts)) {
+      parsed.parts = filterArray(parsed.parts);
+      changed = true;
+    }
+    if (parsed.recommendations && typeof parsed.recommendations === "object") {
+      const recObj = parsed.recommendations as Record<string, unknown>;
+      if (Array.isArray(recObj.results)) {
+        recObj.results = filterArray(recObj.results);
+        changed = true;
+      }
+    }
+    if (parsed.similar && typeof parsed.similar === "object") {
+      const simObj = parsed.similar as Record<string, unknown>;
+      if (Array.isArray(simObj.results)) {
+        simObj.results = filterArray(simObj.results);
+        changed = true;
+      }
+    }
+    return changed ? JSON.stringify(parsed) : rawText;
+  } catch {
+    return rawText;
+  }
+}
+
 let watchPartiesTableEnsured = false;
 const WATCH_PARTY_TTL_MS = 5 * 60 * 60 * 1000; // 5 hours max
 const WATCH_PARTY_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // unambiguous chars (no 0/O/1/I)
@@ -2907,9 +3100,12 @@ export async function handleRequest(
         announcements = [];
       }
 
+      const hiddenTitles = await loadCustomHiddenCatalogRules(env);
+
       return jsonResponse({
         ok: true,
         announcements,
+        hiddenTitles,
         adminPasscode: (env.ADMIN_PASSWORD ?? "").trim(),
         hasTorboxKey: vault.apiKey.length > 0,
         torboxUpdatedAt: vault.updatedAt,
@@ -3216,8 +3412,16 @@ export async function handleRequest(
         target.searchParams.set("api_key", tmdbVault.apiKey);
       }
       const tmdbResp = await fetchWithTimeout(target.toString(), { method: "GET", headers }, 8000);
-      const text = await tmdbResp.text();
-      return new Response(text, {
+      const rawText = await tmdbResp.text();
+      let responseText = rawText;
+      if (tmdbResp.ok) {
+        const customRules = await loadCustomHiddenCatalogRules(env);
+        responseText = filterTmdbProxyPayload(rawText, tmdbSubPath, [
+          ...BUILTIN_HIDDEN_CATALOG_RULES,
+          ...customRules,
+        ]);
+      }
+      return new Response(responseText, {
         status: tmdbResp.status,
         headers: {
           "Content-Type": "application/json; charset=utf-8",
@@ -4448,6 +4652,87 @@ export async function handleRequest(
       const annId = decodeURIComponent(deleteAnnouncementMatch[1]);
       await env.DB.prepare("DELETE FROM admin_announcements WHERE id = ?").bind(annId).run();
       return jsonResponse({ ok: true, id: annId });
+    }
+
+    // ── Hidden Catalog Titles (Live Zero-Update Blocklist Across All Clients) ─
+    if (method === "GET" && (path === "/catalog/hidden-titles" || path === "/v1/catalog/hidden-titles")) {
+      const customRules = await loadCustomHiddenCatalogRules(env);
+      return jsonResponse({
+        ok: true,
+        rules: [...BUILTIN_HIDDEN_CATALOG_RULES, ...customRules],
+      });
+    }
+
+    if (method === "GET" && (path === "/admin/hidden-titles" || path === "/v1/admin/hidden-titles")) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      const rules = await loadCustomHiddenCatalogRules(env);
+      return jsonResponse({ ok: true, rules });
+    }
+
+    if (method === "POST" && (path === "/admin/hidden-titles" || path === "/v1/admin/hidden-titles")) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureHiddenTitlesTable(env);
+      const body = await readJsonBody<{
+        title?: unknown;
+        tmdbId?: unknown;
+        imdbId?: unknown;
+        mediaType?: unknown;
+        reason?: unknown;
+      }>(request);
+      const title = typeof body?.title === "string" ? body.title.trim().slice(0, 160) : "";
+      const tmdbId =
+        typeof body?.tmdbId === "string"
+          ? body.tmdbId.trim().replace(/^tmdb:/i, "").replace(/[^0-9]/g, "").slice(0, 24)
+          : "";
+      const imdbId =
+        typeof body?.imdbId === "string" && /^tt\d+$/i.test(body.imdbId.trim())
+          ? body.imdbId.trim().toLowerCase().slice(0, 24)
+          : "";
+      const rawMediaType = typeof body?.mediaType === "string" ? body.mediaType.trim().toLowerCase() : "";
+      const mediaType =
+        rawMediaType === "movie" || rawMediaType === "series" || rawMediaType === "tv"
+          ? rawMediaType === "tv"
+            ? "series"
+            : rawMediaType
+          : "";
+      const reason = typeof body?.reason === "string" ? body.reason.trim().slice(0, 240) : "";
+
+      if (!title && !tmdbId && !imdbId) {
+        return errorResponse("Provide a title, TMDB ID, or IMDb ID to hide.", 400, "invalid_payload");
+      }
+
+      const id = randomId("hid", 8);
+      const now = Date.now();
+      await env.DB.prepare(
+        "INSERT INTO hidden_catalog_titles (id, tmdb_id, imdb_id, title, media_type, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      )
+        .bind(id, tmdbId, imdbId, title, mediaType, reason, now)
+        .run();
+      hiddenTitlesCache = null;
+
+      return jsonResponse(
+        {
+          ok: true,
+          rule: { id, tmdbId, imdbId, title, mediaType, reason, createdAt: now, builtIn: false },
+        },
+        201
+      );
+    }
+
+    const deleteHiddenTitleMatch = path.match(/^\/(?:v1\/)?admin\/hidden-titles\/([^/]+)$/);
+    if (method === "DELETE" && deleteHiddenTitleMatch) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+
+      await ensureHiddenTitlesTable(env);
+      const ruleId = decodeURIComponent(deleteHiddenTitleMatch[1]);
+      await env.DB.prepare("DELETE FROM hidden_catalog_titles WHERE id = ?").bind(ruleId).run();
+      hiddenTitlesCache = null;
+      return jsonResponse({ ok: true, id: ruleId });
     }
 
     // ── User Self-Service Username Change (Strict 14-Day Cooldown) ────────────

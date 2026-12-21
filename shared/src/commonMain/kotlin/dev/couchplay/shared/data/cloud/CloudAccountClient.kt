@@ -6,6 +6,7 @@ import dev.couchplay.shared.model.MediaSegmentType
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.MultiSourceRatings
 import dev.couchplay.shared.model.ProfileAvatarCatalog
+import dev.couchplay.shared.model.HiddenCatalogRule
 import dev.couchplay.shared.platform.createPlatformHttpClient
 import dev.couchplay.shared.platform.urlEncode
 import io.ktor.client.HttpClient
@@ -126,6 +127,9 @@ class CloudAccountClient(
             val announcements = obj["announcements"]?.jsonArray?.mapNotNull { el ->
                 runCatching { json.decodeFromJsonElement<AdminAnnouncementDto>(el) }.getOrNull()
             }.orEmpty()
+            val hiddenTitles = obj["hiddenTitles"]?.jsonArray?.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement<HiddenCatalogRule>(el) }.getOrNull()
+            }.orEmpty()
             AdminOverviewResult(
                 success = true,
                 hasTorboxKey = obj["hasTorboxKey"]?.jsonPrimitive?.booleanOrNull ?: false,
@@ -138,6 +142,7 @@ class CloudAccountClient(
                 pendingRequests = pendingRequests,
                 users = users,
                 announcements = announcements,
+                hiddenTitles = hiddenTitles,
                 feedbackUnreadCount = obj["feedbackUnreadCount"]?.jsonPrimitive?.intOrNull ?: 0,
                 feedbackOpenCount = obj["feedbackOpenCount"]?.jsonPrimitive?.intOrNull ?: 0,
             )
@@ -1584,6 +1589,101 @@ class CloudAccountClient(
                 return@withContext CloudActionResult(
                     false,
                     error = extractError(obj, "Failed to delete announcement (HTTP ${resp.status.value})"),
+                )
+            }
+            CloudActionResult(true)
+        } catch (t: Throwable) {
+            CloudActionResult(false, error = "Could not reach Andromeda Cloud: ${t.message ?: "connection failed"}")
+        }
+    }
+
+    /**
+     * Fetches server-managed hidden catalog rules (`GET /v1/catalog/hidden-titles`) so
+     * unwanted or broken titles can be removed globally without shipping a client update.
+     */
+    suspend fun fetchHiddenCatalogTitles(rawBaseUrl: String): List<HiddenCatalogRule> = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank()) return@withContext emptyList()
+        try {
+            val resp = http.get("$base/v1/catalog/hidden-titles") {
+                header("Accept", "application/json")
+            }
+            if (!resp.status.isSuccess()) return@withContext emptyList()
+            val obj = parseObject(resp.bodyAsText())
+            obj["rules"]?.jsonArray?.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement<HiddenCatalogRule>(el) }.getOrNull()
+            }.orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Admin adds a hidden catalog rule (`POST /v1/admin/hidden-titles`) that immediately
+     * hides the title across all users without a client update.
+     */
+    suspend fun adminCreateHiddenCatalogTitle(
+        rawBaseUrl: String,
+        adminToken: String,
+        title: String,
+        tmdbId: String = "",
+        imdbId: String = "",
+        mediaType: String = "",
+        reason: String = "",
+    ): Pair<Boolean, Pair<HiddenCatalogRule?, String>> = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext false to (null to "Admin sign-in required.")
+        }
+        try {
+            val payload = buildJsonObject {
+                put("title", title.trim())
+                put("tmdbId", tmdbId.trim())
+                put("imdbId", imdbId.trim())
+                put("mediaType", mediaType.trim())
+                put("reason", reason.trim())
+            }
+            val resp = http.post("$base/v1/admin/hidden-titles") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+                contentType(ContentType.Application.Json)
+                setBody(payload.toString())
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext false to (null to extractError(obj, "Failed to hide title (HTTP ${resp.status.value})"))
+            }
+            val rule = obj["rule"]?.let {
+                runCatching { json.decodeFromJsonElement<HiddenCatalogRule>(it) }.getOrNull()
+            }
+            true to (rule to "")
+        } catch (t: Throwable) {
+            false to (null to "Could not reach Andromeda Cloud: ${t.message ?: "connection failed"}")
+        }
+    }
+
+    /**
+     * Admin removes a hidden catalog rule (`DELETE /v1/admin/hidden-titles/:id`).
+     */
+    suspend fun adminDeleteHiddenCatalogTitle(
+        rawBaseUrl: String,
+        adminToken: String,
+        ruleId: String,
+    ): CloudActionResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || adminToken.isBlank()) {
+            return@withContext CloudActionResult(false, error = "Admin sign-in required.")
+        }
+        try {
+            val resp = http.delete("$base/v1/admin/hidden-titles/${urlEncode(ruleId)}") {
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $adminToken")
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext CloudActionResult(
+                    false,
+                    error = extractError(obj, "Failed to remove hidden title (HTTP ${resp.status.value})"),
                 )
             }
             CloudActionResult(true)

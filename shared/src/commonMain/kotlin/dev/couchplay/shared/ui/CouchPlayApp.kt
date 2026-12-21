@@ -7,6 +7,8 @@ import androidx.compose.foundation.verticalScroll
 import dev.couchplay.shared.ui.components.InsetToastStack
 import dev.couchplay.shared.model.AppNotificationCategory
 import dev.couchplay.shared.model.AppNotificationItem
+import dev.couchplay.shared.model.isFutureUnreleased
+import dev.couchplay.shared.model.isHiddenCatalogPlaceholder
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -1149,11 +1151,32 @@ private fun BrowseTabHost(
             val simklRecommendations by controller.simklRecommendations.collectAsState()
             val becauseYouWatchedRows by controller.becauseYouWatchedRows.collectAsState()
             val customHomeRowData by controller.customHomeRowData.collectAsState()
-            val filteredRecommendations = remember(simklRecommendations, watchedIndex, profileState.preferences) {
+            val hiddenCatalogRules by dev.couchplay.shared.model.HiddenCatalogRegistry.dynamicRules.collectAsState()
+            val todayIso = remember { dev.couchplay.shared.platform.localDateIsoToday() }
+            val filteredRecommendations = remember(simklRecommendations, watchedIndex, profileState.preferences, hiddenCatalogRules, todayIso) {
                 dev.couchplay.shared.data.sources.TmdbCatalogProvider.filterByPreferences(
-                    simklRecommendations.combined.filterNot { watchedIndex.isWatched(it) },
+                    simklRecommendations.combined.filterNot {
+                        watchedIndex.isWatched(it) ||
+                            it.isHiddenCatalogPlaceholder() ||
+                            it.isFutureUnreleased(todayIso)
+                    },
                     profileState.preferences,
                 )
+            }
+            val visibleHomeRows = remember(homeRows, hiddenCatalogRules) {
+                homeRows.mapNotNull { row ->
+                    val kept = row.items.filterNot { it.isHiddenCatalogPlaceholder() }
+                    if (kept.isEmpty()) null else row.copy(items = kept)
+                }
+            }
+            val visibleHeroSlides = remember(heroSlides, hiddenCatalogRules) {
+                heroSlides.filterNot { it.isHiddenCatalogPlaceholder() }
+            }
+            val visibleBywRows = remember(becauseYouWatchedRows, hiddenCatalogRules, todayIso) {
+                becauseYouWatchedRows.mapNotNull { row ->
+                    val kept = row.items.filterNot { it.isHiddenCatalogPlaceholder() || it.isFutureUnreleased(todayIso) }
+                    if (kept.isEmpty()) null else row.copy(items = kept)
+                }
             }
             val simklConnected = profileState.simkl.connected
             val dismissed = profileState.preferences.dismissedContinueWatching
@@ -1174,14 +1197,14 @@ private fun BrowseTabHost(
                 (resumeRows + nextEpisodes).sortedByDescending { it.updatedAtMs }.take(25)
             }
             HomeScreen(
-                rows = homeRows,
-                trendingHeroSlides = heroSlides,
+                rows = visibleHomeRows,
+                trendingHeroSlides = visibleHeroSlides,
                 continueWatching = continueWatching,
                 simklConnected = profileState.simkl.connected,
                 simklWatchingShows = simklWatchingShows,
                 simklPlanToWatch = simklPlanToWatch,
                 simklRecommendations = filteredRecommendations,
-                becauseYouWatchedRows = becauseYouWatchedRows,
+                becauseYouWatchedRows = visibleBywRows,
                 customHomeRowData = customHomeRowData,
                 preferences = profileState.preferences,
                 isDesktop = isDesktopMode,
@@ -1402,6 +1425,8 @@ private fun BrowseTabHost(
                 onAdminSetUserCanHostWatchParty = { uid, canHost -> controller.adminSetUserCanHostWatchParty(uid, canHost) },
                 onAdminSendAnnouncement = { title, msg -> controller.adminSendAnnouncement(title, msg) },
                 onAdminDeleteAnnouncement = { annId -> controller.adminDeleteAnnouncement(annId) },
+                onAdminAddHiddenTitle = { title, idInput -> controller.adminAddHiddenTitle(title, idInput) },
+                onAdminDeleteHiddenTitle = { ruleId -> controller.adminDeleteHiddenTitle(ruleId) },
                 onAdminGenerateNewCode = { uid, uname -> controller.adminGenerateNewCodeForUser(uid, uname) },
                 onAdminSetUserRevoked = { uid, rev -> controller.adminSetUserRevoked(uid, rev) },
                 onAdminDeleteUser = { uid, uname -> controller.adminDeleteManagedUser(uid, uname) },

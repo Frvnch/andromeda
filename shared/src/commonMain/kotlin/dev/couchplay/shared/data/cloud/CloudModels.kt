@@ -6,6 +6,7 @@ import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.WatchProgress
+import dev.couchplay.shared.model.HiddenCatalogRule
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -170,6 +171,7 @@ data class AdminOverviewResult(
     val pendingRequests: List<CodeRequestItem> = emptyList(),
     val users: List<AdminManagedUser> = emptyList(),
     val announcements: List<AdminAnnouncementDto> = emptyList(),
+    val hiddenTitles: List<HiddenCatalogRule> = emptyList(),
     val feedbackUnreadCount: Int = 0,
     val feedbackOpenCount: Int = 0,
     val unauthorized: Boolean = false,
@@ -333,6 +335,8 @@ data class AdminUiState(
     val users: List<AdminManagedUser> = emptyList(),
     val announcements: List<AdminAnnouncementDto> = emptyList(),
     val announcementsLoading: Boolean = false,
+    val hiddenTitles: List<HiddenCatalogRule> = emptyList(),
+    val hiddenTitlesLoading: Boolean = false,
     val feedbackReports: List<FeedbackReportDto> = emptyList(),
     val feedbackLoading: Boolean = false,
     val feedbackUnreadCount: Int = 0,

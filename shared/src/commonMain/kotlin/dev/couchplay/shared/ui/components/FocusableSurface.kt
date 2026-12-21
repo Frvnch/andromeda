@@ -34,8 +34,6 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -197,12 +195,9 @@ fun FocusableSurface(
     val isTv = LocalIsTvDevice.current
     val reduceAnimations = LocalReduceAnimations.current
     val interactionSource = remember { MutableInteractionSource() }
-    val focusFill = if (focusedContainerColor == containerColor) {
-        val contrast = if (containerColor.luminance() > 0.45f) Color.Black else Color.White
-        lerp(containerColor, contrast, 0.26f)
-    } else {
-        focusedContainerColor
-    }
+    // Respect callers that intentionally keep focusedContainerColor == containerColor (e.g. selected
+    // accent pills) so desktop click-focus/hover never washes out active accent colors.
+    val focusFill = focusedContainerColor
 
     if (isTv && reduceAnimations) {
         val isFocusedState = remember { mutableStateOf(false) }
@@ -395,7 +390,6 @@ fun FocusableSurface(
             .then(if (scale != 1f) Modifier.scale(scale) else Modifier)
             .clip(shape)
             .background(bg)
-            .artworkFocusTint(!recomposeContentOnFocus) { isFocused }
             .hoverable(interactionSource)
             .focusable(interactionSource = interactionSource)
             .then(
@@ -456,13 +450,5 @@ private fun Modifier.tvFocusOutline(
             color = Color.White,
             style = Stroke(width = strokeWidth.toPx()),
         )
-    }
-}
-
-private fun Modifier.artworkFocusTint(enabled: Boolean, focused: () -> Boolean): Modifier {
-    if (!enabled) return this
-    return drawWithContent {
-        drawContent()
-        if (focused()) drawRect(Color(0x55000000))
     }
 }

@@ -626,4 +626,84 @@ class SimklClientTest {
         )
         assertTrue(invalidIdMsg.contains("Client ID"))
     }
+
+    @Test
+    fun filtersOutFutureWatchlistReleaseAlertsFromNotificationInbox() {
+        val releasedItem = dev.couchplay.shared.model.MediaItem(
+            id = "tt1111111",
+            sourceId = "src_tmdb",
+            type = dev.couchplay.shared.model.MediaType.SERIES,
+            title = "Released Today Show",
+            imdbId = "tt1111111",
+        )
+        val futureItem = dev.couchplay.shared.model.MediaItem(
+            id = "tt2222222",
+            sourceId = "src_tmdb",
+            type = dev.couchplay.shared.model.MediaType.SERIES,
+            title = "Future January Show",
+            imdbId = "tt2222222",
+            releaseDate = "2027-01-22",
+            isUnreleased = true,
+        )
+        val alerts = listOf(
+            SimklReleaseNotification(
+                id = "rel_now",
+                mediaItem = releasedItem,
+                title = releasedItem.title,
+                subtitle = "S2 · E01",
+                airDateIso = "2026-12-21",
+                airDateLabel = "Aired Today",
+                isReleased = true,
+            ),
+            SimklReleaseNotification(
+                id = "rel_future",
+                mediaItem = futureItem,
+                title = futureItem.title,
+                subtitle = "S1 · E01",
+                airDateIso = "2027-01-22",
+                airDateLabel = "Airs Jan 22",
+                isReleased = false,
+            ),
+        )
+        val inboxAlerts = dev.couchplay.shared.ui.filterReleasedSimklAlerts(alerts, todayIso = "2026-12-21")
+        assertEquals(1, inboxAlerts.size)
+        assertEquals("Released Today Show", inboxAlerts[0].title)
+    }
+
+    @Test
+    fun hiddenCatalogRegistryAndFutureUnreleasedFilterBlockHelldiversAndDynamicRules() {
+        try {
+            val helldivers = dev.couchplay.shared.model.MediaItem(
+                id = "tmdb:999888",
+                sourceId = "src_tmdb",
+                type = dev.couchplay.shared.model.MediaType.MOVIE,
+                title = "Helldivers",
+                year = 2028,
+            )
+            val releasedMovie = dev.couchplay.shared.model.MediaItem(
+                id = "tmdb:157336",
+                sourceId = "src_tmdb",
+                type = dev.couchplay.shared.model.MediaType.MOVIE,
+                title = "Interstellar",
+                year = 2014,
+                tmdbId = "157336",
+            )
+            assertTrue(dev.couchplay.shared.model.HiddenCatalogRegistry.matches(helldivers))
+            assertTrue(dev.couchplay.shared.model.isFutureUnreleasedTestBridge(helldivers, "2026-12-21"))
+            assertFalse(dev.couchplay.shared.model.HiddenCatalogRegistry.matches(releasedMovie))
+
+            dev.couchplay.shared.model.HiddenCatalogRegistry.updateDynamicRules(
+                listOf(
+                    dev.couchplay.shared.model.HiddenCatalogRule(
+                        id = "hid_test",
+                        tmdbId = "157336",
+                        title = "",
+                    ),
+                ),
+            )
+            assertTrue(dev.couchplay.shared.model.HiddenCatalogRegistry.matches(releasedMovie))
+        } finally {
+            dev.couchplay.shared.model.HiddenCatalogRegistry.updateDynamicRules(emptyList())
+        }
+    }
 }

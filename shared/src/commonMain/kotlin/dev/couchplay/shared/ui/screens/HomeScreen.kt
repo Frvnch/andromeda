@@ -862,7 +862,7 @@ private fun HomeHeroShowcase(
             val nextArt = enrichedNext.backdropUrl ?: enrichedNext.posterUrl
             coroutineScope {
                 val artJob = async {
-                    preloadOptimizedImage(platformContext, nextArt, tvWidthPx = 960, tvHeightPx = 540, isTv = isTv)
+                    preloadOptimizedImage(platformContext, nextArt, tvWidthPx = 1280, tvHeightPx = 720, isTv = isTv)
                 }
                 val logoJob = async {
                     preloadOptimizedImage(platformContext, enrichedNext.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
@@ -1423,7 +1423,7 @@ fun InlineHeroMetadata(
  * Zero-blink dual-layer double-buffered Home Hero backdrop:
  * - Keeps two persistent GPU-composited backdrop layers mounted at all times (never unmounts the
  *   outgoing slide or swaps a single AsyncImage src while visible).
- * - Preloads & pre-decodes the incoming slide's w780 backdrop + clearlogo into Coil's memory cache
+ * - Preloads & pre-decodes the incoming slide's w1280 backdrop + clearlogo into Coil's memory cache
  *   off the main thread, loads it into the hidden inactive slot, waits for its painter to report
  *   ready, and only then reveals the incoming top layer over the solidly opaque (`alpha = 1f`)
  *   outgoing layer underneath (instant 1-frame swap when Reduced Animations is ON; 280ms top-layer-only
@@ -1462,7 +1462,7 @@ private fun ZeroBlinkHeroBackdrop(
         if (currentActiveUrl == null) {
             coroutineScope {
                 val artJob = async {
-                    preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = 960, tvHeightPx = 540, isTv = isTv)
+                    preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = 1280, tvHeightPx = 720, isTv = isTv)
                 }
                 val logoJob = async {
                     preloadOptimizedImage(platformContext, targetHero?.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
@@ -1490,7 +1490,7 @@ private fun ZeroBlinkHeroBackdrop(
         // 1. Pre-decode incoming backdrop + clearlogo in background while outgoing slide stays 100% opaque
         coroutineScope {
             val artJob = async {
-                preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = 960, tvHeightPx = 540, isTv = isTv)
+                preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = 1280, tvHeightPx = 720, isTv = isTv)
             }
             val logoJob = async {
                 preloadOptimizedImage(platformContext, targetHero?.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
@@ -1530,8 +1530,8 @@ private fun ZeroBlinkHeroBackdrop(
         incomingAlpha.snapTo(0f)
     }
 
-    val model0 = rememberOptimizedImageModel(slot0Url, tvWidthPx = 960, tvHeightPx = 540)
-    val model1 = rememberOptimizedImageModel(slot1Url, tvWidthPx = 960, tvHeightPx = 540)
+    val model0 = rememberOptimizedImageModel(slot0Url, tvWidthPx = 1280, tvHeightPx = 720)
+    val model1 = rememberOptimizedImageModel(slot1Url, tvWidthPx = 1280, tvHeightPx = 720)
 
     Box(modifier = modifier) {
         if (slot0Url == null && slot1Url == null) {

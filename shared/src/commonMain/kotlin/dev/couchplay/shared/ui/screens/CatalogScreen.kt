@@ -33,6 +33,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,7 +98,8 @@ fun CatalogScreen(
     val firstCardFocus = remember { FocusRequester() }
     val firstFilterFocus = remember { FocusRequester() }
     val supportsStreamingFilters = category == ContentCategory.MOVIES || category == ContentCategory.TV_SERIES
-    val entryFocusTarget = if (supportsStreamingFilters) firstFilterFocus else firstCardFocus
+    // Enter directly onto the first content/genre row rather than stopping on the All Services filter pill
+    val entryFocusTarget = firstCardFocus
     val nonEmptyRows = remember(rows, unwatchedOnly, watchedIndex) {
         rows.mapNotNull { row ->
             val items = if (unwatchedOnly) row.items.filterNot { watchedIndex.isWatched(it) } else row.items
@@ -177,7 +183,21 @@ fun CatalogScreen(
                                     userScrollEnabled = !axisLock.enabled,
                                     contentPadding = PaddingValues(horizontal = 48.dp, vertical = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fluidHorizontalWheelScroll(filterRowState, axisLock),
+                                    modifier = Modifier
+                                        .fluidHorizontalWheelScroll(filterRowState, axisLock)
+                                        .then(
+                                            if (isTv) {
+                                                Modifier.onPreviewKeyEvent { ev ->
+                                                    if (ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
+                                                        navCoordinator.focusTopNav()
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
                                 ) {
                                     item(key = "cat_provider_all") {
                                         CatalogFilterPill(
@@ -226,7 +246,14 @@ fun CatalogScreen(
                                 Modifier
                             },
                             onUpFromRow = if (rowIndex == 0) {
-                                { navCoordinator.focusTopNav() }
+                                {
+                                    if (supportsStreamingFilters) {
+                                        runCatching { firstFilterFocus.requestFocus(); true }
+                                            .getOrElse { navCoordinator.focusTopNav() }
+                                    } else {
+                                        navCoordinator.focusTopNav()
+                                    }
+                                }
                             } else {
                                 null
                             },

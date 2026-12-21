@@ -7,9 +7,11 @@ import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.CustomHomeRow
 import dev.couchplay.shared.model.CustomRowMediaType
+import dev.couchplay.shared.model.HiddenCatalogRegistry
 import dev.couchplay.shared.model.MediaDetail
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.WAR_MACHINE_SEQUEL_TMDB_ID
+import dev.couchplay.shared.model.isFutureUnreleased
 import dev.couchplay.shared.model.isHiddenCatalogPlaceholder
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.MovieCollectionInfo
@@ -1874,8 +1876,12 @@ class TmdbCatalogProvider(
                         params = mapOf("language" to lang, "page" to "1"),
                         defaultType = seed.type,
                     )
+                    val todayIso = localDateIsoToday()
                     val filtered = filterByPreferences(raw, prefs)
                         .filterNot { watchedIndex.isWatched(it) }
+                        .filterNot { it.isHiddenCatalogPlaceholder() }
+                        .filterNot { it.isFutureUnreleased(todayIso) }
+                        .filter { !it.backdropUrl.isNullOrBlank() }
                         .filterNot { it.canonicalKey() == seed.canonicalKey() }
                         .distinctBy { "${it.type}:${it.canonicalKey()}" }
                         .take(20)
@@ -3384,14 +3390,19 @@ class TmdbCatalogProvider(
             obj["first_air_date"] != null -> MediaType.SERIES
             else -> MediaType.MOVIE
         }
-        if (type == MediaType.MOVIE && tmdbIdNum.toString() == WAR_MACHINE_SEQUEL_TMDB_ID) return null
         val title = (if (type == MediaType.SERIES) obj["name"] else obj["title"])?.jsonPrimitive?.contentOrNull
             ?: obj["title"]?.jsonPrimitive?.contentOrNull
             ?: obj["name"]?.jsonPrimitive?.contentOrNull
             ?: return null
+        if (HiddenCatalogRegistry.matchesRaw(type, tmdbIdNum.toString(), null, title)) return null
         val releaseDate = (if (type == MediaType.SERIES) obj["first_air_date"] else obj["release_date"])
             ?.jsonPrimitive?.contentOrNull?.takeIf { it.length >= 4 }
+        val releaseDateIso = releaseDate?.takeIf { it.length == 10 }
         val year = releaseDate?.take(4)?.toIntOrNull()
+        val todayIso = localDateIsoToday()
+        val todayYear = todayIso.take(4).toIntOrNull()
+        val isUnreleased = (releaseDateIso != null && releaseDateIso > todayIso) ||
+            (releaseDateIso == null && year != null && todayYear != null && year > todayYear)
         val voteAvg = obj["vote_average"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
         val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("/") }
         val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("/") }
@@ -3414,7 +3425,8 @@ class TmdbCatalogProvider(
             overview = overview,
             genres = genres,
             tmdbId = tmdbIdNum.toString(),
-            releaseDate = releaseDate?.takeIf { it.length == 10 },
+            releaseDate = releaseDateIso,
+            isUnreleased = isUnreleased,
             isDocumentary = isDoc,
             isAnime = isAnime,
             originalLanguage = origLang,

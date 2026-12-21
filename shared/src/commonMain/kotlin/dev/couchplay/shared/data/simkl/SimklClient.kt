@@ -7,6 +7,8 @@ import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.ShowWatchedHistory
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
+import dev.couchplay.shared.model.isFutureUnreleased
+import dev.couchplay.shared.model.isHiddenCatalogPlaceholder
 import dev.couchplay.shared.platform.createPlatformHttpClient
 import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.platform.isoUtcNow
@@ -3022,20 +3024,28 @@ class SimklClient(
             mList to sList
         }
 
-        val unwatchedMovies = filterOutWatched(rawRecMovies, effectiveWatched)
-        val unwatchedShows = filterOutWatched(rawRecShows, effectiveWatched)
+        val todayIso = localDateIsoToday()
+        fun filterRecommendationPool(raw: List<MediaItem>): List<MediaItem> {
+            val released = filterOutWatched(raw, effectiveWatched)
+                .filterNot { it.isHiddenCatalogPlaceholder() || it.isFutureUnreleased(todayIso) }
+            val withLandscape = released.filter { !it.backdropUrl.isNullOrBlank() }
+            return if (withLandscape.size >= 6) withLandscape else released
+        }
 
-        // Supplement with Simkl trending (also strictly filtered against watched history) if under 20 unwatched candidates
+        val unwatchedMovies = filterRecommendationPool(rawRecMovies)
+        val unwatchedShows = filterRecommendationPool(rawRecShows)
+
+        // Supplement with Simkl trending (also strictly filtered against watched/unreleased/hidden titles) if under 20 candidates
         val finalMovies = if (unwatchedMovies.size >= 20) {
             rotateSublist(unwatchedMovies, seedOffset, 24)
         } else {
-            val trendingM = filterOutWatched(fetchSimklTrending(clientId, isShow = false), effectiveWatched)
+            val trendingM = filterRecommendationPool(fetchSimklTrending(clientId, isShow = false))
             (unwatchedMovies + trendingM).distinctBy { it.canonicalKey() }.take(24)
         }
         val finalShows = if (unwatchedShows.size >= 20) {
             rotateSublist(unwatchedShows, seedOffset + 3, 24)
         } else {
-            val trendingS = filterOutWatched(fetchSimklTrending(clientId, isShow = true), effectiveWatched)
+            val trendingS = filterRecommendationPool(fetchSimklTrending(clientId, isShow = true))
             (unwatchedShows + trendingS).distinctBy { it.canonicalKey() }.take(24)
         }
 
@@ -3127,6 +3137,15 @@ class SimklClient(
         val imdbId = ids?.get("imdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
         val tmdbId = ids?.get("tmdb")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         val year = media["year"]?.jsonPrimitive?.intOrNull?.takeIf { it > 1900 }
+        val releaseDateIso = (
+            media["released"]?.jsonPrimitive?.contentOrNull
+                ?: media["release_date"]?.jsonPrimitive?.contentOrNull
+                ?: media["first_aired"]?.jsonPrimitive?.contentOrNull
+            )?.take(10)?.takeIf { it.length == 10 && it[4] == '-' && it[7] == '-' }
+        val todayIso = localDateIsoToday()
+        val todayYear = todayIso.take(4).toIntOrNull()
+        val isUnreleased = (releaseDateIso != null && releaseDateIso > todayIso) ||
+            (releaseDateIso == null && year != null && todayYear != null && year > todayYear)
         val posterSlug = media["poster"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         val fanartSlug = media["fanart"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         val genres = (media["genres"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
@@ -3147,14 +3166,15 @@ class SimklClient(
             posterUrl = posterSlug?.let { "https://simkl.in/posters/${it}_m.jpg" }
                 ?: imdbId?.let { "https://images.metahub.space/poster/medium/$it/img" },
             backdropUrl = fanartSlug?.let { "https://simkl.in/fanart/${it}_medium.jpg" }
-                ?: imdbId?.let { "https://images.metahub.space/background/medium/$it/img" }
-                ?: posterSlug?.let { "https://simkl.in/posters/${it}_w.jpg" },
+                ?: imdbId?.let { "https://images.metahub.space/background/medium/$it/img" },
             logoUrl = imdbId?.let { "https://images.metahub.space/logo/medium/$it/img" },
             overview = media["overview"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             genres = genres,
             imdbId = imdbId,
             tmdbId = tmdbId,
             simklId = simklId.takeIf { it > 0L },
+            releaseDate = releaseDateIso,
+            isUnreleased = isUnreleased,
             isAnime = isAnime,
             isDocumentary = isDoc,
         )

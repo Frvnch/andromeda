@@ -488,12 +488,9 @@ fun <T> RubberSegmentControl(
                             .drawWithContent {
                                 val r = minOf(thumbRadiusPx, size.height / 2f)
                                 val cr = CornerRadius(r, r)
-                                if (focused || (hovered && !isSelected)) {
-                                    val fill = when {
-                                        focused && isSelected -> activeContentColor.copy(alpha = 0.20f)
-                                        focused -> Color(0xFF494949)
-                                        else -> Color(0xFF303030)
-                                    }
+                                // Never wash out the active accent thumb on focus/hover — keep pure accent color.
+                                if (!isSelected && (focused || hovered)) {
+                                    val fill = if (focused) Color(0xFF494949) else Color(0xFF303030)
                                     drawRoundRect(color = fill, cornerRadius = cr)
                                 }
                                 drawContent()

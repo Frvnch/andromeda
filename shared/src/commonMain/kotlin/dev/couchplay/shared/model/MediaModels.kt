@@ -1,6 +1,10 @@
 package dev.couchplay.shared.model
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
+import kotlin.concurrent.Volatile
 
 @Serializable
 enum class MediaType {
@@ -61,12 +65,110 @@ data class MediaItem(
 // This planned TMDB entry can be incorrectly matched to streams for the original film.
 internal const val WAR_MACHINE_SEQUEL_TMDB_ID = "1707175"
 
+@Serializable
+data class HiddenCatalogRule(
+    val id: String = "",
+    val tmdbId: String = "",
+    val imdbId: String = "",
+    val title: String = "",
+    val mediaType: String = "", // "" (any) | "movie" | "series"
+    val reason: String = "",
+    val createdAt: Long = 0L,
+    val builtIn: Boolean = false,
+)
+
+/**
+ * Global catalog blocklist combining built-in placeholder exclusions with live rules synced
+ * from Andromeda Cloud (`/v1/catalog/hidden-titles`), so admins can remove unwanted entries
+ * across TMDB, Simkl, Search, and Recommendations without shipping a client app update.
+ */
+object HiddenCatalogRegistry {
+    private val builtInRules: List<HiddenCatalogRule> = listOf(
+        HiddenCatalogRule(
+            id = "builtin_war_machine_sequel",
+            tmdbId = WAR_MACHINE_SEQUEL_TMDB_ID,
+            title = "Untitled War Machine Sequel",
+            mediaType = "movie",
+            reason = "Planned placeholder entry",
+            builtIn = true,
+        ),
+        HiddenCatalogRule(
+            id = "builtin_helldivers_2028",
+            title = "Helldivers",
+            reason = "Far-future unreleased placeholder",
+            builtIn = true,
+        ),
+    )
+
+    @Volatile
+    private var dynamicRulesSnapshot: List<HiddenCatalogRule> = emptyList()
+
+    private val _dynamicRules = MutableStateFlow<List<HiddenCatalogRule>>(emptyList())
+    val dynamicRules: StateFlow<List<HiddenCatalogRule>> = _dynamicRules.asStateFlow()
+
+    fun updateDynamicRules(rules: List<HiddenCatalogRule>) {
+        val cleaned = rules.filter {
+            it.tmdbId.isNotBlank() || it.imdbId.isNotBlank() || it.title.isNotBlank()
+        }
+        dynamicRulesSnapshot = cleaned
+        _dynamicRules.value = cleaned
+    }
+
+    fun allRules(): List<HiddenCatalogRule> = builtInRules + dynamicRulesSnapshot
+
+    fun matches(item: MediaItem): Boolean = matchesRaw(
+        type = item.type,
+        tmdbId = item.tmdbId ?: item.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:"),
+        imdbId = item.imdbId ?: item.id.takeIf { it.startsWith("tt") },
+        title = item.title,
+    )
+
+    fun matchesRaw(
+        type: MediaType?,
+        tmdbId: String?,
+        imdbId: String?,
+        title: String?,
+    ): Boolean {
+        val cleanTmdb = tmdbId?.trim()?.removePrefix("tmdb:")?.takeIf { it.isNotBlank() }
+        val cleanImdb = imdbId?.trim()?.lowercase()?.takeIf { it.startsWith("tt") }
+        val cleanTitle = title?.trim()?.takeIf { it.isNotBlank() }
+        for (rule in allRules()) {
+            val ruleType = rule.mediaType.trim().lowercase()
+            if (ruleType.isNotEmpty() && type != null) {
+                val typeMatches = when (ruleType) {
+                    "movie" -> type == MediaType.MOVIE
+                    "series", "tv" -> type == MediaType.SERIES
+                    else -> true
+                }
+                if (!typeMatches) continue
+            }
+            val ruleTmdb = rule.tmdbId.trim().removePrefix("tmdb:")
+            if (ruleTmdb.isNotEmpty() && cleanTmdb != null && ruleTmdb == cleanTmdb) return true
+            val ruleImdb = rule.imdbId.trim().lowercase()
+            if (ruleImdb.isNotEmpty() && cleanImdb != null && ruleImdb == cleanImdb) return true
+            val ruleTitle = rule.title.trim()
+            if (ruleTitle.isNotEmpty() && cleanTitle != null && ruleTitle.equals(cleanTitle, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 internal fun MediaItem.isHiddenCatalogPlaceholder(): Boolean =
-    type == MediaType.MOVIE && (
-        tmdbId == WAR_MACHINE_SEQUEL_TMDB_ID ||
-            id == "tmdb:$WAR_MACHINE_SEQUEL_TMDB_ID" ||
-            title.trim().equals("Untitled War Machine Sequel", ignoreCase = true)
-        )
+    HiddenCatalogRegistry.matches(this)
+
+internal fun MediaItem.isFutureUnreleased(todayIso: String): Boolean {
+    if (isUnreleased) return true
+    val rd = releaseDate?.takeIf { it.length == 10 }
+    if (rd != null && todayIso.length == 10 && rd > todayIso) return true
+    val todayYear = todayIso.take(4).toIntOrNull()
+    if (rd == null && year != null && todayYear != null && year > todayYear) return true
+    return false
+}
+
+internal fun isFutureUnreleasedTestBridge(item: MediaItem, todayIso: String): Boolean =
+    item.isFutureUnreleased(todayIso)
 
 @Serializable
 data class Episode(
