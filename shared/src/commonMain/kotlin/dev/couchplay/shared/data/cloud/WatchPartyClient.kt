@@ -26,7 +26,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -70,6 +72,7 @@ class WatchPartyClient(
         backdropUrl: String,
         streamUrl: String,
         streamTitle: String,
+        guestStreamUrls: List<String> = emptyList(),
         allowGuestControls: Boolean,
         allowAccountMembers: Boolean,
         positionSec: Double = 0.0,
@@ -92,6 +95,9 @@ class WatchPartyClient(
                 put("backdropUrl", backdropUrl)
                 put("streamUrl", streamUrl)
                 put("streamTitle", streamTitle)
+                if (guestStreamUrls.isNotEmpty()) {
+                    put("guestStreamUrls", buildJsonArray { guestStreamUrls.forEach { add(JsonPrimitive(it)) } })
+                }
                 put("allowGuestControls", allowGuestControls)
                 put("allowAccountMembers", allowAccountMembers)
                 put("positionSec", positionSec)

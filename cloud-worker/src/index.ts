@@ -526,6 +526,7 @@ async function ensureWatchPartiesTable(env: Env): Promise<void> {
         backdrop_url TEXT NOT NULL DEFAULT '',
         stream_url TEXT NOT NULL DEFAULT '',
         stream_title TEXT NOT NULL DEFAULT '',
+        guest_stream_urls TEXT NOT NULL DEFAULT '[]',
         allow_guest_controls INTEGER NOT NULL DEFAULT 0,
         allow_account_members INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
@@ -533,6 +534,9 @@ async function ensureWatchPartiesTable(env: Env): Promise<void> {
         ended_at INTEGER
       )`
     ).run();
+    await env.DB.prepare(
+      "ALTER TABLE watch_parties ADD COLUMN guest_stream_urls TEXT NOT NULL DEFAULT '[]'"
+    ).run().catch(() => {});
     await env.DB.prepare(
       "CREATE INDEX IF NOT EXISTS idx_watch_parties_active ON watch_parties(ended_at, expires_at DESC)"
     ).run();
@@ -557,6 +561,7 @@ interface WatchPartyRow {
   backdrop_url: string;
   stream_url: string;
   stream_title: string;
+  guest_stream_urls?: string;
   allow_guest_controls: number;
   allow_account_members: number;
   created_at: number;
@@ -695,6 +700,36 @@ function scoreBrowserStreamCandidate(rawUrl: string, rawTitle: string): number {
   }
 
   return score;
+}
+
+async function signHostSuppliedGuestStreams(
+  row: WatchPartyRow,
+  env: Env,
+  origin: string,
+  ttlMs: number
+): Promise<string[]> {
+  if (!row.guest_stream_urls) return [];
+  let rawList: unknown;
+  try {
+    rawList = JSON.parse(row.guest_stream_urls);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set<string>([row.stream_url]);
+  const signedUrls: string[] = [];
+  for (const item of rawList) {
+    if (signedUrls.length >= 5) break;
+    if (typeof item !== "string") continue;
+    const candidate = item.trim();
+    if (!candidate || seen.has(candidate)) continue;
+    const ssrf = isSsrfSafeHttpUrl(candidate);
+    if (!ssrf.ok || !isAllowedTorBoxHost(ssrf.parsed.hostname)) continue;
+    seen.add(candidate);
+    const tok = await signStreamToken({ u: candidate, k: "torbox", ttlMs }, env.VAULT_ENCRYPTION_KEY);
+    signedUrls.push(buildProxiedStreamUrl(origin, tok));
+  }
+  return signedUrls;
 }
 
 async function resolveBrowserFriendlyWatchPartyStreams(
@@ -4253,6 +4288,7 @@ export async function handleRequest(
         backdropUrl?: string;
         streamUrl?: string;
         streamTitle?: string;
+        guestStreamUrls?: string[];
         allowGuestControls?: boolean;
         allowAccountMembers?: boolean;
         positionSec?: number;
@@ -4277,6 +4313,21 @@ export async function handleRequest(
       const posterUrl = (body?.posterUrl ?? "").trim().slice(0, 500);
       const backdropUrl = (body?.backdropUrl ?? "").trim().slice(0, 500);
       const streamTitle = (body?.streamTitle ?? "").trim().slice(0, 180);
+      const guestStreamUrlsList: string[] = [];
+      if (Array.isArray(body?.guestStreamUrls)) {
+        const seenGuest = new Set<string>([streamUrl]);
+        for (const raw of body.guestStreamUrls) {
+          if (guestStreamUrlsList.length >= 5) break;
+          if (typeof raw !== "string") continue;
+          const cleaned = raw.trim();
+          if (!cleaned || seenGuest.has(cleaned)) continue;
+          const ssrf = isSsrfSafeHttpUrl(cleaned);
+          if (!ssrf.ok || !isAllowedTorBoxHost(ssrf.parsed.hostname)) continue;
+          seenGuest.add(cleaned);
+          guestStreamUrlsList.push(cleaned);
+        }
+      }
+      const guestStreamUrlsJson = JSON.stringify(guestStreamUrlsList);
       const allowGuestControls = Boolean(body?.allowGuestControls);
       const allowAccountMembers = Boolean(body?.allowAccountMembers);
       const startInLobby = body?.startInLobby === true;
@@ -4296,9 +4347,9 @@ export async function handleRequest(
       await env.DB.prepare(
         `INSERT OR REPLACE INTO watch_parties (
           room_code, host_user_id, host_name, media_type, tmdb_id, imdb_id, season, episode,
-          title, episode_title, poster_url, backdrop_url, stream_url, stream_title,
+          title, episode_title, poster_url, backdrop_url, stream_url, stream_title, guest_stream_urls,
           allow_guest_controls, allow_account_members, created_at, expires_at, ended_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
       )
         .bind(
           roomCode,
@@ -4315,6 +4366,7 @@ export async function handleRequest(
           backdropUrl,
           streamUrl,
           streamTitle,
+          guestStreamUrlsJson,
           allowGuestControls ? 1 : 0,
           allowAccountMembers ? 1 : 0,
           now,
@@ -4490,15 +4542,14 @@ export async function handleRequest(
       let fallbackStreamUrls: string[] = [];
 
       // Browser <video> cannot decode 4K Dolby Vision / HDR10 MKV streams that desktop/TV mpv plays.
-      // For web guests, resolve browser-playable MP4/H.264 streams for this exact room title from the
-      // existing TorBox vault key so the host stays in full quality while web friends can actually watch.
+      // Prefer host-supplied browser-friendly streams (fetched from the host's residential IP, zero WAF block),
+      // falling back to server-side addon lookup for older host builds.
       if (isGuest && isWebClient) {
-        const webCandidates = await resolveBrowserFriendlyWatchPartyStreams(
-          row,
-          env,
-          url.origin,
-          Math.max(60_000, row.expires_at - now)
-        );
+        const guestTtlMs = Math.max(60_000, row.expires_at - now);
+        const hostSupplied = await signHostSuppliedGuestStreams(row, env, url.origin, guestTtlMs);
+        const webCandidates = hostSupplied.length > 0
+          ? hostSupplied
+          : await resolveBrowserFriendlyWatchPartyStreams(row, env, url.origin, guestTtlMs);
         if (webCandidates.length > 0) {
           const hostLooksBrowserReady = isHostStreamLikelyBrowserCompatible(row.stream_url, row.stream_title);
           if (hostLooksBrowserReady) {

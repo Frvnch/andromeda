@@ -6436,6 +6436,10 @@ class CouchPlayController(
             }
 
             val startInLobby = !alreadyInPlayer
+            val guestStreamUrls = pickBrowserFriendlyGuestStreams(
+                streams = candidateStreams,
+                hostStreamUrl = streamUrl,
+            )
             val res = watchPartyClient.createRoom(
                 rawBaseUrl = base,
                 sessionToken = token,
@@ -6450,6 +6454,7 @@ class CouchPlayController(
                 backdropUrl = item.backdropUrl.orEmpty(),
                 streamUrl = streamUrl,
                 streamTitle = resolvedStream?.title.orEmpty(),
+                guestStreamUrls = guestStreamUrls,
                 allowGuestControls = allowGuestControls,
                 allowAccountMembers = allowAccountMembers,
                 positionSec = if (alreadyInPlayer) (watchPartyLastPosMs / 1000.0).coerceAtLeast(0.0) else 0.0,
@@ -6528,6 +6533,54 @@ class CouchPlayController(
             }
             onResult(res)
         }
+    }
+
+    private fun pickBrowserFriendlyGuestStreams(
+        streams: List<StreamSource>,
+        hostStreamUrl: String,
+    ): List<String> {
+        val camRx = Regex("""(?i)\b(cam|hdcam|ts|telesync|tc|telecine|screener|scr|r5|workprint)\b""")
+        val mp4Rx = Regex("""(?i)(\.mp4(\?|$)|\bmp4\b)""")
+        val mkvRx = Regex("""(?i)(\.mkv(\?|$)|\bmkv\b)""")
+        val h264Rx = Regex("""(?i)\b(x264|h\.?264|avc)\b""")
+        val hevcRx = Regex("""(?i)\b(x265|h\.?265|hevc)\b""")
+        val dvRx = Regex("""(?i)\b(dv|dovi|dolby[\s.]?vision)\b""")
+        val hdrRx = Regex("""(?i)\bhdr(?:10\+?)?\b""")
+        val remuxRx = Regex("""(?i)\bremux\b""")
+        val aacRx = Regex("""(?i)\baac\b""")
+        val badAudioRx = Regex("""(?i)\b(dts(?:-hd)?|truehd|atmos)\b""")
+        val ac3Rx = Regex("""(?i)\b(e?ac3|ddp\d|dd5\.?1|dd\+)\b""")
+        val q1080Rx = Regex("""(?i)\b1080p\b""")
+        val q720Rx = Regex("""(?i)\b720p\b""")
+
+        return streams
+            .asSequence()
+            .filter { it.isDirectPlayable && !it.url.isNullOrBlank() && !TorBoxProvider.isUncachedOrDownloadingTorBoxStream(it) }
+            .mapNotNull { st ->
+                val url = st.url.trim()
+                if (url.isBlank() || url == hostStreamUrl) return@mapNotNull null
+                val meta = "${st.title} ${st.description} ${st.qualityTag} $url"
+                if (camRx.containsMatchIn(meta) || remuxRx.containsMatchIn(meta)) return@mapNotNull null
+                val isMp4 = mp4Rx.containsMatchIn(meta)
+                val isMkv = mkvRx.containsMatchIn(meta)
+                val isDv = dvRx.containsMatchIn(meta)
+                if (isDv && !isMp4) return@mapNotNull null
+                var score = 0
+                if (isMp4) score += 110 else if (isMkv) score -= 10
+                if (h264Rx.containsMatchIn(meta)) score += 70 else if (hevcRx.containsMatchIn(meta)) score -= 35
+                if (aacRx.containsMatchIn(meta)) score += 30
+                if (badAudioRx.containsMatchIn(meta)) score -= 45
+                if (ac3Rx.containsMatchIn(meta)) score -= 18
+                if (isDv) score -= 65
+                if (hdrRx.containsMatchIn(meta)) score -= 25
+                if (q1080Rx.containsMatchIn(meta)) score += 22 else if (q720Rx.containsMatchIn(meta)) score += 14
+                if (score <= 0) null else url to score
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .distinct()
+            .take(5)
+            .toList()
     }
 
     fun startWatchPartyShowFromLobby() {
