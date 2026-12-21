@@ -284,6 +284,73 @@ class AppUpdateFlowTest {
         }
     }
 
+    @Test
+    fun silentManifestStagesInBackgroundOnDesktopWithoutOpeningModal() = runBlocking {
+        val silentManifestJson = """
+            {
+              "version": "1.3.5",
+              "versionCode": 20,
+              "pub_date": "2026-12-21T21:00:00Z",
+              "silent": true,
+              "notes": "[fix] Small background patch",
+              "platforms": {
+                "mac": {
+                  "downloadUrl": "https://releases.example.com/Andromeda-macOS.zip",
+                  "sha256": "${"a".repeat(64)}",
+                  "signature": "c2ln",
+                  "sizeBytes": 42000000
+                }
+              }
+            }
+        """.trimIndent()
+
+        var silentStageCount = 0
+        val fakeMacUpdater = object : PlatformAppUpdater {
+            override val platform: UpdatePlatform = UpdatePlatform.MAC
+            override val installedVersionName: String = "1.3.4"
+            override val installedVersionCode: Int = 19
+            override val manifestUrlOverride: String = "https://updates.example.com/latest.json"
+
+            override suspend fun downloadAndInstall(
+                manifest: ReleaseManifest,
+                artifact: PlatformReleaseArtifact,
+                onProgress: (UpdateProgressEvent) -> Unit,
+            ): UpdateInstallOutcome = UpdateInstallOutcome.InstalledOrLaunched()
+
+            override suspend fun stageSilentUpdate(
+                manifest: ReleaseManifest,
+                artifact: PlatformReleaseArtifact,
+            ): Boolean {
+                silentStageCount += 1
+                return true
+            }
+        }
+
+        val controller = CouchPlayController(
+            stateFileStore = InMemoryFileStore(),
+            secretStore = InMemorySecretStore(),
+            simklCacheStore = InMemoryFileStore(),
+            platformUpdater = fakeMacUpdater,
+            updateClient = AppUpdateClient(fetchJsonOverride = { silentManifestJson }),
+        )
+        try {
+            // Auto check with silent=true must NOT open modal, and must stage silently in the background.
+            controller.checkForUpdates(manual = false, bypassThrottle = true)
+            waitUntil { silentStageCount == 1 }
+            assertFalse(controller.updateUi.value.modalVisible)
+            assertTrue(controller.updateUi.value.hasInstallableUpdate)
+            assertTrue(controller.updateUi.value.availableManifest?.silent == true)
+            assertEquals(1, silentStageCount)
+
+            // Manual check from Settings still opens the modal so the user can update immediately if desired.
+            controller.checkForUpdates(manual = true)
+            waitUntil { controller.updateUi.value.modalVisible }
+            assertTrue(controller.updateUi.value.modalVisible)
+        } finally {
+            controller.dispose()
+        }
+    }
+
     private suspend fun waitUntil(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
         val deadline = dev.couchplay.shared.platform.currentTimeMillis() + timeoutMs
         while (!predicate() && dev.couchplay.shared.platform.currentTimeMillis() < deadline) {

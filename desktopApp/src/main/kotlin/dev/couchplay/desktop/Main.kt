@@ -149,6 +149,7 @@ fun main(args: Array<String>) {
                     MacEmbeddedNativeBridge.nativeDetach()
                 }
                 controller.dispose()
+                desktopUpdater.applyStagedSilentUpdateOnExit()
                 exitApplication()
             },
             title = if (platformConfig.isSimulatedTvOnDesktop) "Andromeda (TV Mode)" else "Andromeda",

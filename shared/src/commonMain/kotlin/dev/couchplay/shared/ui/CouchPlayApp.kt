@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.hoverable
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -228,18 +230,16 @@ fun CouchPlayApp(
 
         var showProfileSwitcher by remember { mutableStateOf(false) }
         var showQuickAvatarPicker by remember { mutableStateOf(false) }
-        LaunchedEffect(activeAppNotifications, watching, showProfileSwitcher) {
+        LaunchedEffect(activeAppNotifications, watching, showProfileSwitcher, platformConfig.isTV) {
             if (watching) return@LaunchedEffect
             val released = activeAppNotifications.filter { it.isReleased }
             val previous = seenNotificationIds
-            if (previous != null && !showProfileSwitcher) {
+            // Keep incoming notifications silent dot-only on Chromecast / Android TV (no unclickable corner popups).
+            if (previous != null && !showProfileSwitcher && !platformConfig.isTV) {
                 released.filter { it.id !in previous && it.id !in combinedReadNotifIds }.take(3).asReversed()
                     .forEach { toasts.add(0, InsetToast(++toastId, it.title, it.category.displayLabel(frenchUi))) }
             }
             seenNotificationIds = (previous.orEmpty() + released.map { it.id }).toList().takeLast(500).toSet()
-            if (showProfileSwitcher && activeAppNotifications.any { it.id !in combinedReadNotifIds }) {
-                controller.markAllNotificationsRead()
-            }
             while (toasts.size > 3) toasts.removeAt(toasts.lastIndex)
         }
         var activeQuickActions by remember { mutableStateOf<CardQuickActionsRequest?>(null) }
@@ -668,14 +668,19 @@ fun CouchPlayApp(
                         profiles = switcherProfiles,
                         activeProfile = profileState.profile,
                         notifications = activeAppNotifications,
+                        readNotificationIds = combinedReadNotifIds,
+                        onMarkAllNotificationsRead = { controller.markAllNotificationsRead() },
+                        onMarkNotificationRead = { controller.markNotificationRead(it.id) },
                         onClearNotifications = { controller.clearNotifications(activeAppNotifications.map { it.id }) },
                         onDeleteNotification = { controller.clearNotifications(listOf(it.id)) },
                         onOpenNotification = { item ->
-                            showProfileSwitcher = false
+                            controller.markNotificationRead(item.id)
                             if (item.id.startsWith("wp_active:")) {
+                                showProfileSwitcher = false
                                 controller.joinWatchPartyAsMember(item.id.removePrefix("wp_active:"))
-                            } else {
-                                item.mediaItem?.let(controller::openDetail)
+                            } else if (item.mediaItem != null) {
+                                showProfileSwitcher = false
+                                controller.openDetail(item.mediaItem)
                             }
                         },
                         onSettings = { section ->
@@ -1441,6 +1446,9 @@ private fun ProfileSwitcherModal(
     profiles: List<UserProfile>,
     activeProfile: UserProfile,
     notifications: List<AppNotificationItem>,
+    readNotificationIds: Set<String>,
+    onMarkAllNotificationsRead: () -> Unit,
+    onMarkNotificationRead: (AppNotificationItem) -> Unit,
     onClearNotifications: () -> Unit,
     onDeleteNotification: (AppNotificationItem) -> Unit,
     onOpenNotification: (AppNotificationItem) -> Unit,
@@ -1455,19 +1463,41 @@ private fun ProfileSwitcherModal(
     val initialFocus = remember { FocusRequester() }
     val isTv = dev.couchplay.shared.ui.components.LocalIsTvDevice.current
     val accent = LocalAndromedaAccent.current
+    val hasUnreadNotifications = remember(notifications, readNotificationIds) {
+        notifications.any { it.isReleased && it.id !in readNotificationIds }
+    }
 
     TvDialogWrapper(onDismissRequest = onClose, overlayId = "profile_switcher", returnFocusRequester = returnFocusRequester) {
         TvModalFocusEffect(initialFocus)
         androidx.compose.foundation.layout.BoxWithConstraints(
-            Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (isTv) 0.62f else 0.22f)),
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = if (isTv) 0.62f else 0.22f))
+                .then(
+                    if (isTv) Modifier else Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onClose,
+                    ),
+                ),
             contentAlignment = if (isTv) Alignment.Center else Alignment.TopEnd,
         ) {
             val top = if (isTv) 0.dp else 72.dp
             Column(
-                Modifier.padding(start = 16.dp, end = 23.dp, top = top)
-                    .width(455.dp).heightIn(max = (maxHeight - top - 18.dp).coerceAtLeast(160.dp))
+                Modifier
+                    .padding(start = 16.dp, end = 23.dp, top = top)
+                    .width(455.dp)
+                    .heightIn(max = (maxHeight - top - 18.dp).coerceAtLeast(160.dp))
                     .background(Color(0xFF19171B), RoundedCornerShape(20.dp))
-                    .verticalScroll(rememberScrollState()).padding(16.dp),
+                    .then(
+                        if (isTv) Modifier else Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1479,26 +1509,65 @@ private fun ProfileSwitcherModal(
                     TvActionButton(label, compact = true, onClick = { onSettings(section) }, modifier = Modifier.fillMaxWidth())
                 }
                 HorizontalDivider(color = CouchColors.GlassRimTop)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Text(strings.notifCenterTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    if (hasUnreadNotifications) {
+                        TvActionButton(
+                            label = if (strings.isFrench) "Tout lu" else "Mark all read",
+                            compact = true,
+                            onClick = onMarkAllNotificationsRead,
+                        )
+                    }
                     if (notifications.isNotEmpty()) TvActionButton(strings.clearBtn, compact = true, onClick = onClearNotifications)
                 }
                 if (notifications.isEmpty()) Text(strings.notifEmptyAll, color = CouchColors.TextSecondary)
                 notifications.forEach { item ->
+                    val isUnread = item.isReleased && item.id !in readNotificationIds
+                    val canOpen = item.mediaItem != null || item.id.startsWith("wp_active:")
                     Row(
                         Modifier.fillMaxWidth().background(Color(0xFF252226), RoundedCornerShape(13.dp)).padding(7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        val canOpen = item.mediaItem != null || item.id.startsWith("wp_active:")
+                        // Keep text-only notifications (e.g. Admin Announcements) focusable so TV D-pad never
+                        // skips straight to the Delete button next to them.
                         FocusableSurface(
-                            onClick = { onOpenNotification(item) }, enabled = canOpen,
+                            onClick = {
+                                if (canOpen) {
+                                    onOpenNotification(item)
+                                } else {
+                                    onMarkNotificationRead(item)
+                                }
+                            },
+                            enabled = true,
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp), containerColor = Color.Transparent,
-                            contentAlignment = Alignment.CenterStart, scaleOnFocus = 1f,
+                            shape = RoundedCornerShape(10.dp),
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color(0xFF353138),
+                            contentAlignment = Alignment.CenterStart,
+                            scaleOnFocus = 1f,
                         ) {
                             Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(item.category.displayLabel(strings.isFrench), color = accent.primary, style = MaterialTheme.typography.labelMedium)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (isUnread) {
+                                        Box(
+                                            Modifier
+                                                .size(7.dp)
+                                                .background(accent.primary, CircleShape),
+                                        )
+                                    }
+                                    Text(
+                                        item.category.displayLabel(strings.isFrench),
+                                        color = accent.primary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
                                 Text(item.title, style = MaterialTheme.typography.titleSmall, color = CouchColors.TextPrimary)
                                 listOf(item.subtitle, item.body).filter { it.isNotBlank() }.distinct().forEach {
                                     Text(it, style = MaterialTheme.typography.bodySmall, color = CouchColors.TextSecondary)

@@ -72,12 +72,14 @@ class MacAppUpdaterTest {
                 installedVersionName = "1.0.0",
                 installedVersionCode = 3,
                 updatePublicKeySpkiB64 = pubSpkiB64,
+                registerShutdownHook = false,
             )
             val winUpdater = DesktopAppUpdater(
                 platform = UpdatePlatform.WINDOWS,
                 installedVersionName = "1.0.0",
                 installedVersionCode = 3,
                 updatePublicKeySpkiB64 = pubSpkiB64,
+                registerShutdownHook = false,
             )
             val manifest = ReleaseManifest(version = "1.1.0", versionCode = 4)
             val seenPhases = mutableListOf<UpdateInstallPhase>()

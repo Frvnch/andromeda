@@ -31,6 +31,7 @@ export interface ReleaseManifest {
   version: string;
   versionCode: number;
   pub_date: string;
+  silent?: boolean;
   notes: string;
   changes: ReleaseChangeEntry[];
   platforms: {
@@ -328,10 +329,13 @@ export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseMani
   const darwinX86_64 = sanitizeArtifact(rawPlatforms["darwin-x86_64"], true);
   const windowsX86_64 = sanitizeArtifact(rawPlatforms["windows-x86_64"], true);
 
+  const silent = obj.silent === true;
+
   return {
     version,
     versionCode,
     pub_date: pubDateRaw,
+    ...(silent ? { silent: true } : {}),
     notes,
     changes,
     platforms: {

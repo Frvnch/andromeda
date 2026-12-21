@@ -53,6 +53,7 @@ import dev.couchplay.shared.data.update.PlatformAppUpdater
 import dev.couchplay.shared.data.update.UpdateEvaluation
 import dev.couchplay.shared.data.update.UpdateInstallOutcome
 import dev.couchplay.shared.data.update.UpdateInstallPhase
+import dev.couchplay.shared.data.update.UpdatePlatform
 import dev.couchplay.shared.model.AppNotificationCategory
 import dev.couchplay.shared.model.AppNotificationItem
 import dev.couchplay.shared.model.CastMember
@@ -7401,6 +7402,9 @@ class CouchPlayController(
 
     // ── Cloud Version Check & In-App Update Lifecycle ────────────────────────
 
+    private var silentUpdateStageJob: Job? = null
+    private var silentStagedVersionCode: Int = 0
+
     fun checkForUpdates(manual: Boolean = false, bypassThrottle: Boolean = false) {
         if (platformUpdater === NoOpPlatformAppUpdater) return
         val current = _updateUi.value
@@ -7516,6 +7520,31 @@ class CouchPlayController(
                             }
                             val fallbackUrl = artifact.directFallbackUrl()
                                 .ifBlank { AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE }
+
+                            // Silent minor desktop patches download & verify in the background and install on exit
+                            // with zero update modal prompt (manual Settings checks still open the modal normally).
+                            if (!manual && manifest.silent && platformUpdater.platform != UpdatePlatform.ANDROID_TV) {
+                                _updateUi.value = _updateUi.value.copy(
+                                    checking = false,
+                                    lastCheckedMs = now,
+                                    lastCheckMessage = availMsg,
+                                    lastCheckIsError = false,
+                                    availableManifest = manifest,
+                                    targetArtifact = artifact,
+                                    fallbackDownloadUrl = fallbackUrl,
+                                )
+                                if (silentStagedVersionCode != remoteCode && silentUpdateStageJob?.isActive != true) {
+                                    silentUpdateStageJob = scope.launch {
+                                        val staged = runCatching {
+                                            platformUpdater.stageSilentUpdate(manifest, artifact)
+                                        }.getOrDefault(false)
+                                        if (staged) {
+                                            silentStagedVersionCode = remoteCode
+                                        }
+                                    }
+                                }
+                                return@launch
+                            }
 
                             val suppressedForAuto = !manual && (
                                 sessionDismissedUpdateCode == remoteCode ||

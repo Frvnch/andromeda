@@ -25,6 +25,7 @@ import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
 /**
@@ -54,7 +55,39 @@ class DesktopAppUpdater(
             ?: System.getenv("ANDROMEDA_UPDATE_PUBLIC_KEY")?.takeIf { it.isNotBlank() }
             ?: DesktopBuildConfig.UPDATE_PUBLIC_KEY.takeIf { it.isNotBlank() },
     private val onRequestAppShutdownForRelaunch: () -> Unit = { exitProcess(0) },
+    private val registerShutdownHook: Boolean = true,
 ) : PlatformAppUpdater {
+
+    private sealed interface StagedSilentUpdate {
+        data class MacAppSwap(
+            val extractedApp: File,
+            val stageDir: File,
+            val targetAppBundle: File,
+            val updatesDir: File,
+        ) : StagedSilentUpdate
+
+        data class WindowsInstaller(
+            val exeFile: File,
+            val installDir: File,
+            val updatesDir: File,
+        ) : StagedSilentUpdate
+    }
+
+    @Volatile
+    private var stagedSilentUpdate: StagedSilentUpdate? = null
+    private val silentApplyTriggered = AtomicBoolean(false)
+
+    init {
+        if (registerShutdownHook) {
+            runCatching {
+                Runtime.getRuntime().addShutdownHook(
+                    Thread({ runCatching { applyStagedSilentUpdateOnExit() } }, "andromeda-silent-update"),
+                )
+            }
+        }
+    }
+
+    override fun hasPendingDownloadedPackage(): Boolean = stagedSilentUpdate != null
 
     override fun openExternalUrl(url: String): Boolean {
         val clean = url.trim()
@@ -84,10 +117,206 @@ class DesktopAppUpdater(
         artifact: PlatformReleaseArtifact,
         onProgress: (UpdateProgressEvent) -> Unit,
     ): UpdateInstallOutcome = withContext(Dispatchers.IO) {
+        // Clear any pending silent exit-swap before running an explicit interactive install & relaunch.
+        stagedSilentUpdate = null
         when (platform) {
             UpdatePlatform.WINDOWS -> downloadAndInstallWindows(manifest, artifact, onProgress)
             else -> downloadAndInstallMac(manifest, artifact, onProgress)
         }
+    }
+
+    override suspend fun stageSilentUpdate(
+        manifest: ReleaseManifest,
+        artifact: PlatformReleaseArtifact,
+    ): Boolean = withContext(Dispatchers.IO) {
+        when (platform) {
+            UpdatePlatform.WINDOWS -> stageSilentWindowsUpdate(manifest, artifact)
+            UpdatePlatform.MAC -> stageSilentMacUpdate(manifest, artifact)
+            else -> false
+        }
+    }
+
+    override fun applyStagedSilentUpdateOnExit(): Boolean {
+        val staged = stagedSilentUpdate ?: return false
+        if (!silentApplyTriggered.compareAndSet(false, true)) return false
+        stagedSilentUpdate = null
+        return when (staged) {
+            is StagedSilentUpdate.MacAppSwap -> launchSilentMacSwapOnExit(staged)
+            is StagedSilentUpdate.WindowsInstaller -> launchSilentWindowsInstallerOnExit(staged)
+        }
+    }
+
+    private suspend fun stageSilentMacUpdate(
+        manifest: ReleaseManifest,
+        artifact: PlatformReleaseArtifact,
+    ): Boolean {
+        val runningAppBundle = detectCurrentAppBundle() ?: return false
+        if (!isSwappableMacBundle(runningAppBundle)) return false
+        // Never prompt for administrator privileges during a silent background update.
+        if (runningAppBundle.parentFile?.canWrite() != true) return false
+        val primaryUrl = artifact.primaryDownloadUrl()
+        if (primaryUrl.isBlank() || !primaryUrl.lowercase().substringBefore("?").endsWith(".zip")) {
+            return false
+        }
+        val targetCode = manifest.effectiveVersionCode(UpdatePlatform.MAC).takeIf { it > 0 } ?: manifest.versionCode
+        val updatesDir = DesktopSecureStore.defaultDataDir().resolve("updates").apply { mkdirs() }
+        val finalFile = File(updatesDir, "Andromeda-silent-v$targetCode.zip")
+        val downloadErr = downloadAndVerifyArtifact(
+            chosenUrl = primaryUrl,
+            finalFile = finalFile,
+            expectedSizeBytes = artifact.sizeBytes,
+            expectedSha256 = artifact.sha256,
+            expectedSignature = artifact.signature,
+            requireSignatureIfKeyConfigured = true,
+            fallbackBrowserUrl = artifact.directFallbackUrl().ifBlank { AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE },
+            onProgress = {},
+        )
+        if (downloadErr != null) return false
+
+        val stageDir = File(updatesDir, "silent_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+        val extractProc = ProcessBuilder("ditto", "-x", "-k", finalFile.absolutePath, stageDir.absolutePath)
+            .redirectErrorStream(true)
+            .start()
+        if (extractProc.waitFor() != 0) {
+            stageDir.deleteRecursively()
+            return false
+        }
+        val extractedApp = File(stageDir, "Andromeda.app").takeIf { it.isDirectory }
+            ?: stageDir.listFiles()?.firstOrNull { it.isDirectory && it.name.endsWith(".app") }
+            ?: run {
+                stageDir.deleteRecursively()
+                return false
+            }
+        if (!File(extractedApp, "Contents/MacOS/Andromeda").isFile) {
+            stageDir.deleteRecursively()
+            return false
+        }
+        runCatching {
+            ProcessBuilder("xattr", "-cr", extractedApp.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+                .waitFor()
+        }
+        finalFile.delete()
+        stagedSilentUpdate = StagedSilentUpdate.MacAppSwap(
+            extractedApp = extractedApp,
+            stageDir = stageDir,
+            targetAppBundle = runningAppBundle,
+            updatesDir = updatesDir,
+        )
+        silentApplyTriggered.set(false)
+        return true
+    }
+
+    private suspend fun stageSilentWindowsUpdate(
+        manifest: ReleaseManifest,
+        artifact: PlatformReleaseArtifact,
+    ): Boolean {
+        val installDir = detectCurrentWindowsInstallDir() ?: return false
+        val primaryUrl = artifact.primaryDownloadUrl()
+        if (primaryUrl.isBlank()) return false
+        val targetCode = manifest.effectiveVersionCode(UpdatePlatform.WINDOWS).takeIf { it > 0 } ?: manifest.versionCode
+        val updatesDir = DesktopSecureStore.defaultDataDir().resolve("updates").apply { mkdirs() }
+        val finalExe = File(updatesDir, "Andromeda-silent-v$targetCode-Setup.exe")
+        val downloadErr = downloadAndVerifyArtifact(
+            chosenUrl = primaryUrl,
+            finalFile = finalExe,
+            expectedSizeBytes = artifact.sizeBytes,
+            expectedSha256 = artifact.sha256,
+            expectedSignature = artifact.signature,
+            requireSignatureIfKeyConfigured = true,
+            fallbackBrowserUrl = artifact.directFallbackUrl().ifBlank { AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE },
+            onProgress = {},
+        )
+        if (downloadErr != null) return false
+
+        stagedSilentUpdate = StagedSilentUpdate.WindowsInstaller(
+            exeFile = finalExe,
+            installDir = installDir,
+            updatesDir = updatesDir,
+        )
+        silentApplyTriggered.set(false)
+        return true
+    }
+
+    private fun launchSilentMacSwapOnExit(staged: StagedSilentUpdate.MacAppSwap): Boolean {
+        if (!staged.extractedApp.isDirectory) return false
+        val pid = ProcessHandle.current().pid()
+        val scriptFile = File(staged.updatesDir, "apply_silent_update_$pid.sh")
+        val logFile = File(staged.updatesDir, "last_update.log")
+        val targetPath = shellSingleQuote(staged.targetAppBundle.absolutePath)
+        val newAppPath = shellSingleQuote(staged.extractedApp.absolutePath)
+        val stagePath = shellSingleQuote(staged.stageDir.absolutePath)
+        val backupPath = shellSingleQuote("${staged.targetAppBundle.absolutePath}.backup")
+        val logPath = shellSingleQuote(logFile.absolutePath)
+        scriptFile.writeText(
+            """
+            #!/usr/bin/env bash
+            exec > $logPath 2>&1
+            echo "[Andromeda Silent Updater] Waiting for PID $pid to exit at $(date)"
+            for i in $(seq 1 120); do
+              if ! kill -0 $pid 2>/dev/null; then
+                break
+              fi
+              sleep 0.25
+            done
+            rm -rf $backupPath
+            if mv $targetPath $backupPath && mv $newAppPath $targetPath; then
+              xattr -cr $targetPath 2>/dev/null || true
+              rm -rf $backupPath $stagePath
+              echo "[Andromeda Silent Updater] Silent macOS swap completed."
+            else
+              if [ ! -d $targetPath ] && [ -d $backupPath ]; then
+                mv $backupPath $targetPath 2>/dev/null || true
+              fi
+              rm -rf $stagePath
+              echo "[Andromeda Silent Updater] Silent macOS swap skipped (permissions or lock)."
+            fi
+            rm -f "${'$'}0"
+            """.trimIndent() + "\n",
+        )
+        scriptFile.setExecutable(true)
+        return runCatching {
+            ProcessBuilder(
+                "/bin/bash",
+                "-c",
+                "nohup /bin/bash ${shellSingleQuote(scriptFile.absolutePath)} >/dev/null 2>&1 </dev/null &",
+            ).start().waitFor() == 0
+        }.getOrDefault(false)
+    }
+
+    private fun launchSilentWindowsInstallerOnExit(staged: StagedSilentUpdate.WindowsInstaller): Boolean {
+        if (!staged.exeFile.isFile) return false
+        val pid = ProcessHandle.current().pid()
+        val scriptFile = File(staged.updatesDir, "apply_silent_update_$pid.cmd")
+        val logFile = File(staged.updatesDir, "last_update.log")
+        val exePath = staged.exeFile.absolutePath
+        val targetDir = staged.installDir.absolutePath
+        val logPath = logFile.absolutePath
+        scriptFile.writeText(
+            buildString {
+                appendLine("@echo off")
+                appendLine("setlocal")
+                appendLine("echo [Andromeda Silent Updater] Waiting for PID $pid... > \"$logPath\"")
+                appendLine("set /a count=0")
+                appendLine(":waitloop")
+                appendLine("tasklist /FI \"PID eq $pid\" 2>NUL | find \"$pid\" >NUL")
+                appendLine("if errorlevel 1 goto runinstall")
+                appendLine("set /a count+=1")
+                appendLine("if %count% GEQ 40 goto runinstall")
+                appendLine("ping -n 2 127.0.0.1 >NUL")
+                appendLine("goto waitloop")
+                appendLine(":runinstall")
+                appendLine("echo [Andromeda Silent Updater] Running silent installer on exit... >> \"$logPath\"")
+                appendLine("\"$exePath\" /S /D=$targetDir >> \"$logPath\" 2>&1")
+                appendLine("del \"$exePath\" >NUL 2>&1")
+                appendLine("del \"%~f0\" >NUL 2>&1")
+            },
+        )
+        return runCatching {
+            ProcessBuilder("cmd", "/c", "start", "", "/min", "cmd", "/c", scriptFile.absolutePath).start()
+            true
+        }.getOrDefault(false)
     }
 
     private suspend fun downloadAndInstallMac(

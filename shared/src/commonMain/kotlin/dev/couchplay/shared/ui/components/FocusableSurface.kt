@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -52,6 +54,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.ui.theme.CouchColors
@@ -256,7 +259,10 @@ fun FocusableSurface(
                     val fill = if (isFocusedState.value) focusFill else containerColor
                     if (fill.alpha > 0f) drawRect(fill)
                 }
-                .artworkFocusTint(!recomposeContentOnFocus) { isFocusedState.value },
+                .tvFocusOutline(
+                    shape = shape,
+                    strokeWidth = if (!recomposeContentOnFocus) 3.dp else 2.5.dp,
+                ) { isFocusedState.value },
         ) {
             content(if (recomposeContentOnFocus) isFocusedState.value else false)
         }
@@ -333,7 +339,10 @@ fun FocusableSurface(
                     },
                 )
                 .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-                .artworkFocusTint(!recomposeContentOnFocus) { isFocusedState.value },
+                .tvFocusOutline(
+                    shape = shape,
+                    strokeWidth = if (!recomposeContentOnFocus) 3.dp else 2.5.dp,
+                ) { isFocusedState.value },
         ) {
             content(if (recomposeContentOnFocus) isFocusedState.value else false)
         }
@@ -433,6 +442,22 @@ fun FocusableSurface(
     }
 }
 
+
+private fun Modifier.tvFocusOutline(
+    shape: Shape,
+    strokeWidth: Dp,
+    focused: () -> Boolean,
+): Modifier = drawWithContent {
+    drawContent()
+    if (focused()) {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        drawOutline(
+            outline = outline,
+            color = Color.White,
+            style = Stroke(width = strokeWidth.toPx()),
+        )
+    }
+}
 
 private fun Modifier.artworkFocusTint(enabled: Boolean, focused: () -> Boolean): Modifier {
     if (!enabled) return this

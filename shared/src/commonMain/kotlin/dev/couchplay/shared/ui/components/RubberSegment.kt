@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -496,6 +497,19 @@ fun <T> RubberSegmentControl(
                                     drawRoundRect(color = fill, cornerRadius = cr)
                                 }
                                 drawContent()
+                                if (isTv && focused) {
+                                    val strokePx = 2.5.dp.toPx()
+                                    drawRoundRect(
+                                        color = Color.White,
+                                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                                        size = Size(
+                                            (size.width - strokePx).coerceAtLeast(0f),
+                                            (size.height - strokePx).coerceAtLeast(0f),
+                                        ),
+                                        cornerRadius = cr,
+                                        style = Stroke(width = strokePx),
+                                    )
+                                }
                             }
                             .padding(horizontal = horizontalItemPadding),
                     ) {

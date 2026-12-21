@@ -131,6 +131,7 @@ data class ReleaseManifest(
     val version: String = "",
     val versionCode: Int = 0,
     val pub_date: String = "",
+    val silent: Boolean = false,
     val notes: String = "",
     val changes: List<ReleaseChangeItem> = emptyList(),
     val platforms: ReleasePlatformsDto = ReleasePlatformsDto(),
@@ -318,6 +319,22 @@ interface PlatformAppUpdater {
         artifact: PlatformReleaseArtifact,
         onProgress: (UpdateProgressEvent) -> Unit,
     ): UpdateInstallOutcome
+
+    /**
+     * Optional desktop-only silent background update staging:
+     * downloads and cryptographically verifies the package in the background with zero UI prompts,
+     * ready to apply automatically on app exit via [applyStagedSilentUpdateOnExit].
+     */
+    suspend fun stageSilentUpdate(
+        manifest: ReleaseManifest,
+        artifact: PlatformReleaseArtifact,
+    ): Boolean = false
+
+    /**
+     * Launches the detached swap/installer for a previously staged silent update when the app exits.
+     * Safe to invoke from both window close and JVM shutdown hooks (implementations must be idempotent).
+     */
+    fun applyStagedSilentUpdateOnExit(): Boolean = false
 
     suspend fun resumeInstallAfterPermission(
         onProgress: (UpdateProgressEvent) -> Unit,

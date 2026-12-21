@@ -29,6 +29,7 @@ Options:
   --dry-run                 Validate version, notes, and pre-flight checks without changing files or git
   --local                   Build macOS + Android TV locally, compute SHA-256 hashes, and generate dist/latest.json
   --no-push                 Commit and tag locally without pushing to origin
+  --silent                  Mark release for silent background auto-update on macOS & Windows (no modal popup)
   --base-download-url <url> Override download base URL for --local manifest generation
   --skip-checks             Skip pre-flight typecheck/compile sanity checks (not recommended)
   -h, --help                Show this help
@@ -48,6 +49,7 @@ VERSION_CODE=""
 DRY_RUN=false
 LOCAL_BUILD=false
 NO_PUSH=false
+SILENT_UPDATE=false
 SKIP_CHECKS=false
 BASE_DOWNLOAD_URL=""
 
@@ -83,6 +85,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-push)
       NO_PUSH=true
+      shift
+      ;;
+    --silent)
+      SILENT_UPDATE=true
       shift
       ;;
     --base-download-url)
@@ -215,11 +221,14 @@ fi
 if [[ "$DRY_RUN" == "true" ]]; then
   echo ""
   echo "==> 3/5 [DRY-RUN] Verifying file sync patterns (no files modified)..."
+  SILENT_ARGS=()
+  [[ "$SILENT_UPDATE" == "true" ]] && SILENT_ARGS=(--silent)
   node "$MANIFEST_TOOL" sync-files \
     --root "$ROOT_DIR" \
     --version "$NEXT_VERSION" \
     --version-code "$NEXT_CODE" \
     "${NOTES_ARGS[@]}" \
+    "${SILENT_ARGS[@]}" \
     --dry-run
 
   echo ""
@@ -248,11 +257,14 @@ fi
 
 echo ""
 echo "==> 3/5 Syncing version v${NEXT_VERSION} (build ${NEXT_CODE}) across macOS, Windows, and Android TV..."
+SILENT_ARGS=()
+[[ "$SILENT_UPDATE" == "true" ]] && SILENT_ARGS=(--silent)
 node "$MANIFEST_TOOL" sync-files \
   --root "$ROOT_DIR" \
   --version "$NEXT_VERSION" \
   --version-code "$NEXT_CODE" \
-  "${NOTES_ARGS[@]}"
+  "${NOTES_ARGS[@]}" \
+  "${SILENT_ARGS[@]}"
 
 if [[ "$LOCAL_BUILD" == "true" ]]; then
   echo ""
