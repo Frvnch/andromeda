@@ -14,6 +14,7 @@ interface AppStrings {
     val navTvSeries: String
     val navAnime: String
     val navDocumentary: String
+    val navLiveCreators: String
     val navLiveSports: String
     val navLibrary: String
     val navSearch: String
@@ -822,6 +823,7 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val navTvSeries = "TV Shows"
     override val navAnime = "Anime"
     override val navDocumentary = "Documentary"
+    override val navLiveCreators = "LIVE"
     override val navLiveSports = "Live Sports"
     override val navLibrary = "Library"
     override val navSearch = "Search"
@@ -1591,6 +1593,7 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val navTvSeries = "Séries TV"
     override val navAnime = "Anime"
     override val navDocumentary = "Documentaires"
+    override val navLiveCreators = "LIVE"
     override val navLiveSports = "Sports en direct"
     override val navLibrary = "Bibliothèque"
     override val navSearch = "Recherche"

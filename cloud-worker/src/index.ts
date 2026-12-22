@@ -5553,7 +5553,21 @@ export async function handleRequest(
             ? null
             : userRow.avatar_image_url;
 
-      const profileStateJson = JSON.stringify(body.profileState ?? {});
+      // Old clients upload a complete profile without LIVE. Preserve the newest
+      // library for this authenticated user, including explicit empty libraries.
+      const incoming = body.profileState ?? {};
+      const preferences = incoming.preferences as Record<string, unknown> | undefined;
+      let prior: { updatedAtMs?: number } | undefined;
+      try {
+        prior = JSON.parse(userRow.profile_state_json || "{}")?.preferences?.liveLibrary;
+      } catch {
+        // A broken previous snapshot must not block a fresh backup.
+      }
+      const next = preferences?.liveLibrary as { updatedAtMs?: number } | undefined;
+      if (prior && Number(prior.updatedAtMs) > Number(next?.updatedAtMs ?? 0)) {
+        incoming.preferences = { ...preferences, liveLibrary: prior };
+      }
+      const profileStateJson = JSON.stringify(incoming);
       const encryptedSecrets =
         body.simklSecrets !== undefined
           ? await encryptSecret(JSON.stringify(body.simklSecrets), env.VAULT_ENCRYPTION_KEY)

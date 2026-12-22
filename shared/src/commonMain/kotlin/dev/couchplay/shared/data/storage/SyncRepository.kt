@@ -8,6 +8,7 @@ import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.ProfileDataState
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.LiveLibrary
 import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.model.WatchProgress
 import kotlinx.coroutines.flow.StateFlow
@@ -80,6 +81,7 @@ interface SyncRepository {
     fun getAllProgressForItem(item: MediaItem): List<WatchProgress> = emptyList()
 
     suspend fun updatePlayerSettings(settings: PlayerSettings)
+    suspend fun updateLiveLibrary(profileId: String, cloudUserId: String?, library: LiveLibrary): Boolean
     suspend fun updateUserPreferences(preferences: UserPreferences)
     suspend fun resetAllSettings()
 

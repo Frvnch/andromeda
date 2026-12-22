@@ -61,6 +61,14 @@ RES_DIR="$APP_PATH/Contents/Resources"
 mkdir -p "$RES_DIR"
 cp "$MAC_EMBED_DYLIB" "$RES_DIR/libAndromedaMacPlayer.dylib"
 
+LIVE_HELPER="${ANDROMEDA_LIVE_HELPER:-$ROOT_DIR/build/live-helper/Andromeda Live Creators.app}"
+if [[ -z "${ANDROMEDA_LIVE_HELPER:-}" ]]; then
+  (unset ANDROMEDA_UPDATE_PRIVATE_KEY ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD ANDROMEDA_UPDATE_PRIVATE_KEY_PATH
+   bash "$ROOT_DIR/scripts/build-live-helper.sh")
+fi
+test -x "$LIVE_HELPER/Contents/MacOS/Andromeda Live Creators"
+ditto "$LIVE_HELPER" "$APP_PATH/Contents/Helpers/Andromeda Live Creators.app"
+
 echo "3/5 Ad-hoc signing Andromeda.app (zero Apple Developer account required)..."
 codesign --force --deep -s - "$APP_PATH"
 

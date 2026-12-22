@@ -1,5 +1,9 @@
 package dev.couchplay.desktop
 
+import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -142,6 +146,9 @@ fun main(args: Array<String>) {
             }.getOrNull()
         }
 
+        val mainState = rememberWindowState(width = 1360.dp, height = 820.dp)
+        var creatorsFullscreen by remember { mutableStateOf(false) }
+        var previousPlacement by remember { mutableStateOf(WindowPlacement.Floating) }
         Window(
             onCloseRequest = {
                 WindowsWakeLock.release()
@@ -154,7 +161,7 @@ fun main(args: Array<String>) {
             },
             title = if (platformConfig.isSimulatedTvOnDesktop) "Andromeda (TV Mode)" else "Andromeda",
             icon = windowIcon,
-            state = rememberWindowState(width = 1360.dp, height = 820.dp),
+            state = mainState,
             onPreviewKeyEvent = { ev ->
                 if (ev.type == KeyEventType.KeyDown) {
                     // Dev toggle for TV remote navigation on Desktop: Cmd+Shift+T (or Ctrl+Shift+T)
@@ -192,7 +199,39 @@ fun main(args: Array<String>) {
 
             val profileState by controller.activeProfileState.collectAsState()
 
+            val profile = profileState.profile
+            val creators = remember(profile.id, profile.cloudUserId, isMac) {
+                if (isMac || isWindows) LiveCreatorsPane.bundled(profile)?.apply {
+                    onLibrary = { controller.updateLiveLibrary(profile.id, profile.cloudUserId, it) }
+                } else null
+            }
+            DisposableEffect(creators) {
+                onDispose { creators?.close() }
+            }
+            LaunchedEffect(creators, profileState.preferences.accentColorHex, profileState.preferences.uiLanguage, profileState.preferences.liveLibrary) {
+                creators?.update(profileState.preferences)
+            }
             CouchPlayApp(
+                creatorsFullscreen = creatorsFullscreen,
+                liveCreatorsContent = if (creators != null) { settings ->
+                    androidx.compose.runtime.key(creators) {
+                        SwingPanel(
+                            background = androidx.compose.ui.graphics.Color(0xFF06070B),
+                            factory = { creators },
+                            modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                        )
+                        DisposableEffect(creators, settings, profileState.profile.id) {
+                            creators.showPage(settings, profileState.preferences) { enabled ->
+                                if (enabled != creatorsFullscreen) {
+                                    if (enabled) previousPlacement = mainState.placement
+                                    mainState.placement = if (enabled) WindowPlacement.Fullscreen else previousPlacement
+                                    creatorsFullscreen = enabled
+                                }
+                            }
+                            onDispose { creators.leave() }
+                        }
+                    }
+                } else null,
                 controller = controller,
                 isMacDesktop = isMac,
                 platformConfig = platformConfig,

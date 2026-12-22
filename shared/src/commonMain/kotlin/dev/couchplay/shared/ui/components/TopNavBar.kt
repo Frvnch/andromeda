@@ -302,6 +302,7 @@ class TopNavScrollState(
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TopNavBar(
+    showLiveCreators: Boolean = false,
     selectedTab: NavTab,
     activeProfile: UserProfile,
     preferences: UserPreferences = UserPreferences(),
@@ -321,7 +322,7 @@ fun TopNavBar(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
-    val navItems = remember(preferences.enabledCategories, strings) {
+    val navItems = remember(preferences.enabledCategories, strings, showLiveCreators) {
         buildList {
             add(RubberSegmentItem(NavTab.HOME, strings.navHome))
             add(RubberSegmentItem(NavTab.DISCOVER, strings.navDiscover))
@@ -340,6 +341,7 @@ fun TopNavBar(
             if (preferences.isCategoryEnabled(ContentCategory.LIVE_SPORTS)) {
                 add(RubberSegmentItem(NavTab.LIVE_SPORTS, strings.navLiveSports))
             }
+            if (showLiveCreators) add(RubberSegmentItem(NavTab.LIVE_CREATORS, strings.navLiveCreators))
             add(RubberSegmentItem(NavTab.SIMKL, strings.navLibrary))
         }
     }

@@ -41,3 +41,6 @@ signing.env
 .env.*
 !.env.example
 !androidApp/keystore/signing.env.example
+
+# LIVE desktop helper dependencies
+live-creators/node_modules/

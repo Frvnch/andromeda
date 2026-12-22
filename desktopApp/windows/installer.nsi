@@ -64,8 +64,11 @@ VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 Section "Andromeda" SecMain
   SectionIn RO
 
-  ; Gracefully close any running Andromeda instance before upgrading files
+  ; Gracefully close any running Andromeda or LIVE helper instance before upgrading files
   nsExec::ExecToStack 'taskkill /IM "${APP_EXE}" /F'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /IM "Andromeda Live Creators.exe" /F'
   Pop $0
   Pop $1
   Sleep 400
@@ -98,6 +101,9 @@ SectionEnd
 
 Section "Uninstall"
   nsExec::ExecToStack 'taskkill /IM "${APP_EXE}" /F'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /IM "Andromeda Live Creators.exe" /F'
   Pop $0
   Pop $1
   Sleep 400

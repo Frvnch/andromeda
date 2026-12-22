@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SportsHockey
 import androidx.compose.material.icons.rounded.Tv
@@ -36,9 +37,10 @@ import coil3.compose.AsyncImage
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 
 /**
- * Visual 6-card Content Categories Picker shared by Onboarding and Settings > General (SPEC §3 & §12.1).
+ * Visual Content Categories Picker shared by Onboarding and Settings > General (SPEC §3 & §12.1).
  * Displays flagship backdrop artwork per category so users click/select cards to toggle them on/off.
  */
 @Composable
@@ -46,16 +48,18 @@ fun CategoryThumbnailPicker(
     enabledCategories: Set<ContentCategory>,
     flagshipArtwork: Map<ContentCategory, String> = emptyMap(),
     onToggleCategory: (ContentCategory) -> Unit,
+    liveSelected: Boolean? = null,
+    onToggleLive: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
-    val rows = ContentCategory.entries.chunked(3)
+    val rows = ContentCategory.entries.chunked(if (liveSelected != null) 4 else 3)
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        rows.forEach { rowCats ->
+        rows.forEachIndexed { index, rowCats ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -71,6 +75,16 @@ fun CategoryThumbnailPicker(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                if (liveSelected != null && index == rows.lastIndex) {
+                    CategoryVisualCard(
+                        category = null,
+                        label = strings.navLiveCreators,
+                        artworkUrl = null,
+                        selected = liveSelected,
+                        onClick = onToggleLive,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -78,14 +92,15 @@ fun CategoryThumbnailPicker(
 
 @Composable
 private fun CategoryVisualCard(
-    category: ContentCategory,
+    category: ContentCategory?,
     label: String,
     artworkUrl: String?,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val (bgStart, bgEnd, icon) = categoryVisualStyle(category)
+    val (bgStart, bgEnd, icon) = category?.let(::categoryVisualStyle)
+        ?: Triple(Color(0xFF633459), Color(0xFF361835), Icons.Rounded.Sensors)
     FocusableSurface(
         onClick = onClick,
         modifier = modifier.aspectRatio(16f / 9f),
@@ -111,6 +126,15 @@ private fun CategoryVisualCard(
                     .fillMaxSize()
                     .background(if (selected) Color(0x70000000) else Color(0x99000000)),
             )
+
+            if (category == null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) LocalAndromedaAccent.current.primary else CouchColors.TextMuted,
+                    modifier = Modifier.align(Alignment.Center).fillMaxSize(0.54f),
+                )
+            }
 
             // Top-right selection badge
             Box(

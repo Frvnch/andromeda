@@ -14,6 +14,8 @@ import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.SourceType
 import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.LiveLibrary
+import dev.couchplay.shared.model.newest
 import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.platform.KeyValueSecretStore
@@ -200,7 +202,9 @@ class LocalProfileStore(
                 val updatedState = existingByCloud.copy(
                     profile = updatedProfile,
                     playerSettings = snapshot.playerSettings,
-                    preferences = snapshot.preferences,
+                    preferences = snapshot.preferences.copy(
+                        liveLibrary = existingByCloud.preferences.liveLibrary.newest(snapshot.preferences.liveLibrary),
+                    ),
                     progress = snapshot.progress.filterNot { isLiveSportsProgress(it) },
                     simkl = snapshot.simkl,
                     sources = mergedSources,
@@ -337,7 +341,10 @@ class LocalProfileStore(
                                 val prev = mergedDismissed[k] ?: 0L
                                 if (ts > prev) mergedDismissed[k] = ts
                             }
-                            basePrefs.copy(dismissedContinueWatching = mergedDismissed)
+                            basePrefs.copy(
+                                dismissedContinueWatching = mergedDismissed,
+                                liveLibrary = state.preferences.liveLibrary.newest(snapshot.preferences.liveLibrary),
+                            )
                         },
                         progress = run {
                             val mergedDismissed = LinkedHashMap(state.preferences.dismissedContinueWatching)
@@ -702,9 +709,21 @@ class LocalProfileStore(
     override suspend fun updateUserPreferences(preferences: UserPreferences) {
         val stamped = preferences.copy(updatedAtMs = currentTimeMillis())
         mutex.withLock {
-            updateActiveProfileLocked { it.copy(preferences = stamped) }
+            updateActiveProfileLocked { state ->
+                state.copy(preferences = stamped.copy(liveLibrary = state.preferences.liveLibrary))
+            }
         }
     }
+
+    override suspend fun updateLiveLibrary(profileId: String, cloudUserId: String?, library: LiveLibrary): Boolean =
+        mutex.withLock {
+            val state = root.profiles.firstOrNull { it.profile.id == root.activeProfileId } ?: return@withLock false
+            if (state.profile.id != profileId || state.profile.cloudUserId != cloudUserId ||
+                (state.preferences.liveLibrary?.updatedAtMs ?: 0L) >= library.updatedAtMs) return@withLock false
+            // Independent timestamp so editing LIVE does not overwrite newer General settings.
+            updateActiveProfileLocked { it.copy(preferences = it.preferences.copy(liveLibrary = library)) }
+            true
+        }
 
     override suspend fun resetAllSettings() {
         val now = currentTimeMillis()

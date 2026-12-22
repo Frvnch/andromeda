@@ -1,0 +1,12 @@
+{
+  "name": "andromeda-live-creators",
+  "private": true,
+  "version": "0.15.0",
+  "main": "desktop.cjs",
+  "dependencies": {
+    "electron": "45.8.2"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1"
+  }
+}

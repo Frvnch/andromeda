@@ -83,13 +83,17 @@ jobs:
           java-version: "17"
           cache: "gradle"
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 24
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
+
+      - name: Build LIVE helper before loading updater credentials
+        run: bash scripts/build-live-helper.sh
 
       - name: Build ad-hoc macOS .app, .dmg, .zip & sign updater with Ed25519
         env:
+          ANDROMEDA_LIVE_HELPER: "${{ github.workspace }}/build/live-helper/Andromeda Live Creators.app"
           ANDROMEDA_REQUIRE_UPDATER_SIG: "true"
           ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
           ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
@@ -111,6 +115,11 @@ jobs:
 
           if [[ ! -f "desktopApp/build/compose/binaries/main/app/Andromeda.app/Contents/Resources/libAndromedaMacPlayer.dylib" ]]; then
             echo "::error::Embedded libAndromedaMacPlayer.dylib missing inside Andromeda.app bundle!"
+            exit 1
+          fi
+
+          if [[ ! -x "desktopApp/build/compose/binaries/main/app/Andromeda.app/Contents/Helpers/Andromeda Live Creators.app/Contents/MacOS/Andromeda Live Creators" ]]; then
+            echo "::error::Bundled LIVE helper missing inside Andromeda.app/Contents/Helpers!"
             exit 1
           fi
 
@@ -166,15 +175,20 @@ jobs:
           java-version: "17"
           cache: "gradle"
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 24
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
+
+      - name: Build Windows LIVE helper
+        shell: bash
+        run: bash scripts/build-live-helper.sh win32
 
       - name: Build Windows NSIS installer (.exe) & sign with free Ed25519 key
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROMEDA_LIVE_HELPER: "${{ github.workspace }}/build/live-helper/windows"
           ANDROMEDA_REQUIRE_UPDATER_SIG: "true"
           ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
           ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
@@ -187,7 +201,12 @@ jobs:
           ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
           ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
         run: |
-          foreach ($req in @("dist/Andromeda-Windows-Setup.exe", "dist/Andromeda-Windows-Setup.exe.sig", "desktopApp/build/compose/binaries/main/app/Andromeda/libmpv-2.dll")) {
+          foreach ($req in @(
+            "dist/Andromeda-Windows-Setup.exe",
+            "dist/Andromeda-Windows-Setup.exe.sig",
+            "desktopApp/build/compose/binaries/main/app/Andromeda/libmpv-2.dll",
+            "desktopApp/build/compose/binaries/main/app/Andromeda/Helpers/Live/Andromeda Live Creators.exe"
+          )) {
             if (-not (Test-Path $req) -or (Get-Item $req).Length -le 0) {
               Write-Error "Expected Windows release artifact is missing or empty: $req"
               exit 1

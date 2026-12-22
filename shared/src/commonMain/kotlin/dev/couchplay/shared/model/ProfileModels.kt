@@ -95,6 +95,9 @@ data class UserPreferences(
     val contentLanguage: String = "en", // "en" | "fr"
     val uiLanguage: String = "en",      // "en" | "fr"
     val enabledCategories: Set<ContentCategory> = ContentCategory.entries.toSet(),
+    // A navigation preference only. Provider sessions and the LIVE library stay on device.
+    val showLiveTab: Boolean = true,
+    val liveLibrary: LiveLibrary? = null,
     val homeRowOrder: List<String> = DEFAULT_HOME_ROW_ORDER,
     val hiddenHomeRowIds: Set<String> = emptySet(),
     val customHomeRows: List<CustomHomeRow> = emptyList(),

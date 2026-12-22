@@ -1138,6 +1138,25 @@ describe("Andromeda Cloud Worker", () => {
     expect(ratingsRes.json.ratings.tt9999999).toBeUndefined();
   });
 
+  it("protects LIVE on legacy and stale backups but accepts a newer empty library", async () => {
+    const env = makeEnv();
+    const login = await req(env, "POST", "/v1/admin/login", { passcode: "super-secret-admin-pass", deviceName: "Mac" });
+    const token = String(login.json.adminToken);
+    const save = async (preferences: Record<string, unknown>) => {
+      const res = await req(env, "PUT", "/v1/me/state", { profileState: { preferences } }, token);
+      expect(res.status).toBe(200);
+    };
+    const read = async () => (await req(env, "GET", "/v1/me/state", undefined, token)).json.profileState.preferences;
+    const liveLibrary = { updatedAtMs: 20, creators: [{ name: "Example" }], sidebarVisible: true };
+    await save({ liveLibrary });
+    await save({ uiLanguage: "fr" });
+    expect(await read()).toEqual({ uiLanguage: "fr", liveLibrary });
+    await save({ liveLibrary: { updatedAtMs: 10, creators: [] } });
+    expect((await read()).liveLibrary).toEqual(liveLibrary);
+    await save({ liveLibrary: { updatedAtMs: 30, creators: [] } });
+    expect((await read()).liveLibrary.creators).toEqual([]);
+  });
+
   it("allows authenticated GET /v1/me/state reads even when D1 session touch writes fail (code 7500)", async () => {
     const env = makeEnv();
     const login = await req(env, "POST", "/v1/admin/login", { passcode: "super-secret-admin-pass", deviceName: "TV" });

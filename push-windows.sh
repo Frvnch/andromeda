@@ -111,7 +111,7 @@ TAR_EXCLUDES=(
   --exclude='macos-player'
   --exclude='cloud-worker'
   --exclude='download-site'
-  --exclude='assets'
+  --exclude='./assets'
   --exclude='scripts'
   --exclude='push-windows.sh'
   --exclude='RELEASING.md'
@@ -141,8 +141,14 @@ STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/andromeda-win-bat.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 awk '{ sub(/\r$/, ""); printf "%s\r\n", $0 }' "$RUN_BAT_SRC" > "$STAGE_DIR/run-app.bat"
 
+# Keep the Windows helper beside the launcher, outside Gradle's build tree.
+if [[ "$SYNC_ONLY" -eq 0 ]]; then
+  bash "$PROJECT_ROOT/scripts/build-live-helper.sh" win32
+  cp -R "$PROJECT_ROOT/build/live-helper/windows" "$STAGE_DIR/LiveNext"
+fi
+
 COPYFILE_DISABLE=1 tar --no-xattrs \
-  -czf - -C "$STAGE_DIR" run-app.bat \
+  -czf - -C "$STAGE_DIR" . \
   | ssh "${SSH_OPTS[@]}" "$WIN_HOST" "tar.exe -xzf - -C \"$WIN_DIR_POSIX\""
 
 if [[ "$SYNC_ONLY" -eq 1 ]]; then

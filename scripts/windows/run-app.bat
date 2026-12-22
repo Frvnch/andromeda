@@ -4,6 +4,7 @@ chcp 65001 >nul 2>&1
 title Andromeda - Windows Dev Test
 
 set "APP_DIR=C:\Andromeda-Test"
+set "ANDROMEDA_LIVE_EXECUTABLE=%APP_DIR%\.andromeda-live-runtime\Andromeda Live Creators.exe"
 set "LOG_FILE=%APP_DIR%\andromeda-dev.log"
 set "HASH_FILE=%APP_DIR%\.deps-hash"
 set "LAUNCH_ID_FILE=%APP_DIR%\.launch-id"
@@ -44,6 +45,12 @@ echo [1/4] Stopping previous Andromeda instance (if running)...
 
 taskkill /F /IM Andromeda.exe >nul 2>&1
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -eq 'java.exe' -or $_.Name -eq 'javaw.exe') -and $_.CommandLine -like '*dev.couchplay.desktop.MainKt*' } | ForEach-Object { $gp = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; if ($gp) { $null = $gp.CloseMainWindow(); Start-Sleep -Milliseconds 700; if (-not $gp.HasExited) { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } }; Start-Sleep -Milliseconds 400; Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'java.exe' -and $_.CommandLine -like '*GradleWrapperMain*' -and $_.CommandLine -like '*:desktopApp:run*' -and $_.CommandLine -notlike '*GradleDaemon*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >> "%LOG_FILE%" 2>&1
+
+REM Replace the staged helper only after the older JVM has released its files.
+if exist "%APP_DIR%\LiveNext\Andromeda Live Creators.exe" (
+    if exist "%ANDROMEDA_LIVE_EXECUTABLE%" rmdir /s /q "%APP_DIR%\.andromeda-live-runtime"
+    ren "%APP_DIR%\LiveNext" .andromeda-live-runtime || goto fail
+)
 
 REM ------------------------------------------------------------------------
 REM 2/4 Locate JDK 17+ (refreshing from registry so fresh installs work

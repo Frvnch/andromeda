@@ -95,6 +95,7 @@ import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalPlatformConfig
 import dev.couchplay.shared.ui.components.LocalPlaybackReturnFocus
 import dev.couchplay.shared.ui.components.LocalReduceAnimations
+import dev.couchplay.shared.ui.components.LocalTvShootingStars
 import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
 import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.PlatformConfig
@@ -144,6 +145,8 @@ fun CouchPlayApp(
     ),
     focusTrapRegistry: FocusTrapRegistry = remember { FocusTrapRegistry() },
     companionUrl: String? = null,
+    liveCreatorsContent: (@Composable (settings: Boolean) -> Unit)? = null,
+    creatorsFullscreen: Boolean = false,
     onStartCompanion: (() -> Unit)? = null,
     onStopCompanion: (() -> Unit)? = null,
     trailerContent: @Composable (AppDestination.Trailer) -> Unit,
@@ -314,6 +317,7 @@ fun CouchPlayApp(
             LocalPlatformConfig provides platformConfig,
             LocalIsTvDevice provides isTvDevice,
             LocalReduceAnimations provides reduceAnimations,
+            LocalTvShootingStars provides (isTvDevice && profileState.preferences.reduceAnimations != true),
             LocalFocusTrapRegistry provides focusTrapRegistry,
             LocalDesktopScrollAxisLock provides scrollAxisLock,
             LocalWatchedIndex provides watchedIndex,
@@ -591,6 +595,8 @@ fun CouchPlayApp(
                                     ) {
                                         BrowseTabHost(
                                             tab = selectedTab,
+                                            creatorsContent = if (!showProfileSwitcher) liveCreatorsContent else null,
+                                            creatorsFullscreen = creatorsFullscreen,
                                             controller = controller,
                                             profileState = profileState,
                                             allProfiles = allProfiles,
@@ -616,7 +622,8 @@ fun CouchPlayApp(
                                         )
                                     }
 
-                                    TopNavBar(
+                                    if (!creatorsFullscreen || selectedTab != NavTab.LIVE_CREATORS) TopNavBar(
+                                        showLiveCreators = liveCreatorsContent != null && profileState.preferences.showLiveTab,
                                         selectedTab = selectedTab,
                                         activeProfile = profileState.profile,
                                         preferences = profileState.preferences,
@@ -725,6 +732,7 @@ fun CouchPlayApp(
                         controller.getSelectableSavedProfiles()
                     }
                     OnboardingScreen(
+                        liveAvailable = liveCreatorsContent != null,
                         uiState = onboardingUi,
                         cloudBaseUrl = cloudBaseUrl,
                         preferences = profileState.preferences,
@@ -1128,6 +1136,8 @@ private fun EpisodeRatingsDestinationHost(
 @Composable
 private fun BrowseTabHost(
     tab: NavTab,
+    creatorsContent: (@Composable (Boolean) -> Unit)?,
+    creatorsFullscreen: Boolean,
     controller: CouchPlayController,
     profileState: dev.couchplay.shared.model.ProfileDataState,
     allProfiles: List<UserProfile>,
@@ -1293,6 +1303,11 @@ private fun BrowseTabHost(
             )
         }
 
+        NavTab.LIVE_CREATORS -> if (creatorsContent != null) {
+            Box(Modifier.fillMaxSize().padding(top = if (creatorsFullscreen) 0.dp else 80.dp)) {
+                creatorsContent(false)
+            }
+        }
         NavTab.LIVE_SPORTS -> {
             val liveSportsSelectedSportId by controller.liveSportsSelectedSportId.collectAsState()
             val liveSportsSnapshot by controller.liveSportsSnapshot.collectAsState()
@@ -1381,6 +1396,7 @@ private fun BrowseTabHost(
             val espnTeamsLoading by controller.espnTeamsLoading.collectAsState()
             val settingsInitialSection by controller.settingsInitialSection.collectAsState()
             SettingsScreen(
+                creatorsContent = creatorsContent,
                 profileState = profileState,
                 allProfiles = allProfiles,
                 simklAuthUi = simklAuthUi,

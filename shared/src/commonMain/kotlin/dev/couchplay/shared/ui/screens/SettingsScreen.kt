@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.SportsHockey
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -158,6 +159,7 @@ private enum class SettingsTab(val icon: ImageVector) {
     GENERAL(Icons.Rounded.Settings),
     PLAYER(Icons.Rounded.PlayCircleOutline),
     LIVE_SPORTS(Icons.Rounded.SportsHockey),
+    LIVE_CREATORS(Icons.Rounded.LiveTv),
     CONNECTIONS(Icons.Rounded.Sync),
     FEEDBACK(Icons.Rounded.Feedback),
     ADMIN(Icons.Rounded.AdminPanelSettings),
@@ -176,6 +178,7 @@ private enum class AdminSubTab {
  */
 @Composable
 fun SettingsScreen(
+    creatorsContent: (@Composable (Boolean) -> Unit)? = null,
     profileState: ProfileDataState,
     allProfiles: List<UserProfile>,
     simklAuthUi: SimklAuthUiState,
@@ -262,14 +265,22 @@ fun SettingsScreen(
     val clipboardManager = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
 
-    val visibleTabs = remember(canAccessAdmin) {
-        SettingsTab.entries.filter { it != SettingsTab.ADMIN || canAccessAdmin }
+    val showCreators = creatorsContent != null
+    val visibleTabs = remember(canAccessAdmin, showCreators) {
+        SettingsTab.entries.filter {
+            when (it) {
+                SettingsTab.ADMIN -> canAccessAdmin
+                SettingsTab.LIVE_CREATORS -> showCreators
+                else -> true
+            }
+        }
     }
 
-    var activeTab by remember(initialCategoryKey, canAccessAdmin) {
+    var activeTab by remember(initialCategoryKey, canAccessAdmin, showCreators) {
         val mapped = when (initialCategoryKey?.uppercase()) {
             "PROFILE", "ACCOUNT" -> SettingsTab.PROFILE
             "APPEARANCE", "THEME", "HOME", "HOME_PAGE", "HOMEPAGE" -> SettingsTab.APPEARANCE
+            "LIVE_CREATORS" -> if (showCreators) SettingsTab.LIVE_CREATORS else SettingsTab.PROFILE
             "LIVE_SPORTS", "SPORTS", "LIVESPORTS" -> SettingsTab.LIVE_SPORTS
             "SIMKL", "CONNECTIONS", "TRACKERS" -> SettingsTab.CONNECTIONS
             "PLAYER", "PLAYBACK" -> SettingsTab.PLAYER
@@ -501,6 +512,7 @@ fun SettingsScreen(
                                 SettingsTab.APPEARANCE -> strings.settingsAppearance
                                 SettingsTab.GENERAL -> strings.settingsGeneral
                                 SettingsTab.PLAYER -> strings.settingsPlayer
+                                SettingsTab.LIVE_CREATORS -> strings.navLiveCreators
                                 SettingsTab.LIVE_SPORTS -> strings.settingsLiveSports
                                 SettingsTab.CONNECTIONS -> strings.settingsConnections
                                 SettingsTab.FEEDBACK -> strings.settingsFeedback
@@ -617,7 +629,9 @@ fun SettingsScreen(
                 // Left strictly back to the currently active Settings tab (never an adjacent tab like Admin).
                 @OptIn(ExperimentalComposeUiApi::class)
                 CompositionLocalProvider(LocalSettingsLeftExitFocus provides tabFocusRequesters[activeTab]) {
-                LazyColumn(
+                if (activeTab == SettingsTab.LIVE_CREATORS && showCreators) {
+                    Box(Modifier.weight(1f).fillMaxHeight()) { creatorsContent?.invoke(true) }
+                } else LazyColumn(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -641,6 +655,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     when (activeTab) {
+                        SettingsTab.LIVE_CREATORS -> Unit
                         SettingsTab.PROFILE -> {
                             item {
                                 Text(
@@ -1174,6 +1189,10 @@ fun SettingsScreen(
                                     )
                                     CategoryThumbnailPicker(
                                         enabledCategories = prefs.enabledCategories,
+                                        liveSelected = if (showCreators) prefs.showLiveTab else null,
+                                        onToggleLive = {
+                                            onUpdatePreferences(prefs.copy(showLiveTab = !prefs.showLiveTab))
+                                        },
                                         onToggleCategory = { cat ->
                                             val next = if (cat in prefs.enabledCategories) {
                                                 prefs.enabledCategories - cat

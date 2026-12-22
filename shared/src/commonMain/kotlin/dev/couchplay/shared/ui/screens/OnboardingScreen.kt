@@ -79,6 +79,7 @@ fun OnboardingScreen(
     uiState: OnboardingUiState,
     cloudBaseUrl: String,
     preferences: UserPreferences = UserPreferences(),
+    liveAvailable: Boolean = false,
     savedProfiles: List<UserProfile> = emptyList(),
     onSelectSavedProfile: (UserProfile) -> Unit = {},
     simklConfig: SimklProfileConfig,
@@ -578,6 +579,10 @@ fun OnboardingScreen(
                                         )
                                         CategoryThumbnailPicker(
                                             enabledCategories = preferences.enabledCategories,
+                                            liveSelected = if (liveAvailable) preferences.showLiveTab else null,
+                                            onToggleLive = {
+                                                onUpdatePreferences(preferences.copy(showLiveTab = !preferences.showLiveTab, preferencesCompleted = true))
+                                            },
                                             onToggleCategory = { cat ->
                                                 val next = if (cat in preferences.enabledCategories) {
                                                     preferences.enabledCategories - cat

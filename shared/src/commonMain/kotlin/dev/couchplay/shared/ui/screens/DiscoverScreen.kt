@@ -49,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -65,6 +66,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.FilterQuality
+import dev.couchplay.shared.platform.serviceLogoBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -74,6 +77,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -118,7 +122,7 @@ import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
 import dev.couchplay.shared.ui.rememberPersistentLazyGridState
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.launch
-import org.jetbrains.compose.resources.painterResource
+import org.jetbrains.compose.resources.imageResource
 
 /**
  * CineLite Live TMDB Catalog Discover Tab (SPEC §8, matches 02-discover-catalog.png):
@@ -871,20 +875,31 @@ private fun DiscoverDropdownPill(
         }
 
         if (expanded) {
+            val isTv = LocalIsTvDevice.current
+            // Android popups have their own window. Keep the TV's 1360dp layout
+            // scale from the trigger instead of using the system display density.
+            val anchorDensity = LocalDensity.current
             Popup(
                 alignment = Alignment.TopStart,
-                offset = IntOffset(0, 44),
+                offset = IntOffset(0, with(anchorDensity) { 42.dp.roundToPx() }),
                 onDismissRequest = onDismiss,
                 properties = PopupProperties(focusable = true),
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF211E24))
-                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
-                        .padding(10.dp),
-                ) {
-                    dropdownContent()
+                CompositionLocalProvider(LocalDensity provides if (isTv) anchorDensity else LocalDensity.current) {
+                    val menuFocus = remember { FocusRequester() }
+                    Box(
+                        modifier = Modifier
+                            .then(if (isTv) Modifier.heightIn(max = 380.dp).focusRequester(menuFocus) else Modifier)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF211E24))
+                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
+                            .padding(if (isTv) 8.dp else 10.dp),
+                    ) {
+                        dropdownContent()
+                    }
+                    LaunchedEffect(isTv) {
+                        if (isTv) menuFocus.requestFocus()
+                    }
                 }
             }
         }
@@ -896,9 +911,9 @@ private fun DropdownOptionCell(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    leadingBadge: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val isTv = LocalIsTvDevice.current
     FocusableSurface(
         onClick = onClick,
         modifier = modifier,
@@ -910,7 +925,7 @@ private fun DropdownOptionCell(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = if (isTv) 8.dp else 10.dp, vertical = if (isTv) 6.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -919,11 +934,11 @@ private fun DropdownOptionCell(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                leadingBadge?.invoke()
                 Text(
                     text = label,
                     color = if (selected) Color.White else Color.White.copy(alpha = 0.82f),
-                    fontSize = 13.sp,
+                    fontSize = if (isTv) 12.sp else 13.sp,
+                    lineHeight = if (isTv) 16.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -954,6 +969,7 @@ private fun GenreDropdownContent(
     onSelectGenre: (Int) -> Unit,
 ) {
     val strings = LocalAppStrings.current
+    val columns = 3
     val entries = buildList<Triple<String, Boolean, () -> Unit>> {
         add(Triple(strings.discoverAnyGenre, selectedGenreId == null && !quebecOnly, onSelectAny))
         if (showQuebecFilms) {
@@ -974,14 +990,14 @@ private fun GenreDropdownContent(
     }
     Column(
         modifier = Modifier
-            .width(340.dp)
+            .width(462.dp)
             .heightIn(max = 420.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        entries.chunked(2).forEach { pair ->
+        entries.chunked(columns).forEach { row ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                pair.forEach { (lbl, sel, act) ->
+                row.forEach { (lbl, sel, act) ->
                     DropdownOptionCell(
                         label = lbl,
                         selected = sel,
@@ -989,7 +1005,7 @@ private fun GenreDropdownContent(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -1101,7 +1117,7 @@ private fun ServiceDropdownContent(
     }
     Column(
         modifier = Modifier
-            .width(368.dp)
+            .width(600.dp)
             .heightIn(max = 460.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1121,37 +1137,7 @@ private fun ServiceDropdownContent(
                 letterSpacing = 0.9.sp,
                 modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 2.dp),
             )
-            networks.chunked(2).forEach { pair ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    pair.forEach { brand ->
-                        val drawable = BrandLogoAssets.drawableFor(brand.id)
-                        DropdownOptionCell(
-                            label = brand.name,
-                            selected = selectedProviderId == brand.id,
-                            onClick = { onSelect(brand.id) },
-                            leadingBadge = {
-                                if (drawable != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(34.dp)
-                                            .height(20.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Image(
-                                            painter = painterResource(drawable),
-                                            contentDescription = brand.name,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    }
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
+            ServiceOptions(networks, selectedProviderId, onSelect)
         }
 
         if (studios.isNotEmpty()) {
@@ -1164,37 +1150,45 @@ private fun ServiceDropdownContent(
                 letterSpacing = 0.9.sp,
                 modifier = Modifier.padding(start = 10.dp, bottom = 2.dp),
             )
-            studios.chunked(2).forEach { pair ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    pair.forEach { brand ->
-                        val drawable = BrandLogoAssets.drawableFor(brand.id)
-                        DropdownOptionCell(
-                            label = brand.name,
-                            selected = selectedProviderId == brand.id,
-                            onClick = { onSelect(brand.id) },
-                            leadingBadge = {
-                                if (drawable != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(34.dp)
-                                            .height(20.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Image(
-                                            painter = painterResource(drawable),
-                                            contentDescription = brand.name,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    }
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
+            ServiceOptions(studios, selectedProviderId, onSelect)
+        }
+    }
+}
+
+@Composable
+private fun ServiceOptions(
+    brands: List<BrandEntity>,
+    selectedProviderId: String?,
+    onSelect: (String?) -> Unit,
+) {
+    val columns = 6
+    brands.chunked(columns).forEach { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            row.forEach { brand ->
+                val selected = selectedProviderId == brand.id
+                FocusableSurface(
+                    onClick = { onSelect(brand.id) },
+                    modifier = Modifier.weight(1f).height(56.dp).semantics { this.selected = selected },
+                    shape = RoundedCornerShape(9.dp),
+                    containerColor = if (selected) Color(0xFF49454A) else Color(0xFF171619),
+                    focusedContainerColor = Color(0xFF393639),
+                    scaleOnFocus = 1f,
+                ) {
+                    val logo = imageResource(checkNotNull(BrandLogoAssets.drawableFor(brand.id)))
+                    val density = LocalDensity.current
+                    val scaled = remember(logo, density) {
+                        with(density) { serviceLogoBitmap(logo, 80.dp.roundToPx(), 39.dp.roundToPx()) }
                     }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    Image(
+                        bitmap = scaled,
+                        contentDescription = brand.name,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.Medium,
+                        modifier = Modifier.size(80.dp, 39.dp),
+                    )
                 }
             }
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
@@ -1205,6 +1199,7 @@ private fun CountryDropdownContent(
     onSelect: (String?) -> Unit,
 ) {
     val strings = LocalAppStrings.current
+    val columns = 3
     val entries = buildList<Pair<String?, String>> {
         add(null to strings.discoverAnyCountry)
         TmdbCatalogProvider.DISCOVER_COUNTRIES.forEach { c ->
@@ -1213,14 +1208,14 @@ private fun CountryDropdownContent(
     }
     Column(
         modifier = Modifier
-            .width(340.dp)
+            .width(462.dp)
             .heightIn(max = 420.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        entries.chunked(2).forEach { pair ->
+        entries.chunked(columns).forEach { row ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                pair.forEach { (code, lbl) ->
+                row.forEach { (code, lbl) ->
                     DropdownOptionCell(
                         label = lbl,
                         selected = selectedCode == code,
@@ -1228,7 +1223,7 @@ private fun CountryDropdownContent(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }

@@ -83,6 +83,7 @@ import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleLanguageFilter
 import dev.couchplay.shared.model.SubtitleTrackOption
 import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.LiveLibrary
 import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.model.WatchedIndex
@@ -122,6 +123,7 @@ enum class NavTab {
     ANIME,
     DOCUMENTARY,
     LIVE_SPORTS,
+    LIVE_CREATORS,
     SIMKL,
     SEARCH,
     SETTINGS,
@@ -852,6 +854,7 @@ class CouchPlayController(
             NavTab.SHOWS -> loadCategoryTab(ContentCategory.TV_SERIES)
             NavTab.ANIME -> loadCategoryTab(ContentCategory.ANIME)
             NavTab.DOCUMENTARY -> loadCategoryTab(ContentCategory.DOCUMENTARY)
+            NavTab.LIVE_CREATORS -> Unit
             NavTab.LIVE_SPORTS -> {
                 ensureEspnTeamsLoaded()
                 refreshLiveSports(forceRefresh = false)
@@ -2079,6 +2082,12 @@ class CouchPlayController(
         simklManager.reshuffleRecommendations()
     }
 
+    fun updateLiveLibrary(profileId: String, cloudUserId: String?, library: LiveLibrary) {
+        scope.launch {
+            if (store.updateLiveLibrary(profileId, cloudUserId, library)) scheduleCloudBackup()
+        }
+    }
+
     fun updateUserPreferences(prefs: UserPreferences) {
         scope.launch {
             val prevPrefs = activeProfileState.value.preferences
@@ -2109,7 +2118,8 @@ class CouchPlayController(
                 (curTab == NavTab.SHOWS && !prefs.isCategoryEnabled(ContentCategory.TV_SERIES)) ||
                 (curTab == NavTab.ANIME && !prefs.isCategoryEnabled(ContentCategory.ANIME)) ||
                 (curTab == NavTab.DOCUMENTARY && !prefs.isCategoryEnabled(ContentCategory.DOCUMENTARY)) ||
-                (curTab == NavTab.LIVE_SPORTS && !prefs.isCategoryEnabled(ContentCategory.LIVE_SPORTS))
+                (curTab == NavTab.LIVE_SPORTS && !prefs.isCategoryEnabled(ContentCategory.LIVE_SPORTS)) ||
+                (curTab == NavTab.LIVE_CREATORS && !prefs.showLiveTab)
             if (hidden) _selectedTab.value = NavTab.HOME
             if (!prefs.showQuebecFilmsFilter && _discoverUiState.value.quebecOnly) {
                 val curDisc = _discoverUiState.value

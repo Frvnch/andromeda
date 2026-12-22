@@ -61,6 +61,15 @@ try {
     throw "Expected compiled Andromeda.exe not found at $AppExe"
   }
 
+  $LiveHelper = $env:ANDROMEDA_LIVE_HELPER
+  if (!$LiveHelper) { $LiveHelper = Join-Path $RootDir "build\live-helper\windows" }
+  if (!(Test-Path (Join-Path $LiveHelper "Andromeda Live Creators.exe"))) {
+    throw "Missing LIVE helper. Run bash scripts/build-live-helper.sh win32 before packaging."
+  }
+  $LiveTarget = Join-Path $AppImageDir "Helpers\Live"
+  New-Item -ItemType Directory -Path $LiveTarget -Force | Out-Null
+  Copy-Item -Path (Join-Path $LiveHelper "*") -Destination $LiveTarget -Force -Recurse
+
   Write-Host "2/5 Bundling native Windows video engine (libmpv-2.dll)..."
   $BundledLibMpv = Join-Path $AppImageDir "libmpv-2.dll"
   $LocalCachedDll = Join-Path $RootDir "desktopApp\windows\libmpv-2.dll"
