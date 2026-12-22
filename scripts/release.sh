@@ -228,7 +228,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
     --version "$NEXT_VERSION" \
     --version-code "$NEXT_CODE" \
     "${NOTES_ARGS[@]}" \
-    "${SILENT_ARGS[@]}" \
+    ${SILENT_ARGS[@]+"${SILENT_ARGS[@]}"} \
     --dry-run
 
   echo ""
@@ -264,7 +264,7 @@ node "$MANIFEST_TOOL" sync-files \
   --version "$NEXT_VERSION" \
   --version-code "$NEXT_CODE" \
   "${NOTES_ARGS[@]}" \
-  "${SILENT_ARGS[@]}"
+  ${SILENT_ARGS[@]+"${SILENT_ARGS[@]}"}
 
 if [[ "$LOCAL_BUILD" == "true" ]]; then
   echo ""
