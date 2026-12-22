@@ -85,115 +85,50 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.3.4",
-  "versionCode": 21,
-  "pub_date": "2026-12-21T23:40:50Z",
-  "silent": true,
-  "notes": "[feature] Friends can now join your Watch Party right from their web browser with just a 6-character code — no app download required\n[feature] Synchronized host-controlled subtitles in Watch Party across macOS, Windows, Android TV, and web guests\n[ui] Redesigned Watch Party waiting room with a cleaner layout, compact room code, quick invite link copying, and live connection status\n[ui] Sharper full-resolution homepage spotlight artwork on Android TV\n[fix] Automatically provides browser-compatible Watch Party streams for web guests while keeping the host at full quality\n[fix] Android TV now checks for and shows app updates automatically when reopening from the TV Home menu without needing a fresh restart\n[feature] Continue Watching now automatically queues the next aired episode for profiles without SIMKL and preserves your watched history if you dismiss a show\n[feature] Unified Profile menu bringing together Notifications, Settings, Feedback, avatar changes, and profile switching, with auto-read notifications and action confirmations\n[ui] Redesigned split-screen Sign In, Sign Up, and Watch Party onboarding with a smarter ANDR invite code box (accepts full pasted codes) and all 30 avatars on one screen\n[ui] Updated Home spotlight carousel with a clickable segmented progress bar and a subtle pixel-star background\n[ui] Cleaner flat buttons, switches, search fields, and dialogs styled with your accent color, removing distracting focus outlines and corner dots\n[ui] Polished Discover filter pills, square watched badges, compact Library stats & filter pills, and neutral-toned Series Graph & SIMKL cards\n[fix] Sharper w1280 Android TV Home carousel backdrops, straight-to-genre Discover/Catalog entry focus, pure unwashed active tab & Library pill colors, no premature future watchlist episode alerts, and live Admin hidden-titles filtering\n[fix] Filtered out the placeholder \"Untitled War Machine Sequel\" entry from browse and search while keeping the original movie\n[feature] Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start\n[feature] Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide\n[feature] TorBox duration validation & automatic failover for downloading/wrong-length streams\n[feature] Multi-provider Live Sports with Choose Provider picker, automatic backup failover, and unified movie-style server scanner\n[feature] Major-league Live Sports filtering with English & French verified working streams only, plus International and Olympics support\n[ui] Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon\n[ui] Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, globe icon for international games, dynamic accent colors, and grayed-out upcoming games\n[ui] Full Windows cinema player redesign with Pure OLED Black surfaces, dynamic accent colors, open full-width scrub bar, and sleek floating popovers\n[fix] Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching\n[fix] Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF\n[fix] Fixed Live Sports refresh reliability, hidden 24/7 static channels, proxy fallback playback, and WAF-protected sports addon setup\n[fix] Fixed Windows player flashing the old server-search box right after finding a stream",
+  "version": "1.4.0",
+  "versionCode": 22,
+  "pub_date": "2026-12-22T05:45:18Z",
+  "notes": "[feature] New LIVE tab on macOS and Windows: Watch Twitch, Kick, and YouTube streams directly inside Andromeda with unified cinema controls, automatic fullscreen, and auto-hiding HUD\n[feature] Cross-platform channel grouping, integrated chat & multi-stream switching: Combine a creator's Twitch, Kick, and YouTube channels into one card, pick independent video and chat sources, enjoy BetterTTV & 7TV emotes in Twitch chat, and switch simultaneous YouTube streams in-player\n[feature] Automatic live detection, following imports & private cloud sync: Sync your saved channels, groups, hidden channels, and LIVE playback preferences via Andromeda Cloud while keeping all provider logins, cookies, and browser sessions strictly on-device\n[option] LIVE visibility toggle & dedicated Settings section: Show or hide the LIVE navigation tab in General settings or onboarding, hide unwanted channels, and customize auto-grouping, chat visibility, and video mouse blocking\n[ui] Sharper Discover service logos & improved Chromecast menus: Upgraded to a crisp six-column logo-only service grid with wider Genre and Country dropdowns, improved Chromecast sizing and D-pad navigation, and compact Andromeda-styled menus in LIVE\n[ui] More frequent shooting stars across the background on macOS, Windows, and Android TV\n[fix] Persistent mute in LIVE playback: Muted streams now stay muted across reloads, buffering, and provider video replacements until you deliberately unmute\n[fix] Fixed YouTube live chat clipping on narrow sidebars with cleaner wrapping for long usernames and viewer counts while keeping the existing chat width and font size",
   "changes": [
     {
       "category": "feature",
-      "en": "Friends can now join your Watch Party right from their web browser with just a 6-character code — no app download required"
+      "en": "New LIVE tab on macOS and Windows: Watch Twitch, Kick, and YouTube streams directly inside Andromeda with unified cinema controls, automatic fullscreen, and auto-hiding HUD",
+      "fr": "Nouvel onglet LIVE sur macOS et Windows : regardez Twitch, Kick et YouTube directement dans Andromeda avec des contrôles unifiés, plein écran automatique et barre masquée automatiquement"
     },
     {
       "category": "feature",
-      "en": "Synchronized host-controlled subtitles in Watch Party across macOS, Windows, Android TV, and web guests"
-    },
-    {
-      "category": "ui",
-      "en": "Redesigned Watch Party waiting room with a cleaner layout, compact room code, quick invite link copying, and live connection status"
-    },
-    {
-      "category": "ui",
-      "en": "Sharper full-resolution homepage spotlight artwork on Android TV"
-    },
-    {
-      "category": "fix",
-      "en": "Automatically provides browser-compatible Watch Party streams for web guests while keeping the host at full quality"
-    },
-    {
-      "category": "fix",
-      "en": "Android TV now checks for and shows app updates automatically when reopening from the TV Home menu without needing a fresh restart"
+      "en": "Cross-platform channel grouping, integrated chat & multi-stream switching: Combine a creator's Twitch, Kick, and YouTube channels into one card, pick independent video and chat sources, enjoy BetterTTV & 7TV emotes in Twitch chat, and switch simultaneous YouTube streams in-player",
+      "fr": "Regroupement multiplateforme, chat intégré et multi-flux : combinez les chaînes Twitch, Kick et YouTube d'un créateur, choisissez la vidéo et le chat séparément, profitez des emotes BetterTTV et 7TV sur Twitch et changez de flux YouTube en direct depuis le lecteur"
     },
     {
       "category": "feature",
-      "en": "Continue Watching now automatically queues the next aired episode for profiles without SIMKL and preserves your watched history if you dismiss a show"
+      "en": "Automatic live detection, following imports & private cloud sync: Sync your saved channels, groups, hidden channels, and LIVE playback preferences via Andromeda Cloud while keeping all provider logins, cookies, and browser sessions strictly on-device",
+      "fr": "Détection en direct, import des abonnements et synchro cloud privée : synchronisez vos chaînes, groupes, chaînes masquées et préférences LIVE via Andromeda Cloud tout en gardant vos sessions, cookies et identifiants uniquement sur l'appareil"
     },
     {
-      "category": "feature",
-      "en": "Unified Profile menu bringing together Notifications, Settings, Feedback, avatar changes, and profile switching, with auto-read notifications and action confirmations"
-    },
-    {
-      "category": "ui",
-      "en": "Redesigned split-screen Sign In, Sign Up, and Watch Party onboarding with a smarter ANDR invite code box (accepts full pasted codes) and all 30 avatars on one screen"
-    },
-    {
-      "category": "ui",
-      "en": "Updated Home spotlight carousel with a clickable segmented progress bar and a subtle pixel-star background"
+      "category": "option",
+      "en": "LIVE visibility toggle & dedicated Settings section: Show or hide the LIVE navigation tab in General settings or onboarding, hide unwanted channels, and customize auto-grouping, chat visibility, and video mouse blocking",
+      "fr": "Bouton d'affichage LIVE et réglages dédiés : affichez ou masquez l'onglet LIVE dans Général ou lors de la configuration, masquez des chaînes et personnalisez le regroupement automatique, le chat et le blocage de la souris sur la vidéo"
     },
     {
       "category": "ui",
-      "en": "Cleaner flat buttons, switches, search fields, and dialogs styled with your accent color, removing distracting focus outlines and corner dots"
+      "en": "Sharper Discover service logos & improved Chromecast menus: Upgraded to a crisp six-column logo-only service grid with wider Genre and Country dropdowns, improved Chromecast sizing and D-pad navigation, and compact Andromeda-styled menus in LIVE",
+      "fr": "Logos de services plus nets dans Découvrir et menus Chromecast améliorés : grille de logos à six colonnes haute qualité, menus Genre et Pays plus spacieux, meilleure navigation sur Chromecast et menus compacts dans LIVE"
     },
     {
       "category": "ui",
-      "en": "Polished Discover filter pills, square watched badges, compact Library stats & filter pills, and neutral-toned Series Graph & SIMKL cards"
+      "en": "More frequent shooting stars across the background on macOS, Windows, and Android TV",
+      "fr": "Étoiles filantes plus fréquentes en arrière-plan sur macOS, Windows et Android TV"
     },
     {
       "category": "fix",
-      "en": "Sharper w1280 Android TV Home carousel backdrops, straight-to-genre Discover/Catalog entry focus, pure unwashed active tab & Library pill colors, no premature future watchlist episode alerts, and live Admin hidden-titles filtering"
+      "en": "Persistent mute in LIVE playback: Muted streams now stay muted across reloads, buffering, and provider video replacements until you deliberately unmute",
+      "fr": "Mode muet persistant dans LIVE : le lecteur reste muet malgré les rechargements, la mise en mémoire tampon ou les remplacements vidéo jusqu'à ce que vous réactiviez le son"
     },
     {
       "category": "fix",
-      "en": "Filtered out the placeholder \"Untitled War Machine Sequel\" entry from browse and search while keeping the original movie"
-    },
-    {
-      "category": "feature",
-      "en": "Watch Party Waiting Room with shareable Room Code, live pre-show chat, and synchronized Host start"
-    },
-    {
-      "category": "feature",
-      "en": "Full desktop player keyboard shortcuts, screen wake locks, and macOS cursor auto-hide"
-    },
-    {
-      "category": "feature",
-      "en": "TorBox duration validation & automatic failover for downloading/wrong-length streams"
-    },
-    {
-      "category": "feature",
-      "en": "Multi-provider Live Sports with Choose Provider picker, automatic backup failover, and unified movie-style server scanner"
-    },
-    {
-      "category": "feature",
-      "en": "Major-league Live Sports filtering with English & French verified working streams only, plus International and Olympics support"
-    },
-    {
-      "category": "ui",
-      "en": "Series Graph interactive horizontal slider, cleaner Notification Center, and unified Back arrow icon"
-    },
-    {
-      "category": "ui",
-      "en": "Redesigned Live Sports layout with vertical right-side team rail, custom team & country flag split thumbnails, globe icon for international games, dynamic accent colors, and grayed-out upcoming games"
-    },
-    {
-      "category": "ui",
-      "en": "Full Windows cinema player redesign with Pure OLED Black surfaces, dynamic accent colors, open full-width scrub bar, and sleek floating popovers"
-    },
-    {
-      "category": "fix",
-      "en": "Fixed movie & episode runtime parsing (e.g. Dune: Part Three, Avengers: Doomsday) and TorBox personal cloud title matching"
-    },
-    {
-      "category": "fix",
-      "en": "Fixed Simkl watched truth, 3-minute Continue Watching rule, desktop Play Next switching, and subtitles defaulting OFF"
-    },
-    {
-      "category": "fix",
-      "en": "Fixed Live Sports refresh reliability, hidden 24/7 static channels, proxy fallback playback, and WAF-protected sports addon setup"
-    },
-    {
-      "category": "fix",
-      "en": "Fixed Windows player flashing the old server-search box right after finding a stream"
+      "en": "Fixed YouTube live chat clipping on narrow sidebars with cleaner wrapping for long usernames and viewer counts while keeping the existing chat width and font size",
+      "fr": "Correction du chat YouTube coupé dans les barres latérales étroites avec un meilleur retour à la ligne des pseudos longs et du nombre de spectateurs tout en conservant la largeur et la taille du texte"
     }
   ],
   "platforms": {
