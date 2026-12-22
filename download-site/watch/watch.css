@@ -59,3 +59,10 @@ aside { display:flex; flex-direction:column; min-height:0; height:100%; padding:
 #caption { position:absolute; bottom:12%; left:50%; transform:translateX(-50%); width:max-content; max-width:90%; background:#000b; padding:0 .3em; white-space:pre-line; overflow-wrap:anywhere; text-align:center; font-weight:650; font-size:clamp(16px,2.1vw,42px); line-height:1.25 }
 #caption:empty { display:none }
 #screen.expanded { position:fixed; inset:0; z-index:10; height:100%; width:100%; border-radius:0 }
+#wip { position:fixed; inset:0; z-index:50; display:grid; place-items:center; padding:24px; background:rgba(0,0,0,.92); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px) }
+.wip-card { width:min(100%,540px); display:grid; justify-items:center; text-align:center; gap:14px; padding:44px 32px; border-radius:24px; background:#0d0d0f; border:1px solid #ffffff1f }
+.wip-pill { font-size:12px; font-weight:700; letter-spacing:2px; color:var(--accent); background:#ffb52c1a; border:1px solid #ffb52c44; padding:5px 12px; border-radius:999px; margin-top:6px }
+.wip-card h1 { margin:4px 0 0; font-size:clamp(40px,8vw,64px); letter-spacing:-.05em; line-height:1.05; color:#fff }
+.wip-card p { margin:0; max-width:38ch; font-size:16px; color:#a8a8b0 }
+.wip-cta { margin-top:10px; text-decoration:none; display:inline-flex; align-items:center; justify-content:center; padding:13px 24px; border-radius:12px; background:var(--accent); color:#1b1000; font-weight:700; font-size:15px }
+.wip-cta:hover { filter:brightness(1.1); color:#1b1000 }

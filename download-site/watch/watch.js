@@ -5,6 +5,10 @@ const el = id => document.getElementById(id);
 const video = document.querySelector("video");
 const screenBox = el("screen");
 const labels = {
+  wipPill: ["WATCH PARTY WEB", "SOIRÉE CINÉMA WEB"],
+  wipTitle: ["In the Works", "En cours de développement"],
+  wipBody: ["Browser Watch Party is currently in development. To join a Watch Party right now, download the Andromeda app and enter your 6-character room code.", "La soirée cinéma dans le navigateur est en cours de développement. Pour rejoindre une séance dès maintenant, téléchargez l’application Andromeda et entrez votre code à 6 caractères."],
+  wipCta: ["← Back to Downloads", "← Retour aux téléchargements"],
   title: ["Join a Watch Party", "Rejoindre une séance"],
   back: ["Back", "Retour"],
   intro: ["Ask your host for the room code.", "Demandez le code de la salle à votre hôte."],
