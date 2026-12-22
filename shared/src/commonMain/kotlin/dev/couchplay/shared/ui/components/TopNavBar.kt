@@ -373,6 +373,10 @@ fun TopNavBar(
     }
 
     val extraFadeTailDp = if (isTv) 54.dp else 72.dp
+    // Android may clip drawing outside a composited layer during the reveal.
+    // Measure the fade inside the TV layer, leaving desktop hover bounds unchanged.
+    val fadePadding = if (isTv) extraFadeTailDp else 0.dp
+    val outsideFade = extraFadeTailDp - fadePadding
     val (startHorizontalPadding, endHorizontalPadding) = TvSafeSpacing.topBarHorizontalPadding(
         isTv = isTv,
         topStartInset = topStartInset,
@@ -385,33 +389,22 @@ fun TopNavBar(
             .then(if (!isTv) Modifier.hoverable(barHoverInteraction) else Modifier)
             .graphicsLayer {
                 clip = false
-                val extraFadePx = extraFadeTailDp.toPx()
+                val extraFadePx = outsideFade.toPx()
                 val travel = (if (headerHeightPx > 0) headerHeightPx.toFloat() else 72f) + extraFadePx + 12f
                 translationY = -(1f - revealProgress) * travel
                 alpha = revealProgress
             }
             .drawWithCache {
-                val totalFadeHeight = size.height + extraFadeTailDp.toPx()
-                val fadeBrush = if (isTv) {
-                    // Lightweight 2-stop cached top gradient on Chromecast HD (zero per-frame allocations)
-                    Brush.verticalGradient(
-                        0.0f to Color(0xF0000000),
-                        0.68f to Color(0xB8000000),
-                        1.0f to Color.Transparent,
-                        startY = 0f,
-                        endY = totalFadeHeight,
-                    )
-                } else {
-                    Brush.verticalGradient(
-                        0.00f to Color(0xE0000000), // ~88% at very top edge
-                        0.32f to Color(0xB3000000), // ~70% behind wordmark & nav links
-                        0.58f to Color(0x6B000000), // ~42% smooth vignette shoulder
-                        0.80f to Color(0x26000000), // ~15% soft feather
-                        1.00f to Color.Transparent, // 0% seamless vanish into hero artwork
-                        startY = 0f,
-                        endY = totalFadeHeight,
-                    )
-                }
+                val totalFadeHeight = size.height + outsideFade.toPx()
+                val fadeBrush = Brush.verticalGradient(
+                    0.00f to Color(0xE0000000),
+                    0.32f to Color(0xB3000000),
+                    0.58f to Color(0x6B000000),
+                    0.80f to Color(0x26000000),
+                    1.00f to Color.Transparent,
+                    startY = 0f,
+                    endY = totalFadeHeight,
+                )
                 onDrawBehind {
                     drawRect(
                         brush = fadeBrush,
@@ -420,6 +413,7 @@ fun TopNavBar(
                     )
                 }
             }
+            .padding(bottom = fadePadding)
             .statusBarsPadding(),
     ) {
         Row(
