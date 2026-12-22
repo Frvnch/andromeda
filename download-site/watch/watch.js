@@ -65,7 +65,6 @@ function render() {
   const s = session;
   if (!s) return;
   el("title").textContent = [s.title, s.episodeTitle].filter(Boolean).join(" · ");
-  el("host").textContent = t("hosted") + " " + s.hostName + " · " + t("you") + " · " + s.displayName;
   el("count").textContent = t("people") + " (" + s.participants.length + ")";
   el("people").textContent = s.participants.map(p => (p.isHost ? "★ " : "") + p.name).join(" · ");
   el("text").disabled = !s.ready;
@@ -79,11 +78,11 @@ function render() {
     s.failed ? "unsupported" :
     !s.hasVideo ? (s.sourceIndex > 0 ? "switching" : "loading") :
     s.buffering ? "buffering" : s.isPlaying ? "playing" : "paused";
-  el("status").textContent = t(state);
   if (!s.ready || s.phase === "lobby") overlay(state);
   else if (s.failed) overlay("unsupported", "retry");
   else if (s.blocked) overlay("", "start");
   else if (!s.hasVideo) overlay(state);
+  else if (!s.isPlaying) overlay(s.buffering ? "buffering" : "paused");
   else overlay("");
 }
 

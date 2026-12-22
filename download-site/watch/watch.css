@@ -13,7 +13,7 @@ main { min-height:100svh; display:grid; place-items:center; background:#000 }
 #entry #language { position:absolute; right:0; top:100%; background:transparent; padding:4px 8px; color:#aaa }
 h1,h2 { letter-spacing:-.045em; line-height:1.12; margin:12px 0 }
 h1 { font-size:clamp(32px,8vw,46px) }
-p,#people,#host,a { color:#b8b8be }
+p,#people,a { color:#b8b8be }
 a { text-underline-offset:4px; font-size:14px }
 a:hover { color:white }
 button,input { font:inherit; border-radius:12px; border:1px solid var(--line); background:var(--surface); color:inherit; padding:10px 15px }
@@ -31,7 +31,7 @@ button:disabled { opacity:.55; cursor:wait }
 #notice:empty { display:none }
 #room { width:min(94vw,1480px); padding:24px 0 }
 h2,#people,#messages { overflow-wrap:anywhere }
-.layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(285px,24%); gap:20px; margin-top:24px }
+.layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(285px,24%); gap:20px; margin-top:24px; align-items:stretch }
 #screen,aside { background:var(--surface); border-radius:18px; border:1px solid var(--line); overflow:hidden }
 #screen { position:relative; aspect-ratio:16/9; background:radial-gradient(ellipse at bottom,#241902,#080809 75%) }
 video,#overlay { position:absolute; inset:0; width:100%; height:100% }
@@ -40,8 +40,7 @@ video,#overlay { position:absolute; inset:0; width:100%; height:100% }
 #controls { position:absolute; bottom:10px; right:10px; opacity:0; transition:opacity .2s }
 #screen:hover #controls,#controls:focus-within { opacity:1 }
 #controls button { background:#000b }
-#status { font-size:14px }
-aside { display:flex; flex-direction:column; min-height:340px; padding:18px; gap:12px }
+aside { display:flex; flex-direction:column; min-height:0; height:100%; padding:18px; gap:12px }
 #people { font-size:14px; max-height:90px; overflow:auto }
 #messages { flex:1 1 0; height:0; overflow:auto; border-top:1px solid var(--line); font-size:15px }
 #messages p { color:white; margin:10px 0 }

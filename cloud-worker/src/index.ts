@@ -30,8 +30,11 @@ import {
 import {
   buildProxiedStreamUrl,
   handleProxiedStreamRequest,
+  inferMediaContentType,
   isAllowedTorBoxHost,
   isSsrfSafeHttpUrl,
+  isTorBoxPlaceholderStream,
+  parseTotalMediaBytes,
   sanitizeProxyHeaders,
   signStreamToken,
   type ProxyStreamKind,
@@ -702,6 +705,89 @@ function scoreBrowserStreamCandidate(rawUrl: string, rawTitle: string): number {
   return score;
 }
 
+function extractInfohashFromUrl(rawUrl: string): string | null {
+  const m = /(?:resolve\/torbox\/[^/]+\/|btih:)([0-9a-f]{40})/i.exec(rawUrl);
+  return m?.[1]?.toLowerCase() ?? null;
+}
+
+async function checkTorBoxCachedHashes(apiKey: string, hashes: string[]): Promise<Set<string> | null> {
+  const unique = [...new Set(hashes.map((h) => h.toLowerCase()).filter((h) => /^[0-9a-f]{40}$/.test(h)))].slice(0, 20);
+  if (!apiKey || unique.length === 0) return null;
+  try {
+    const resp = await fetchWithTimeout(
+      `https://api.torbox.app/v1/api/torrents/checkcached?hash=${encodeURIComponent(unique.join(","))}&format=object&list_files=false`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          "User-Agent": "Andromeda/2.0",
+        },
+      },
+      2500
+    );
+    if (!resp.ok) return null;
+    const body = (await resp.json()) as { data?: unknown };
+    const data = body?.data;
+    if (data === null || data === undefined) return new Set<string>();
+    if (Array.isArray(data)) {
+      const cached = new Set<string>();
+      for (const el of data) {
+        const h = typeof (el as { hash?: unknown })?.hash === "string" ? (el as { hash: string }).hash.trim().toLowerCase() : "";
+        if (h) cached.add(h);
+      }
+      return cached;
+    }
+    if (typeof data === "object") {
+      const cached = new Set<string>();
+      for (const [h, v] of Object.entries(data as Record<string, unknown>)) {
+        if (v !== null && v !== false) cached.add(h.trim().toLowerCase());
+      }
+      return cached;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function probeAndResolveGuestCandidate(
+  candidateUrl: string
+): Promise<{ finalUrl: string; score: number } | null> {
+  try {
+    const resp = await fetchWithTimeout(
+      candidateUrl,
+      {
+        method: "GET",
+        headers: { Range: "bytes=0-1023", "User-Agent": "Andromeda/2.0" },
+        redirect: "follow",
+      },
+      3500
+    );
+    try {
+      await resp.body?.cancel();
+    } catch {
+      // ignore cancel
+    }
+    if (!resp.ok) return null;
+    const finalUrl = resp.url || candidateUrl;
+    const ssrf = isSsrfSafeHttpUrl(finalUrl);
+    if (!ssrf.ok || !isAllowedTorBoxHost(ssrf.parsed.hostname)) return null;
+    const disp = resp.headers.get("Content-Disposition");
+    const ct = inferMediaContentType(finalUrl, resp.headers.get("Content-Type"), disp);
+    const totalBytes = parseTotalMediaBytes(
+      resp.status,
+      resp.headers.get("Content-Range"),
+      resp.headers.get("Content-Length")
+    );
+    if (isTorBoxPlaceholderStream(finalUrl, ct, disp, totalBytes)) return null;
+    const score = scoreBrowserStreamCandidate(finalUrl, `${disp ?? ""} ${ct}`) + (ct === "video/mp4" ? 150 : 0);
+    return { finalUrl, score };
+  } catch {
+    return null;
+  }
+}
+
 async function signHostSuppliedGuestStreams(
   row: WatchPartyRow,
   env: Env,
@@ -717,15 +803,66 @@ async function signHostSuppliedGuestStreams(
   }
   if (!Array.isArray(rawList)) return [];
   const seen = new Set<string>([row.stream_url]);
-  const signedUrls: string[] = [];
+  const validCandidates: string[] = [];
   for (const item of rawList) {
-    if (signedUrls.length >= 5) break;
+    if (validCandidates.length >= 5) break;
     if (typeof item !== "string") continue;
     const candidate = item.trim();
     if (!candidate || seen.has(candidate)) continue;
     const ssrf = isSsrfSafeHttpUrl(candidate);
     if (!ssrf.ok || !isAllowedTorBoxHost(ssrf.parsed.hostname)) continue;
     seen.add(candidate);
+    validCandidates.push(candidate);
+  }
+  if (validCandidates.length === 0) return [];
+
+  // For Torrentio/Comet resolver URLs, filter out uncached torrents via TorBox's official API
+  // and pre-resolve direct tb-cdn.io URLs in parallel so the browser never hits green-screen
+  // "downloading to debrid" clips or slow redirect chains.
+  const hashes = validCandidates.map(extractInfohashFromUrl).filter((h): h is string => !!h);
+  let filtered = validCandidates;
+  if (hashes.length > 0) {
+    const vault = await getVaultTorboxKey(env).catch(() => ({ apiKey: "" }));
+    const cachedSet = await checkTorBoxCachedHashes(vault.apiKey?.trim() ?? "", hashes);
+    if (cachedSet !== null) {
+      filtered = validCandidates.filter((u) => {
+        const h = extractInfohashFromUrl(u);
+        return !h || cachedSet.has(h);
+      });
+    }
+  }
+
+  // Only probe URLs that need redirect resolution (e.g. torrentio.strem.fun/resolve/... or comet)
+  const needsProbe = filtered.some((u) => {
+    try {
+      const host = new URL(u).hostname.toLowerCase();
+      return host.includes("torrentio") || host.includes("comet") || host.includes("mediafusion");
+    } catch {
+      return false;
+    }
+  });
+
+  let finalUrls: string[] = filtered;
+  if (needsProbe && filtered.length > 0) {
+    const probed = (await Promise.all(filtered.map((u) => probeAndResolveGuestCandidate(u))))
+      .filter((x): x is { finalUrl: string; score: number } => x !== null)
+      .sort((a, b) => b.score - a.score);
+    if (probed.length > 0) {
+      const dedup = new Set<string>();
+      finalUrls = [];
+      for (const p of probed) {
+        if (!dedup.has(p.finalUrl)) {
+          dedup.add(p.finalUrl);
+          finalUrls.push(p.finalUrl);
+        }
+      }
+    } else {
+      finalUrls = [];
+    }
+  }
+
+  const signedUrls: string[] = [];
+  for (const candidate of finalUrls.slice(0, 5)) {
     const tok = await signStreamToken({ u: candidate, k: "torbox", ttlMs }, env.VAULT_ENCRYPTION_KEY);
     signedUrls.push(buildProxiedStreamUrl(origin, tok));
   }
@@ -4744,6 +4881,8 @@ export async function handleRequest(
       const proxyHeaders = new Headers();
       const rangeHeader = request.headers.get("Range");
       if (rangeHeader) proxyHeaders.set("Range", rangeHeader);
+      const clientUa = request.headers.get("User-Agent");
+      if (clientUa) proxyHeaders.set("User-Agent", clientUa);
       const proxyReq = new Request(proxyUrl, { method, headers: proxyHeaders });
       return handleProxiedStreamRequest(proxyReq, url.origin, env.VAULT_ENCRYPTION_KEY);
     }

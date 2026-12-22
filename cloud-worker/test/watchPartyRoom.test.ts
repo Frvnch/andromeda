@@ -188,3 +188,57 @@ it("prefers host-supplied guestStreamUrls for web guests without external addon 
     fetchMock.mockRestore();
   }
 });
+
+it("blocks Torrentio green-screen downloading placeholder videos with 422 and serves MKV as video/webm to Chrome", async () => {
+  const row = {
+    room_code: "PLC123", host_name: "Host", media_type: "MOVIE", title: "Movie",
+    stream_url: "https://nexus-400.ecan.tb-cdn.io/dld/uuid-test?token=abc",
+    expires_at: Date.now() + 60000, ended_at: null,
+  };
+  const env = {
+    VAULT_ENCRYPTION_KEY: "watch-party-test",
+    DB: { prepare: () => ({ run: async () => ({}), bind: () => ({ first: async () => row }) }) },
+  } as unknown as Env;
+  const join = await handleRequest(new Request("https://cloud.test/v1/watch-party/join", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomCode: row.room_code, guestName: "Guest" }),
+  }), env);
+  const data = await join.json<{ streamUrl: string }>();
+
+  // 1. Placeholder green-screen video (~1.2 MB MP4) must be rejected with 422
+  const placeholderMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("tiny-mp4", {
+    status: 206,
+    headers: {
+      "Content-Type": "video/mp4",
+      "Content-Range": "bytes 0-1023/1200000",
+    },
+  }));
+  try {
+    const blocked = await handleRequest(new Request(data.streamUrl, { headers: { Range: "bytes=0-1023" } }), env);
+    expect(blocked.status).toBe(422);
+  } finally {
+    placeholderMock.mockRestore();
+  }
+
+  // 2. Real 5 GB H.264 MKV requested by Chrome gets Content-Type: video/webm so Chrome plays it
+  const mkvMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("real-mkv", {
+    status: 206,
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": 'attachment; filename="Movie.2026.1080p.WEB-DL.H.264.mkv"',
+      "Content-Range": "bytes 0-1023/5554387690",
+    },
+  }));
+  try {
+    const chromeResp = await handleRequest(new Request(data.streamUrl, {
+      headers: {
+        Range: "bytes=0-1023",
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      },
+    }), env);
+    expect(chromeResp.status).toBe(206);
+    expect(chromeResp.headers.get("Content-Type")).toBe("video/webm");
+  } finally {
+    mkvMock.mockRestore();
+  }
+});

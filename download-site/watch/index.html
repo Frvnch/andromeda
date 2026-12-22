@@ -40,24 +40,21 @@
     </section>
     <section id="room" hidden>
       <div class="row">
-        <div><h2 id="title"></h2><span id="host"></span></div>
+        <h2 id="title"></h2>
         <button id="leave" data-t="leave">Leave</button>
       </div>
       <div class="layout">
-        <div>
-          <div id="screen">
-            <video playsinline disablepictureinpicture></video>
-            <div id="caption" dir="auto"></div>
-            <div id="overlay">
-              <p id="message" role="status"></p>
-              <button class="primary" id="action" hidden></button>
-            </div>
-            <div id="controls" class="row" hidden>
-              <button id="sound"></button>
-              <button id="full" data-t="full">Full screen</button>
-            </div>
+        <div id="screen">
+          <video playsinline disablepictureinpicture></video>
+          <div id="caption" dir="auto"></div>
+          <div id="overlay">
+            <p id="message" role="status"></p>
+            <button class="primary" id="action" hidden></button>
           </div>
-          <p id="status" role="status"></p>
+          <div id="controls" class="row" hidden>
+            <button id="sound"></button>
+            <button id="full" data-t="full">Full screen</button>
+          </div>
         </div>
         <aside>
           <strong id="count"></strong>

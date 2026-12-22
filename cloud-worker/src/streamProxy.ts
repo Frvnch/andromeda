@@ -333,6 +333,53 @@ export async function rewriteHlsPlaylist(
   return out.join("\n");
 }
 
+export function parseTotalMediaBytes(
+  status: number,
+  contentRange: string | null,
+  contentLength: string | null
+): number | null {
+  if (contentRange) {
+    const m = /\/(\d+)\s*$/.exec(contentRange);
+    if (m?.[1]) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  if (status === 200 && contentLength) {
+    const n = Number(contentLength);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+
+export function isTorBoxPlaceholderStream(
+  finalUrl: string,
+  contentType: string,
+  contentDisposition: string | null,
+  totalBytes: number | null
+): boolean {
+  const ct = contentType.toLowerCase();
+  if (ct.includes("mpegurl") || ct.includes("vtt") || ct.includes("subrip")) return false;
+  const combined = `${finalUrl} ${contentDisposition ?? ""}`.toLowerCase();
+  if (
+    combined.includes("downloading") ||
+    combined.includes("uncached") ||
+    combined.includes("failed_access") ||
+    combined.includes("not_cached") ||
+    combined.includes("/static/video") ||
+    combined.includes("/videos/download") ||
+    combined.includes("torrent_download")
+  ) {
+    return true;
+  }
+  // Torrentio/TorBox green-screen "downloading to debrid" videos are tiny MP4s (~150 KB – 8 MB),
+  // whereas real movies & TV episodes are well over 15 MB.
+  if (totalBytes !== null && totalBytes >= 50_000 && totalBytes < 15_000_000 && ct.startsWith("video/")) {
+    return true;
+  }
+  return false;
+}
+
 export async function handleProxiedStreamRequest(
   request: Request,
   origin: string,
@@ -427,11 +474,39 @@ export async function handleProxiedStreamRequest(
   }
 
   const finalUpstreamUrl = upstream.url || verified.u;
+  const upstreamDisposition = upstream.headers.get("Content-Disposition");
   const contentType = inferMediaContentType(
     finalUpstreamUrl,
     upstream.headers.get("Content-Type"),
-    upstream.headers.get("Content-Disposition")
+    upstreamDisposition
   );
+
+  // Never stream Torrentio/TorBox "downloading to debrid" green-screen placeholder clips
+  if (verified.k === "torbox" && upstream.ok) {
+    const totalBytes = parseTotalMediaBytes(
+      upstream.status,
+      upstream.headers.get("Content-Range"),
+      upstream.headers.get("Content-Length")
+    );
+    if (isTorBoxPlaceholderStream(finalUpstreamUrl, contentType, upstreamDisposition, totalBytes)) {
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // ignore cancel errors
+      }
+      return new Response(
+        JSON.stringify({ ok: false, error: "Stream is uncached or downloading to debrid.", code: "placeholder_stream" }),
+        {
+          status: 422,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+          },
+        }
+      );
+    }
+  }
 
   // Rewrite HLS .m3u8 playlists so segments & sub-manifests route through the proxy too
   if (request.method === "GET" && upstream.ok && isHlsPlaylist(finalUpstreamUrl, contentType)) {
@@ -498,7 +573,11 @@ export async function handleProxiedStreamRequest(
     const val = upstream.headers.get(key);
     if (val !== null) responseHeaders.set(key, val);
   }
-  responseHeaders.set("Content-Type", contentType);
+  const reqUa = request.headers.get("User-Agent") ?? "";
+  const isChromiumBrowser = /\b(?:Chrome|Chromium|Edg)\//i.test(reqUa);
+  const effectiveContentType =
+    contentType === "video/x-matroska" && isChromiumBrowser ? "video/webm" : contentType;
+  responseHeaders.set("Content-Type", effectiveContentType);
   responseHeaders.set("Content-Disposition", "inline");
   if (!responseHeaders.has("Accept-Ranges")) {
     responseHeaders.set("Accept-Ranges", "bytes");
