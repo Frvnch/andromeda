@@ -6,8 +6,9 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseSource } from './model.mjs';
-import { findCreatorChannels, metadataFor } from './metadata.mjs';
+import { findCreatorChannels, metadataFor, prefetchTwitchBatch } from './metadata.mjs';
 import { startTwitchImport, finishTwitchImport } from './twitch-import.mjs';
+import { startYouTubeChat, pollYouTubeChat, kickChatInfo } from './youtube-chat.mjs';
 
 const openWindow = promisify(execFile);
 const accountSites = new Map([
@@ -21,7 +22,7 @@ const access = new Set(['localhost:' + port, '127.0.0.1:' + port, '[::1]:' + por
 const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/player.html', ['player.html', 'text/html; charset=utf-8']],
-  ...['player.mjs', 'app.mjs', 'library-sync.mjs', 'model.mjs', 'emotes.mjs', 'twitch-chat.mjs', 'playback.mjs'].map(file => ['/' + file, [file, 'text/javascript; charset=utf-8']]),
+  ...['player.mjs', 'app.mjs', 'library-sync.mjs', 'model.mjs', 'emotes.mjs', 'twitch-chat.mjs', 'chat-pacer.mjs', 'playback.mjs'].map(file => ['/' + file, [file, 'text/javascript; charset=utf-8']]),
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ...['icon', 'wordmark'].map(name => ['/assets/andromeda-' + name + '.svg', ['assets/andromeda-' + name + '.svg', 'image/svg+xml']]),
   ...['regular', 'semibold'].map(name => ['/assets/inter_' + name + '.ttf', ['assets/inter_' + name + '.ttf', 'font/ttf']]),
@@ -29,8 +30,8 @@ const files = new Map([
 
 const policy = [
   "default-src 'none'", "script-src 'self' https://player.twitch.tv https://www.youtube.com https://s.ytimg.com", "style-src 'self' 'unsafe-inline'", "font-src 'self'",
-  "img-src 'self' https://cdn.betterttv.net https://cdn.7tv.app https://cdn.7tv.io https://static-cdn.jtvnw.net https://files.kick.com https://static.kick.com https://images.kick.com https://web.kick.com https://kick.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://i.ytimg.com",
-  "connect-src 'self' https://api.betterttv.net https://api.7tv.app https://7tv.io wss://irc-ws.chat.twitch.tv",
+  "img-src 'self' https://cdn.betterttv.net https://cdn.7tv.app https://cdn.7tv.io https://static-cdn.jtvnw.net https://files.kick.com https://static.kick.com https://images.kick.com https://web.kick.com https://kick.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://yt4.ggpht.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://i5.ytimg.com https://i6.ytimg.com https://i7.ytimg.com https://i8.ytimg.com https://i9.ytimg.com https://www.youtube.com https://fonts.gstatic.com",
+  "connect-src 'self' https://api.betterttv.net https://api.7tv.app https://7tv.io wss://irc-ws.chat.twitch.tv wss://ws-us2.pusher.com",
   'frame-src https://player.twitch.tv https://www.twitch.tv https://player.kick.com https://kick.com https://www.youtube.com',
   "base-uri 'none'", "frame-ancestors 'none'", "form-action 'none'",
 ].join('; ');
@@ -71,18 +72,31 @@ async function handleApi(req, res) {
   try { input = JSON.parse(body); } catch { return res.writeHead(400).end(); }
   let result;
   if (req.url === '/api/profiles' && Array.isArray(input)) {
+    const capped = input.slice(0, 90);
+    const parsedItems = capped.map(item => {
+      const source = parseSource(typeof item?.url === 'string' ? item.url : '');
+      if (source && source.platform === 'youtube' && source.video && typeof item.channelUrl === 'string') {
+        source.channel = parseSource(item.channelUrl)?.channel;
+      }
+      return {source, force: Boolean(item?.force)};
+    });
+    // Resolve all Twitch channels in one ~50ms batch GQL request before individual fetches.
+    const anyForce = parsedItems.some(item => item.force);
+    await prefetchTwitchBatch(parsedItems.map(item => item.source).filter(Boolean), {force: anyForce});
     result = [];
-    for (let index=0; index<Math.min(input.length, 90); index+=6) {
-      const batch = input.slice(index,index+6);
-      result.push(...await Promise.all(batch.map(async item => {
-        const source = parseSource(typeof item?.url === 'string' ? item.url : '');
+    for (let index=0; index<parsedItems.length; index+=12) {
+      const batch = parsedItems.slice(index,index+12);
+      result.push(...await Promise.all(batch.map(async ({source, force}) => {
         if (!source) return {};
-        if (source.platform === 'youtube' && source.video && typeof item.channelUrl === 'string') {
-          source.channel = parseSource(item.channelUrl)?.channel;
-        }
-        return metadataFor(source);
+        return metadataFor(source, {force});
       })));
     }
+  } else if (req.url === '/api/youtube-chat/start') {
+    result = await startYouTubeChat(input?.videoId);
+  } else if (req.url === '/api/youtube-chat/poll') {
+    result = await pollYouTubeChat(input);
+  } else if (req.url === '/api/kick-chat/info') {
+    result = await kickChatInfo(input?.channel);
   } else if (req.url === '/api/account-window') {
     const site = accountSites.get(input?.platform);
     if (!site) return res.writeHead(400).end();

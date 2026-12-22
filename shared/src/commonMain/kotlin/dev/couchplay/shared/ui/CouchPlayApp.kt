@@ -336,7 +336,7 @@ fun CouchPlayApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(CouchColors.BgVoid)
+                    .background(if (creatorsFullscreen && isTvDevice) Color.Transparent else CouchColors.BgVoid)
                     .desktopScrollAxisCoordinator(scrollAxisLock),
             ) {
                 val activeWp = watchPartySession
@@ -1220,6 +1220,7 @@ private fun BrowseTabHost(
                 isDesktop = isDesktopMode,
                 loading = homeLoading,
                 onEnrichItem = { controller.enrichHeroItem(it) },
+                loadBackdrops = { controller.tmdbCatalog.loadHeroBackdrops(it, controller.cloudBaseUrl.value) },
                 onOpenDetail = { controller.openDetail(it) },
                 onPlayNow = { item ->
                     controller.playItemWithBestOrPicker(item, null, 0, 0, "")

@@ -1,5 +1,6 @@
 package dev.couchplay.shared.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,9 +36,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.couchplay.shared.model.ContentCategory
+import dev.couchplay.shared.resources.Res
+import dev.couchplay.shared.resources.category_live
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
-import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
+import org.jetbrains.compose.resources.DrawableResource
+import org.jetbrains.compose.resources.painterResource
 
 /**
  * Visual Content Categories Picker shared by Onboarding and Settings > General (SPEC §3 & §12.1).
@@ -80,6 +84,7 @@ fun CategoryThumbnailPicker(
                         category = null,
                         label = strings.navLiveCreators,
                         artworkUrl = null,
+                        artworkRes = Res.drawable.category_live,
                         selected = liveSelected,
                         onClick = onToggleLive,
                         modifier = Modifier.weight(1f),
@@ -95,12 +100,13 @@ private fun CategoryVisualCard(
     category: ContentCategory?,
     label: String,
     artworkUrl: String?,
+    artworkRes: DrawableResource? = null,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val (bgStart, bgEnd, icon) = category?.let(::categoryVisualStyle)
-        ?: Triple(Color(0xFF633459), Color(0xFF361835), Icons.Rounded.Sensors)
+        ?: Triple(Color(0xFF28182E), Color(0xFF100B14), Icons.Rounded.Sensors)
     FocusableSurface(
         onClick = onClick,
         modifier = modifier.aspectRatio(16f / 9f),
@@ -111,7 +117,15 @@ private fun CategoryVisualCard(
         recomposeContentOnFocus = false,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (!artworkUrl.isNullOrBlank()) {
+            if (artworkRes != null) {
+                Image(
+                    painter = painterResource(artworkRes),
+                    contentDescription = label,
+                    contentScale = ContentScale.Crop,
+                    alpha = if (selected) 0.88f else 0.32f,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (!artworkUrl.isNullOrBlank()) {
                 val model = rememberOptimizedImageModel(artworkUrl, tvWidthPx = 420, tvHeightPx = 236)
                 AsyncImage(
                     model = model,
@@ -126,15 +140,6 @@ private fun CategoryVisualCard(
                     .fillMaxSize()
                     .background(if (selected) Color(0x70000000) else Color(0x99000000)),
             )
-
-            if (category == null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) LocalAndromedaAccent.current.primary else CouchColors.TextMuted,
-                    modifier = Modifier.align(Alignment.Center).fillMaxSize(0.54f),
-                )
-            }
 
             // Top-right selection badge
             Box(

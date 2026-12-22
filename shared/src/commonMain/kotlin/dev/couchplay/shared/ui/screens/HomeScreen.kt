@@ -10,6 +10,9 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -170,6 +173,7 @@ fun HomeScreen(
     isDesktop: Boolean = true,
     loading: Boolean,
     onEnrichItem: suspend (MediaItem) -> MediaItem,
+    loadBackdrops: suspend (MediaItem) -> List<String>,
     onOpenDetail: (MediaItem) -> Unit,
     onPlayNow: (MediaItem) -> Unit,
     onPlayTrailer: (MediaItem, String) -> Unit,
@@ -355,11 +359,12 @@ fun HomeScreen(
         if (isTv) NoOpHeroFocus else { focused -> pendingFocusHeroState.value = focused }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(CouchColors.BgVoid),
     ) {
+        val heroHeight = minOf(maxHeight, maxWidth * 9f / 16f).coerceAtLeast(400.dp)
         PixelStarsBackground(intensity = 0.24f)
         LazyColumn(
             state = listState,
@@ -370,6 +375,8 @@ fun HomeScreen(
             item(key = "hero_showcase", contentType = "hero_showcase") {
                 HomeHeroShowcase(
                     heroSlides = heroSlides,
+                    heroHeight = heroHeight,
+                    loadBackdrops = loadBackdrops,
                     isTv = isTv,
                     reduceAnimations = reduceAnimations,
                     isHeroVisibleState = isHeroVisibleState,
@@ -770,6 +777,7 @@ private data class HomePartitionedRows(
  */
 @Composable
 private fun HomeHeroShowcase(
+    heroHeight: androidx.compose.ui.unit.Dp,
     heroSlides: List<MediaItem>,
     isTv: Boolean,
     reduceAnimations: Boolean,
@@ -779,6 +787,7 @@ private fun HomeHeroShowcase(
     onSnapHomeToTop: () -> Unit,
     onUpToTopNav: () -> Boolean,
     onEnrichItem: suspend (MediaItem) -> MediaItem,
+    loadBackdrops: suspend (MediaItem) -> List<String>,
     onOpenDetail: (MediaItem) -> Unit,
     onPlayNow: (MediaItem) -> Unit,
     onPlayTrailer: (MediaItem, String) -> Unit,
@@ -793,8 +802,8 @@ private fun HomeHeroShowcase(
     val heroHorizontalScrim = remember {
         Brush.horizontalGradient(
             0.0f to CouchColors.BgVoid,
-            0.26f to CouchColors.BgVoid.copy(alpha = 0.86f),
-            0.52f to CouchColors.BgVoid.copy(alpha = 0.44f),
+            0.26f to CouchColors.BgVoid.copy(alpha = 0.65f),
+            0.52f to CouchColors.BgVoid.copy(alpha = 0.30f),
             0.78f to Color.Transparent,
             1.0f to Color.Transparent,
         )
@@ -803,13 +812,28 @@ private fun HomeHeroShowcase(
         Brush.verticalGradient(
             0.0f to Color.Transparent,
             0.54f to Color.Transparent,
-            0.80f to CouchColors.BgVoid.copy(alpha = 0.72f),
+            0.84f to CouchColors.BgVoid.copy(alpha = 0.46f),
             1.0f to CouchColors.BgVoid,
         )
     }
 
-    var carouselIndex by remember(heroSlides.size) { mutableIntStateOf(0) }
-    val safeIndex = if (heroSlides.isNotEmpty()) carouselIndex.coerceIn(0, heroSlides.lastIndex) else 0
+    var carouselStep by remember(heroSlides.size) { mutableIntStateOf(0) }
+    val safeIndex = carouselStep % heroSlides.size.coerceAtLeast(1)
+    val cycle = carouselStep / heroSlides.size.coerceAtLeast(1)
+    val galleries = remember(heroSlides) { mutableStateMapOf<String, List<String>>() }
+    fun artwork(item: MediaItem, round: Int): String? {
+        return selectHeroBackdrop(galleries[item.galleryKey()], round, item.backdropUrl ?: item.posterUrl)
+    }
+    // Load only the visible and upcoming galleries. A shuffled order stays stable
+    // for this visit, including during preloading, hover pauses and recomposition.
+    LaunchedEffect(heroSlides, safeIndex, isHeroVisible) {
+        if (!isHeroVisible || heroSlides.isEmpty()) return@LaunchedEffect
+        repeat(minOf(2, heroSlides.size)) { offset ->
+            val slide = heroSlides[(safeIndex + offset) % heroSlides.size]
+            val key = slide.galleryKey()
+            if (key !in galleries) launch { galleries[key] = loadBackdrops(slide).shuffled() }
+        }
+    }
     var focusedShelfHero by remember { mutableStateOf<MediaItem?>(null) }
     val enrichedHeroMap = remember { mutableStateMapOf<String, MediaItem>() }
 
@@ -821,9 +845,10 @@ private fun HomeHeroShowcase(
     var committedHero by remember { mutableStateOf<MediaItem?>(null) }
     val activeHero: MediaItem? = committedHero ?: targetHero
 
-    val slideProgress = remember(heroSlides, safeIndex) { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(heroSlides, safeIndex, heroHovered, focusedShelfHero, isHeroVisible, reduceAnimations) {
-        if (heroSlides.size <= 1 || heroHovered || focusedShelfHero != null || !isHeroVisible) {
+    val singleGallery = heroSlides.singleOrNull()?.let { galleries[it.galleryKey()].orEmpty().size > 1 } == true
+    val slideProgress = remember(heroSlides, carouselStep) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(heroSlides, carouselStep, singleGallery, heroHovered, focusedShelfHero, isHeroVisible, reduceAnimations) {
+        if ((heroSlides.size <= 1 && !singleGallery) || heroHovered || focusedShelfHero != null || !isHeroVisible) {
             return@LaunchedEffect
         }
         val remaining = ((1f - slideProgress.value) * 7_500).toInt()
@@ -832,10 +857,12 @@ private fun HomeHeroShowcase(
         } else {
             slideProgress.animateTo(1f, tween(remaining, easing = androidx.compose.animation.core.LinearEasing))
         }
-        carouselIndex = (safeIndex + 1) % heroSlides.size
+        carouselStep++
     }
 
-    LaunchedEffect(baseHero?.id, safeIndex, heroSlides.size, isHeroVisible, isTv, platformContext, artWidth) {
+    val upcoming = heroSlides.getOrNull((safeIndex + 1) % heroSlides.size.coerceAtLeast(1))
+    val nextArt = upcoming?.let { artwork(it, (carouselStep + 1) / heroSlides.size) }
+    LaunchedEffect(baseHero?.id, baseHero?.type, safeIndex, nextArt, heroSlides.size, isHeroVisible, isTv, platformContext, artWidth) {
         val cur = baseHero ?: return@LaunchedEffect
         val curKey = "${cur.type}:${cur.id}"
         val enrichedCur = if (curKey !in enrichedHeroMap) {
@@ -848,7 +875,7 @@ private fun HomeHeroShowcase(
             committedHero?.type == enrichedCur.type &&
             committedHero != enrichedCur
         ) {
-            preloadOptimizedImage(platformContext, enrichedCur.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
+            preloadOptimizedImage(platformContext, enrichedCur.logoUrl, tvWidthPx = 1200, tvHeightPx = 400, isTv = isTv)
             committedHero = enrichedCur
         }
         if (heroSlides.size > 1 && focusedShelfHero == null && isHeroVisible) {
@@ -861,13 +888,12 @@ private fun HomeHeroShowcase(
             } else {
                 enrichedHeroMap.getValue(nextKey)
             }
-            val nextArt = enrichedNext.backdropUrl ?: enrichedNext.posterUrl
             coroutineScope {
                 val artJob = async {
                     preloadOptimizedImage(platformContext, nextArt, tvWidthPx = artWidth, tvHeightPx = artHeight, isTv = isTv)
                 }
                 val logoJob = async {
-                    preloadOptimizedImage(platformContext, enrichedNext.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
+                    preloadOptimizedImage(platformContext, enrichedNext.logoUrl, tvWidthPx = 1200, tvHeightPx = 400, isTv = isTv)
                 }
                 artJob.await()
                 logoJob.await()
@@ -886,18 +912,18 @@ private fun HomeHeroShowcase(
         }
     }
 
-    val targetArtUrl = targetHero?.backdropUrl ?: targetHero?.posterUrl
+    val targetArtUrl = baseHero?.let { artwork(it, cycle) } ?: targetHero?.backdropUrl ?: targetHero?.posterUrl
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isTv) 444.dp else 512.dp)
+            .height(heroHeight)
             .then(
                 if (isTv) {
                     Modifier.onFocusChanged { state ->
                         if (state.hasFocus) onSnapHomeToTop()
                     }
                 } else {
-                    Modifier.hoverable(heroInteraction)
+                    Modifier
                 },
             ),
     ) {
@@ -924,8 +950,9 @@ private fun HomeHeroShowcase(
 
         val heroOverlayModifier = Modifier
             .align(Alignment.BottomStart)
-            .padding(start = 48.dp, end = 240.dp, bottom = 28.dp)
-            .widthIn(max = 580.dp)
+            .padding(start = 48.dp, end = 240.dp, top = 78.dp, bottom = 28.dp)
+            .widthIn(max = if (isTv) 580.dp else 640.dp)
+            .then(if (isTv) Modifier else Modifier.hoverable(heroInteraction))
         HeroShowcaseOverlay(
             item = activeHero,
             reduceAnimations = reduceAnimations,
@@ -948,7 +975,7 @@ private fun HomeHeroShowcase(
                 onClick = {
                     focusedShelfHero = null
                     pendingFocusHeroState.value = null
-                    carouselIndex = (safeIndex + 1) % heroSlides.size
+                    carouselStep++
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -960,10 +987,10 @@ private fun HomeHeroShowcase(
                         } else Modifier,
                     ),
                 shape = RoundedCornerShape(12.dp),
-                containerColor = Color(0xCF191719),
-                focusedContainerColor = Color(0xF3312F31),
+                containerColor = Color.Transparent,
+                focusedContainerColor = Color.Transparent,
                 scaleOnFocus = 1f,
-            ) {
+            ) { highlighted ->
                 Row(
                     modifier = Modifier.padding(horizontal = 9.dp).height(29.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -976,11 +1003,11 @@ private fun HomeHeroShowcase(
                             else -> 0f
                         }
                         Box(
-                            modifier = Modifier.width(if (isTv) 19.dp else 23.dp).height(3.dp)
+                            modifier = Modifier.width(if (isTv) 19.dp else 23.dp).height(if (highlighted) 5.dp else 3.dp)
                                 .background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(2.dp)),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(Color.White, RoundedCornerShape(2.dp)))
+                            Box(Modifier.fillMaxWidth(fraction).height(if (highlighted) 5.dp else 3.dp).background(Color.White, RoundedCornerShape(2.dp)))
                         }
                     }
                 }
@@ -1177,7 +1204,7 @@ private fun HeroShowcaseOverlay(
     val strings = LocalAppStrings.current
     Column(modifier = modifier) {
         if (reduceAnimations) {
-            HeroMetadataPanel(item)
+            HeroMetadataPanel(item, Modifier.weight(1f, fill = false))
         } else {
             AnimatedContent(
                 targetState = item,
@@ -1185,6 +1212,7 @@ private fun HeroShowcaseOverlay(
                 transitionSpec = {
                     (fadeIn(tween(240)) togetherWith fadeOut(tween(150))).using(SizeTransform(clip = false))
                 },
+                modifier = Modifier.weight(1f, fill = false),
                 label = "heroMetadata",
             ) { HeroMetadataPanel(it) }
         }
@@ -1228,36 +1256,31 @@ private fun HeroShowcaseOverlay(
 }
 
 @Composable
-private fun HeroMetadataPanel(item: MediaItem) {
-    var logoFailed by remember(item.logoUrl) { mutableStateOf(false) }
-    val logoModel = rememberOptimizedImageModel(item.logoUrl, tvWidthPx = 480, tvHeightPx = 140)
-    Column {
-        Box(Modifier.height(88.dp), contentAlignment = Alignment.BottomStart) {
-            if (logoModel != null && !logoFailed) {
-                AsyncImage(
-                    model = logoModel,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.BottomStart,
-                    onError = { logoFailed = true },
-                    modifier = Modifier.widthIn(max = 320.dp).height(86.dp),
-                )
-            } else {
-                Text(item.title, style = MaterialTheme.typography.displaySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
+private fun HeroMetadataPanel(item: MediaItem, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        HeroTitle(item)
         Spacer(Modifier.height(10.dp))
         Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
             InlineHeroMetadata(item = item)
         }
-        Box(Modifier.height(58.dp).padding(top = 7.dp)) {
-            if (item.overview.isNotBlank()) {
+        if (item.overview.isNotBlank()) {
+            BoxWithConstraints(Modifier.padding(top = 8.dp)) {
+                val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+                val body = MaterialTheme.typography.bodyLarge
+                val preferred = if (LocalIsTvDevice.current) 15 else 17
+                val style = remember(item.overview, constraints, body, preferred, measurer) {
+                    (preferred downTo 13).map { size ->
+                        body.copy(fontSize = size.sp, lineHeight = (size * 1.4f).sp)
+                    }.first { candidate ->
+                        candidate.fontSize == 13.sp ||
+                            !measurer.measure(item.overview, candidate, constraints = constraints).hasVisualOverflow
+                    }
+                }
                 Text(
                     text = item.overview,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = CouchColors.TextSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    style = style,
+                    color = CouchColors.TextPrimary,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             }
         }
@@ -1464,58 +1487,42 @@ private fun ZeroBlinkHeroBackdrop(
             return@LaunchedEffect
         }
 
-        // First slide mount: preload both art & logo then show directly in slot 0
-        if (currentActiveUrl == null) {
-            coroutineScope {
-                val artJob = async {
-                    preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = artWidth, tvHeightPx = artHeight, isTv = isTv)
-                }
-                val logoJob = async {
-                    preloadOptimizedImage(platformContext, targetHero?.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
-                }
-                artJob.await()
-                logoJob.await()
+        // Keep the outgoing slide visible until both art and logo have loaded.
+        val readyUrl = coroutineScope {
+            val logo = async {
+                preloadOptimizedImage(platformContext, targetHero?.logoUrl, tvWidthPx = 1200, tvHeightPx = 400, isTv = isTv)
             }
-            slot0Url = targetArtUrl
-            activeSlot = 0
+            val fallback = targetHero?.backdropUrl ?: targetHero?.posterUrl
+            val loaded = currentActiveUrl == targetArtUrl ||
+                preloadOptimizedImage(platformContext, targetArtUrl, artWidth, artHeight, isTv)
+            logo.await()
+            if (!loaded && fallback != null && fallback != targetArtUrl) {
+                preloadOptimizedImage(platformContext, fallback, artWidth, artHeight, isTv)
+                fallback
+            } else targetArtUrl
+        }
+        if (currentActiveUrl == null || currentActiveUrl == readyUrl) {
+            if (currentActiveUrl == null) {
+                slot0Url = readyUrl
+                activeSlot = 0
+            }
             transitioning = false
             incomingAlpha.snapTo(0f)
             onCommitHero(targetHero)
             return@LaunchedEffect
-        }
-
-        // Same backdrop already displayed (e.g. metadata enriched in-place or Prev back mid-transition)
-        if (currentActiveUrl == targetArtUrl) {
-            transitioning = false
-            incomingAlpha.snapTo(0f)
-            preloadOptimizedImage(platformContext, targetHero?.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
-            onCommitHero(targetHero)
-            return@LaunchedEffect
-        }
-
-        // 1. Pre-decode incoming backdrop + clearlogo in background while outgoing slide stays 100% opaque
-        coroutineScope {
-            val artJob = async {
-                preloadOptimizedImage(platformContext, targetArtUrl, tvWidthPx = artWidth, tvHeightPx = artHeight, isTv = isTv)
-            }
-            val logoJob = async {
-                preloadOptimizedImage(platformContext, targetHero?.logoUrl, tvWidthPx = 480, tvHeightPx = 140, isTv = isTv)
-            }
-            artJob.await()
-            logoJob.await()
         }
 
         // 2. Bind incoming URL to the inactive top slot at alpha = 0f and await painter ready
         val incomingSlot = 1 - activeSlot
-        val alreadyHoldingTarget = (if (incomingSlot == 0) slot0Url else slot1Url) == targetArtUrl
+        val alreadyHoldingTarget = (if (incomingSlot == 0) slot0Url else slot1Url) == readyUrl
         val readyGate = CompletableDeferred<Boolean>()
         if (!alreadyHoldingTarget) {
             pendingSlot = incomingSlot
-            pendingUrl = targetArtUrl
+            pendingUrl = readyUrl
             pendingReadyGate = readyGate
             incomingAlpha.snapTo(0f)
             transitioning = true
-            if (incomingSlot == 0) slot0Url = targetArtUrl else slot1Url = targetArtUrl
+            if (incomingSlot == 0) slot0Url = readyUrl else slot1Url = readyUrl
             withTimeoutOrNull(450L) { readyGate.await() }
         } else {
             incomingAlpha.snapTo(0f)
@@ -1563,8 +1570,8 @@ private fun ZeroBlinkHeroBackdrop(
                 AsyncImage(
                     model = model0,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterEnd,
                     onSuccess = {
                         if (pendingSlot == 0 && pendingUrl == slot0Url) {
                             pendingReadyGate?.complete(true)
@@ -1599,8 +1606,8 @@ private fun ZeroBlinkHeroBackdrop(
                 AsyncImage(
                     model = model1,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterEnd,
                     onSuccess = {
                         if (pendingSlot == 1 && pendingUrl == slot1Url) {
                             pendingReadyGate?.complete(true)
@@ -1617,3 +1624,8 @@ private fun ZeroBlinkHeroBackdrop(
         }
     }
 }
+
+private fun MediaItem.galleryKey() = "$type:${tmdbId ?: id}"
+
+internal fun selectHeroBackdrop(options: List<String>?, round: Int, fallback: String?): String? =
+    if (options.isNullOrEmpty()) fallback else options[round % options.size]

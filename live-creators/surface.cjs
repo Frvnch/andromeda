@@ -1,8 +1,13 @@
-// The parent owns the only visible player surface. Use its inherited stdio
-// pipes so no frame, keyboard event or account data travels over a socket.
+// The parent owns the only visible player surface. On macOS it uses inherited
+// stdio pipes; on Windows GUI Electron binaries detach inherited stdio handles,
+// so the parent opens an authenticated 127.0.0.1 loopback socket for this session.
 const {createInterface} = require('node:readline');
+const net = require('node:net');
 const {app} = require('electron');
+const ipcPort = Number(process.env.ANDROMEDA_LIVE_IPC_PORT || 0);
+const ipcToken = process.env.ANDROMEDA_LIVE_IPC_TOKEN || '';
 const managed = Boolean(process.env.ANDROMEDA_LIVE_PROFILE) || process.execPath.includes('/Contents/Helpers/Andromeda Live Creators.app/');
+let outStream = process.stdout;
 if (managed) {
   // Keep provider frames in logical pixels. Only the UI surface needs
   // the display's full backing resolution.
@@ -17,15 +22,16 @@ let scale=1;
 function resizeHost() {
   if (!host) return;
   needsFullFrame=true;
-  host.setContentSize(width*scale,height*scale);
+  host.setContentSize(Math.round(width*scale),Math.round(height*scale));
   host.webContents.setZoomFactor(scale);
   host.webContents.invalidate();
 }
 function packet(layer,x=0,y=0,w=0,h=0,bytes) {
+  if (!outStream || outStream.destroyed) return;
   const header=Buffer.alloc(20);
   [layer,x,y,w,h].forEach((value,i)=>header.writeInt32BE(value,i*4));
-  process.stdout.write(header);
-  if (bytes) process.stdout.write(bytes);
+  outStream.write(header);
+  if (bytes) outStream.write(bytes);
 }
 function paint(win,layer) {
   // Only the Compose window may appear on screen. Account windows do not
@@ -38,19 +44,22 @@ function paint(win,layer) {
   let pending=null;
   function flush() {
     if (!pending) return;
-    if (process.stdout.writableNeedDrain) {
-      process.stdout.once('drain',flush);
+    if (!outStream || outStream.destroyed) { pending=null; return; }
+    if (outStream.writableNeedDrain) {
+      outStream.once('drain',flush);
       return;
     }
     const {image,dirty}=pending;
     pending=null;
     if (contents.isDestroyed() || page==='hidden') return;
-    const rect=layer ? current().bounds : {x:width,y:height,width:width*scale,height:height*scale};
+    const rect=layer ? current().bounds : {x:width,y:height,width:Math.round(width*scale),height:Math.round(height*scale)};
     if (!rect || (layer && current().pane!==win)) return;
     const size=image.getSize();
-    if (size.width!==rect.width || size.height!==rect.height) return;
-    const patch=!layer && !needsFullFrame && dirty.width*dirty.height<size.width*size.height*0.7;
-    const region=patch ? dirty : rect;
+    if (size.width<=0 || size.height<=0) return;
+    const exactMatch = size.width===rect.width && size.height===rect.height;
+    if (layer && (Math.abs(size.width-rect.width)>4 || Math.abs(size.height-rect.height)>4)) return;
+    const patch=!layer && exactMatch && !needsFullFrame && dirty.width*dirty.height<size.width*size.height*0.7;
+    const region=patch ? dirty : {x:rect.x,y:rect.y,width:size.width,height:size.height};
     const bytes=(patch ? image.crop(dirty) : image).toBitmap({scaleFactor:1});
     if (bytes.length!==region.width*region.height*4) return;
     packet(patch ? 3 : layer,region.x,region.y,region.width,region.height,bytes);
@@ -171,18 +180,31 @@ function input(line) {
 function waitForParent(setPrefs) {
   if (!managed) return;
   return new Promise(resolve=>{
-    const lines=createInterface({input:process.stdin});
-    const timeout=setTimeout(()=>app.quit(),5000);
+    let resolved=false;
+    const timeout=setTimeout(()=>{ if (!resolved) app.quit(); },10000);
+    let inStream=process.stdin;
+    if (ipcPort > 0 && ipcToken) {
+      const sock=net.createConnection({host:'127.0.0.1',port:ipcPort});
+      sock.setNoDelay(true);
+      sock.on('connect',()=>{ sock.write('auth '+ipcToken+'\n'); });
+      sock.on('error',()=>app.quit());
+      sock.on('close',()=>app.quit());
+      inStream=sock;
+      outStream=sock;
+    } else {
+      process.stdout.on('error',()=>app.quit());
+    }
+    const lines=createInterface({input:inStream});
     lines.on('close',()=>app.quit());
-    process.stdout.on('error',()=>app.quit());
     lines.on('line',line=>{
-      if (/^prefs (amber|crimson|violet|white|emerald|cyan) (en|fr)( [A-Za-z0-9+/=]+)?$/.test(line)) {
+      const clean=line.trimEnd();
+      if (/^prefs (amber|crimson|violet|white|emerald|cyan) (en|fr)( [A-Za-z0-9+/=]+)?$/.test(clean)) {
         clearTimeout(timeout);
-        const [,accent,language,encoded]=line.split(' ');
+        const [,accent,language,encoded]=clean.split(' ');
         const liveLibrary=encoded ? JSON.parse(Buffer.from(encoded,'base64').toString('utf8')) : null;
         setPrefs({accent,language,liveLibrary});
-        resolve();
-      } else input(line);
+        if (!resolved) { resolved=true; resolve(); }
+      } else input(clean);
     });
   });
 }
@@ -198,8 +220,8 @@ module.exports={managed,waitForParent,paint,overlay,
     packet(5,a.length,b.length,0,0,Buffer.concat([a,b]));
   },
   options: {
-    backgroundColor:'#06070b',
-    show:false, frame:false, fullscreenable:false, skipTaskbar:true,
+    backgroundColor:'#000000',
+    show:false, frame:false, useContentSize:true, fullscreenable:false, skipTaskbar:true,
     webPreferences:{
       offscreen:true, backgroundThrottling:false,
       // Let the HTML player fill its viewport without opening a macOS Space.

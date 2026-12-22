@@ -34,6 +34,23 @@ android {
         targetSdk = 34
         versionCode = andromedaVersionCode
         versionName = andromedaVersionName
+
+        val twitchClientId = providers.gradleProperty("andromeda.twitchClientId")
+            .orElse(providers.environmentVariable("ANDROMEDA_TWITCH_CLIENT_ID"))
+            .getOrElse("")
+            .replace("\"", "")
+        val googleTvClientId = providers.gradleProperty("andromeda.googleTvClientId")
+            .orElse(providers.environmentVariable("ANDROMEDA_GOOGLE_TV_CLIENT_ID"))
+            .getOrElse("")
+            .replace("\"", "")
+        val googleTvClientSecret = providers.gradleProperty("andromeda.googleTvClientSecret")
+            .orElse(providers.environmentVariable("ANDROMEDA_GOOGLE_TV_CLIENT_SECRET"))
+            .getOrElse("")
+            .replace("\"", "")
+
+        buildConfigField("String", "TWITCH_CLIENT_ID", "\"$twitchClientId\"")
+        buildConfigField("String", "GOOGLE_TV_CLIENT_ID", "\"$googleTvClientId\"")
+        buildConfigField("String", "GOOGLE_TV_CLIENT_SECRET", "\"$googleTvClientSecret\"")
     }
 
     signingConfigs {
@@ -99,6 +116,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation:1.7.0")
     implementation("androidx.compose.material3:material3:1.3.0")
     implementation("androidx.compose.material:material-icons-extended:1.7.0")
+    implementation("io.coil-kt.coil3:coil-compose:3.0.4")
 
     implementation("androidx.media3:media3-exoplayer:1.3.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.3.1")
@@ -111,6 +129,7 @@ dependencies {
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.3.1+2")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.webkit:webkit:1.12.1")
 }
 
 tasks.matching {

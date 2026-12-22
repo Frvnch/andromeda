@@ -7,3 +7,5 @@ import coil3.request.ImageRequest
 internal expect fun homeBackdropWidthPx(): Int
 
 internal expect fun configureBackdropColor(builder: ImageRequest.Builder)
+
+internal expect fun coil3.BitmapImage.heroBitmap(): androidx.compose.ui.graphics.ImageBitmap

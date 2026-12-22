@@ -307,3 +307,85 @@ dialog:has(.stream-options) .dialog-head{margin-bottom:4px}
 #channel-menu .channel-choice span{min-width:0}
 #channel-menu .channel-choice :is(strong,small){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #channel-menu .channel-choice small{color:var(--muted);font-size:11px}
+
+/* Unified Pure OLED Black LIVE Design (matching Android TV / Chromecast) */
+:root{background:#000;--surface:#0e0e10;--panel:#0e0e10;--control:#18181b;--border:#232327;--line:#ffffff1a;--muted:#a1a1aa;--text:#ffffff}
+body,.shell,.stage,.video{background:#000}
+.library{max-width:1492px;padding:20px clamp(20px,4.6vw,56px) 64px}
+.library>.section-head{margin-bottom:20px;align-items:center}
+.live-head-title{display:inline-flex;align-items:center;gap:8px;font-size:22px;font-weight:700;letter-spacing:-.02em;line-height:1.15;margin:0}
+.live-head-dot{width:10px;height:10px;border-radius:50%;background:#ef4444;flex:none;display:inline-block}
+.live-head-red{color:#ef4444}
+.live-head-white{color:#fff}
+.live-head-muted{color:var(--muted);font-size:20px}
+.library>.section-head button{
+  min-height:38px;padding:0 15px;gap:7px;border:1px solid #ffffff16;border-radius:14px;
+  font-size:13px;font-weight:600;line-height:16px;background:#18181b;color:#fff;transition:background .15s,border-color .15s
+}
+.library>.section-head button:is(:hover,:focus-visible){background:var(--accent);color:var(--on-accent);border-color:transparent}
+.library>.section-head button:active{background:color-mix(in srgb,var(--accent) 85%,black);color:var(--on-accent)}
+.collection-heading{margin:26px 0 14px}
+.collection-heading h2{font-size:15px;font-weight:600;color:var(--muted);letter-spacing:0}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+@media(max-width:960px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.grid{grid-template-columns:1fr}}
+.creator-card{
+  min-width:0;position:relative;border-radius:16px;overflow:hidden;
+  background:#111113;border:1px solid #ffffff14;
+  transition:transform .16s ease,background .16s ease,border-color .16s ease,opacity .16s ease
+}
+.creator-card.is-offline{opacity:.72}
+.creator-card:hover,.creator-card:focus-within{background:#1e1e21;border-color:#ffffff2b;opacity:1;transform:translateY(-1px)}
+.creator-open{background:transparent!important;display:flex;flex-direction:column;text-align:left;width:100%;padding:0;border:0;white-space:normal;border-radius:inherit}
+.creator-art{
+  position:relative;display:grid;place-items:center;width:100%;aspect-ratio:16/9;overflow:hidden;
+  border-radius:0;background:linear-gradient(135deg,#161618 0%,#0a0a0c 100%)
+}
+.creator-art:after{display:none}
+.creator-art>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:transform .22s ease}
+.creator-open:is(:hover,:focus-visible) .creator-art>img{transform:scale(1.03)}
+.creator-art>.avatar{height:64px;width:64px;border-radius:50%;font-size:20px;background:#1f1f23;border:1px solid #ffffff1f;color:#fff}
+.art-scrim{position:absolute;inset:0;background:linear-gradient(180deg,transparent 42%,rgba(0,0,0,.68) 100%);pointer-events:none}
+.art-top-left{position:absolute;top:10px;left:10px;display:flex;align-items:center;gap:6px;z-index:1}
+.status-pill,.streams-pill{
+  display:inline-flex;align-items:center;padding:3px 8px;border-radius:6px;
+  font-size:10.5px;line-height:14px;font-weight:800;letter-spacing:.02em
+}
+.status-pill.is-live{background:rgba(220,38,38,.92);color:#fff}
+.status-pill.is-offline{background:rgba(18,18,20,.78);color:#a1a1aa;font-weight:700}
+.streams-pill{background:rgba(17,17,19,.84);color:#fff;font-size:10px;font-weight:700}
+.art-bottom-right{position:absolute;bottom:10px;right:10px;display:flex;align-items:center;gap:5px;z-index:1}
+.plat-badge{padding:2px 7px;border-radius:6px;font-size:10px;line-height:14px;font-weight:700;color:#fff}
+.plat-badge.plat-twitch{background:rgba(38,27,59,.74)}
+.plat-badge.plat-twitch.is-live{background:rgba(145,70,255,.92);color:#fff}
+.plat-badge.plat-kick{background:rgba(22,46,31,.74)}
+.plat-badge.plat-kick.is-live{background:rgba(34,197,94,.92);color:#000}
+.plat-badge.plat-youtube{background:rgba(58,25,25,.74)}
+.plat-badge.plat-youtube.is-live{background:rgba(239,68,68,.92);color:#fff}
+.watch-play{z-index:2;width:44px;height:44px;background:var(--accent);color:var(--on-accent);box-shadow:0 8px 24px rgba(0,0,0,.55)}
+.creator-footer{
+  display:flex;align-items:center;gap:10px;width:100%;
+  padding:10px 42px 10px 12px;min-width:0
+}
+.creator-footer .avatar{width:34px;height:34px;border-radius:50%;font-size:12px;background:#1f1f23;border:1px solid #ffffff1a;color:#fff;flex:none}
+.creator-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.creator-meta strong,.creator-meta small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.creator-meta strong{font-size:14.5px;font-weight:700;color:#fff;letter-spacing:-.01em}
+.creator-meta small{font-size:12px;font-weight:400;color:#a1a1aa}
+.creator-card .edit{
+  position:absolute;right:6px;bottom:8px;top:auto;
+  width:32px;height:32px;padding:0;border-radius:50%;color:#a1a1aa;background:transparent
+}
+.creator-card .edit:hover,.creator-card .edit:focus-visible{background:#27272b;color:#fff}
+.library-empty{background:#0e0e10;border:1px solid #ffffff1f;border-radius:20px}
+.creator-settings{background:#000;padding:24px 32px 56px}
+.creator-settings .section-head{border-bottom:1px solid #ffffff18}
+.creator-settings .switch-row{background:#151517;border-radius:12px;padding:10px 14px;margin-bottom:8px;border:1px solid #ffffff12}
+.creator-default{background:#0e0e10;border:1px solid #ffffff1c;border-radius:14px;padding:14px 16px;margin-bottom:10px}
+dialog{background:#0e0e10;border:1px solid #ffffff24}
+:is(#channel-menu,#manage-menu){background:#141416;border:1px solid #ffffff24}
+.cinema-hud{background:#111113;border-color:#ffffff18}
+.chat,.chat-head,.chat-log,.native-chat{background:#09090b}
+.chat-line:nth-child(odd){background:#0f0f12}
+@keyframes chatLineIn{from{opacity:.18;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.chat-line{animation:chatLineIn .14s ease-out both}

@@ -29,6 +29,9 @@ import com.sun.jna.ptr.IntByReference
 import dev.couchplay.desktop.player.DesktopPlayerScreen
 import dev.couchplay.desktop.player.DesktopTrailerScreen
 import dev.couchplay.desktop.player.MacEmbeddedNativeBridge
+import java.awt.BorderLayout
+import javax.swing.JDialog
+import javax.swing.JPanel
 import dev.couchplay.desktop.player.WindowsWakeLock
 import dev.couchplay.desktop.updater.DesktopAppUpdater
 import dev.couchplay.shared.data.simkl.SimklMarkStatus
@@ -215,20 +218,27 @@ fun main(args: Array<String>) {
                 creatorsFullscreen = creatorsFullscreen,
                 liveCreatorsContent = if (creators != null) { settings ->
                     androidx.compose.runtime.key(creators) {
+                        val cinema = remember(window, creators) {
+                            if (isWindows) WindowsLiveCinema(window, creators) else null
+                        }
                         SwingPanel(
-                            background = androidx.compose.ui.graphics.Color(0xFF06070B),
-                            factory = { creators },
+                            background = androidx.compose.ui.graphics.Color.Black,
+                            factory = { cinema?.embedded ?: creators },
                             modifier = androidx.compose.ui.Modifier.fillMaxSize()
                         )
                         DisposableEffect(creators, settings, profileState.profile.id) {
                             creators.showPage(settings, profileState.preferences) { enabled ->
-                                if (enabled != creatorsFullscreen) {
+                                if (cinema != null) {
+                                    cinema.setFullscreen(enabled)
+                                } else if (enabled != creatorsFullscreen) {
                                     if (enabled) previousPlacement = mainState.placement
                                     mainState.placement = if (enabled) WindowPlacement.Fullscreen else previousPlacement
                                     creatorsFullscreen = enabled
                                 }
                             }
-                            onDispose { creators.leave() }
+                            onDispose {
+                                creators.leave()
+                            }
                         }
                     }
                 } else null,
@@ -332,5 +342,43 @@ fun main(args: Array<String>) {
                 },
             )
         }
+    }
+}
+
+// A full-window SwingPanel can turn white over the Windows Compose surface.
+// Keep its host mounted and move the same playing pane into an owned Swing
+// window so playback, input and the profile session survive both transitions.
+private class WindowsLiveCinema(private val owner: AwtWindow, private val pane: LiveCreatorsPane) {
+    val embedded = JPanel(BorderLayout()).apply {
+        background = AwtColor.BLACK
+        add(pane)
+    }
+    private var dialog: JDialog? = null
+
+    fun setFullscreen(enabled: Boolean) {
+        if (enabled == (dialog != null)) return
+        if (enabled) {
+            dialog = JDialog(owner).apply {
+                isUndecorated = true
+                background = AwtColor.BLACK
+                contentPane.background = AwtColor.BLACK
+                defaultCloseOperation = JDialog.DO_NOTHING_ON_CLOSE
+                addWindowListener(object : java.awt.event.WindowAdapter() {
+                    override fun windowClosing(e: java.awt.event.WindowEvent) {
+                        pane.exitCinema()
+                    }
+                })
+                bounds = owner.graphicsConfiguration.bounds
+                contentPane.add(pane)
+                isVisible = true
+            }
+        } else {
+            embedded.add(pane)
+            dialog?.dispose()
+            dialog = null
+            embedded.revalidate()
+            embedded.repaint()
+        }
+        pane.requestFocusInWindow()
     }
 }

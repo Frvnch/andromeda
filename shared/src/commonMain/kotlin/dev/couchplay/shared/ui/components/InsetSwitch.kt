@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 
 @Composable
-internal fun InsetSwitch(
+fun InsetSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,

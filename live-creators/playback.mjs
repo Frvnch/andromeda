@@ -42,8 +42,20 @@ export async function controlPlayer(surface, source, update) {
     await script('https://www.youtube.com/iframe_api', () => window.YT?.Player);
     if (!frame.isConnected) return null;
     return playerReady(ready => {
+      let ytAutoBestApplied = false;
+      const applyYtBest = p => {
+        if (ytAutoBestApplied) return;
+        const levels = p.getAvailableQualityLevels?.();
+        const best = levels?.find(l => l !== 'auto');
+        if (best) {
+          ytAutoBestApplied = true;
+          p.setPlaybackQualityRange?.(best, best);
+          p.setPlaybackQuality?.(best);
+        }
+      };
       const player = new YT.Player(frame, {events: {
         onReady() {
+          applyYtBest(player);
           ready({
             toggle() { player.getPlayerState() === YT.PlayerState.PLAYING ? player.pauseVideo() : player.playVideo(); },
             volume(step) { player.setVolume(Math.min(100, Math.max(0, player.getVolume() + step * 100))); },
@@ -53,7 +65,10 @@ export async function controlPlayer(surface, source, update) {
             timing() { return {position:player.getCurrentTime(), duration:player.getDuration()}; },
           });
         },
-        onStateChange:update,
+        onStateChange(ev) {
+          if (ev?.data === YT.PlayerState.PLAYING) applyYtBest(player);
+          update(ev);
+        },
       }});
     });
   }
@@ -69,6 +84,19 @@ export async function controlPlayer(surface, source, update) {
     let rendered = false;
     let initialized = false;
     let online = false;
+    let manualQuality = false;
+    const applyTwitchBest = () => {
+      if (manualQuality) return;
+      const levels = player.getQualities?.();
+      if (!Array.isArray(levels) || !levels.length) return;
+      const chunked = levels.find(l => (l?.group ?? l?.id ?? l) === 'chunked')
+        ?? levels.find(l => {
+          const id = l?.group ?? l?.id ?? l;
+          return typeof id === 'string' && id !== 'auto';
+        });
+      const val = typeof chunked === 'string' ? chunked : (chunked?.group ?? chunked?.id);
+      if (val) player.setQuality(val);
+    };
     const controls = {
       toggle() { playing ? player.pause() : player.play(); },
       volume(step) { player.setVolume(Math.min(1, Math.max(0, player.getVolume() + step))); },
@@ -86,7 +114,7 @@ export async function controlPlayer(surface, source, update) {
         });
       },
       quality() { return player.getQuality(); },
-      setQuality(value) { player.setQuality(value); },
+      setQuality(value) { manualQuality = true; player.setQuality(value); },
     };
     function connectControls() {
       if (initialized && online) ready(controls);
@@ -111,6 +139,7 @@ export async function controlPlayer(surface, source, update) {
     player.addEventListener(Twitch.Player.PAUSE, () => setPlaying(false));
     player.addEventListener(Twitch.Player.PLAYING, () => {
       rendered = true;
+      applyTwitchBest();
       setPlaying(true);
     });
     player.addEventListener(Twitch.Player.OFFLINE, () => {

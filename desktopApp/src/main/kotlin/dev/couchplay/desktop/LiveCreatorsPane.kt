@@ -17,8 +17,12 @@ import java.awt.event.*
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferInt
 import java.io.*
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.SecureRandom
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
@@ -27,10 +31,15 @@ import kotlin.concurrent.thread
  * displayed here, in the same Swing hierarchy as the Compose navigation. */
 internal class LiveCreatorsPane private constructor(private val executable: File) : JPanel() {
     var onLibrary: (LiveLibrary) -> Unit = {}
+    private val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
     private var profileKey: String? = null
     private var legacyEligible = false
     private var process: Process? = null
     private var writer: BufferedWriter? = null
+    private var ipcServer: ServerSocket? = null
+    private var ipcSocket: Socket? = null
+    private val sendLock = Any()
+    private val pendingMessages = ArrayList<String>()
     private var backgroundFrame: BufferedImage? = null
     private var backgroundWidth = 0
     private var backgroundHeight = 0
@@ -85,7 +94,7 @@ internal class LiveCreatorsPane private constructor(private val executable: File
         isContentAreaFilled = false
         isRolloverEnabled = true
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-        addActionListener { send("back") }
+        addActionListener { exitCinema() }
     }
 
     private var streamTitle = ""
@@ -141,7 +150,7 @@ internal class LiveCreatorsPane private constructor(private val executable: File
         backButton.addMouseMotionListener(object : MouseMotionAdapter() {
             override fun mouseMoved(e: MouseEvent) = send("activity")
         })
-        background = Color(6,7,11)
+        background = Color(0, 0, 0)
         isFocusable = true
         focusTraversalKeysEnabled = false
         addComponentListener(object : ComponentAdapter() {
@@ -199,14 +208,38 @@ internal class LiveCreatorsPane private constructor(private val executable: File
     }
 
     private fun send(message: String) {
-        val pipe = writer ?: return
-        try {
-            pipe.write(message)
-            pipe.newLine()
-            pipe.flush()
-        } catch (_: IOException) {
-            close()
+        synchronized(sendLock) {
+            val pipe = writer
+            if (pipe == null) {
+                if (process?.isAlive == true && pendingMessages.size < 128) {
+                    // Keep only the latest state commands while Windows loopback IPC connects.
+                    val prefix = message.substringBefore(' ')
+                    if (prefix == "prefs" || prefix == "page" || prefix == "size") {
+                        pendingMessages.removeAll { it.startsWith("$prefix ") }
+                    }
+                    pendingMessages.add(message)
+                }
+                return
+            }
+            try {
+                pipe.write(message)
+                pipe.write("\n")
+                pipe.flush()
+            } catch (_: IOException) {
+                close()
+            }
         }
+    }
+
+    private fun readAsciiLine(input: InputStream): String? {
+        val out = ByteArrayOutputStream(96)
+        while (out.size() < 256) {
+            val b = input.read()
+            if (b == -1) return if (out.size() == 0) null else out.toString(Charsets.UTF_8.name())
+            if (b == '\n'.code) break
+            if (b != '\r'.code) out.write(b)
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     fun showPage(settings: Boolean, prefs: UserPreferences, onFullscreen: (Boolean) -> Unit) {
@@ -214,23 +247,105 @@ internal class LiveCreatorsPane private constructor(private val executable: File
         active = true
         if (process?.isAlive != true) {
             failed = false
+            val winServer: ServerSocket?
+            val winToken: String?
+            if (isWindows) {
+                winServer = try {
+                    ServerSocket(0, 1, InetAddress.getLoopbackAddress()).apply { soTimeout = 12_000 }
+                } catch (_: IOException) {
+                    failed = true
+                    repaint()
+                    return
+                }
+                val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                winToken = bytes.joinToString("") { "%02x".format(it) }
+                synchronized(sendLock) {
+                    ipcServer = winServer
+                    pendingMessages.clear()
+                }
+            } else {
+                winServer = null
+                winToken = null
+            }
             val child = try {
                 ProcessBuilder(executable.absolutePath).apply {
                     profileKey?.let { environment()["ANDROMEDA_LIVE_PROFILE"] = it }
                     environment()["ANDROMEDA_LIVE_LEGACY"] = legacyEligible.toString()
+                    if (winServer != null && winToken != null) {
+                        environment()["ANDROMEDA_LIVE_IPC_PORT"] = winServer.localPort.toString()
+                        environment()["ANDROMEDA_LIVE_IPC_TOKEN"] = winToken
+                    }
                 }.redirectError(ProcessBuilder.Redirect.INHERIT).start()
             } catch (_: IOException) {
+                runCatching { winServer?.close() }
+                synchronized(sendLock) { ipcServer = null }
                 failed = true
                 repaint()
                 return
             }
             process = child
-            writer = child.outputStream.bufferedWriter()
-            thread(isDaemon = true, name = "creator-frames") { readFrames(child) }
+            if (winServer != null && winToken != null) {
+                thread(isDaemon = true, name = "creator-frames") {
+                    connectWindowsAndReadFrames(child, winServer, winToken)
+                }
+            } else {
+                synchronized(sendLock) {
+                    writer = child.outputStream.bufferedWriter(Charsets.UTF_8)
+                }
+                thread(isDaemon = true, name = "creator-frames") { readFrames(child, child.inputStream.buffered()) }
+            }
         }
         update(prefs)
         send(if (settings) "page settings" else "page library")
         resizeSurface()
+    }
+
+    private fun connectWindowsAndReadFrames(child: Process, server: ServerSocket, token: String) {
+        var accepted: Socket? = null
+        try {
+            val sock = server.use { it.accept() }
+            accepted = sock
+            sock.tcpNoDelay = true
+            runCatching { sock.receiveBufferSize = 4 * 1024 * 1024 }
+            runCatching { sock.sendBufferSize = 256 * 1024 }
+            val rawIn = sock.getInputStream()
+            sock.soTimeout = 5_000
+            val authLine = readAsciiLine(rawIn)
+            if (authLine != "auth $token") {
+                runCatching { sock.close() }
+                return
+            }
+            sock.soTimeout = 0
+            synchronized(sendLock) {
+                if (process != child) {
+                    runCatching { sock.close() }
+                    return
+                }
+                ipcSocket = sock
+                val w = sock.getOutputStream().bufferedWriter(Charsets.UTF_8)
+                writer = w
+                for (queued in pendingMessages) {
+                    w.write(queued)
+                    w.write("\n")
+                }
+                w.flush()
+                pendingMessages.clear()
+            }
+            readFrames(child, rawIn.buffered())
+        } catch (_: IOException) {
+            SwingUtilities.invokeLater {
+                if (child == process) {
+                    failed = true
+                    updateBackButton()
+                    close()
+                    fullscreen(false)
+                    repaint()
+                }
+            }
+        } finally {
+            runCatching { server.close() }
+            runCatching { accepted?.close() }
+        }
     }
 
     fun update(prefs: UserPreferences) {
@@ -245,6 +360,8 @@ internal class LiveCreatorsPane private constructor(private val executable: File
         send("prefs $accent ${if (french) "fr" else "en"}$encoded")
     }
 
+    fun exitCinema() = send("back")
+
     fun leave() {
         active = false
         inCinema = false
@@ -257,17 +374,24 @@ internal class LiveCreatorsPane private constructor(private val executable: File
     fun close() {
         val child = process ?: return
         process = null
-        runCatching { writer?.close() }
-        writer = null
+        synchronized(sendLock) {
+            runCatching { writer?.close() }
+            writer = null
+            runCatching { ipcSocket?.close() }
+            ipcSocket = null
+            runCatching { ipcServer?.close() }
+            ipcServer = null
+            pendingMessages.clear()
+        }
         child.onExit().orTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
             .exceptionally { child.destroyForcibly() }
     }
 
     // Width and height are BGRA pixels. The first two fields after layer
     // are logical dimensions for the UI, or the logical origin for video.
-    private fun readFrames(child: Process) {
+    private fun readFrames(child: Process, frameStream: InputStream) {
         try {
-            DataInputStream(child.inputStream.buffered()).use { input ->
+            DataInputStream(frameStream).use { input ->
                 var spare: BufferedImage? = null
                 var bytes = ByteArray(0)
                 while (true) {
@@ -382,7 +506,7 @@ internal class LiveCreatorsPane private constructor(private val executable: File
         if (failed || backgroundFrame == null) super.paintComponent(g)
         if (failed) {
             g.color = Color.WHITE
-            g.drawString("LIVE couldn't start. Close any standalone preview and reopen this tab.", 24, 44)
+            g.drawString("LIVE couldn't start. Close any standalone preview and reopen this tab.", 32, (height / 2).coerceAtLeast(110))
             return
         }
         synchronized(frames) {

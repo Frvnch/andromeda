@@ -2,6 +2,7 @@ import { platforms, names, parseSource, sourceUrl, availablePlatforms, defaultCh
 import { librarySnapshot, restoreLibrary } from './library-sync.mjs';
 import { loadEmotes } from './emotes.mjs';
 import { listenTwitch, renderChatMessage } from './twitch-chat.mjs';
+import { createChatPacer } from './chat-pacer.mjs';
 import { controlPlayer } from './playback.mjs';
 
 const strings = {
@@ -95,7 +96,8 @@ const strings = {
   youTubeLive: ['YouTube livestream link', 'Lien de diffusion YouTube'],
   browserAccounts: ['Sign in in the Andromeda account window. Close it when finished and return here to reload the player and chat. Andromeda cannot display your signed-in account from this window. Your browser session stays in Andromeda’s local Chrome profile.', 'Connectez-vous dans la fenêtre de compte Andromeda. Fermez-la, puis revenez ici pour recharger le lecteur et le chat. Andromeda ne peut pas afficher le compte connecté depuis cette fenêtre. La session reste dans le profil Chrome local d’Andromeda.'],
   membership: ['Premium and Turbo benefits depend on whether the embedded player recognizes your session.', 'Les avantages Premium et Turbo dépendent de la reconnaissance de votre session par le lecteur intégré.'],
-  connectingChat: ['Connecting to Twitch chat…', 'Connexion au clavardage Twitch…'],
+  connectingChat: ['Connecting to chat…', 'Connexion au clavardage…'],
+  chatUnavailable: ['Chat is unavailable for this stream.', 'Le clavardage est indisponible pour cette diffusion.'],
   waitingChat: ['Waiting for messages…', 'En attente de messages…'],
   emoteIds: ['Channel IDs for custom emotes', 'Identifiants de chaîne pour les émoticônes personnalisées'],
   id: ['Channel ID', 'Identifiant de chaîne'],
@@ -221,26 +223,56 @@ function platformNames(creator) {
   return availablePlatforms(creator).map(key=>names[key]).join('  ·  ');
 }
 
+function combinedViewerTotal(creator) {
+  let total = 0;
+  let hasAny = false;
+  for (const platform of availablePlatforms(creator)) {
+    const data = profileFor(creator.sources[platform]);
+    if (data.live === true && Number.isFinite(data.viewers)) {
+      total += data.viewers;
+      hasAny = true;
+    }
+  }
+  return hasAny ? total : null;
+}
+
 function creatorCard(creator) {
   const platform = highlightSource(creator);
   const metadata = profileFor(creator.sources[platform]);
   const name = text(creatorDisplay(creator, platform));
-  const live = metadata.live === true;
-  const count = Number.isFinite(metadata.viewers) ? new Intl.NumberFormat(state.language,{notation:'compact'}).format(metadata.viewers) : '';
+  const available = availablePlatforms(creator);
+  const live = available.some(key => profileFor(creator.sources[key]).live === true);
+  const viewersTotal = combinedViewerTotal(creator);
+  const count = viewersTotal !== null ? new Intl.NumberFormat(state.language, {notation:'compact'}).format(viewersTotal) : '';
   const picture = live && metadata.thumbnail;
-  return `<article class="creator-card">
+  const ytStreams = creator.sources.youtube ? (profileFor(creator.sources.youtube).streams?.length ?? 0) : 0;
+  const subtitle = (live && metadata.title) ? metadata.title : platformNames(creator);
+  const platformBadges = available.map(key => {
+    const isPlatLive = profileFor(creator.sources[key]).live === true;
+    return `<span class="plat-badge plat-${key}${isPlatLive ? ' is-live' : ''}">${text(names[key])}</span>`;
+  }).join('');
+  const streamsBadge = live && ytStreams > 1
+    ? `<span class="streams-pill">${ytStreams} ${state.language === 'fr' ? 'FLUX' : 'STREAMS'}</span>`
+    : '';
+  const statusPill = live
+    ? `<span class="status-pill is-live">LIVE${count ? ` · ${text(count)}` : ''}</span>${streamsBadge}`
+    : `<span class="status-pill is-offline">${state.language === 'fr' ? 'HORS LIGNE' : 'OFFLINE'}</span>`;
+  return `<article class="creator-card${live ? ' is-live' : ' is-offline'}">
     <button class="creator-open" data-action="watch" data-id="${text(creator.id)}">
       <div class="creator-art">
-        ${picture ? `<img alt="" loading="lazy" decoding="async" src="${text(picture)}">` : avatarMarkup(creator,platform)}
-        ${live ? `<span class="status live">LIVE</span>` : ''}
-        ${live && count ? `<span class="watch-count">${icon('viewers')}${count}</span>` : ''}
+        ${picture ? `<img alt="" loading="lazy" decoding="async" src="${text(picture)}">` : avatarMarkup(creator, platform)}
+        <div class="art-scrim" aria-hidden="true"></div>
+        <div class="art-top-left">${statusPill}</div>
+        <div class="art-bottom-right">${platformBadges}</div>
         <span class="watch-play">${icon('play')}</span>
       </div>
-      <div class="creator-info">
-        ${picture ? avatarMarkup(creator,platform) : ''}
-        <div><strong>${name}</strong><small>${platformNames(creator)}</small></div>
+      <div class="creator-footer">
+        ${avatarMarkup(creator, platform)}
+        <div class="creator-meta">
+          <strong>${name}</strong>
+          <small>${text(subtitle)}</small>
+        </div>
       </div>
-      ${live && metadata.title ? `<span class="stream-title">${text(metadata.title)}</span>` : ''}
     </button>
     <button class="quiet edit" data-action="channels" aria-haspopup="menu" aria-expanded="false" data-id="${text(creator.id)}" aria-label="${t('edit')} ${name}">${icon('more')}</button>
   </article>`;
@@ -274,9 +306,20 @@ function toggleVisibility(row) {
   renderLibraryContent();
 }
 
+function normCreatorName(value) {
+  return String(value ?? '').toLowerCase().replace(/^@/, '').replace(/[^a-z0-9]/g, '');
+}
+
 function sameChannel(a,b) {
-  if (!a?.channel || !b?.channel || a.platform !== b.platform) return false;
-  if (a.channel.startsWith('channel/')) return a.channel === b.channel;
+  if (!a || !b || a.platform !== b.platform) return false;
+  if (a.channelId && b.channelId && a.channelId === b.channelId) return true;
+  if (!a.channel || !b.channel) return false;
+  if (a.channel.startsWith('channel/') || b.channel.startsWith('channel/')) {
+    const idA = a.channel.startsWith('channel/') ? a.channel.slice(8) : a.channelId;
+    const idB = b.channel.startsWith('channel/') ? b.channel.slice(8) : b.channelId;
+    if (idA && idB && idA === idB) return true;
+    return a.channel === b.channel;
+  }
   return a.channel.toLowerCase() === b.channel.toLowerCase();
 }
 
@@ -291,13 +334,19 @@ function separateCreators() {
   for (const creator of feeds.values()) {
     const platform = creator.preferred;
     const source = creator.sources[platform];
+    const feedMeta = profileFor(source);
+    const feedNameKey = normCreatorName(feedMeta.name || creator.name);
     const duplicate = all.some(item=>{
       const other = item.sources[platform];
       if (!other) return false;
-      if (source.video && (other.video === source.video || profileFor(other).video === source.video)) return true;
-      return sameChannel(source, other) || other.platform === "youtube" && profileFor(other).streams?.some(s=>s.video===source.video);
+      const otherMeta = profileFor(other);
+      if (source.video && (other.video === source.video || otherMeta.video === source.video)) return true;
+      if (sameChannel(source, other)) return true;
+      if (other.platform === 'youtube' && otherMeta.streams?.some(s=>s.video===source.video)) return true;
+      if (feedNameKey && feedNameKey === normCreatorName(otherMeta.name || item.name)) return true;
+      return false;
     });
-    if (!duplicate && (profileFor(source).live === true || (page==='settings' && hiddenChannel(creator)))) all.push(creator);
+    if (!duplicate && (feedMeta.live === true || (page==='settings' && hiddenChannel(creator)))) all.push(creator);
   }
   return all;
 }
@@ -429,12 +478,18 @@ async function syncFeeds() {
   syncing = true;
   renderSyncState();
   try {
-    for (const platform of platforms) {
-      if (selected || inactive()) break;
+    await Promise.all(platforms.map(async platform => {
+      if (selected || inactive()) return;
       const result = await desktop.following(platform).catch(()=>({status:'error'}));
+      if (selected || inactive()) return;
       const channels = result.channels ?? [];
       if (result.status !== 'error') {
         for (const [id,item] of followed) if (item.preferred===platform) followed.delete(id);
+      }
+      if (result.metadata && typeof result.metadata === 'object') {
+        for (const [url, meta] of Object.entries(result.metadata)) {
+          if (meta && typeof meta === 'object') profiles.set(url, meta);
+        }
       }
       for (const source of channels) {
         const id = 'feed-'+sourceUrl(source);
@@ -442,8 +497,11 @@ async function syncFeeds() {
       }
       feedStatus.set(platform,result.status==='ok' ? 'ok' : t(({signin:'signin',empty:'emptyFeed',error:'feedError'})[result.status]));
       renderSyncState();
-      if (!selected) await refreshProfiles();
-    }
+      if (!selected && !document.querySelector('#creator-list :focus, #channel-menu:popover-open')) renderLibraryContent();
+      // If fast API already hydrated metadata for every channel on this platform, skip redundant network round-trip.
+      const needsMeta = channels.some(source => !profiles.has(sourceUrl(source)));
+      if (!selected && needsMeta) await refreshProfiles(false);
+    }));
   } finally {
     syncing=false;
     renderSyncState();
@@ -464,8 +522,20 @@ function renderLibraryContent() {
     library.innerHTML = filtered.map(defaultRow).join('') || `<p class="muted">${t(query?'noCreator':onlyHidden?'nothingHidden':'empty')}</p>`;
     return;
   }
-  const onAir = rows.filter(creator => profileFor(creator.sources[highlightSource(creator)]).live === true);
+  const onAir = rows
+    .filter(creator => availablePlatforms(creator).some(key => profileFor(creator.sources[key]).live === true))
+    .sort((a, b) => (combinedViewerTotal(b) ?? -1) - (combinedViewerTotal(a) ?? -1));
   const others = rows.filter(creator => !onAir.includes(creator));
+  const headSlot = document.querySelector('#live-head-title');
+  if (headSlot) {
+    if (onAir.length || !rows.length) {
+      headSlot.innerHTML = state.language === 'fr'
+        ? `<span class="live-head-dot"></span><span class="live-head-red">En direct</span>`
+        : `<span class="live-head-dot"></span><span class="live-head-red">Live</span><span class="live-head-white">Now</span>`;
+    } else {
+      headSlot.innerHTML = `<span class="live-head-muted">${t('offline')}</span>`;
+    }
+  }
   if (all.length && !rows.length) {
     library.innerHTML = `<div class="library-empty">${icon('eyeOff')}<h2>${t('allHidden')}</h2><p class="muted">${t('restoreHelp')}</p></div>`;
     return;
@@ -474,11 +544,16 @@ function renderLibraryContent() {
     library.innerHTML = `<div class="library-empty"><img src="/assets/andromeda-icon.svg" alt=""><h2>${t('empty')}</h2><p class="muted">${t('intro')}</p><button class="primary" data-action="add">＋ ${t('add')}</button></div>`;
     return;
   }
-  const section = (title, creators, live=false) => creators.length ? `<section class="creators-section">
-    <div class="collection-heading">${live ? '<span class="live-dot"></span>' : ''}<h2>${t(title)}</h2><span class="count">${creators.length}</span></div>
-    <div class="grid">${creators.map(creatorCard).join('')}</div>
-  </section>` : '';
-  library.innerHTML = section('liveNow',onAir,true) + section(onAir.length?'moreCreators':'allCreators',others);
+  const liveGrid = onAir.length
+    ? `<section class="creators-section"><div class="grid">${onAir.map(creatorCard).join('')}</div></section>`
+    : '';
+  const offlineSection = others.length
+    ? `<section class="creators-section">
+        ${onAir.length ? `<div class="collection-heading"><h2>${t('offline')}</h2></div>` : ''}
+        <div class="grid">${others.map(creatorCard).join('')}</div>
+      </section>`
+    : '';
+  library.innerHTML = liveGrid + offlineSection;
 }
 
 function defaultKey(creator) {
@@ -561,7 +636,7 @@ function renderLibrary() {
       <button class="quiet" data-action="accounts">${t('accounts')}</button>
     </div></header>`}
     <section class="library">
-      <div class="section-head"><h1>LIVE</h1><div class="actions">
+      <div class="section-head"><h1 id="live-head-title" class="live-head-title"><span class="live-head-dot"></span>${state.language === 'fr' ? '<span class="live-head-red">En direct</span>' : '<span class="live-head-red">Live</span><span class="live-head-white">Now</span>'}</h1><div class="actions">
         <button data-action="manage" popovertarget="manage-menu" aria-haspopup="menu">${t('manage')}${icon('down')}</button>
         <button data-action="add">${icon('plus')}${t('add')}</button>
       </div></div>
@@ -608,7 +683,7 @@ async function localApi(path, body) {
   return response.json();
 }
 
-async function refreshProfiles() {
+async function refreshProfiles(force = false) {
   if ((!state.creators.length && !followed.size) || inactive()) return;
   if (refreshInProgress) {
     refreshQueued = true;
@@ -622,6 +697,7 @@ async function refreshProfiles() {
       const result = await localApi('profiles', current.map(source => ({
         url:sourceUrl(source),
         channelUrl:source.channel && source.platform === 'youtube' ? sourceUrl({...source, video:undefined}) : undefined,
+        force,
       })));
       for (const [index, source] of current.entries()) {
         const url = sourceUrl(source);
@@ -629,7 +705,6 @@ async function refreshProfiles() {
         const after = result[index];
         if (before?.live === false && after?.live === true && !state.hiddenChannels?.[visibilityKey(source)]) notify((after.name ?? source.channel) + ' · ' + t('liveNow') + ' · ' + names[source.platform]);
         if (after?.name || after?.avatar || typeof after?.live === 'boolean') profiles.set(url, after);
-        else if (before?.live === true) profiles.set(url, {...before, live:null});
       }
       if (!selected && !document.querySelector('#creator-list :focus, #channel-menu:popover-open')) renderLibraryContent();
     }
@@ -1040,8 +1115,7 @@ function syncVideo() {
   playerControls();
 }
 
-function nativeTwitchChat(surface, source) {
-  stopNativeChat();
+function createNativeChatHost(surface) {
   const wrap = document.createElement('div');
   wrap.className = 'native-chat';
   const log = document.createElement('div');
@@ -1054,6 +1128,96 @@ function nativeTwitchChat(surface, source) {
   wrap.append(status, log);
   surface.replaceChildren(wrap);
 
+  let scrollRaf = 0;
+  let userPaused = false;
+  log.addEventListener('scroll', () => {
+    const gap = log.scrollHeight - log.scrollTop - log.clientHeight;
+    userPaused = gap > 56;
+  }, {passive: true});
+
+  function smoothScrollToBottom(instant = false) {
+    if (userPaused) return;
+    if (instant) {
+      log.scrollTop = log.scrollHeight;
+      return;
+    }
+    if (scrollRaf) return;
+    const step = () => {
+      scrollRaf = 0;
+      if (userPaused || !log.isConnected) return;
+      const target = Math.max(0, log.scrollHeight - log.clientHeight);
+      const diff = target - log.scrollTop;
+      if (diff <= 1.2) {
+        log.scrollTop = target;
+        return;
+      }
+      log.scrollTop += Math.max(1.2, diff * 0.28);
+      scrollRaf = requestAnimationFrame(step);
+    };
+    scrollRaf = requestAnimationFrame(step);
+  }
+
+  function appendLine(line, instant = false) {
+    status.hidden = true;
+    const follow = !userPaused;
+    log.append(line);
+    if (follow) {
+      while (log.children.length > 130) log.firstElementChild.remove();
+      smoothScrollToBottom(instant);
+    } else {
+      while (log.children.length > 220) log.lastElementChild.remove();
+    }
+  }
+
+  function buildSegmentLine({id = '', sender = '', author, color, roles = [], segments = []}) {
+    const line = document.createElement('p');
+    line.className = 'chat-line';
+    if (id) line.dataset.id = id;
+    if (sender) line.dataset.sender = sender;
+    for (const label of roles) {
+      const role = document.createElement('span');
+      role.className = 'role';
+      role.textContent = label;
+      line.append(role);
+    }
+    const display = document.createElement('strong');
+    display.textContent = author + ': ';
+    if (/^#[0-9a-f]{6}$/i.test(color ?? '')) display.style.setProperty('--chat-name', color);
+    line.append(display);
+    for (const seg of segments) {
+      if (seg.type === 'emote' && seg.url) {
+        const img = document.createElement('img');
+        img.className = 'inline-emote';
+        img.alt = seg.name || 'emote';
+        img.title = seg.name || 'emote';
+        img.decoding = 'async';
+        img.loading = 'lazy';
+        img.src = seg.url;
+        line.append(img);
+      } else if (seg.value) {
+        line.append(document.createTextNode(seg.value));
+      }
+    }
+    return line;
+  }
+
+  return {
+    log,
+    status,
+    appendLine,
+    buildSegmentLine,
+    destroy() {
+      if (scrollRaf) cancelAnimationFrame(scrollRaf);
+      scrollRaf = 0;
+    },
+  };
+}
+
+function nativeTwitchChat(surface, source) {
+  stopNativeChat();
+  const host = createNativeChatHost(surface);
+  const {log, status, appendLine} = host;
+
   let active = true;
   let room = source.channelId;
   let emoteLookup = new Map();
@@ -1062,17 +1226,13 @@ function nativeTwitchChat(surface, source) {
   let socketClose;
   let retry;
   let retries = 0;
-  let pending = [];
-  let raf = 0;
 
-  function flush() {
-    raf = 0;
-    if (!active) return;
-    const messages = pending;
-    pending = [];
-    const newest = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
-    const batch = document.createDocumentFragment();
-    for (const {tags, sender, message} of messages) {
+  const pacer = createChatPacer({
+    maxQueue: 45,
+    minIntervalMs: 85,
+    maxIntervalMs: 280,
+    onEmit({tags, sender, message}) {
+      if (!active) return;
       const line = document.createElement('p');
       line.className = 'chat-line';
       line.dataset.id = tags.id ?? '';
@@ -1091,16 +1251,9 @@ function nativeTwitchChat(surface, source) {
       }
       line.append(display);
       renderChatMessage(line, message, tags, emoteLookup);
-      batch.append(line);
-    }
-    log.append(batch);
-    if (newest) {
-      while (log.children.length > 120) log.firstElementChild.remove();
-      log.scrollTop = log.scrollHeight;
-    } else {
-      while (log.children.length > 220) log.lastElementChild.remove();
-    }
-  }
+      appendLine(line, false);
+    },
+  });
 
   function updateEmotes() {
     const request = ++emoteRequest;
@@ -1122,21 +1275,19 @@ function nativeTwitchChat(surface, source) {
         }
         if (command === 'ROOMSTATE' || command === 'JOIN') status.textContent = t('waitingChat');
         if (command === 'CLEARMSG' && tags['target-msg-id']) {
-          pending = pending.filter(item => item.tags.id !== tags['target-msg-id']);
+          pacer.remove(item => item.tags.id === tags['target-msg-id']);
           [...log.children].find(line => line.dataset.id === tags['target-msg-id'])?.remove();
         }
         if (command === 'CLEARCHAT') {
-          pending = message ? pending.filter(item => item.sender?.split('!')[0] !== message) : [];
+          if (message) pacer.remove(item => item.sender?.split('!')[0] === message);
+          else pacer.clear();
           for (const line of log.children) {
             if (!message || line.dataset.sender === message) line.hidden = true;
           }
         }
         if (command !== 'PRIVMSG' || !message) return;
         retries = 0;
-        status.hidden = true;
-        if (pending.length >= 120) pending.shift();
-        pending.push({tags, sender, message});
-        if (!raf) raf = requestAnimationFrame(flush);
+        pacer.enqueue({tags, sender, message}, 1400);
       },
       closed: () => {
         if (!active) return;
@@ -1156,8 +1307,184 @@ function nativeTwitchChat(surface, source) {
   stopChat = () => {
     active = false;
     clearTimeout(retry);
-    cancelAnimationFrame(raf);
+    pacer.stop();
+    host.destroy();
     socketClose?.();
+  };
+}
+
+function nativeYouTubeChat(surface, source) {
+  stopNativeChat();
+  const host = createNativeChatHost(surface);
+  const {status, appendLine, buildSegmentLine} = host;
+  let active = true;
+  let pollTimer = null;
+  let seeded = false;
+  const seenIds = new Set();
+
+  const pacer = createChatPacer({
+    maxQueue: 45,
+    minIntervalMs: 95,
+    maxIntervalMs: 360,
+    onEmit(msg) {
+      if (!active) return;
+      appendLine(buildSegmentLine(msg), !seeded);
+    },
+  });
+
+  function dedupe(messages) {
+    const fresh = [];
+    for (const msg of messages ?? []) {
+      if (msg.id) {
+        if (seenIds.has(msg.id)) continue;
+        seenIds.add(msg.id);
+        if (seenIds.size > 500) seenIds.delete(seenIds.values().next().value);
+      }
+      fresh.push(msg);
+    }
+    return fresh;
+  }
+
+  (async () => {
+    const init = await localApi('youtube-chat/start', {videoId: source.video}).catch(() => null);
+    if (!active) return;
+    if (!init?.ok) {
+      status.hidden = false;
+      status.textContent = t('chatUnavailable');
+      return;
+    }
+    status.textContent = t('waitingChat');
+    const initial = dedupe(init.messages);
+    if (initial.length) {
+      pacer.seed(initial);
+    }
+    seeded = true;
+
+    let continuation = init.continuation;
+    const apiKey = init.apiKey;
+    const clientVersion = init.clientVersion;
+    let waitMs = init.timeoutMs || 2500;
+    let failures = 0;
+
+    async function nextPoll() {
+      if (!active || !continuation) return;
+      const res = await localApi('youtube-chat/poll', {apiKey, clientVersion, continuation}).catch(() => null);
+      if (!active) return;
+      if (!res?.ok) {
+        failures++;
+        if (failures >= 6) {
+          status.hidden = false;
+          status.textContent = t('chatDisconnected');
+          return;
+        }
+        pollTimer = setTimeout(nextPoll, 3000);
+        return;
+      }
+      failures = 0;
+      continuation = res.continuation || continuation;
+      waitMs = Math.max(1500, Math.min(6000, res.timeoutMs || 2500));
+      const fresh = dedupe(res.messages);
+      if (fresh.length) {
+        pacer.enqueue(fresh, waitMs);
+      }
+      pollTimer = setTimeout(nextPoll, waitMs);
+    }
+    pollTimer = setTimeout(nextPoll, waitMs);
+  })();
+
+  stopChat = () => {
+    active = false;
+    clearTimeout(pollTimer);
+    pacer.stop();
+    host.destroy();
+  };
+}
+
+function parseKickEmoteSegments(content) {
+  const regex = /\[emote:(\d+):([^\]]+)\]/g;
+  const segments = [];
+  let cursor = 0;
+  for (const match of content.matchAll(regex)) {
+    if (match.index > cursor) segments.push({type: 'text', value: content.slice(cursor, match.index)});
+    segments.push({type: 'emote', name: match[2], url: `https://files.kick.com/emotes/${match[1]}/fullsize`});
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < content.length) segments.push({type: 'text', value: content.slice(cursor)});
+  return segments;
+}
+
+function nativeKickChat(surface, source, fallbackUrl) {
+  stopNativeChat();
+  const host = createNativeChatHost(surface);
+  const {status, appendLine, buildSegmentLine} = host;
+  let active = true;
+  let socket = null;
+
+  const pacer = createChatPacer({
+    maxQueue: 45,
+    minIntervalMs: 85,
+    maxIntervalMs: 300,
+    onEmit(msg) {
+      if (!active) return;
+      appendLine(buildSegmentLine(msg), false);
+    },
+  });
+
+  (async () => {
+    const info = await localApi('kick-chat/info', {channel: source.channel}).catch(() => null);
+    if (!active) return;
+    if (!info?.ok || !info.chatroomId) {
+      if (fallbackUrl) {
+        pacer.stop();
+        host.destroy();
+        frameInto(surface, fallbackUrl, names.kick + ' · ' + t('chat'), false);
+      } else {
+        status.hidden = false;
+        status.textContent = t('chatUnavailable');
+      }
+      return;
+    }
+    socket = new WebSocket('wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0-rc2&flash=false');
+    socket.addEventListener('open', () => {
+      if (!active) return;
+      socket.send(JSON.stringify({event: 'pusher:subscribe', data: {auth: '', channel: `chatrooms.${info.chatroomId}.v2`}}));
+      status.textContent = t('waitingChat');
+    });
+    socket.addEventListener('message', event => {
+      if (!active) return;
+      let envelope;
+      try { envelope = JSON.parse(String(event.data)); } catch { return; }
+      if (!String(envelope?.event || '').endsWith('ChatMessageEvent')) return;
+      let data;
+      try { data = JSON.parse(String(envelope.data)); } catch { return; }
+      const author = String(data?.sender?.username || '').trim();
+      const content = String(data?.content || '').trim();
+      if (!author || !content) return;
+      const color = String(data?.sender?.identity?.color || '');
+      const roles = [];
+      for (const badge of data?.sender?.identity?.badges ?? []) {
+        const bType = String(badge?.type || '').toLowerCase();
+        if (bType === 'broadcaster' && !roles.includes('HOST')) roles.push('HOST');
+        else if (bType === 'moderator' && !roles.includes('MOD')) roles.push('MOD');
+        else if (bType === 'vip' && !roles.includes('VIP')) roles.push('VIP');
+        else if (bType === 'subscriber' && !roles.includes('SUB')) roles.push('SUB');
+      }
+      const segments = parseKickEmoteSegments(content);
+      if (!segments.length) return;
+      pacer.enqueue({id: String(data?.id || ''), author, color, roles, segments}, 1400);
+    });
+    socket.addEventListener('close', () => {
+      if (!active) return;
+      status.hidden = false;
+      status.textContent = t('chatDisconnected');
+    });
+  })();
+
+  stopChat = () => {
+    active = false;
+    pacer.stop();
+    host.destroy();
+    socket?.close();
   };
 }
 
@@ -1173,13 +1500,19 @@ function syncChat() {
   const source = watchingSource(selected, listening);
   const surface = document.querySelector('#chat-surface');
   const url = embedUrl(source, location.hostname, true);
-  const native = listening === 'twitch';
-  const key = native ? 'twitch:' + source.channel : url;
+  const key = listening === 'twitch' && source?.channel ? 'twitch:' + source.channel
+    : listening === 'youtube' && source?.video ? 'youtube:' + source.video
+    : listening === 'kick' && source?.channel ? 'kick:' + source.channel
+    : url;
   if (surface.dataset.key !== (key ?? 'none')) {
     surface.dataset.key = key ?? 'none';
     stopNativeChat();
-    if (native) {
+    if (listening === 'twitch' && source?.channel) {
       nativeTwitchChat(surface, source);
+    } else if (listening === 'youtube' && source?.video) {
+      nativeYouTubeChat(surface, source);
+    } else if (listening === 'kick' && source?.channel) {
+      nativeKickChat(surface, source, url);
     } else if (url) {
       frameInto(surface, url, names[listening] + ' · ' + t('chat'), false);
     } else {

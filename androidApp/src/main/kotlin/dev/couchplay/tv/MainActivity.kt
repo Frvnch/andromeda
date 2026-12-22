@@ -10,10 +10,12 @@ import android.graphics.drawable.ColorDrawable
 import android.media.MediaCodecList
 import android.os.Bundle
 import android.util.Log
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import dev.couchplay.shared.data.live.LiveCreatorsMetadataProvider
 import dev.couchplay.shared.data.simkl.SimklMarkStatus
 import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.data.update.UpdateInstallPhase
@@ -34,6 +37,10 @@ import dev.couchplay.shared.ui.components.AppPlatform
 import dev.couchplay.shared.ui.components.FocusTrapRegistry
 import dev.couchplay.shared.ui.components.PlatformConfig
 import dev.couchplay.tv.companion.TvCompanionServer
+import dev.couchplay.tv.live.TvFollowingFeedProvider
+import dev.couchplay.tv.live.TvLiveCreatorsHost
+import dev.couchplay.tv.live.TvProviderAuthStore
+import dev.couchplay.tv.live.TvProviderDeviceAuthClient
 import dev.couchplay.tv.player.AndroidMedia3Player
 import dev.couchplay.tv.player.AndroidTrailerPlayer
 import dev.couchplay.tv.updater.AndroidAppUpdater
@@ -167,6 +174,27 @@ class MainActivity : ComponentActivity() {
                 val profileState by controller.activeProfileState.collectAsState()
                 val focusTrapRegistry = remember { FocusTrapRegistry() }
                 var companionUrl by remember { mutableStateOf<String?>(null) }
+                val liveMetadataProvider = remember { LiveCreatorsMetadataProvider() }
+                val liveAuthStore = remember { TvProviderAuthStore(applicationContext) }
+                val liveDeviceAuthClient = remember(liveAuthStore) { TvProviderDeviceAuthClient(liveAuthStore) }
+                val liveFollowingProvider = remember(liveAuthStore) { TvFollowingFeedProvider(applicationContext, liveAuthStore) }
+                var creatorsFullscreen by remember { mutableStateOf(false) }
+
+                DisposableEffect(creatorsFullscreen) {
+                    if (creatorsFullscreen) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        // Allow Android 14 Chromium WebView SurfaceControl video underlays to show through
+                        window.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+                        window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        window.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
+                    }
+                    onDispose {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        window.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
+                    }
+                }
 
                 BackHandler {
                     val handled = focusTrapRegistry.dispatchBack(
@@ -185,6 +213,27 @@ class MainActivity : ComponentActivity() {
                     platformConfig = platformConfig,
                     focusTrapRegistry = focusTrapRegistry,
                     companionUrl = companionUrl,
+                    creatorsFullscreen = creatorsFullscreen,
+                    liveCreatorsContent = { isSettings ->
+                        TvLiveCreatorsHost(
+                            isSettings = isSettings,
+                            profileState = profileState,
+                            metadataProvider = liveMetadataProvider,
+                            authStore = liveAuthStore,
+                            deviceAuthClient = liveDeviceAuthClient,
+                            followingProvider = liveFollowingProvider,
+                            onUpdateLibrary = { nextLib ->
+                                controller.updateLiveLibrary(
+                                    profileId = profileState.profile.id,
+                                    cloudUserId = profileState.profile.cloudUserId,
+                                    library = nextLib,
+                                )
+                            },
+                            onSyncCloud = { force -> controller.syncLiveLibraryFromCloud(force = force) },
+                            onOpenSettings = { controller.openSettingsSection("LIVE_CREATORS") },
+                            onFullscreenChanged = { creatorsFullscreen = it },
+                        )
+                    },
                     onStartCompanion = { companionUrl = companionServer.start() },
                     onStopCompanion = {
                         companionServer.stop()

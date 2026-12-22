@@ -2,6 +2,7 @@ package dev.couchplay.shared.platform
 
 import androidx.compose.runtime.Composable
 import coil3.request.ImageRequest
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -17,3 +18,5 @@ internal actual fun homeBackdropWidthPx(): Int {
 internal actual fun configureBackdropColor(builder: ImageRequest.Builder) {
     builder.allowRgb565(false)
 }
+
+internal actual fun coil3.BitmapImage.heroBitmap(): androidx.compose.ui.graphics.ImageBitmap = bitmap.asImageBitmap()

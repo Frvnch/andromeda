@@ -41,3 +41,8 @@
 -dontwarn androidx.media3.**
 -keep class org.jellyfin.media3.** { *; }
 -dontwarn org.jellyfin.media3.**
+
+# WebView @JavascriptInterface bridges (used for TV sign-in keyboard trigger)
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

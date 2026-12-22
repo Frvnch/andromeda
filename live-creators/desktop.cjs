@@ -34,7 +34,7 @@ function applyBounds() {
   if (managed) {
     surface.clear();
     if (bounds) {
-      pane.setContentSize(bounds.width,bounds.height);
+      pane.setContentSize(Math.round(bounds.width),Math.round(bounds.height));
       surface.overlay(toolbar,blockMouse);
       pane.webContents.invalidate();
     }
@@ -171,7 +171,7 @@ handle('watch', async raw => {
   const source = typeof raw === 'string' && model.parseSource(raw);
   if (!source) throw new Error('Invalid channel');
   closePlayer();
-  const view = managed ? new BrowserWindow({...surface.options,webPreferences:{...providerPrefs,...surface.options.webPreferences}})
+  const view = managed ? new BrowserWindow({...surface.options,width:bounds?.width||960,height:bounds?.height||540,webPreferences:{...providerPrefs,...surface.options.webPreferences}})
     : new WebContentsView({webPreferences:providerPrefs});
   view.provider = source.platform;
   pane = view;
@@ -206,6 +206,16 @@ handle('watch', async raw => {
       if (fullscreenWanted) fitPlayer(view);
       if (playerOrigins.has(new URL(view.webContents.getURL()).origin)) {
         view.webContents.executeJavaScript(kickPlayer).catch(()=>{});
+      }
+    });
+    // Inject quality manager into Twitch & YouTube embed iframes as soon as they finish loading
+    // so streams automatically default to their highest available quality.
+    view.webContents.on('did-frame-finish-load', (_event, main, pid, rid) => {
+      if (main || view !== pane || view.webContents.isDestroyed()) return;
+      const frame = view.webContents.mainFrame.frames.find(f => f.processId === pid && f.routingId === rid);
+      if (!frame) return;
+      if (frame.url.startsWith('https://www.youtube.com/embed/') || frame.url.startsWith('https://player.twitch.tv/')) {
+        frame.executeJavaScript(kickPlayer).catch(()=>{});
       }
     });
   }
@@ -375,7 +385,11 @@ async function start() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   if (!managed) app.on('second-instance',()=>{if (host && !host.isDestroyed()) {host.show();host.focus()}});
-  app.whenReady().then(waitForParent).then(start).catch(e=>{dialog.showErrorBox('LIVE',String(e.message));app.quit()});
+  app.whenReady().then(waitForParent).then(start).catch(e=>{
+    if (managed) console.error('LIVE start error:', e);
+    else dialog.showErrorBox('LIVE',String(e.message));
+    app.quit();
+  });
   let flushed = false;
   app.on('before-quit',event=>{
     if (flushed || !app.isReady()) return;

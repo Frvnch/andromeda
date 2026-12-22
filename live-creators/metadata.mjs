@@ -5,7 +5,11 @@ const lifetime = 90_000;
 const hosts = {
   twitch: ['static-cdn.jtvnw.net', 'static-cdn.jtvnw.net.'],
   kick: ['files.kick.com', 'static.kick.com', 'images.kick.com', 'web.kick.com', 'kick.com'],
-  youtube: ['yt3.googleusercontent.com', 'yt3.ggpht.com', 'i.ytimg.com'],
+  youtube: [
+    'yt3.googleusercontent.com', 'yt3.ggpht.com', 'yt4.ggpht.com',
+    'i.ytimg.com', 'i1.ytimg.com', 'i2.ytimg.com', 'i3.ytimg.com', 'i4.ytimg.com',
+    'i5.ytimg.com', 'i6.ytimg.com', 'i7.ytimg.com', 'i8.ytimg.com', 'i9.ytimg.com',
+  ],
 };
 
 export function trustedImage(value, platform) {
@@ -108,34 +112,61 @@ export function youtubeStreams(html) {
     const video = card?.contentId ?? legacy?.videoId;
     const title = card?.metadata?.lockupMetadataViewModel?.title?.content ?? legacy?.title?.runs?.map(r=>r.text).join('');
     if (!live || !/^[\w-]{11}$/.test(video ?? '') || !title) continue;
-    const thumbnail = trustedImage((image?.image?.sources ?? legacy?.thumbnail?.thumbnails)?.at(-1)?.url,'youtube');
+    const thumbnail = trustedImage((image?.image?.sources ?? legacy?.thumbnail?.thumbnails)?.at(-1)?.url,'youtube')
+      ?? `https://i.ytimg.com/vi/${video}/hqdefault_live.jpg`;
     streams.set(video,{video,title,thumbnail,live:true});
   }
   return [...streams.values()];
 }
 
+function hasCompleteYtInitialData(html) {
+  const start = html.indexOf('var ytInitialData');
+  return start !== -1 && html.indexOf('</script>', start) > start;
+}
+
 const channelPages = new Map();
-async function youtubeChannel(source) {
+async function youtubeChannel(source, force = false) {
   const url = sourceUrl({...source, video:undefined}).replace(/\/live$/, '/streams');
   const old = channelPages.get(url);
-  if (old && old.expires > Date.now()) return old.promise;
+  if (!force && old && old.expires > Date.now()) return old.promise;
   const promise = (async()=>{
-    const response = await fetch(url,{signal:AbortSignal.timeout(6000),headers:{'Accept-Language':'en-US'}});
-    if (!response.ok || new URL(response.url).hostname !== 'www.youtube.com') return {};
-    const html = await readMetadataPage(response,'youtube',4_000_000);
-    const {name,avatar} = parseMetadata(html,'youtube');
-    return {name,avatar,streams:youtubeStreams(html)};
-  })().catch(()=>({}));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await fetch(url,{signal:AbortSignal.timeout(8500),headers:{'Accept-Language':'en-US,en;q=0.9'}});
+        if (!response.ok || new URL(response.url).hostname !== 'www.youtube.com') {
+          if (attempt === 0) { await new Promise(r => setTimeout(r, 250)); continue; }
+          return {};
+        }
+        const html = await readMetadataPage(response,'youtube',3_500_000,true);
+        const {name,avatar} = parseMetadata(html,'youtube');
+        const complete = hasCompleteYtInitialData(html);
+        const streams = complete ? youtubeStreams(html) : [];
+        if (name || avatar || streams.length || complete) {
+          return {name,avatar,streams,complete};
+        }
+      } catch {
+        // Retry once on transient network / timeout error.
+      }
+      if (attempt === 0) await new Promise(r => setTimeout(r, 250));
+    }
+    return {};
+  })().then(res => {
+    if (!res?.name && !res?.avatar && !res?.streams?.length && !res?.complete) {
+      if (channelPages.get(url)?.promise === promise) channelPages.delete(url);
+    }
+    return res;
+  });
   channelPages.set(url,{expires:Date.now()+lifetime,promise});
   if (channelPages.size > 300) channelPages.delete(channelPages.keys().next().value);
   return promise;
 }
 
-async function readMetadataPage(response, platform, limit = 1_600_000) {
+async function readMetadataPage(response, platform, limit = 1_600_000, stopAfterYtInitialData = false) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let html = '';
   let checkAfter = 0;
+  let ytStart = -1;
   try {
     while (html.length < limit) {
       const {done, value} = await reader.read();
@@ -148,6 +179,10 @@ async function readMetadataPage(response, platform, limit = 1_600_000) {
         const marker = html.indexOf('#profile","url"');
         if (marker !== -1 && html.indexOf('</script>', marker) !== -1) break;
       }
+      if (stopAfterYtInitialData && platform === 'youtube') {
+        if (ytStart === -1) ytStart = html.indexOf('var ytInitialData');
+        if (ytStart !== -1 && html.indexOf('</script>', ytStart) > ytStart) break;
+      }
     }
     return html;
   } finally {
@@ -155,44 +190,174 @@ async function readMetadataPage(response, platform, limit = 1_600_000) {
   }
 }
 
-export async function metadataFor(source) {
+async function fetchKickApiMetadata(channel) {
+  try {
+    const response = await fetch('https://kick.com/api/v2/channels/' + encodeURIComponent(channel), {
+      signal: AbortSignal.timeout(4500),
+      headers: {'Accept': 'application/json', 'Accept-Language': 'en-US,en;q=0.9'},
+    });
+    if (!response.ok) return null;
+    const raw = await response.json();
+    if (!raw || typeof raw !== 'object') return null;
+    const name = raw.user?.username ?? raw.slug ?? null;
+    const avatar = trustedImage(raw.user?.profile_pic, 'kick');
+    const livestream = raw.livestream && typeof raw.livestream === 'object' ? raw.livestream : null;
+    const live = Boolean(livestream && livestream.is_live !== false);
+    const title = live ? (livestream.session_title ?? null) : null;
+    const viewers = live && Number.isSafeInteger(livestream.viewer_count) ? livestream.viewer_count : null;
+    const thumbRaw = typeof livestream?.thumbnail === 'object' ? livestream?.thumbnail?.url : livestream?.thumbnail;
+    const thumbnail = live ? trustedImage(thumbRaw, 'kick') : null;
+    const category = live ? (livestream?.categories?.[0]?.name ?? null) : null;
+    const startedAt = live ? (livestream?.created_at ?? livestream?.start_time ?? null) : null;
+    return {name, avatar, live, thumbnail, category, title, startedAt, viewers, profileName: name, linkedProfiles: []};
+  } catch {
+    return null;
+  }
+}
+
+const TWITCH_GQL_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
+
+function twitchNodeToMetadata(node) {
+  if (!node || typeof node !== 'object') return null;
+  const stream = node.stream && typeof node.stream === 'object' ? node.stream : null;
+  const live = Boolean(stream);
+  const name = typeof node.displayName === 'string' && node.displayName ? node.displayName : node.login;
+  return {
+    name,
+    avatar: trustedImage(node.profileImageURL, 'twitch'),
+    live,
+    thumbnail: live ? trustedImage(stream.previewImageURL, 'twitch') : null,
+    category: live ? (stream.game?.displayName ?? null) : null,
+    title: live ? (stream.title ?? null) : null,
+    startedAt: live ? (stream.createdAt ?? null) : null,
+    viewers: live && Number.isSafeInteger(stream.viewersCount) ? stream.viewersCount : null,
+    profileName: name,
+    linkedProfiles: [],
+  };
+}
+
+/**
+ * Fetches up to 35 Twitch channels in a single ~50ms public GQL request,
+ * seeding the shared metadata cache so subsequent lookups resolve instantaneously.
+ */
+export async function prefetchTwitchBatch(sources, {force = false} = {}) {
+  const pending = [];
+  const seenLogins = new Set();
+  for (const source of sources) {
+    if (source?.platform !== 'twitch' || !source.channel) continue;
+    const login = source.channel.toLowerCase();
+    if (!/^[a-z0-9_]{1,40}$/.test(login) || seenLogins.has(login)) continue;
+    const url = sourceUrl(source);
+    const cached = seen.get(url);
+    if (!force && cached && cached.expires > Date.now()) continue;
+    seenLogins.add(login);
+    pending.push({source, login, url});
+  }
+  if (!pending.length) return;
+  for (let offset = 0; offset < pending.length; offset += 35) {
+    const chunk = pending.slice(offset, offset + 35);
+    const fields = chunk.map((item, idx) =>
+      `u${idx}:user(login:"${item.login}"){id login displayName profileImageURL(width:150) stream{id title viewersCount createdAt previewImageURL(width:640,height:360) game{displayName}}}`
+    ).join(' ');
+    try {
+      const response = await fetch('https://gql.twitch.tv/gql', {
+        method: 'POST',
+        signal: AbortSignal.timeout(5000),
+        headers: {'Client-Id': TWITCH_GQL_CLIENT_ID, 'Content-Type': 'application/json'},
+        body: JSON.stringify({query: `query{${fields}}`}),
+      });
+      if (!response.ok) continue;
+      const json = await response.json();
+      const data = json?.data;
+      if (!data || typeof data !== 'object') continue;
+      const expires = Date.now() + lifetime;
+      chunk.forEach((item, idx) => {
+        const meta = twitchNodeToMetadata(data['u' + idx]);
+        if (meta) {
+          seen.set(item.url, {expires, promise: Promise.resolve(meta)});
+          if (seen.size > 900) seen.delete(seen.keys().next().value);
+        }
+      });
+    } catch {
+      // Fallback to individual metadataFor if GQL is unreachable.
+    }
+  }
+}
+
+export async function metadataFor(source, {force = false} = {}) {
   const url = sourceUrl(source);
   const old = seen.get(url);
-  if (old && old.expires > Date.now()) return old.promise;
-  const channel = source.platform === 'youtube' && source.channel ? youtubeChannel(source) : null;
+  if (!force && old && old.expires > Date.now()) return old.promise;
+  const channel = source.platform === 'youtube' && source.channel ? youtubeChannel(source, force) : null;
   const promise = (async () => {
-    try {
-      const response = await fetch(url, {
-        signal: AbortSignal.timeout(8000), redirect:'follow', headers:{'Accept-Language':'en-US,en;q=0.9'},
-      });
-      if (!response.ok || new URL(response.url).hostname !== new URL(url).hostname) return {};
-      const body = await readMetadataPage(response, source.platform);
-      const data = parseMetadata(body, source.platform);
-      if (source.platform === 'twitch' && data.live) {
-        // Only the public channel name is sent to this viewer-count endpoint.
-        try {
-          const count = await fetch('https://decapi.me/twitch/viewercount/' + encodeURIComponent(source.channel), {
-            signal: AbortSignal.timeout(3500), redirect:'error',
-          });
-          const value = count.ok ? (await count.text()).trim() : '';
-          if (/^\d{1,9}$/.test(value)) data.viewers = Number(value);
-        } catch {
-          // Playback and title do not depend on a viewer count.
+    // Fast path for Twitch via public GQL (~50ms vs HTML + decapi).
+    if (source.platform === 'twitch' && source.channel && /^[a-z0-9_]{1,40}$/i.test(source.channel)) {
+      try {
+        const login = source.channel.toLowerCase();
+        const res = await fetch('https://gql.twitch.tv/gql', {
+          method: 'POST',
+          signal: AbortSignal.timeout(4500),
+          headers: {'Client-Id': TWITCH_GQL_CLIENT_ID, 'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            query: `query{user(login:"${login}"){id login displayName profileImageURL(width:150) stream{id title viewersCount createdAt previewImageURL(width:640,height:360) game{displayName}}}}`,
+          }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          const fastTwitch = twitchNodeToMetadata(json?.data?.user);
+          if (fastTwitch) return fastTwitch;
         }
-      }
-      if (source.platform === 'youtube' && source.video && data.live === null && data.title) data.live = false;
-      if (source.platform === 'youtube' && data.live) {
-        const id = new URL(response.url).searchParams.get('v')
-          ?? /href="https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})"/.exec(body)?.[1];
-        if (/^[\w-]{11}$/.test(id ?? '')) data.video = id;
-      }
-      return data;
-    } catch {
-      return {};
+      } catch {}
     }
+    // Fast path for Kick via lightweight JSON API (~15 KB vs full SSR page).
+    if (source.platform === 'kick' && source.channel) {
+      const fastKick = await fetchKickApiMetadata(source.channel);
+      if (fastKick && (fastKick.name || fastKick.avatar || typeof fastKick.live === 'boolean')) {
+        return fastKick;
+      }
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await fetch(url, {
+          signal: AbortSignal.timeout(9000), redirect:'follow', headers:{'Accept-Language':'en-US,en;q=0.9'},
+        });
+        if (!response.ok || new URL(response.url).hostname !== new URL(url).hostname) {
+          if (attempt === 0) { await new Promise(r => setTimeout(r, 250)); continue; }
+          return {};
+        }
+        const body = await readMetadataPage(response, source.platform);
+        const data = parseMetadata(body, source.platform);
+        if (source.platform === 'twitch' && data.live) {
+          // Only the public channel name is sent to this viewer-count endpoint.
+          try {
+            const count = await fetch('https://decapi.me/twitch/viewercount/' + encodeURIComponent(source.channel), {
+              signal: AbortSignal.timeout(3500), redirect:'error',
+            });
+            const value = count.ok ? (await count.text()).trim() : '';
+            if (/^\d{1,9}$/.test(value)) data.viewers = Number(value);
+          } catch {
+            // Playback and title do not depend on a viewer count.
+          }
+        }
+        if (source.platform === 'youtube' && source.video && data.live === null && data.title) data.live = false;
+        if (source.platform === 'youtube' && data.live) {
+          const id = new URL(response.url).searchParams.get('v')
+            ?? /href="https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})"/.exec(body)?.[1];
+          if (/^[\w-]{11}$/.test(id ?? '')) {
+            data.video = id;
+            if (!data.thumbnail) data.thumbnail = `https://i.ytimg.com/vi/${id}/hqdefault_live.jpg`;
+          }
+        }
+        if (data.name || data.avatar || typeof data.live === 'boolean' || data.title) return data;
+      } catch {
+        // Retry once on transient network / timeout failure.
+      }
+      if (attempt === 0) await new Promise(r => setTimeout(r, 250));
+    }
+    return {};
   })().then(async data=>{
     if (!channel) return data;
-    const {name,avatar,streams=[]} = await channel;
+    const {name,avatar,streams=[],complete} = await channel;
     if (name) data.name = name;
     if (avatar) data.avatar = avatar;
     if (streams.length) {
@@ -200,7 +365,13 @@ export async function metadataFor(source) {
       const current = source.video ? streams.find(s=>s.video===source.video) : streams[0];
       if (current && (!data.video || !data.live)) Object.assign(data,current);
     }
-    if (data.live === null && name && !source.video) data.live = false;
+    if (data.live === null && (name || complete) && !source.video) data.live = false;
+    return data;
+  }).then(data => {
+    // Never cache an empty network failure for 90s; allow immediate retry on next refresh.
+    if (!data?.name && !data?.avatar && typeof data?.live !== 'boolean' && !data?.streams?.length) {
+      if (seen.get(url)?.promise === promise) seen.delete(url);
+    }
     return data;
   });
   seen.set(url, {expires:Date.now() + lifetime, promise});

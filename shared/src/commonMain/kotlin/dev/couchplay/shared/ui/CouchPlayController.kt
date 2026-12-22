@@ -854,7 +854,7 @@ class CouchPlayController(
             NavTab.SHOWS -> loadCategoryTab(ContentCategory.TV_SERIES)
             NavTab.ANIME -> loadCategoryTab(ContentCategory.ANIME)
             NavTab.DOCUMENTARY -> loadCategoryTab(ContentCategory.DOCUMENTARY)
-            NavTab.LIVE_CREATORS -> Unit
+            NavTab.LIVE_CREATORS -> syncLiveLibraryFromCloud(force = false)
             NavTab.LIVE_SPORTS -> {
                 ensureEspnTeamsLoaded()
                 refreshLiveSports(forceRefresh = false)
@@ -2082,9 +2082,24 @@ class CouchPlayController(
         simklManager.reshuffleRecommendations()
     }
 
+    private var lastLiveCloudPullMs: Long = 0L
+
     fun updateLiveLibrary(profileId: String, cloudUserId: String?, library: LiveLibrary) {
         scope.launch {
             if (store.updateLiveLibrary(profileId, cloudUserId, library)) scheduleCloudBackup()
+        }
+    }
+
+    /**
+     * Pulls the latest cloud profile snapshot (including synced LIVE `hiddenChannels`,
+     * groups, and preferences edited on another device such as macOS or Windows).
+     */
+    fun syncLiveLibraryFromCloud(force: Boolean = false) {
+        val now = currentTimeMillis()
+        if (!force && now - lastLiveCloudPullMs < 4_000L) return
+        lastLiveCloudPullMs = now
+        scope.launch {
+            runCatching { pullActiveCloudStateSilent() }
         }
     }
 
@@ -7577,6 +7592,7 @@ class CouchPlayController(
      * or an in-progress install/permission round-trip.
      */
     fun onAppReturnedToForeground() {
+        syncLiveLibraryFromCloud(force = false)
         if (platformUpdater === NoOpPlatformAppUpdater) return
         val dest = _destination.value
         if (dest is AppDestination.Player || dest is AppDestination.Trailer) return

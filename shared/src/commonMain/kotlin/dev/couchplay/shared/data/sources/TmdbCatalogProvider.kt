@@ -1133,6 +1133,22 @@ class TmdbCatalogProvider(
         overlayImdbRatings(cloudBaseUrl, cleaned)
     }
 
+    suspend fun loadHeroBackdrops(item: MediaItem, cloudBaseUrl: String): List<String> =
+        withContext(Dispatchers.Default) {
+            val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl)
+            val id = item.tmdbId?.toLongOrNull() ?: return@withContext emptyList()
+            if (base.isBlank() || id <= 0) return@withContext emptyList()
+            val kind = if (item.type == MediaType.SERIES) "tv" else "movie"
+            try {
+                val response = http.get("$base/v1/tmdb/$kind/$id/images?include_image_language=null")
+                if (response.status.isSuccess()) parseHeroBackdrops(response.bodyAsText()) else emptyList()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
     /**
      * Fetches and caches crisp official TMDB logo URLs via `/network/{id}` and `/company/{id}`
      * for every brand in [STREAMING_NETWORKS] and [FILM_STUDIOS].
@@ -4054,4 +4070,21 @@ class TmdbCatalogProvider(
             return out
         }
     }
+}
+
+// Keep TMDB's ranking, skipping localized title art and small or non-widescreen images.
+internal fun parseHeroBackdrops(body: String): List<String> {
+    val images = Json.parseToJsonElement(body).jsonObject["backdrops"] as? JsonArray ?: return emptyList()
+    return images.asSequence().mapNotNull { entry ->
+        val image = entry as? JsonObject ?: return@mapNotNull null
+        val width = image["width"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+        val height = image["height"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+        if (width < 1920 || height < 1080 || abs(width.toDouble() / height - 16.0 / 9) > 0.02 ||
+            image["iso_639_1"]?.jsonPrimitive?.contentOrNull != null) return@mapNotNull null
+        val path = image["file_path"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        if (!path.startsWith("/") || !path.endsWith(".jpg")) return@mapNotNull null
+        // This Brand New Day source frame itself cuts off the actor above the nose.
+        if (path == "/qeQJx07rK2xm8SD2sJxFKhE7gs0.jpg") return@mapNotNull null
+        "https://image.tmdb.org/t/p/original$path"
+    }.distinct().take(6).toList()
 }
