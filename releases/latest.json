@@ -1,56 +1,48 @@
 {
-  "version": "1.5.0",
-  "versionCode": 23,
-  "pub_date": "2026-12-22T23:31:35Z",
-  "notes": "[feature] Watch Twitch, Kick and YouTube live with chat on Android TV and Chromecast.\n[feature] Sign in with a phone using a QR code and see when channels you follow go live.\n[feature] Pick a broadcast when a channel has several streams live at once.\n[option] Choose video and chat sources for each channel, hide channels or separate grouped streams.\n[performance] LIVE loads faster, refreshes more reliably and uses less memory on Chromecast.\n[ui] Enjoy a matching black LIVE layout on Mac, Windows and TV, with smoother chat.\n[ui] Home now shows full backdrops, rotates high-quality artwork and displays larger titles and complete descriptions.\n[ui] Click the carousel progress lines to skip ahead without a background behind them.\n[fix] Fixed blank screens when opening LIVE streams on Windows.\n[fix] Fixed duplicate YouTube channels and synced hidden channels across devices.\n[fix] Improved Kick sign-in on TV and automatic video quality selection.\n[fix] Smoothed the fade below the top menu on Android TV and Chromecast.",
+  "version": "1.4.0",
+  "versionCode": 22,
+  "pub_date": "2026-12-22T05:45:18Z",
+  "notes": "[feature] New LIVE tab on macOS and Windows: Watch Twitch, Kick, and YouTube streams directly inside Andromeda with unified cinema controls, automatic fullscreen, and auto-hiding HUD\n[feature] Cross-platform channel grouping, integrated chat & multi-stream switching: Combine a creator's Twitch, Kick, and YouTube channels into one card, pick independent video and chat sources, enjoy BetterTTV & 7TV emotes in Twitch chat, and switch simultaneous YouTube streams in-player\n[feature] Automatic live detection, following imports & private cloud sync: Sync your saved channels, groups, hidden channels, and LIVE playback preferences via Andromeda Cloud while keeping all provider logins, cookies, and browser sessions strictly on-device\n[option] LIVE visibility toggle & dedicated Settings section: Show or hide the LIVE navigation tab in General settings or onboarding, hide unwanted channels, and customize auto-grouping, chat visibility, and video mouse blocking\n[ui] Sharper Discover service logos & improved Chromecast menus: Upgraded to a crisp six-column logo-only service grid with wider Genre and Country dropdowns, improved Chromecast sizing and D-pad navigation, and compact Andromeda-styled menus in LIVE\n[ui] More frequent shooting stars across the background on macOS, Windows, and Android TV\n[fix] Persistent mute in LIVE playback: Muted streams now stay muted across reloads, buffering, and provider video replacements until you deliberately unmute\n[fix] Fixed YouTube live chat clipping on narrow sidebars with cleaner wrapping for long usernames and viewer counts while keeping the existing chat width and font size",
   "changes": [
     {
       "category": "feature",
-      "en": "Watch Twitch, Kick and YouTube live with chat on Android TV and Chromecast."
+      "en": "New LIVE tab on macOS and Windows: Watch Twitch, Kick, and YouTube streams directly inside Andromeda with unified cinema controls, automatic fullscreen, and auto-hiding HUD",
+      "fr": "Nouvel onglet LIVE sur macOS et Windows : regardez Twitch, Kick et YouTube directement dans Andromeda avec des contrôles unifiés, plein écran automatique et barre masquée automatiquement"
     },
     {
       "category": "feature",
-      "en": "Sign in with a phone using a QR code and see when channels you follow go live."
+      "en": "Cross-platform channel grouping, integrated chat & multi-stream switching: Combine a creator's Twitch, Kick, and YouTube channels into one card, pick independent video and chat sources, enjoy BetterTTV & 7TV emotes in Twitch chat, and switch simultaneous YouTube streams in-player",
+      "fr": "Regroupement multiplateforme, chat intégré et multi-flux : combinez les chaînes Twitch, Kick et YouTube d'un créateur, choisissez la vidéo et le chat séparément, profitez des emotes BetterTTV et 7TV sur Twitch et changez de flux YouTube en direct depuis le lecteur"
     },
     {
       "category": "feature",
-      "en": "Pick a broadcast when a channel has several streams live at once."
+      "en": "Automatic live detection, following imports & private cloud sync: Sync your saved channels, groups, hidden channels, and LIVE playback preferences via Andromeda Cloud while keeping all provider logins, cookies, and browser sessions strictly on-device",
+      "fr": "Détection en direct, import des abonnements et synchro cloud privée : synchronisez vos chaînes, groupes, chaînes masquées et préférences LIVE via Andromeda Cloud tout en gardant vos sessions, cookies et identifiants uniquement sur l'appareil"
     },
     {
       "category": "option",
-      "en": "Choose video and chat sources for each channel, hide channels or separate grouped streams."
-    },
-    {
-      "category": "performance",
-      "en": "LIVE loads faster, refreshes more reliably and uses less memory on Chromecast."
+      "en": "LIVE visibility toggle & dedicated Settings section: Show or hide the LIVE navigation tab in General settings or onboarding, hide unwanted channels, and customize auto-grouping, chat visibility, and video mouse blocking",
+      "fr": "Bouton d'affichage LIVE et réglages dédiés : affichez ou masquez l'onglet LIVE dans Général ou lors de la configuration, masquez des chaînes et personnalisez le regroupement automatique, le chat et le blocage de la souris sur la vidéo"
     },
     {
       "category": "ui",
-      "en": "Enjoy a matching black LIVE layout on Mac, Windows and TV, with smoother chat."
+      "en": "Sharper Discover service logos & improved Chromecast menus: Upgraded to a crisp six-column logo-only service grid with wider Genre and Country dropdowns, improved Chromecast sizing and D-pad navigation, and compact Andromeda-styled menus in LIVE",
+      "fr": "Logos de services plus nets dans Découvrir et menus Chromecast améliorés : grille de logos à six colonnes haute qualité, menus Genre et Pays plus spacieux, meilleure navigation sur Chromecast et menus compacts dans LIVE"
     },
     {
       "category": "ui",
-      "en": "Home now shows full backdrops, rotates high-quality artwork and displays larger titles and complete descriptions."
-    },
-    {
-      "category": "ui",
-      "en": "Click the carousel progress lines to skip ahead without a background behind them."
+      "en": "More frequent shooting stars across the background on macOS, Windows, and Android TV",
+      "fr": "Étoiles filantes plus fréquentes en arrière-plan sur macOS, Windows et Android TV"
     },
     {
       "category": "fix",
-      "en": "Fixed blank screens when opening LIVE streams on Windows."
+      "en": "Persistent mute in LIVE playback: Muted streams now stay muted across reloads, buffering, and provider video replacements until you deliberately unmute",
+      "fr": "Mode muet persistant dans LIVE : le lecteur reste muet malgré les rechargements, la mise en mémoire tampon ou les remplacements vidéo jusqu'à ce que vous réactiviez le son"
     },
     {
       "category": "fix",
-      "en": "Fixed duplicate YouTube channels and synced hidden channels across devices."
-    },
-    {
-      "category": "fix",
-      "en": "Improved Kick sign-in on TV and automatic video quality selection."
-    },
-    {
-      "category": "fix",
-      "en": "Smoothed the fade below the top menu on Android TV and Chromecast."
+      "en": "Fixed YouTube live chat clipping on narrow sidebars with cleaner wrapping for long usernames and viewer counts while keeping the existing chat width and font size",
+      "fr": "Correction du chat YouTube coupé dans les barres latérales étroites avec un meilleur retour à la ligne des pseudos longs et du nombre de spectateurs tout en conservant la largeur et la taille du texte"
     }
   ],
   "platforms": {
