@@ -310,7 +310,12 @@ fun buildOptimizedImageRequest(
         .diskCachePolicy(CachePolicy.ENABLED)
         .networkCachePolicy(CachePolicy.ENABLED)
     if (isTv) {
-        if (tvWidthPx > 1280) dev.couchplay.shared.platform.configureBackdropColor(builder)
+        if (tvWidthPx > 1280) {
+            dev.couchplay.shared.platform.configureBackdropColor(builder)
+            // Separate full-screen decodes from the low-resolution card even
+            // when the provider uses the same URL for every requested size.
+            builder.memoryCacheKey("backdrop:${tvWidthPx}x${tvHeightPx}:$resolvedUrl")
+        }
         builder.size(tvWidthPx, tvHeightPx).precision(Precision.INEXACT)
     }
     return builder.build()

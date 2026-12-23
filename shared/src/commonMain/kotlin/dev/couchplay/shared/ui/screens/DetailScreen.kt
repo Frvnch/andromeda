@@ -190,7 +190,6 @@ fun DetailScreen(
     var pendingStreamSeason by remember { mutableIntStateOf(0) }
     var pendingStreamEpisode by remember { mutableIntStateOf(0) }
     var pendingStreamEpTitle by remember { mutableStateOf("") }
-    var logoFailed by remember(item.logoUrl) { mutableStateOf(false) }
 
     var selectedTab by remember(item.canonicalKey()) {
         mutableStateOf(
@@ -306,16 +305,16 @@ fun DetailScreen(
     ) {
         val viewportHeight = maxHeight
         val heroStageHeight = if (hasBelowFoldContent) {
-            (viewportHeight - 108.dp).coerceAtLeast(480.dp)
+            (viewportHeight - 108.dp).coerceAtLeast(minOf(viewportHeight, 620.dp))
         } else {
             viewportHeight
         }
 
         // Global Full-Screen Fixed Backdrop (applies identically to BOTH macOS Desktop and Android TV):
         // Fills 100vw x 100vh with ContentScale.Crop anchored at center 20% (BiasAlignment(0f, -0.6f))
-        // and sharp w1280 (TV) / full-res (Mac) artwork with zero blur filters.
+        // and the same full-screen artwork used by the loading preview.
         val art = item.backdropUrl ?: item.posterUrl
-        val heroModel = rememberOptimizedImageModel(art, tvWidthPx = 1280, tvHeightPx = 720)
+        val heroModel = rememberOptimizedImageModel(art, tvWidthPx = 1920, tvHeightPx = 1080)
         if (heroModel != null) {
             AsyncImage(
                 model = heroModel,
@@ -365,49 +364,19 @@ fun DetailScreen(
                             )
                             .widthIn(max = 860.dp),
                     ) {
-                        val logoModel = rememberOptimizedImageModel(item.logoUrl, tvWidthPx = 480, tvHeightPx = 140)
-                        if (logoModel != null && !logoFailed) {
-                            AsyncImage(
-                                model = logoModel,
-                                contentDescription = item.title,
-                                contentScale = ContentScale.Fit,
-                                alignment = Alignment.BottomStart,
-                                onError = { logoFailed = true },
-                                modifier = Modifier
-                                    .widthIn(max = 320.dp)
-                                    .heightIn(max = 86.dp),
-                            )
-                            Spacer(Modifier.height(12.dp))
-                        } else {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.displaySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 640.dp),
-                            )
-                            Spacer(Modifier.height(10.dp))
-                        }
-
-                        InlineHeroMetadata(
+                        HeroMetadataPanel(
                             item = item,
-                            isWatchedOverride = progressResolution.isFullyWatched,
-                            availableLanguagesBadge = availableLanguages.badgeLabel,
-                            hasVfq = availableLanguages.hasVfq,
-                            showWatchedBadge = false,
-                            multiRatings = multiRatings,
-                            showRatingLogosInline = true,
-                        )
-
-                        if (item.overview.isNotBlank()) {
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = item.overview,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = CouchColors.TextSecondary,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 640.dp),
+                            loadingMetadata = loading,
+                            modifier = Modifier.weight(1f, fill = false),
+                        ) {
+                            InlineHeroMetadata(
+                                item = item,
+                                isWatchedOverride = progressResolution.isFullyWatched,
+                                availableLanguagesBadge = availableLanguages.badgeLabel,
+                                hasVfq = availableLanguages.hasVfq,
+                                showWatchedBadge = false,
+                                multiRatings = multiRatings,
+                                showRatingLogosInline = true,
                             )
                         }
 

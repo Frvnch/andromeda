@@ -111,6 +111,14 @@ fun PosterCard(
     } else {
         null
     }
+    if (isTv && focusedState.value && primaryUrl != null) {
+        val context = coil3.compose.LocalPlatformContext.current
+        androidx.compose.runtime.LaunchedEffect(primaryUrl) {
+            // Do not fetch large images for cards the remote scrolls past.
+            kotlinx.coroutines.delay(300L)
+            preloadOptimizedImage(context, primaryUrl, 1920, 1080, isTv = true)
+        }
+    }
     val isPortraitFallback = primaryUrl != null && (
         backdropFailed ||
             item.backdropUrl.isNullOrBlank() ||

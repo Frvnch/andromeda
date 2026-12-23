@@ -133,7 +133,15 @@ import dev.couchplay.shared.ui.screens.SimklScreen
 import dev.couchplay.shared.ui.screens.WatchPartyLobbyScreen
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.CouchPlayTheme
+import coil3.compose.LocalPlatformContext
+import androidx.compose.material3.CircularProgressIndicator
+import dev.couchplay.shared.ui.components.ResilientCardImage
+import dev.couchplay.shared.ui.components.preloadOptimizedImage
+import dev.couchplay.shared.ui.screens.prepareHeroTitle
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -998,9 +1006,70 @@ private fun DetailDestinationHost(
                 .background(CouchColors.BgVoid),
             contentAlignment = Alignment.Center,
         ) {
+            // Hold the screen until the resolved item and its artwork can be
+            // presented together. Later ratings/stream updates never reopen it.
+            val context = LocalPlatformContext.current
+            val isTv = LocalIsTvDevice.current
+            val art = activeDetail.item.backdropUrl ?: activeDetail.item.posterUrl
+            val logo = activeDetail.item.logoUrl
+            val backdropWidth = if (isTv) 1920 else 1280
+            var revealed by remember { mutableStateOf(false) }
+            var useTextTitle by remember { mutableStateOf(false) }
+            if (!revealed) {
+                val coldOpen = remember { detailLoading }
+                LaunchedEffect(art, logo, detailLoading) {
+                    var logoReady = logo.isNullOrBlank()
+                    coroutineScope {
+                        if (!detailLoading && coldOpen) launch { controller.awaitDetailExtras() }
+                        launch {
+                            withTimeoutOrNull(3500L) {
+                                preloadOptimizedImage(context, art, backdropWidth, backdropWidth * 9 / 16, isTv)
+                            }
+                        }
+                        if (!logo.isNullOrBlank()) launch {
+                            logoReady = withTimeoutOrNull(3500L) {
+                                prepareHeroTitle(context, logo, isTv)
+                            } != null
+                        }
+                    }
+                    if (!detailLoading) {
+                        useTextTitle = !logoReady
+                        revealed = true
+                    }
+                }
+                // Keep the cached card underneath until the full-screen image
+                // is decoded. The preview stays on the selected card's artwork.
+                var backdropFailed by remember { mutableStateOf(false) }
+                val thumbnail = dest.item.backdropUrl?.takeUnless { it.isBlank() || backdropFailed }
+                val preview = thumbnail ?: dest.item.posterUrl ?: art
+                if (!preview.isNullOrBlank()) {
+                    key(preview) {
+                        ResilientCardImage(
+                            url = preview,
+                            contentDescription = null,
+                            tvWidthPx = if (thumbnail != null) 420 else 220,
+                            tvHeightPx = if (thumbnail != null) 236 else 330,
+                            modifier = Modifier.fillMaxSize(),
+                            onFinalError = { backdropFailed = true },
+                        )
+                        if (isTv) {
+                            ResilientCardImage(
+                                url = preview,
+                                contentDescription = null,
+                                tvWidthPx = backdropWidth,
+                                tvHeightPx = backdropWidth * 9 / 16,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+                return@Box
+            }
             DetailScreen(
-                detail = activeDetail,
-                loading = detailLoading,
+                detail = if (useTextTitle) activeDetail.copy(item = activeDetail.item.copy(logoUrl = null)) else activeDetail,
+                loading = false,
                 streams = loadedStreams,
                 streamsLoading = streamsLoading,
                 multiRatings = detailMultiRatings,

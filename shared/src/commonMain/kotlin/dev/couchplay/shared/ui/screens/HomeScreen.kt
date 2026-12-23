@@ -53,7 +53,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -150,7 +149,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-private val NoOpHeroFocus: (MediaItem) -> Unit = {}
 
 private sealed interface HomeWatchingEntry {
     val key: String
@@ -265,6 +263,19 @@ fun HomeScreen(
     val reduceAnimations = LocalReduceAnimations.current
     val strings = LocalAppStrings.current
     val scope = rememberCoroutineScope()
+    val titleContext = LocalPlatformContext.current
+    // Card focus can prefetch artwork but never change the featured slide.
+    val warmShelfLogo: (MediaItem) -> Unit = remember(scope, titleContext, isTv) {
+        var job: kotlinx.coroutines.Job? = null
+        val warm: (MediaItem) -> Unit = { card ->
+            job?.cancel()
+            if (!card.logoUrl.isNullOrBlank()) job = scope.launch {
+                delay(180L)
+                prepareHeroTitle(titleContext, card.logoUrl, isTv)
+            }
+        }
+        warm
+    }
     val viewStateStore = LocalBrowseViewStateStore.current
     val navCoordinator = LocalTvBrowseNavCoordinator.current
     val playbackReturnFocus = LocalPlaybackReturnFocus.current
@@ -277,9 +288,6 @@ fun HomeScreen(
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 260
         }
     }
-    // Held as a MutableState and read strictly inside HomeHeroShowcase so hero auto-advance,
-    // enrichment, and Desktop shelf-hover updates never recompose HomeScreen or any shelf rows.
-    val pendingFocusHeroState = remember { mutableStateOf<MediaItem?>(null) }
     var showCustomizeModal by remember { mutableStateOf(false) }
 
     fun snapHomeToTop() {
@@ -360,10 +368,6 @@ fun HomeScreen(
         return
     }
 
-    val desktopShelfFocusCallback: (MediaItem) -> Unit = remember(isTv) {
-        if (isTv) NoOpHeroFocus else { focused -> pendingFocusHeroState.value = focused }
-    }
-
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -385,7 +389,6 @@ fun HomeScreen(
                     isTv = isTv,
                     reduceAnimations = reduceAnimations,
                     isHeroVisibleState = isHeroVisibleState,
-                    pendingFocusHeroState = pendingFocusHeroState,
                     heroPrimaryFocus = heroPrimaryFocus,
                     onSnapHomeToTop = ::snapHomeToTop,
                     onUpToTopNav = { navCoordinator.focusTopNav() },
@@ -528,7 +531,7 @@ fun HomeScreen(
                                             viewStateStore.recordClickedCard(pageKey, cardKey)
                                             onOpenDetail(media)
                                         },
-                                        onFocused = desktopShelfFocusCallback,
+                                        onFocused = warmShelfLogo,
                                     )
                                 }
                             }
@@ -549,7 +552,7 @@ fun HomeScreen(
                                 isDesktop = isDesktop,
                                 onOpenDetail = onOpenDetail,
                                 onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                onFocused = desktopShelfFocusCallback,
+                                onFocused = warmShelfLogo,
                             )
                         }
                     }
@@ -565,7 +568,7 @@ fun HomeScreen(
                                 isDesktop = isDesktop,
                                 onOpenDetail = onOpenDetail,
                                 onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                onFocused = desktopShelfFocusCallback,
+                                onFocused = warmShelfLogo,
                             )
                         }
                     }
@@ -581,7 +584,7 @@ fun HomeScreen(
                                 isDesktop = isDesktop,
                                 onOpenDetail = onOpenDetail,
                                 onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                onFocused = desktopShelfFocusCallback,
+                                onFocused = warmShelfLogo,
                             )
                         }
                     }
@@ -599,7 +602,7 @@ fun HomeScreen(
                                 isDesktop = isDesktop,
                                 onOpenDetail = onOpenDetail,
                                 onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                onFocused = desktopShelfFocusCallback,
+                                onFocused = warmShelfLogo,
                             )
                         }
                     }
@@ -617,7 +620,7 @@ fun HomeScreen(
                                     isDesktop = isDesktop,
                                     onOpenDetail = onOpenDetail,
                                     onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                    onFocused = desktopShelfFocusCallback,
+                                    onFocused = warmShelfLogo,
                                 )
                             }
                         }
@@ -641,7 +644,7 @@ fun HomeScreen(
                                     isDesktop = isDesktop,
                                     onOpenDetail = onOpenDetail,
                                     onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                    onFocused = desktopShelfFocusCallback,
+                                    onFocused = warmShelfLogo,
                                 )
                             }
                         }
@@ -661,7 +664,7 @@ fun HomeScreen(
                                 isDesktop = isDesktop,
                                 onOpenDetail = onOpenDetail,
                                 onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                                onFocused = desktopShelfFocusCallback,
+                                onFocused = warmShelfLogo,
                             )
                         }
                     }
@@ -690,7 +693,7 @@ fun HomeScreen(
                     isDesktop = isDesktop,
                     onOpenDetail = onOpenDetail,
                     onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                    onFocused = desktopShelfFocusCallback,
+                    onFocused = warmShelfLogo,
                 )
             }
 
@@ -712,7 +715,7 @@ fun HomeScreen(
                             isDesktop = isDesktop,
                             onOpenDetail = onOpenDetail,
                             onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                            onFocused = desktopShelfFocusCallback,
+                            onFocused = warmShelfLogo,
                         )
                     }
                 }
@@ -732,7 +735,7 @@ fun HomeScreen(
                             isDesktop = isDesktop,
                             onOpenDetail = onOpenDetail,
                             onOpenMore = { spec -> onOpenCategoryMore(spec) },
-                            onFocused = desktopShelfFocusCallback,
+                            onFocused = warmShelfLogo,
                         )
                     }
                 }
@@ -787,7 +790,6 @@ private fun HomeHeroShowcase(
     isTv: Boolean,
     reduceAnimations: Boolean,
     isHeroVisibleState: State<Boolean>,
-    pendingFocusHeroState: MutableState<MediaItem?>,
     heroPrimaryFocus: FocusRequester,
     onSnapHomeToTop: () -> Unit,
     onUpToTopNav: () -> Boolean,
@@ -839,21 +841,20 @@ private fun HomeHeroShowcase(
             if (key !in galleries) launch { galleries[key] = loadBackdrops(slide).shuffled() }
         }
     }
-    var focusedShelfHero by remember { mutableStateOf<MediaItem?>(null) }
     val enrichedHeroMap = remember { mutableStateMapOf<String, MediaItem>() }
 
     val heroInteraction = remember { MutableInteractionSource() }
     val heroHovered by heroInteraction.collectIsHoveredAsState()
 
-    val baseHero: MediaItem? = focusedShelfHero ?: heroSlides.getOrNull(safeIndex)
+    val baseHero: MediaItem? = heroSlides.getOrNull(safeIndex)
     val targetHero: MediaItem? = baseHero?.let { enrichedHeroMap["${it.type}:${it.id}"] ?: it }
     var committedHero by remember { mutableStateOf<MediaItem?>(null) }
-    val activeHero: MediaItem? = committedHero ?: targetHero
+    val activeHero = (committedHero ?: targetHero)?.let { enrichedHeroMap["${it.type}:${it.id}"] ?: it }
 
     val singleGallery = heroSlides.singleOrNull()?.let { galleries[it.galleryKey()].orEmpty().size > 1 } == true
     val slideProgress = remember(heroSlides, carouselStep) { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(heroSlides, carouselStep, singleGallery, heroHovered, focusedShelfHero, isHeroVisible, reduceAnimations) {
-        if ((heroSlides.size <= 1 && !singleGallery) || heroHovered || focusedShelfHero != null || !isHeroVisible) {
+    LaunchedEffect(heroSlides, carouselStep, singleGallery, heroHovered, isHeroVisible, reduceAnimations) {
+        if ((heroSlides.size <= 1 && !singleGallery) || heroHovered || !isHeroVisible) {
             return@LaunchedEffect
         }
         val remaining = ((1f - slideProgress.value) * 7_500).toInt()
@@ -875,15 +876,8 @@ private fun HomeHeroShowcase(
         } else {
             enrichedHeroMap.getValue(curKey)
         }
-        if (committedHero != null &&
-            committedHero?.id == enrichedCur.id &&
-            committedHero?.type == enrichedCur.type &&
-            committedHero != enrichedCur
-        ) {
-            preloadOptimizedImage(platformContext, enrichedCur.logoUrl, tvWidthPx = 1200, tvHeightPx = 400, isTv = isTv)
-            committedHero = enrichedCur
-        }
-        if (heroSlides.size > 1 && focusedShelfHero == null && isHeroVisible) {
+        prepareHeroTitle(platformContext, enrichedCur.logoUrl, isTv)
+        if (heroSlides.size > 1 && isHeroVisible) {
             // Defer off-screen next-slide prewarming slightly on TV so initial frame paint stays uncontested
             if (isTv) delay(450L)
             val next = heroSlides[(safeIndex + 1) % heroSlides.size]
@@ -898,22 +892,11 @@ private fun HomeHeroShowcase(
                     preloadOptimizedImage(platformContext, nextArt, tvWidthPx = artWidth, tvHeightPx = artHeight, isTv = isTv)
                 }
                 val logoJob = async {
-                    preloadOptimizedImage(platformContext, enrichedNext.logoUrl, tvWidthPx = 1200, tvHeightPx = 400, isTv = isTv)
+                    prepareHeroTitle(platformContext, enrichedNext.logoUrl, isTv)
                 }
                 artJob.await()
                 logoJob.await()
             }
-        }
-    }
-
-    val pendingFocusHero = pendingFocusHeroState.value
-    LaunchedEffect(pendingFocusHero?.id) {
-        val target = pendingFocusHero ?: return@LaunchedEffect
-        delay(180L)
-        focusedShelfHero = target
-        val key = "${target.type}:${target.id}"
-        if (key !in enrichedHeroMap) {
-            enrichedHeroMap[key] = onEnrichItem(target)
         }
     }
 
@@ -960,6 +943,7 @@ private fun HomeHeroShowcase(
             .then(if (isTv) Modifier else Modifier.hoverable(heroInteraction))
         HeroShowcaseOverlay(
             item = activeHero,
+            loadingMetadata = activeHero != null && "${activeHero.type}:${activeHero.id}" !in enrichedHeroMap,
             reduceAnimations = reduceAnimations,
             playFocusRequester = heroPrimaryFocus,
             onUpToTopNav = onUpToTopNav,
@@ -978,8 +962,6 @@ private fun HomeHeroShowcase(
         if (heroSlides.size > 1) {
             FocusableSurface(
                 onClick = {
-                    focusedShelfHero = null
-                    pendingFocusHeroState.value = null
                     carouselStep++
                 },
                 modifier = Modifier
@@ -1004,7 +986,7 @@ private fun HomeHeroShowcase(
                     heroSlides.indices.forEach { index ->
                         val fraction = when {
                             index < safeIndex -> 1f
-                            index == safeIndex && focusedShelfHero == null -> slideProgress.value
+                            index == safeIndex -> slideProgress.value
                             else -> 0f
                         }
                         Box(
@@ -1196,6 +1178,7 @@ private fun SimklWatchlistPromptCard(
 @Composable
 private fun HeroShowcaseOverlay(
     item: MediaItem?,
+    loadingMetadata: Boolean,
     reduceAnimations: Boolean,
     playFocusRequester: FocusRequester? = null,
     onUpToTopNav: (() -> Boolean)? = null,
@@ -1209,7 +1192,7 @@ private fun HeroShowcaseOverlay(
     val strings = LocalAppStrings.current
     Column(modifier = modifier) {
         if (reduceAnimations) {
-            HeroMetadataPanel(item, Modifier.weight(1f, fill = false))
+            HeroMetadataPanel(item, Modifier.weight(1f, fill = false), loadingMetadata)
         } else {
             AnimatedContent(
                 targetState = item,
@@ -1219,7 +1202,7 @@ private fun HeroShowcaseOverlay(
                 },
                 modifier = Modifier.weight(1f, fill = false),
                 label = "heroMetadata",
-            ) { HeroMetadataPanel(it) }
+            ) { HeroMetadataPanel(it, loadingMetadata = loadingMetadata) }
         }
         Spacer(Modifier.height(14.dp))
         Row(
@@ -1261,15 +1244,24 @@ private fun HeroShowcaseOverlay(
 }
 
 @Composable
-private fun HeroMetadataPanel(item: MediaItem, modifier: Modifier = Modifier) {
+internal fun HeroMetadataPanel(
+    item: MediaItem,
+    modifier: Modifier = Modifier,
+    loadingMetadata: Boolean = false,
+    metadata: @Composable () -> Unit = { InlineHeroMetadata(item = item) },
+) {
+    // Detail pages have more rating badges, so constrain only the title and synopsis.
+    val textWidth = if (LocalIsTvDevice.current) 580.dp else 640.dp
     Column(modifier) {
-        HeroTitle(item)
+        Box(Modifier.widthIn(max = textWidth)) {
+            HeroTitle(item, loadingMetadata)
+        }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
-            InlineHeroMetadata(item = item)
+            metadata()
         }
         if (item.overview.isNotBlank()) {
-            BoxWithConstraints(Modifier.padding(top = 8.dp)) {
+            BoxWithConstraints(Modifier.widthIn(max = textWidth).padding(top = 8.dp)) {
                 val measurer = androidx.compose.ui.text.rememberTextMeasurer()
                 val body = MaterialTheme.typography.bodyLarge
                 val preferred = if (LocalIsTvDevice.current) 15 else 17
@@ -1495,7 +1487,7 @@ private fun ZeroBlinkHeroBackdrop(
         // Keep the outgoing slide visible until both art and logo have loaded.
         val readyUrl = coroutineScope {
             val logo = async {
-                preloadOptimizedImage(platformContext, targetHero?.logoUrl, tvWidthPx = 1200, tvHeightPx = 400, isTv = isTv)
+                prepareHeroTitle(platformContext, targetHero?.logoUrl, isTv)
             }
             val fallback = targetHero?.backdropUrl ?: targetHero?.posterUrl
             val loaded = currentActiveUrl == targetArtUrl ||

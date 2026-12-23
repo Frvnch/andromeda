@@ -2677,6 +2677,17 @@ class CouchPlayController(
         selectTab(target)
     }
 
+    // The initial stream lookup, cast and ratings run independently. Give them
+    // a short shared window to settle without cancelling any slower lookups.
+    internal suspend fun awaitDetailExtras() {
+        withTimeoutOrNull(1800L) {
+            detailExtrasJob?.join()
+            detailRatingsJob?.join()
+            detailSeasonsJob?.join()
+            detailLoadJob?.join()
+        }
+    }
+
     fun openDetail(item: MediaItem, pushToBackStack: Boolean = true) {
         if (item.isHiddenCatalogPlaceholder()) return
         if (item.isLiveEvent) {
@@ -2701,6 +2712,7 @@ class CouchPlayController(
         val cachedDetail = detailCache[detailCacheKey]?.takeIf {
             (currentTimeMillis() - it.cachedAtMs) < DETAIL_CACHE_TTL_MS
         }?.value
+        _detailLoading.value = cachedDetail == null
         _detailState.value = cachedDetail ?: MediaDetail(item = item)
         _detailMultiRatings.value = null
         _detailReturnFocusTarget.value = null
@@ -2753,6 +2765,7 @@ class CouchPlayController(
                     } else {
                         rawLoaded
                     }
+                    ensureActive()
                     if (detailCache.size >= MAX_DETAIL_CACHE_ENTRIES) {
                         detailCache.keys.firstOrNull()?.let { detailCache.remove(it) }
                     }
@@ -2760,7 +2773,9 @@ class CouchPlayController(
                     _detailState.value = resolved
                     resolved
                 } finally {
-                    _detailLoading.value = false
+                    if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == true) {
+                        _detailLoading.value = false
+                    }
                 }
             }
 
