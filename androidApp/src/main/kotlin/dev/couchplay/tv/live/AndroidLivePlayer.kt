@@ -1,5 +1,10 @@
 package dev.couchplay.tv.live
 
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.ui.PlayerView
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -130,7 +135,7 @@ data class LivePlaybackSession(
     val youtubeVideoId: String? = null,
 )
 
-private data class LiveQualityOption(
+internal data class LiveQualityOption(
     val value: String,
     val label: String,
     val selected: Boolean,
@@ -149,7 +154,7 @@ private const val DESKTOP_WEBVIEW_UA =
 
 /**
  * Fullscreen Android TV / Chromecast LIVE player for Twitch, Kick, and YouTube.
- * - Uses official provider players inside WebView with persistent on-device cookies.
+ * - Uses native HLS for Kick and provider WebViews for other streams and fallback.
  * - Enforces persistent mute across reloads, buffering, and provider video replacements.
  * - Provides a collapsible right-side live chat panel (native Compose Twitch chat with
  *   BetterTTV + 7TV emotes, or narrow-width-fixed Kick/YouTube chat).
@@ -210,6 +215,15 @@ fun AndroidLivePlayer(
 
     val playbackUrl = remember(session.videoPlatform, activeVideoSource, effectiveYoutubeVideoId) {
         buildPlaybackUrl(session.videoPlatform, activeVideoSource, effectiveYoutubeVideoId)
+    }
+
+    val kickChannel = activeVideoSource?.channel?.takeIf { session.videoPlatform == "kick" && it.isNotBlank() }
+    var useWeb by remember(playbackUrl, reloadNonce) { mutableStateOf(kickChannel == null) }
+    val native = remember(playbackUrl, reloadNonce, useWeb) {
+        if (useWeb) null else ExoPlayer.Builder(context)
+            .setLoadControl(DefaultLoadControl.Builder()
+                .setBufferDurationsMs(6000, 15000, 1600, 3500).build())
+            .build()
     }
 
     val availablePlatforms = remember(session.channel) {
@@ -294,6 +308,48 @@ fun AndroidLivePlayer(
 
     // Properly pause/resume WebView on Activity lifecycle transitions to prevent background ANRs
     val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(native, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> native?.pause()
+                Lifecycle.Event.ON_RESUME -> if (!isPaused) native?.play()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(native) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                loading = false
+                deferChat = false
+            }
+            override fun onPlayerError(error: PlaybackException) { useWeb = true }
+        }
+        native?.addListener(listener)
+        onDispose {
+            native?.removeListener(listener)
+            native?.release()
+        }
+    }
+    LaunchedEffect(native) {
+        if (native == null || kickChannel == null) return@LaunchedEffect
+        loading = true
+        isPaused = false
+        val item = kickMediaItem(kickChannel)
+        if (item == null) {
+            useWeb = true
+            return@LaunchedEffect
+        }
+        native.volume = if (isMuted) 0f else 1f
+        native.setMediaItem(item)
+        native.prepare()
+        native.playWhenReady = !isPaused && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        delay(18000)
+        if (loading && native.playWhenReady) useWeb = true
+    }
+
     DisposableEffect(lifecycleOwner, webViewRef) {
         val observer = LifecycleEventObserver { _, event ->
             val wv = webViewRef ?: return@LifecycleEventObserver
@@ -417,6 +473,12 @@ fun AndroidLivePlayer(
     }
 
     fun togglePlayPause() {
+        if (native != null) {
+            isPaused = !isPaused
+            native.playWhenReady = !isPaused
+            hudActivityTick++
+            return
+        }
         val wv = webViewRef ?: return
         val nextPaused = !isPaused
         isPaused = nextPaused
@@ -438,11 +500,19 @@ fun AndroidLivePlayer(
 
     fun toggleMute() {
         isMuted = !isMuted
+        native?.volume = if (isMuted) 0f else 1f
         applyPersistentMuteToWebView(webViewRef, isMuted)
         hudActivityTick++
     }
 
     fun requestQualities(choice: String? = null) {
+        if (native != null) {
+            qualityOptions = native.kickQualities(choice, "Auto")
+            qualityLoading = false
+            if (choice == null) activePicker = LivePlayerPicker.QUALITY
+            hudActivityTick++
+            return
+        }
         val wv = webViewRef ?: return
         val reqId = ++qualityRequestSeq
         val arg = if (choice == null) "null" else JSONObject.quote(choice)
@@ -655,7 +725,21 @@ fun AndroidLivePlayer(
                     .fillMaxHeight()
                     .background(Color.Transparent),
             ) {
-                AndroidView(
+                if (native != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                keepScreenOn = true
+                                isFocusable = false
+                                isFocusableInTouchMode = false
+                            }
+                        },
+                        update = { it.player = native },
+                        onRelease = { it.player = null },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else AndroidView(
                     factory = { ctx ->
                         val container = FrameLayout(ctx).apply {
                             setBackgroundColor(AndroidColor.TRANSPARENT)
@@ -1027,6 +1111,7 @@ fun AndroidLivePlayer(
                                     active = pageControlsMode,
                                     onFocused = { focusedControlLabel = it },
                                     onClick = {
+                                        useWeb = true
                                         pageControlsMode = true
                                         hudVisible = false
                                         webViewRef?.isFocusable = true
@@ -1327,10 +1412,19 @@ private fun LiveChatSidebar(
 ) {
     val strings = LocalAppStrings.current
     val fr = strings.isFrench
-    val messages by when (chatPlatform) {
-        "youtube" -> youtubeChatClient.messages.collectAsState()
-        "kick" -> kickChatClient.messages.collectAsState()
-        else -> twitchChatClient.messages.collectAsState()
+    val feed = when (chatPlatform) {
+        "youtube" -> youtubeChatClient.messages
+        "kick" -> kickChatClient.messages
+        else -> twitchChatClient.messages
+    }
+    // StateFlow retains the latest history while this collector sleeps. Batch
+    // redraws without delaying the socket or queueing individual animations.
+    var messages by remember(feed) { mutableStateOf(feed.value) }
+    LaunchedEffect(feed) {
+        feed.collect { history ->
+            messages = history
+            if (history.isNotEmpty()) delay(750L)
+        }
     }
     val connected by when (chatPlatform) {
         "youtube" -> youtubeChatClient.connected.collectAsState()
@@ -1343,22 +1437,8 @@ private fun LiveChatSidebar(
         else -> remember { kotlinx.coroutines.flow.MutableStateFlow(false) }.collectAsState()
     }
     val listState = rememberLazyListState()
-    var lastScrollMs by remember(chatPlatform) { mutableLongStateOf(0L) }
-    val latestMsgId = messages.lastOrNull()?.id
-
-    LaunchedEffect(latestMsgId, chatPlatform) {
-        if (messages.isNotEmpty()) {
-            // Bursts can arrive every 100 ms. Avoid cancelling and restarting
-            // a spring animation on every message while decoding a live stream.
-            val now = android.os.SystemClock.uptimeMillis()
-            val snap = lastScrollMs == 0L || now - lastScrollMs < 350L
-            lastScrollMs = now
-            if (snap) {
-                listState.scrollToItem(messages.lastIndex)
-            } else {
-                listState.animateScrollToItem(messages.lastIndex)
-            }
-        }
+    LaunchedEffect(messages.lastOrNull()?.id, feed) {
+        if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
     }
 
     Column(
