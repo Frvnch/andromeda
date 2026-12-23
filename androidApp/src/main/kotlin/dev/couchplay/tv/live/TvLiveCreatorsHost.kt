@@ -291,6 +291,8 @@ fun TvLiveCreatorsHost(
     var signInPlatform by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(activeSession != null) {
+        // Release background provider WebViews and metadata requests before playback.
+        if (activeSession != null) refreshJob?.cancel()
         onFullscreenChanged(activeSession != null)
     }
     DisposableEffect(Unit) {

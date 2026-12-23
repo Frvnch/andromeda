@@ -3,6 +3,7 @@ package dev.couchplay.tv.live
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -114,6 +115,8 @@ import dev.couchplay.shared.ui.components.WiseBatCubeLoader
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -221,8 +224,27 @@ fun AndroidLivePlayer(
     val twitchChannelForChat = session.channel.sources["twitch"]?.channel
     val kickChannelForChat = session.channel.sources["kick"]?.channel
 
-    LaunchedEffect(sidebarVisible, session.chatPlatform, twitchChannelForChat, kickChannelForChat, effectiveYoutubeVideoId) {
-        if (!sidebarVisible) {
+    // Give the Kick player first use of the decoder and network. Finish the
+    // wait even if the provider requires interaction or the stream is offline.
+    var deferChat by remember(playbackUrl, reloadNonce) { mutableStateOf(session.videoPlatform == "kick") }
+    LaunchedEffect(playbackUrl, reloadNonce, webViewRef) {
+        val view = webViewRef ?: return@LaunchedEffect
+        if (!deferChat) return@LaunchedEffect
+        withTimeoutOrNull(25000L) {
+            while (true) {
+                delay(800L)
+                val ready = CompletableDeferred<Boolean>()
+                view.evaluateJavascript(
+                    "location.hostname === 'kick.com' && document.querySelector('video')?.readyState >= 2",
+                ) { ready.complete(it == "true") }
+                if (ready.await()) break
+            }
+        }
+        deferChat = false
+    }
+
+    LaunchedEffect(sidebarVisible, deferChat, session.chatPlatform, twitchChannelForChat, kickChannelForChat, effectiveYoutubeVideoId) {
+        if (!sidebarVisible || deferChat) {
             twitchChatClient.disconnect()
             youtubeChatClient.disconnect()
             kickChatClient.disconnect()
@@ -427,31 +449,63 @@ fun AndroidLivePlayer(
         if (choice == null) {
             qualityLoading = true
             qualityOptions = emptyList()
-            activePicker = LivePlayerPicker.QUALITY
+            if (session.videoPlatform != "kick") activePicker = LivePlayerPicker.QUALITY
         }
-        wv.evaluateJavascript(
-            """
-            (() => {
-              const f = document.getElementById('yt-frame');
-              let win = window;
-              try { if (f && f.contentWindow && f.contentWindow.andromedaProviderPlayer) win = f.contentWindow; } catch (e) {}
-              const p = win.andromedaProviderPlayer;
-              if (!p) { window.__andromedaLevels = {id:$reqId, r:[]}; return; }
-              p.quality($arg).then(r => window.__andromedaLevels = {id:$reqId, r}).catch(() => { window.__andromedaLevels = {id:$reqId, r:[]}; });
-            })()
-            """.trimIndent(),
-            null,
-        )
         scope.launch {
+            if (session.videoPlatform == "kick") {
+                // Kick removes its touch toolbar entirely when idle. Only reveal it
+                // if the tap would land on the player, never a button or prompt.
+                val needsTap = CompletableDeferred<Boolean>()
+                wv.evaluateJavascript(
+                    """
+                    (() => {
+                      if (location.hostname !== 'kick.com' ||
+                          document.querySelector('button[aria-label="Settings"],[role="dialog"][aria-modal="true"]')) return false;
+                      const x = innerWidth * .32, y = innerHeight * .33;
+                      const box = document.querySelector('video')?.getBoundingClientRect();
+                      const el = document.elementFromPoint(x, y);
+                      // The touch surface can be a sibling of the video.
+                      return !!box && x > box.left && x < box.right && y > box.top && y < box.bottom &&
+                        !!el && !el.closest('button,a,input,[role="button"],[role="dialog"]');
+                    })()
+                    """.trimIndent(),
+                ) { needsTap.complete(it == "true") }
+                if (withTimeoutOrNull(1200L) { needsTap.await() } == true &&
+                    reqId == qualityRequestSeq && wv === webViewRef && wv.isAttachedToWindow
+                ) {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                        val event = MotionEvent.obtain(now, android.os.SystemClock.uptimeMillis(), action, wv.width * .32f, wv.height * .33f, 0)
+                        event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                        try { wv.dispatchTouchEvent(event) } finally { event.recycle() }
+                    }
+                    delay(350L)
+                }
+            }
+            if (reqId != qualityRequestSeq || wv !== webViewRef) return@launch
+            if (choice == null) activePicker = LivePlayerPicker.QUALITY
+            wv.evaluateJavascript(
+                """
+                (() => {
+                  const f = document.getElementById('yt-frame');
+                  let win = window;
+                  try { if (f && f.contentWindow && f.contentWindow.andromedaProviderPlayer) win = f.contentWindow; } catch (e) {}
+                  const p = win.andromedaProviderPlayer;
+                  if (!p) { window.__andromedaLevels = {id:$reqId, r:[]}; return; }
+                  p.quality($arg).then(r => window.__andromedaLevels = {id:$reqId, r}).catch(() => { window.__andromedaLevels = {id:$reqId, r:[]}; });
+                })()
+                """.trimIndent(),
+                null,
+            )
             var resolved: List<LiveQualityOption>? = null
-            for (attempt in 0 until 24) {
+            for (attempt in 0 until 32) {
                 delay(150L)
                 if (reqId != qualityRequestSeq) return@launch
-                var rawResult: String? = null
+                val result = CompletableDeferred<String?>()
                 wv.evaluateJavascript(
                     "window.__andromedaLevels?.id===$reqId ? JSON.stringify(window.__andromedaLevels.r) : null",
-                ) { res -> rawResult = res }
-                delay(40L)
+                ) { res -> result.complete(res) }
+                val rawResult = withTimeoutOrNull(350L) { result.await() }
                 val cleaned = rawResult?.takeIf { it != "null" && it.isNotBlank() } ?: continue
                 val unquoted = runCatching { JSONObject("{\"v\":$cleaned}").optString("v") }.getOrNull() ?: cleaned
                 val arr = runCatching { JSONArray(unquoted) }.getOrNull() ?: continue
@@ -481,7 +535,11 @@ fun AndroidLivePlayer(
                     qualityOptions = resolved
                 }
             } else {
-                statusNotice = if (fr) "Qualité : $choice" else "Quality: $choice"
+                statusNotice = if (resolved?.any { it.value == choice } == true) {
+                    if (fr) "Qualité : $choice" else "Quality: $choice"
+                } else {
+                    if (fr) "Impossible de sélectionner $choice. Réessayez." else "Couldn’t select $choice. Try again."
+                }
                 if (isMuted) {
                     delay(350L)
                     applyPersistentMuteToWebView(webViewRef, true)
@@ -506,6 +564,9 @@ fun AndroidLivePlayer(
         } else {
             wv.settings.userAgentString = DESKTOP_WEBVIEW_UA
         }
+        // Web chat emotes, channel art and thumbnails are hidden behind the
+        // video. Leave the video, controls and native chat downloads alone.
+        wv.settings.blockNetworkImage = session.videoPlatform == "kick" && !pageControlsMode
         val headers = mapOf("Referer" to "https://localhost/")
         wv.loadUrl(target, headers)
     }
@@ -649,6 +710,9 @@ fun AndroidLivePlayer(
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                                     super.onPageCommitVisible(view, url)
                                     val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                                    if (host == "kick.com" && kickPlayerScript.isNotBlank()) {
+                                        view?.evaluateJavascript(kickPlayerScript, null)
+                                    }
                                     if (host == "player.twitch.tv" || host == "www.twitch.tv") {
                                         // Seed Twitch's official source-quality preference before player JS boots
                                         view?.evaluateJavascript(
@@ -689,6 +753,7 @@ fun AndroidLivePlayer(
                         container
                     },
                     update = { _ ->
+                        webViewRef?.settings?.blockNetworkImage = session.videoPlatform == "kick" && !pageControlsMode
                         webViewRef?.isFocusable = pageControlsMode
                         webViewRef?.isFocusableInTouchMode = pageControlsMode
                     },
@@ -1278,13 +1343,17 @@ private fun LiveChatSidebar(
         else -> remember { kotlinx.coroutines.flow.MutableStateFlow(false) }.collectAsState()
     }
     val listState = rememberLazyListState()
-    var initialScrollDone by remember(chatPlatform) { mutableStateOf(false) }
+    var lastScrollMs by remember(chatPlatform) { mutableLongStateOf(0L) }
     val latestMsgId = messages.lastOrNull()?.id
 
     LaunchedEffect(latestMsgId, chatPlatform) {
         if (messages.isNotEmpty()) {
-            if (!initialScrollDone) {
-                initialScrollDone = true
+            // Bursts can arrive every 100 ms. Avoid cancelling and restarting
+            // a spring animation on every message while decoding a live stream.
+            val now = android.os.SystemClock.uptimeMillis()
+            val snap = lastScrollMs == 0L || now - lastScrollMs < 350L
+            lastScrollMs = now
+            if (snap) {
                 listState.scrollToItem(messages.lastIndex)
             } else {
                 listState.animateScrollToItem(messages.lastIndex)

@@ -1,4 +1,4 @@
-// Shared by the desktop pane and the Android TV player. Only the official player and its menus are adjusted.
+// Android TV provider player. Andromeda renders chat outside this WebView.
 (() => {
   async function youtubeMenu(choice) {
     const player = document.querySelector('#movie_player');
@@ -134,12 +134,36 @@
     html[data-andromeda-silent-menu="1"] [role="menu"],
     html[data-andromeda-silent-menu="1"] [data-a-target="player-settings-menu"] { opacity:0!important; pointer-events:auto!important; }
   `;
+  if (kick) {
+    // With the native sidebar open Kick can switch to its stacked mobile layout.
+    // Keep the official player and its controls in the viewport even without a
+    // theatre button. Fit the picture inside an opaque black letterbox.
+    style.textContent += `
+      html:has(video), body:has(video) { overflow:hidden!important; background:black!important }
+      body :is(#injected-channel-player, .video-player):has(video),
+      body:not(:has(:is(#injected-channel-player, .video-player) video)) video {
+        position:fixed!important; inset:0!important; width:100vw!important; height:100vh!important;
+        max-width:none!important; max-height:none!important; margin:0!important; padding:0!important;
+        aspect-ratio:auto!important; background:black!important; z-index:2147483646!important;
+      }
+      body :is(#injected-channel-player, .video-player) div:has(video),
+      body :is(#injected-channel-player, .video-player) video {
+        width:100%!important; height:100%!important; max-height:none!important; max-width:none!important;
+        aspect-ratio:auto!important;
+      }
+      video { object-fit:contain!important; background:black!important }
+    `;
+  }
   document.head.append(style);
   const wait = ms => new Promise(resolve=>setTimeout(resolve,ms));
   const visible = node => node?.getClientRects().length && !node.matches(':disabled,[aria-disabled=true]');
-  const items = () => [...document.querySelectorAll('[role^=menuitem]')].filter(visible);
   const label = node => node.textContent.trim();
-  const option = node => /^(Auto|\d{3,4}p(?:\d{2})?)$/i.test(label(node));
+  // Kick places the touch settings sheet outside the player and uses plain
+  // buttons there. Desktop layouts still use ARIA menu items.
+  const kickItems = () => [...document.querySelectorAll('button,[role^=menuitem],[role=radio],[role=option]')];
+  const kickSubmenu = () => kickItems().find(n=>/^(Quality|Qualité)/i.test(label(n)) && visible(n));
+  const kickOptions = () => kickItems().filter(n=>
+    /^(Auto(?:matic)?|\d{3,4}p(?:\s*\d{2})?)(?:\s*\(.*\))?$/i.test(label(n)) && visible(n));
   async function until(fn) {
     for (let i=0;i<24;i++) { const found=fn(); if(found) return found; await wait(50); }
   }
@@ -147,8 +171,8 @@
     for (const type of ['pointerdown','pointerup']) node.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerType:'mouse',button:0}));
     node.click();
   }
-  const theaterButton = () => [...document.querySelectorAll(kick ?
-    '[data-testid="video-player-theatre-mode"]' : 'button[aria-label*="Mode" i]')].find(n=>visible(n) && (kick || /theat(re|er) mode/i.test(n.getAttribute('aria-label'))));
+  const theaterButton = () => [...document.querySelectorAll('button[aria-label*="Mode" i]')]
+    .find(n=>visible(n) && /theat(re|er) mode/i.test(n.getAttribute('aria-label')));
   const wakeVideo = () => {
     const v=document.querySelector('video'); if (!v) return;
     const box=v.getBoundingClientRect();
@@ -158,13 +182,12 @@
   };
   // Set up the page once. Stop as soon as the provider reports theater on and chat closed.
   let ticks=0, lastToggle=0;
-  if (location.hostname !== "player.twitch.tv") {
+  if (!kick && location.hostname !== "player.twitch.tv") {
   const arrange=setInterval(()=>{
     if (document.fullscreenElement || ++ticks>150) {clearInterval(arrange); return;}
     if (!document.querySelector('video')) return;
-    const layout=document.querySelector('[data-theatre][data-chat]');
     const theater=theaterButton();
-    const active=kick ? layout?.dataset.theatre==='true' : /^Exit/i.test(theater?.getAttribute('aria-label')||'');
+    const active=/^Exit/i.test(theater?.getAttribute('aria-label')||'');
     if (!active) {
       if (theater && Date.now()-lastToggle>1800) {
         lastToggle=Date.now(); theater.click();
@@ -172,7 +195,7 @@
       return;
     }
     const close=[...document.querySelectorAll('button[aria-label="Collapse chat" i]')].find(visible);
-    const closed=kick ? layout?.dataset.chat==='false' : !!document.querySelector('button[aria-label="Expand Chat" i]');
+    const closed=!!document.querySelector('button[aria-label="Expand Chat" i]');
     if (closed) { clearInterval(arrange); return; }
     if (close && Date.now()-lastToggle>500) { lastToggle=Date.now(); close.click(); }
   },400);
@@ -213,31 +236,61 @@
     if (silent) document.documentElement.dataset.andromedaSilentMenu = '1';
     try {
       if (!kick) return await twitchQuality(choice);
-      const video=document.querySelector('video');
-      if (video) {
-        const r=video.getBoundingClientRect();
-        const point={bubbles:true,clientX:r.x+r.width/2,clientY:r.y+r.height/2};
-        video.dispatchEvent(new PointerEvent('pointermove',{...point,pointerType:'mouse'}));
-        video.dispatchEvent(new MouseEvent('mousemove',point));
+      wakeVideo();
+      const settings = () => document.querySelector('#injected-channel-player button[aria-label="Settings"]') ||
+        document.querySelector('button[aria-label="Settings"],button[data-testid="video-player-settings"]');
+      try {
+        if (!kickOptions().length) {
+          if (!kickSubmenu()) {
+            // The mobile player mounts its gear only after a tap. Target the
+            // blank part of the video surface, away from playback buttons.
+            if (!settings()) {
+              const video = document.querySelector('video');
+              const x = innerWidth * .32, y = innerHeight * .33;
+              const rect = video?.getBoundingClientRect();
+              const surface = document.elementFromPoint(x,y);
+              if (rect && x > rect.left && x < rect.right && y > rect.top && y < rect.bottom &&
+                  surface && !surface.closest('button,a,input,[role=dialog]')) {
+                const point = {bubbles:true, clientX:x, clientY:y, pointerType:'touch', isPrimary:true, pointerId:1};
+                surface.dispatchEvent(new PointerEvent('pointerdown',point));
+                surface.dispatchEvent(new PointerEvent('pointerup',point));
+                if (!settings()) surface.dispatchEvent(new MouseEvent('click',point));
+              }
+            }
+            const toggle = await until(settings);
+            if (!toggle) return [];
+            activate(toggle);
+          }
+          const submenu = await until(kickSubmenu);
+          if (!submenu) return [];
+          activate(submenu);
+        }
+        await until(()=>kickOptions().length);
+        const options = kickOptions();
+        const list = options.map(n=>({
+          value:label(n), label:label(n),
+          selected:n.matches('[aria-checked=true],[aria-selected=true],[data-state=checked]') ||
+            !!n.querySelector('svg[data-icon="check"],svg.lucide-check')
+        }));
+        if (silent && !choice && !window.__andromedaManualQuality) {
+          const best = list.filter(o=>resolutionRank(o.value)>0).sort((a,b)=>
+            Number(/^1080p/i.test(b.value))-Number(/^1080p/i.test(a.value)) ||
+            resolutionRank(b.value)-resolutionRank(a.value))[0];
+          if (best && !best.selected) choice = best.value;
+        }
+        if (choice) {
+          const item = options.find(n=>label(n)===choice);
+          if (!item) return [];
+          activate(item);
+        }
+        return list;
+      } finally {
+        await wait(160);
+        if (kickSubmenu() || kickOptions().length) {
+          const toggle = settings();
+          if (toggle) activate(toggle);
+        }
       }
-      const settings = await until(()=>document.querySelector('#injected-channel-player button[aria-label="Settings"]') ||
-        document.querySelector('button[aria-label="Settings"]'));
-      if (!settings) return [];
-      if (!items().some(option)) {
-        if (!items().some(n=>/^Quality/i.test(label(n)))) activate(settings);
-        const submenu=await until(()=>items().find(n=>/^Quality/i.test(label(n))));
-        if (!submenu) return [];
-        activate(submenu);
-      }
-      await until(()=>items().some(option));
-      const options=items().filter(option);
-      const list=options.map(n=>({value:label(n),label:label(n),selected:n.getAttribute('aria-checked')==='true'}));
-      if (choice) {
-        const item=options.find(n=>label(n)===choice);
-        if (!item) return [];
-        activate(item);
-      } else if (settings.getAttribute('aria-expanded')==='true') activate(settings);
-      return list;
     } finally {
       if (silent) delete document.documentElement.dataset.andromedaSilentMenu;
     }
@@ -254,7 +307,7 @@
   let autoQualDone = false;
   let autoQualTries = 0;
   const autoQualTimer = setInterval(async () => {
-    if (autoQualDone || window.__andromedaManualQuality || ++autoQualTries > 18) {
+    if (autoQualDone || window.__andromedaManualQuality || ++autoQualTries > (kick ? 90 : 18)) {
       clearInterval(autoQualTimer);
       return;
     }
@@ -265,7 +318,7 @@
     clearInterval(autoQualTimer);
     try {
       const list = await quality(null, true);
-      if (!list?.length || window.__andromedaManualQuality) return;
+      if (kick || !list?.length || window.__andromedaManualQuality) return;
       const nonAuto = list.filter(o => !/^auto/i.test(o.value) && resolutionRank(o.value) > 0);
       if (!nonAuto.length) return;
       nonAuto.sort((a, b) => resolutionRank(b.value) - resolutionRank(a.value));
