@@ -86,8 +86,9 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
   "version": "1.4.1",
-  "versionCode": 23,
-  "pub_date": "2026-12-22T23:32:23Z",
+  "versionCode": 24,
+  "pub_date": "2026-12-23T01:28:08Z",
+  "silent": true,
   "notes": "[feature] Watch Twitch, Kick and YouTube live with chat on Android TV and Chromecast.\n[feature] Sign in with a phone using a QR code and see when channels you follow go live.\n[feature] Pick a broadcast when a channel has several streams live at once.\n[option] Choose video and chat sources for each channel, hide channels or separate grouped streams.\n[performance] LIVE loads faster, refreshes more reliably and uses less memory on Chromecast.\n[ui] Enjoy a matching black LIVE layout on Mac, Windows and TV, with smoother chat.\n[ui] Home now shows full backdrops, rotates high-quality artwork and displays larger titles and complete descriptions.\n[ui] Click the carousel progress lines to skip ahead without a background behind them.\n[fix] Fixed blank screens when opening LIVE streams on Windows.\n[fix] Fixed duplicate YouTube channels and synced hidden channels across devices.\n[fix] Improved Kick sign-in on TV and automatic video quality selection.\n[fix] Smoothed the fade below the top menu on Android TV and Chromecast.",
   "changes": [
     {

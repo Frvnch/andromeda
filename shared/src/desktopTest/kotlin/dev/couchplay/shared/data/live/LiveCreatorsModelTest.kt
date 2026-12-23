@@ -12,6 +12,24 @@ import kotlin.test.assertTrue
 class LiveCreatorsModelTest {
 
     @Test
+    fun newLibraryAndFinalRemovalStayEmpty() {
+        val empty = LiveCreatorsModel.emptyLibrary()
+        assertTrue(LiveCreatorsModel.effectiveChannels(empty).isEmpty())
+        val saved = LiveCreatorsModel.addOrMergeChannel(empty, "NASASpaceflight",
+            mapOf("youtube" to LiveSource("youtube", channel = "@NASASpaceflight")), 10)
+        val row = saved.creators.single()
+        val hidden = LiveCreatorsModel.setChannelHidden(saved, row, true, 11)
+        val configured = LiveCreatorsModel.setSourceDefaults(hidden, row.id, "youtube", "youtube", 12)
+        val removed = LiveCreatorsModel.removeChannel(configured, row, 10)
+        assertEquals(empty.copy(updatedAtMs = 13), removed)
+        assertEquals(removed, LiveCreatorsModel.removeChannel(removed, row, 20))
+        val duplicate = row.copy(id = "another")
+        assertEquals(listOf(duplicate), LiveCreatorsModel.removeChannel(
+            saved.copy(creators = listOf(row, duplicate)), row, 13).creators)
+    }
+
+
+    @Test
     fun parsesTwitchKickAndYouTubeUrlsAndHandles() {
         assertEquals(
             LiveSource("twitch", channel = "xqc"),
@@ -61,6 +79,9 @@ class LiveCreatorsModelTest {
             "twitch",
             LiveCreatorsModel.resolveDefaultChatPlatform(grouped.first(), lib, watchingPlatform = "kick"),
         )
+
+        val removedGroup = LiveCreatorsModel.removeChannel(lib, grouped.single(), 350L)
+        assertTrue(removedGroup.creators.isEmpty())
 
         val separated = LiveCreatorsModel.separateGroup(lib, grouped.first(), nowMs = 400L)
         assertEquals(2, LiveCreatorsModel.effectiveChannels(separated).size)

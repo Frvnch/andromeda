@@ -72,6 +72,37 @@ export function restoreLibrary(state, snapshot) {
     autoGroup:safe.autoGroup,sidebarVisible:safe.sidebarVisible,blockMouse:safe.blockMouse,
     hiddenChannels:Object.fromEntries(safe.hiddenChannels.map(key=>[key,true])),
     hiddenFollows:Object.fromEntries(safe.hiddenFollows.map(row=>[row.id,{...row,fromFeed:true}])),
-    spaceChannelsAdded:true,libraryRevision:safe.updatedAtMs});
+    libraryRevision:safe.updatedAtMs});
+  return true;
+}
+
+// Only the old, untouched desktop examples were stamped with revision zero.
+// Edited and synced libraries can contain genuine subscriptions to these channels.
+export function discardUntouchedExamples(state) {
+  if (!state.spaceChannelsAdded || state.libraryRevision !== 0) return false;
+  const examples = new Map([['@NASASpaceflight','NASASpaceflight'],['@EverydayAstronaut','Everyday Astronaut']]);
+  state.creators = state.creators.filter(row => {
+    const source = row.sources?.youtube;
+    return !source || Object.keys(row.sources).length !== 1 || row.preferred !== 'youtube' ||
+      !examples.has(source.channel) || examples.get(source.channel) !== row.name ||
+      source.video || source.channelId || row.originals?.length;
+  });
+  delete state.spaceChannelsAdded;
+  return true;
+}
+
+export function removeSavedChannel(state,id) {
+  const row = state.creators.find(item => item.id === id);
+  if (!row) return false;
+  state.creators = state.creators.filter(item => item.id !== id);
+  delete state.sourceDefaults?.[id];
+  delete state.groupVideo?.[id];
+  for (const source of Object.values(row.sources)) {
+    const url = sourceUrl(source.channel ? {...source, video:undefined} : source);
+    if (!state.creators.some(other => Object.values(other.sources).some(s =>
+      sourceUrl(s.channel ? {...s,video:undefined} : s) === url))) {
+      delete state.hiddenChannels?.[url];
+    }
+  }
   return true;
 }

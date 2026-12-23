@@ -1054,6 +1054,7 @@ private fun TvLiveSettingsSection(
     val accent = LocalAndromedaAccent.current
     val scope = rememberCoroutineScope()
     var showHiddenOnly by remember { mutableStateOf(false) }
+    var pendingRemoval by remember(library) { mutableStateOf<LiveChannel?>(null) }
     var importingPlatform by remember { mutableStateOf<String?>(null) }
     var importNotice by remember { mutableStateOf<String?>(null) }
 
@@ -1560,7 +1561,7 @@ private fun TvLiveSettingsSection(
                     if (!channel.id.startsWith("feed-")) {
                         FocusableSurface(
                             onClick = {
-                                onUpdateLibrary(LiveCreatorsModel.removeChannel(library, channel, currentTimeMillis()))
+                                pendingRemoval = channel
                             },
                             shape = CircleShape,
                             containerColor = Color(0xFF2A161A),
@@ -1602,6 +1603,37 @@ private fun TvLiveSettingsSection(
                     )
                 }
             }
+        }
+    }
+
+    pendingRemoval?.let { channel ->
+        val cancelFocus = remember { FocusRequester() }
+        TvDialogWrapper(onDismissRequest = { pendingRemoval = null }) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier.widthIn(max = 520.dp)
+                        .background(Color(0xFF111113), RoundedCornerShape(18.dp)).padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    val name = statuses[channel.id]?.bestDisplayName ?: channel.name
+                    Text(if (fr) "Supprimer « $name » ?" else "Remove “$name”?", color = Color.White, fontSize = 18.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvActionButton(
+                            label = if (fr) "Annuler" else "Cancel",
+                            modifier = Modifier.focusRequester(cancelFocus),
+                            onClick = { pendingRemoval = null },
+                        )
+                        TvActionButton(
+                            label = if (fr) "Supprimer" else "Remove",
+                            onClick = {
+                                pendingRemoval = null
+                                onUpdateLibrary(LiveCreatorsModel.removeChannel(library, channel, currentTimeMillis()))
+                            },
+                        )
+                    }
+                }
+            }
+            dev.couchplay.shared.ui.components.TvModalFocusEffect(cancelFocus, channel.id)
         }
     }
 }

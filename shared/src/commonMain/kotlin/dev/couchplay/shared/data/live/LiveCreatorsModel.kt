@@ -339,15 +339,21 @@ object LiveCreatorsModel {
             add(channel.id)
             channel.originals.forEach { add(it.id) }
         }
-        val removeUrls = channel.sources.values.map(::sourceUrl).toSet()
-        val nextCreators = library.creators.filterNot { item ->
-            item.id in removeIds || item.sources.values.all { sourceUrl(it) in removeUrls }
+        // Synthetic groups refer to their saved members by id. A matching
+        // URL alone must never delete another saved row or a provider follow.
+        val removed = library.creators.filter { it.id in removeIds }
+        if (removed.isEmpty()) return library
+        val remaining = library.creators.filterNot { it.id in removeIds }
+        val cleared = removed.flatMap { it.sources.values }.map(::visibilityKey).toMutableSet()
+        (remaining + library.hiddenFollows).forEach { row ->
+            row.sources.values.forEach { cleared.remove(visibilityKey(it)) }
         }
         return library.copy(
             updatedAtMs = maxOf(nowMs, library.updatedAtMs + 1L),
-            creators = nextCreators,
-            sourceDefaults = library.sourceDefaults - channel.id,
-            groupVideo = library.groupVideo - channel.id,
+            creators = remaining,
+            hiddenChannels = library.hiddenChannels.filterNot { it in cleared },
+            sourceDefaults = library.sourceDefaults - removeIds,
+            groupVideo = library.groupVideo - removeIds,
         )
     }
 

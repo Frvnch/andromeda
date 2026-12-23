@@ -32,3 +32,36 @@ test('only public sources and LIVE choices transfer between clean devices',async
   assert.equal(restoreLibrary(target,librarySnapshot({creators:[]},43)),true);
   assert.deepEqual(target.creators,[]);
 });
+
+test('only untouched revision-zero desktop examples are discarded',async()=>{
+  const {discardUntouchedExamples}=await import('../library-sync.mjs');
+  const creators=['NASASpaceflight','Everyday Astronaut','Other'].map(name=>({
+    id:randomUUID(),name,preferred:'youtube',
+    sources:{youtube:{platform:'youtube',channel:'@'+name.replaceAll(' ','')}}
+  }));
+  const local={creators,spaceChannelsAdded:true,libraryRevision:0};
+  assert.equal(discardUntouchedExamples({...local,libraryRevision:1}),false);
+  assert.equal(discardUntouchedExamples({creators}),false);
+  assert.equal(discardUntouchedExamples(local),true);
+  assert.deepEqual(local.creators,[creators[2]]);
+  assert.equal(discardUntouchedExamples(local),false);
+});
+
+test('removal preserves unrelated rows and syncs an empty library without resurrecting old channels',async()=>{
+  const {removeSavedChannel,librarySnapshot,restoreLibrary}=await import('../library-sync.mjs');
+  const [first,second]=['one','two'].map(channel=>({id:randomUUID(),name:channel,preferred:'kick',sources:{kick:{platform:'kick',channel}}}));
+  const local={creators:[first,second],sourceDefaults:{[first.id]:{video:'kick'},[second.id]:{chat:'kick'}},
+    groupVideo:{[first.id]:'kick'},hiddenChannels:{'https://kick.com/one':true}};
+  const before=librarySnapshot(local,1);
+  assert.equal(removeSavedChannel(local,first.id),true);
+  assert.equal(removeSavedChannel(local,first.id),false);
+  assert.deepEqual(local.creators,[second]);
+  assert.deepEqual(local.hiddenChannels,{});
+  assert.deepEqual(local.groupVideo,{});
+  assert.deepEqual(local.sourceDefaults,{[second.id]:{chat:'kick'}});
+  assert.equal(removeSavedChannel(local,second.id),true);
+  const remote={};
+  assert.equal(restoreLibrary(remote,librarySnapshot(local,2)),true);
+  assert.equal(restoreLibrary(remote,before),false);
+  assert.deepEqual(remote.creators,[]);
+});

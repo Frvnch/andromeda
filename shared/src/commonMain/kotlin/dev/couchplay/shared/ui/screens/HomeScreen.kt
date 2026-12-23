@@ -65,7 +65,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -1567,23 +1572,11 @@ private fun ZeroBlinkHeroBackdrop(
                 },
         ) {
             if (model0 != null) {
-                AsyncImage(
-                    model = model0,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.CenterEnd,
-                    onSuccess = {
-                        if (pendingSlot == 0 && pendingUrl == slot0Url) {
-                            pendingReadyGate?.complete(true)
-                        }
-                    },
-                    onError = {
-                        if (pendingSlot == 0 && pendingUrl == slot0Url) {
-                            pendingReadyGate?.complete(false)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                HeroBackdropImage(model0, isTv) { ready ->
+                    if (pendingSlot == 0 && pendingUrl == slot0Url) {
+                        pendingReadyGate?.complete(ready)
+                    }
+                }
             }
         }
 
@@ -1603,26 +1596,50 @@ private fun ZeroBlinkHeroBackdrop(
                 },
         ) {
             if (model1 != null) {
-                AsyncImage(
-                    model = model1,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.CenterEnd,
-                    onSuccess = {
-                        if (pendingSlot == 1 && pendingUrl == slot1Url) {
-                            pendingReadyGate?.complete(true)
-                        }
-                    },
-                    onError = {
-                        if (pendingSlot == 1 && pendingUrl == slot1Url) {
-                            pendingReadyGate?.complete(false)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                HeroBackdropImage(model1, isTv) { ready ->
+                    if (pendingSlot == 1 && pendingUrl == slot1Url) {
+                        pendingReadyGate?.complete(ready)
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun HeroBackdropImage(model: Any, isTv: Boolean, onReady: (Boolean) -> Unit) {
+    var ratio by remember(model) { mutableStateOf(0f) }
+    AsyncImage(
+        model = model,
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        alignment = AbsoluteAlignment.CenterRight,
+        onSuccess = {
+            val image = it.result.image
+            if (image.height > 0) ratio = image.width.toFloat() / image.height
+            onReady(true)
+        },
+        onError = { onReady(false) },
+        modifier = Modifier.fillMaxSize().then(
+            if (isTv) Modifier else Modifier.drawWithContent {
+                val width = size.height * ratio
+                if (width > 0f && width < size.width) {
+                    // Extend only the shaded left margin. Anchor both passes at the same
+                    // source pixel so the join stays continuous as the window resizes.
+                    val margin = width * 0.10f
+                    val join = size.width - width + margin
+                    clipRect(right = join) {
+                        scale(join / margin, 1f, pivot = Offset(join, 0f)) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                    clipRect(left = join) { this@drawWithContent.drawContent() }
+                } else {
+                    drawContent()
+                }
+            },
+        ),
+    )
 }
 
 private fun MediaItem.galleryKey() = "$type:${tmdbId ?: id}"

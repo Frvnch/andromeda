@@ -1,5 +1,5 @@
 import { platforms, names, parseSource, sourceUrl, availablePlatforms, defaultChat, embedUrl } from './model.mjs';
-import { librarySnapshot, restoreLibrary } from './library-sync.mjs';
+import { librarySnapshot, restoreLibrary, removeSavedChannel, discardUntouchedExamples } from './library-sync.mjs';
 import { loadEmotes } from './emotes.mjs';
 import { listenTwitch, renderChatMessage } from './twitch-chat.mjs';
 import { createChatPacer } from './chat-pacer.mjs';
@@ -150,7 +150,10 @@ function readStorage() {
   const fallback = {language: 'en', accent: 'amber', creators: []};
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey));
-    if (stored && Array.isArray(stored.creators)) return {...fallback, ...stored};
+    if (stored && Array.isArray(stored.creators)) {
+      if (discardUntouchedExamples(stored)) localStorage.setItem(storageKey, JSON.stringify(stored));
+      return {...fallback, ...stored};
+    }
   } catch {
     // An unusable preference file starts with the default profile.
   }
@@ -2131,14 +2134,44 @@ document.addEventListener('click', async event => {
     case 'fullscreen':
       await setViewingFullscreen(!(desktop ? nativeFullscreen : document.fullscreenElement));
       break;
-    case 'remove':
-      if (!window.confirm(t('confirm'))) break;
-      state.creators = state.creators.filter(item => item.id !== id);
-      save();
-      dialog.close();
-      await setViewingFullscreen(false);
-      renderLibrary();
+    case 'remove': {
+      // A system confirm dialog belongs to the hidden Electron window.
+      // Keep the form mounted so Cancel preserves any unsaved input.
+      const form = button.form;
+      if (!form || !id || !creator) break;
+      form.hidden = true;
+      form.insertAdjacentHTML('afterend', `<section id="confirm-remove">
+        <p>${t('confirm')} <strong>${text(creator.name)}</strong></p>
+        <div class="dialog-actions">
+          <button type="button" data-action="cancel-remove">${t('cancel')}</button>
+          <button type="button" class="danger" data-action="confirm-remove" data-id="${text(id)}">${t('remove')}</button>
+        </div></section>`);
+      dialog.querySelector('[data-action="cancel-remove"]').focus();
       break;
+    }
+    case 'cancel-remove': {
+      dialog.querySelector('#confirm-remove').remove();
+      dialog.querySelector('#creator-form').hidden = false;
+      dialog.querySelector('[data-action="remove"]').focus();
+      break;
+    }
+    case 'confirm-remove': {
+      if (!dialog.open || !id || button.dataset.id !== dialog.querySelector('#creator-form')?.dataset.id) break;
+      const buttons = [...document.querySelectorAll('#creator-list [data-action="channels"]')];
+      const index = buttons.findIndex(node=>node.dataset.id===id);
+      if (removeSavedChannel(state,id)) save();
+      dialog.close();
+      if (selected) {
+        await setViewingFullscreen(false);
+        renderLibrary();
+      } else {
+        renderLibraryContent();
+        renderSyncState();
+      }
+      const remaining = document.querySelectorAll('#creator-list [data-action="channels"]');
+      (remaining[Math.min(index,remaining.length-1)] ?? document.querySelector('[data-action="add"]'))?.focus({preventScroll:true});
+      break;
+    }
   }
 });
 
@@ -2243,7 +2276,7 @@ async function startLibrary() {
     useHostPreferences(preferences,true);
     // Migrate legacy libraries once. A real remote edit always wins over an
     // unstamped preview, even when the first cloud pull arrives late.
-    if (hostPreferences && state.spaceChannelsAdded && state.libraryRevision !== 0 && (!preferences.liveLibrary ||
+    if (hostPreferences && (state.libraryRevision > 0 || (state.libraryRevision == null && state.creators.length)) && (!preferences.liveLibrary ||
         state.libraryRevision > preferences.liveLibrary.updatedAtMs)) {
       state.libraryRevision ??= 1;
       localStorage.setItem(storageKey,JSON.stringify(state));
@@ -2269,20 +2302,6 @@ async function startLibrary() {
       renderLibrary();
       refreshProfiles();
     }
-  }
-  if (desktop && !state.spaceChannelsAdded) {
-    for (const [channel,name] of [['@NASASpaceflight','NASASpaceflight'],['@EverydayAstronaut','Everyday Astronaut']]) {
-      if (state.creators.some(item=>item.sources.youtube?.channel?.toLowerCase()===channel.toLowerCase())) continue;
-      state.creators.push({id:crypto.randomUUID(),name,preferred:'youtube',sources:{youtube:{platform:'youtube',channel}}});
-    }
-    state.spaceChannelsAdded=true;
-    // Default channels are local seeds, never a newer edit than a remote library.
-    if (hostPreferences && !state.libraryRevision) {
-      state.libraryRevision=0;
-      localStorage.setItem(storageKey,JSON.stringify(state));
-    } else save();
-    renderLibrary();
-    refreshProfiles();
   }
   void syncFeeds();
 }

@@ -34,7 +34,7 @@ Run `npm ci` followed by `npx electron .` in this directory to launch from sourc
 
 Accounts uses the local provider sessions to check Twitch Following, Kick Following and YouTube Subscriptions. The library checks these pages on launch, on return from Accounts and every five minutes while browsing. **Refresh follows** runs the check immediately. The feed reader uses the links visible on the providers' subscription pages, verifies public broadcast status and displays live channels alongside saved creators. A login prompt or a change in a provider's page can limit the results. Feed-only cards disappear when the broadcast ends. Saved cards remain available offline.
 
-NASASpaceflight and Everyday Astronaut are added to saved creators once. They can be removed with the card menu.
+New profiles start with no saved channels. Use Add Channel or connect an account to see your follows. To remove a saved channel, open its menu, choose Edit and confirm Remove channel.
 
 ## Combining channels
 
