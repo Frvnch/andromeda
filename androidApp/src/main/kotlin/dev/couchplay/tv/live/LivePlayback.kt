@@ -13,7 +13,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-private val kickClient = OkHttpClient.Builder()
+private val liveClient = OkHttpClient.Builder()
     .callTimeout(5, TimeUnit.SECONDS)
     .build()
 
@@ -23,7 +23,7 @@ internal suspend fun kickMediaItem(channel: String): MediaItem? = withContext(Di
         .newBuilder().addPathSegment(channel).build()
     val request = Request.Builder().url(endpoint).header("Accept", "application/json").build()
     val url = try {
-        kickClient.newCall(request).execute().use { response ->
+        liveClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@withContext null
             val data = JSONObject(response.body?.string() ?: return@withContext null)
             if (data.isNull("livestream")) return@withContext null
@@ -35,12 +35,15 @@ internal suspend fun kickMediaItem(channel: String): MediaItem? = withContext(Di
         null
     }
     if (url == null || !url.isHttps || !url.host.endsWith(".live-video.net")) return@withContext null
-    MediaItem.Builder().setUri(url.toString()).setMimeType(MimeTypes.APPLICATION_M3U8)
-        .setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(8000).build())
-        .build()
+    liveHlsItem(url.toString())
 }
 
-internal fun ExoPlayer.kickQualities(choice: String?, autoLabel: String): List<LiveQualityOption> {
+internal fun liveHlsItem(url: String): MediaItem =
+    MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8)
+        .setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(8000).build())
+        .build()
+
+internal fun ExoPlayer.liveQualities(choice: String?, autoLabel: String): List<LiveQualityOption> {
     val groups = currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
     val params = trackSelectionParameters
     val options = buildList {

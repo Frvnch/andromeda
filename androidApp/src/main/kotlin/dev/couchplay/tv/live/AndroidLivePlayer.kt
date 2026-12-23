@@ -154,7 +154,7 @@ private const val DESKTOP_WEBVIEW_UA =
 
 /**
  * Fullscreen Android TV / Chromecast LIVE player for Twitch, Kick, and YouTube.
- * - Uses native HLS for Kick and provider WebViews for other streams and fallback.
+ * - Uses native HLS when available and provider WebViews for fallback.
  * - Enforces persistent mute across reloads, buffering, and provider video replacements.
  * - Provides a collapsible right-side live chat panel (native Compose Twitch chat with
  *   BetterTTV + 7TV emotes, or narrow-width-fixed Kick/YouTube chat).
@@ -184,7 +184,6 @@ fun AndroidLivePlayer(
         }.getOrDefault("")
     }
 
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
     var isPaused by remember { mutableStateOf(false) }
     // Persistent mute stays muted across stream reloads, buffering, and video element swaps until explicitly unmuted.
@@ -218,9 +217,20 @@ fun AndroidLivePlayer(
     }
 
     val kickChannel = activeVideoSource?.channel?.takeIf { session.videoPlatform == "kick" && it.isNotBlank() }
-    var useWeb by remember(playbackUrl, reloadNonce) { mutableStateOf(kickChannel == null) }
-    val native = remember(playbackUrl, reloadNonce, useWeb) {
-        if (useWeb) null else ExoPlayer.Builder(context)
+    val twitchChannel = activeVideoSource?.channel?.takeIf { session.videoPlatform == "twitch" }
+    val twitchManifest = remember(twitchChannel, reloadNonce) {
+        twitchChannel?.let { CompletableDeferred<String>() }
+    }
+    var webViewRef by remember(twitchManifest) { mutableStateOf<WebView?>(null) }
+    var twitchUrl by remember(playbackUrl, reloadNonce) { mutableStateOf<String?>(null) }
+    var useWeb by remember(playbackUrl, reloadNonce) { mutableStateOf(false) }
+    LaunchedEffect(twitchManifest, useWeb, pageControlsMode) {
+        if (twitchManifest != null && !useWeb && !pageControlsMode) {
+            twitchUrl = withTimeoutOrNull(15000) { twitchManifest.await() }
+        }
+    }
+    val native = remember(playbackUrl, reloadNonce, useWeb, twitchUrl) {
+        if (useWeb || (kickChannel == null && twitchUrl == null)) null else ExoPlayer.Builder(context)
             .setLoadControl(DefaultLoadControl.Builder()
                 .setBufferDurationsMs(6000, 15000, 1600, 3500).build())
             .build()
@@ -334,10 +344,13 @@ fun AndroidLivePlayer(
         }
     }
     LaunchedEffect(native) {
-        if (native == null || kickChannel == null) return@LaunchedEffect
+        if (native == null) return@LaunchedEffect
         loading = true
-        isPaused = false
-        val item = kickMediaItem(kickChannel)
+        if (twitchUrl == null) isPaused = false
+        val item = when {
+            kickChannel != null -> kickMediaItem(kickChannel)
+            else -> twitchUrl?.let(::liveHlsItem)
+        }
         if (item == null) {
             useWeb = true
             return@LaunchedEffect
@@ -507,7 +520,7 @@ fun AndroidLivePlayer(
 
     fun requestQualities(choice: String? = null) {
         if (native != null) {
-            qualityOptions = native.kickQualities(choice, "Auto")
+            qualityOptions = native.liveQualities(choice, "Auto")
             qualityLoading = false
             if (choice == null) activePicker = LivePlayerPicker.QUALITY
             hudActivityTick++
@@ -739,117 +752,133 @@ fun AndroidLivePlayer(
                         onRelease = { it.player = null },
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else AndroidView(
-                    factory = { ctx ->
-                        val container = FrameLayout(ctx).apply {
-                            setBackgroundColor(AndroidColor.TRANSPARENT)
-                        }
-                        var customFullscreenView: View? = null
-                        var customViewCallback: WebChromeClient.CustomViewCallback? = null
-                        val wv = WebView(ctx).apply {
-                            setBackgroundColor(AndroidColor.TRANSPARENT)
-                            isFocusable = false
-                            isFocusableInTouchMode = false
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                mediaPlaybackRequiresUserGesture = false
-                                useWideViewPort = true
-                                loadWithOverviewMode = true
-                                allowFileAccess = false
-                                allowContentAccess = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                userAgentString = DESKTOP_WEBVIEW_UA
+                } else androidx.compose.runtime.key(twitchManifest) {
+                    AndroidView(
+                        factory = { ctx ->
+                            val container = FrameLayout(ctx).apply {
+                                setBackgroundColor(AndroidColor.TRANSPARENT)
                             }
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                                    if (view == null) return
-                                    customFullscreenView?.let { container.removeView(it) }
-                                    customFullscreenView = view
-                                    customViewCallback = callback
-                                    container.addView(
-                                        view,
-                                        FrameLayout.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ),
-                                    )
+                            var customFullscreenView: View? = null
+                            var customViewCallback: WebChromeClient.CustomViewCallback? = null
+                            val wv = WebView(ctx).apply {
+                                setBackgroundColor(AndroidColor.TRANSPARENT)
+                                isFocusable = false
+                                isFocusableInTouchMode = false
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    mediaPlaybackRequiresUserGesture = false
+                                    useWideViewPort = true
+                                    loadWithOverviewMode = true
+                                    allowFileAccess = false
+                                    allowContentAccess = false
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    userAgentString = DESKTOP_WEBVIEW_UA
                                 }
-
-                                override fun onHideCustomView() {
-                                    customFullscreenView?.let { container.removeView(it) }
-                                    customFullscreenView = null
-                                    customViewCallback?.onCustomViewHidden()
-                                    customViewCallback = null
-                                }
-                            }
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                    val scheme = request?.url?.scheme?.lowercase()
-                                    return scheme != "https" && scheme != "http"
-                                }
-
-                                override fun onPageCommitVisible(view: WebView?, url: String?) {
-                                    super.onPageCommitVisible(view, url)
-                                    val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
-                                    if (host == "kick.com" && kickPlayerScript.isNotBlank()) {
-                                        view?.evaluateJavascript(kickPlayerScript, null)
-                                    }
-                                    if (host == "player.twitch.tv" || host == "www.twitch.tv") {
-                                        // Seed Twitch's official source-quality preference before player JS boots
-                                        view?.evaluateJavascript(
-                                            "try{localStorage.setItem('video-quality',JSON.stringify({default:'chunked'}));}catch(e){}",
-                                            null,
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                        if (view == null) return
+                                        customFullscreenView?.let { container.removeView(it) }
+                                        customFullscreenView = view
+                                        customViewCallback = callback
+                                        container.addView(
+                                            view,
+                                            FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ),
                                         )
                                     }
-                                }
 
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    loading = false
-                                    val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
-                                    if (kickPlayerScript.isNotBlank() &&
-                                        host in setOf("kick.com", "www.twitch.tv", "player.twitch.tv", "www.youtube.com")
-                                    ) {
-                                        view?.evaluateJavascript(kickPlayerScript, null)
+                                    override fun onHideCustomView() {
+                                        customFullscreenView?.let { container.removeView(it) }
+                                        customFullscreenView = null
+                                        customViewCallback?.onCustomViewHidden()
+                                        customViewCallback = null
                                     }
-                                    if (host == "www.youtube.com") {
-                                        // Nudge autoplay in case WebView loaded the embed paused
-                                        view?.evaluateJavascript(
-                                            "setTimeout(()=>{const v=document.querySelector('video');if(v&&v.paused){v.play().catch(()=>{});}},600);",
-                                            null,
-                                        )
+                                }
+                                webViewClient = object : WebViewClient() {
+                                    // Let the official embed resolve the channel. Hand its master
+                                    // playlist to Media3 once, scoped to this playback session.
+                                    override fun shouldInterceptRequest(
+                                        view: WebView, request: WebResourceRequest,
+                                    ): android.webkit.WebResourceResponse? {
+                                        val url = request.url
+                                        if (twitchManifest != null && !twitchManifest.isCompleted &&
+                                            url.scheme == "https" &&
+                                            url.host == "usher.ttvnw.net" &&
+                                            url.path?.endsWith("/channel/hls/$twitchChannel.m3u8", ignoreCase = true) == true
+                                        ) twitchManifest.complete(url.toString())
+                                        return null
                                     }
-                                    // Re-enforce persistent mute across reloads & provider swaps
-                                    applyPersistentMuteToWebView(view, isMuted)
+
+                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                        val scheme = request?.url?.scheme?.lowercase()
+                                        return scheme != "https" && scheme != "http"
+                                    }
+
+                                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                        super.onPageCommitVisible(view, url)
+                                        val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                                        if (host == "kick.com" && kickPlayerScript.isNotBlank()) {
+                                            view?.evaluateJavascript(kickPlayerScript, null)
+                                        }
+                                        if (host == "player.twitch.tv" || host == "www.twitch.tv") {
+                                            // Seed Twitch's official source-quality preference before player JS boots
+                                            view?.evaluateJavascript(
+                                                "try{localStorage.setItem('video-quality',JSON.stringify({default:'chunked'}));}catch(e){}",
+                                                null,
+                                            )
+                                        }
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        loading = false
+                                        val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                                        if (kickPlayerScript.isNotBlank() &&
+                                            host in setOf("kick.com", "www.twitch.tv", "player.twitch.tv", "www.youtube.com")
+                                        ) {
+                                            view?.evaluateJavascript(kickPlayerScript, null)
+                                        }
+                                        if (host == "www.youtube.com") {
+                                            // Nudge autoplay in case WebView loaded the embed paused
+                                            view?.evaluateJavascript(
+                                                "setTimeout(()=>{const v=document.querySelector('video');if(v&&v.paused){v.play().catch(()=>{});}},600);",
+                                                null,
+                                            )
+                                        }
+                                        // Re-enforce persistent mute across reloads & provider swaps
+                                        applyPersistentMuteToWebView(view, isMuted)
+                                    }
                                 }
                             }
-                        }
-                        container.addView(
-                            wv,
-                            FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                            ),
-                        )
-                        webViewRef = wv
-                        container
-                    },
-                    update = { _ ->
-                        webViewRef?.settings?.blockNetworkImage = session.videoPlatform == "kick" && !pageControlsMode
-                        webViewRef?.isFocusable = pageControlsMode
-                        webViewRef?.isFocusableInTouchMode = pageControlsMode
-                    },
-                    onRelease = { container ->
-                        val wv = webViewRef
-                        container.removeAllViews()
-                        wv?.stopLoading()
-                        wv?.destroy()
-                        webViewRef = null
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                            container.addView(
+                                wv,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                ),
+                            )
+                            webViewRef = wv
+                            container
+                        },
+                        update = { _ ->
+                            webViewRef?.settings?.blockNetworkImage = session.videoPlatform == "kick" && !pageControlsMode
+                            webViewRef?.isFocusable = pageControlsMode
+                            webViewRef?.isFocusableInTouchMode = pageControlsMode
+                        },
+                        onRelease = { container ->
+                            val wv = webViewRef
+                            container.removeAllViews()
+                            wv?.stopLoading()
+                            wv?.destroy()
+                            webViewRef = null
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
                 if (loading) {
                     Box(
