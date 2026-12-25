@@ -98,6 +98,7 @@ import kotlinx.coroutines.launch
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 
 private val TopNavRevealEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+internal const val TV_TOP_NAV_DWELL_DEBOUNCE_MS = 300L
 
 /**
  * Smart Intent-Based Top Navigation Bar scroll & reveal controller (Mac Desktop + Android TV):
@@ -382,6 +383,29 @@ fun TopNavBar(
         topStartInset = topStartInset,
     )
 
+    var tvPreviewTab by remember { mutableStateOf(selectedTab) }
+    val tvTabSwitchScope = rememberCoroutineScope()
+    var tvTabDebounceJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    LaunchedEffect(selectedTab) {
+        if (tvTabDebounceJob?.isActive != true) {
+            tvPreviewTab = selectedTab
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { tvTabDebounceJob?.cancel() }
+    }
+    fun commitTvPreviewTabNow() {
+        val hadPending = tvTabDebounceJob?.isActive == true
+        tvTabDebounceJob?.cancel()
+        if (isTv && (hadPending || tvPreviewTab != currentSelectedTab) && tvPreviewTab != currentSelectedTab) {
+            onSelectTab(tvPreviewTab)
+        }
+    }
+    fun cancelTvPreviewTab() {
+        tvTabDebounceJob?.cancel()
+        tvPreviewTab = currentSelectedTab
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -419,13 +443,18 @@ fun TopNavBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isTv) 58.dp else 64.dp)
                 .padding(
                     start = startHorizontalPadding,
                     end = endHorizontalPadding,
-                    top = if (isTv) 6.dp else 4.dp,
+                    top = if (isTv) 20.dp else 4.dp,
                 )
-                .onFocusChanged { state -> onBarFocusChanged(state.hasFocus) }
+                .height(if (isTv) 48.dp else 64.dp)
+                .onFocusChanged { state ->
+                    if (!state.hasFocus && isTv) {
+                        cancelTvPreviewTab()
+                    }
+                    onBarFocusChanged(state.hasFocus)
+                }
                 .focusProperties {
                     if (currentHidden) {
                         canFocus = false
@@ -451,6 +480,9 @@ fun TopNavBar(
                 .onPreviewKeyEvent { ev ->
                     if (ev.key == Key.DirectionDown) {
                         if (ev.type == KeyEventType.KeyDown) {
+                            if (isTv && (tvTabDebounceJob?.isActive == true || tvPreviewTab != currentSelectedTab)) {
+                                commitTvPreviewTabNow()
+                            }
                             if (onDownPressed != null) {
                                 onDownPressed()
                             } else if (downFocusRequester != null) {
@@ -483,18 +515,9 @@ fun TopNavBar(
             }
 
             // Center: Inline Animated Navigation Tabs (Left from Home stops cleanly at Home)
-            // On Android TV, glide the amber thumb immediately on focus and debounce heavy tab mounts
-            // (260ms) so fast D-pad traversal across Home -> Discover -> Movies -> TV -> Library never
-            // stutters mounting/decoding intermediate screens. Pressing OK commits instantaneously.
-            var tvPreviewTab by remember { mutableStateOf(selectedTab) }
-            val tvTabSwitchScope = rememberCoroutineScope()
-            var tvTabDebounceJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-            LaunchedEffect(selectedTab) {
-                if (tvTabDebounceJob?.isActive != true) {
-                    tvPreviewTab = selectedTab
-                }
-            }
-
+            // On Android TV, glide the accent thumb immediately on focus and debounce heavy tab mounts
+            // (300ms) so fast D-pad traversal across Home -> Discover -> Movies -> TV -> Library never
+            // stutters mounting/decoding intermediate screens. Pressing OK or Down commits instantaneously.
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -508,9 +531,9 @@ fun TopNavBar(
                         if (isTv) {
                             tvPreviewTab = tab
                             tvTabDebounceJob?.cancel()
-                            if (tab != selectedTab) {
+                            if (tab != currentSelectedTab) {
                                 tvTabDebounceJob = tvTabSwitchScope.launch {
-                                    kotlinx.coroutines.delay(260L)
+                                    kotlinx.coroutines.delay(TV_TOP_NAV_DWELL_DEBOUNCE_MS)
                                     onSelectTab(tab)
                                 }
                             }
@@ -522,7 +545,7 @@ fun TopNavBar(
                         { tab ->
                             tvTabDebounceJob?.cancel()
                             tvPreviewTab = tab
-                            if (tab != selectedTab) onSelectTab(tab)
+                            if (tab != currentSelectedTab) onSelectTab(tab)
                         }
                     } else {
                         null
@@ -558,15 +581,23 @@ fun TopNavBar(
                     icon = Icons.Rounded.Search,
                     contentDescription = strings.navSearch,
                     active = selectedTab == NavTab.SEARCH,
-                    onClick = { onSelectTab(NavTab.SEARCH) },
-                    modifier = if (searchFocusRequester != null) Modifier.focusRequester(searchFocusRequester) else Modifier,
+                    onClick = {
+                        if (isTv) cancelTvPreviewTab()
+                        onSelectTab(NavTab.SEARCH)
+                    },
+                    modifier = (if (searchFocusRequester != null) Modifier.focusRequester(searchFocusRequester) else Modifier)
+                        .onFocusChanged { if (it.isFocused && isTv) cancelTvPreviewTab() },
                 )
 
                 ProfileAvatarButton(
                     profile = activeProfile,
                     unread = unreadNotificationCount > 0,
-                    onClick = onOpenProfileSwitcher,
-                    modifier = if (profileFocusRequester != null) Modifier.focusRequester(profileFocusRequester) else Modifier,
+                    onClick = {
+                        if (isTv) cancelTvPreviewTab()
+                        onOpenProfileSwitcher()
+                    },
+                    modifier = (if (profileFocusRequester != null) Modifier.focusRequester(profileFocusRequester) else Modifier)
+                        .onFocusChanged { if (it.isFocused && isTv) cancelTvPreviewTab() },
                 )
             }
         }

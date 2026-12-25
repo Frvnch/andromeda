@@ -433,6 +433,7 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
     private var subExtractProc: Process?
     private var subExtractTimer: Timer?
     private var tempSubFile: URL?
+    private var externalSubTask: URLSessionDataTask?
 
     private var didSeekInitial = false
     private var readyEmitted = false
@@ -478,6 +479,19 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
     }
 
     deinit {
+        if !isCleanedUp {
+            isCleanedUp = true
+            externalSubTask?.cancel()
+            externalSubTask = nil
+            subExtractTimer?.invalidate()
+            subExtractTimer = nil
+            mpvEngine?.destroy()
+            mpvEngine = nil
+            stopSubtitleExtraction()
+            stopActiveRemux()
+            teardownRemoteMediaCommands()
+            NotificationCenter.default.removeObserver(self)
+        }
         if let token = displaySleepActivity {
             ProcessInfo.processInfo.endActivity(token)
             displaySleepActivity = nil
@@ -3211,10 +3225,12 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
     }
 
     private func loadExternalSubtitles(urlStr: String) {
+        externalSubTask?.cancel()
+        externalSubTask = nil
         guard let url = URL(string: urlStr) else { return }
         var req = URLRequest(url: url)
         req.setValue("Andromeda/1.0.0", forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+        let task = URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             guard let self, let data, let text = self.decodeSubtitleData(data) else { return }
             let parsed = parseSubtitles(raw: text)
             DispatchQueue.main.async {
@@ -3223,7 +3239,9 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
                 self.updateSubtitleText(posMs: Int64(self.positionSec * 1000.0))
                 self.notifyState()
             }
-        }.resume()
+        }
+        externalSubTask = task
+        task.resume()
     }
 
     private func updateSubtitleText(posMs: Int64) {
@@ -3287,16 +3305,16 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
     }
 
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        DispatchQueue.main.async {
-            self.pipActive = true
-            self.notifyState()
+        DispatchQueue.main.async { [weak self] in
+            self?.pipActive = true
+            self?.notifyState()
         }
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        DispatchQueue.main.async {
-            self.pipActive = false
-            self.notifyState()
+        DispatchQueue.main.async { [weak self] in
+            self?.pipActive = false
+            self?.notifyState()
         }
     }
 
@@ -3310,22 +3328,48 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
         remuxGeneration += 1
         serverAttemptGen += 1
         cancelServerWatchdogs()
+        serverWatchdogWorkItem = nil
+        audioOnlyWatchdogWorkItem = nil
+        externalSubTask?.cancel()
+        externalSubTask = nil
         hideHudWorkItem?.cancel()
+        hideHudWorkItem = nil
         toastWorkItem?.cancel()
+        toastWorkItem = nil
         seekDebounceWorkItem?.cancel()
+        seekDebounceWorkItem = nil
         wpRemoteGuardWorkItem?.cancel()
+        wpRemoteGuardWorkItem = nil
         updateDisplaySleepAssertion()
         mpvEngine?.destroy()
         mpvEngine = nil
+        mpvLayerRef = nil
         teardownAvPlayerObservers()
+        playerLayerRef?.player = nil
+        playerLayerRef = nil
         pipPossibleObserver?.invalidate()
         pipPossibleObserver = nil
+        pipController?.delegate = nil
         pipController = nil
         NotificationCenter.default.removeObserver(self)
         player.pause()
         player.replaceCurrentItem(with: nil)
         stopSubtitleExtraction()
         stopActiveRemux()
+        cues.removeAll()
+        audioTracks.removeAll()
+        embeddedSubTracks.removeAll()
+        externalSubtitles.removeAll()
+        streams.removeAll()
+        episodes.removeAll()
+        castStripActors.removeAll()
+        probedInfo = nil
+        onStateChanged = nil
+        onPopoverChanged = nil
+        onHudVisibilityChanged = nil
+        onRequestClose = nil
+        onRequireAvPlayerFallback = nil
+        eventSink = nil
     }
 
     func emitClosed() {

@@ -191,6 +191,8 @@ internal class LiveMpvPlayer(
             }
         } finally {
             target?.close()
+            images = emptyList()
+            pixels = null
         }
     }
 }

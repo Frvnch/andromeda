@@ -2,8 +2,10 @@ package dev.couchplay.shared.ui.screens
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import coil3.compose.LocalPlatformContext
@@ -35,9 +37,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -50,11 +54,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -71,6 +77,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -104,10 +111,13 @@ import dev.couchplay.shared.model.MovieCollectionInfo
 import dev.couchplay.shared.model.MultiSourceRatings
 import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.model.StreamSource
+import dev.couchplay.shared.model.TmdbImageUrls
 import dev.couchplay.shared.model.WatchProgress
+import dev.couchplay.shared.platform.localDateIsoToday
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalAppWindowActive
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
@@ -117,10 +127,12 @@ import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvDialogWrapper
 import dev.couchplay.shared.ui.components.TvIconCircleButton
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
+import dev.couchplay.shared.ui.components.TvPivotBringIntoViewSpec
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
 import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
+import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.delay
@@ -172,6 +184,7 @@ fun DetailScreen(
     returnFocusTarget: String? = null,
     onConsumeReturnFocusTarget: () -> Unit = {},
     loadMovieBackdrops: suspend (MediaItem) -> List<String> = { emptyList() },
+    onShowToast: (String) -> Unit = {},
     onBack: () -> Unit,
     topStartInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -184,15 +197,18 @@ fun DetailScreen(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val isOverlayBlocking = focusTrapRegistry.hasRootBlockingOverlay
     val item = detail.item
+    val todayIso = remember { localDateIsoToday() }
 
-    val progressResolution = remember(detail, allProgress, watchedIndex, simklConnected) {
+    val progressResolution = remember(detail, allProgress, watchedIndex, simklConnected, todayIso) {
         ShowProgressResolver.resolve(
             detail = detail,
             allProgress = allProgress,
             watchedIndex = watchedIndex,
+            todayIso = todayIso,
             simklConnected = simklConnected,
         )
     }
+    val isSeriesTargetUnreleased = item.type == MediaType.SERIES && progressResolution.isTargetUnreleased
 
     var userPickedSeason by remember(item.canonicalKey()) { mutableStateOf(false) }
     var selectedSeasonNum by remember(item.canonicalKey()) {
@@ -364,6 +380,10 @@ fun DetailScreen(
                 },
         )
 
+        dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+            isAtTop = { detailListState.firstVisibleItemIndex == 0 && detailListState.firstVisibleItemScrollOffset == 0 },
+            lockAllVisible = { heroRowHasFocus },
+        ) {
         LazyColumn(
             state = detailListState,
             modifier = Modifier.fillMaxSize(),
@@ -447,7 +467,7 @@ fun DetailScreen(
                             val playEpTitle = if (item.type == MediaType.SERIES) progressResolution.targetEpisodeTitle else ""
                             val primaryLabel = progressResolution.primaryButtonLabel(item.type, strings.isFrench)
 
-                            if (item.isUnreleased && primaryTrailer != null) {
+                            if (item.type == MediaType.MOVIE && item.isUnreleased && primaryTrailer != null) {
                                 TvActionButton(
                                     label = strings.watchTrailerBtn,
                                     primary = true,
@@ -468,32 +488,82 @@ fun DetailScreen(
                                     },
                                 )
                             } else {
-                                if (torBoxUnavailable && !item.isUnreleased) {
-                                    Box(
-                                        modifier = Modifier
-                                            .height(44.dp)
-                                            .clip(RoundedCornerShape(22.dp))
-                                            .background(Color(0x18FFFFFF))
-                                            .padding(horizontal = 20.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = strings.unavailableOnTorboxTitle,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = CouchColors.TextMuted,
+                                when {
+                                    isSeriesTargetUnreleased -> {
+                                        val hasKnownDate = progressResolution.targetAirDateIso != null
+                                        val upcomingLabel = ShowProgressResolver.formatUpcomingHeroButtonLabel(
+                                            season = playS,
+                                            episode = playE,
+                                            airDateIso = progressResolution.targetAirDateIso,
+                                            isFrench = strings.isFrench,
+                                        )
+                                        FocusableSurface(
+                                            onClick = { onShowToast(strings.episodeNotReleasedToast) },
+                                            modifier = Modifier
+                                                .height(44.dp)
+                                                .focusRequester(primaryFocus),
+                                            shape = RoundedCornerShape(14.dp),
+                                            containerColor = Color(0x88161822),
+                                            focusedContainerColor = Color(0xCC242838),
+                                            scaleOnFocus = 1f,
+                                            contentAlignment = Alignment.Center,
+                                        ) { focused ->
+                                            val fg = if (focused) Color.White else Color(0xFFD1D5DB)
+                                            Row(
+                                                modifier = Modifier
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = if (focused) Color(0xD9FFFFFF) else Color(0x4DFFFFFF),
+                                                        shape = RoundedCornerShape(14.dp),
+                                                    )
+                                                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (hasKnownDate) Icons.Rounded.CalendarMonth else Icons.Rounded.Lock,
+                                                    contentDescription = null,
+                                                    tint = fg,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Text(
+                                                    text = upcomingLabel,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = fg,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    torBoxUnavailable && !item.isUnreleased -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(44.dp)
+                                                .clip(RoundedCornerShape(22.dp))
+                                                .background(Color(0x18FFFFFF))
+                                                .padding(horizontal = 20.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = strings.unavailableOnTorboxTitle,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = CouchColors.TextMuted,
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        TvActionButton(
+                                            label = if (item.isUnreleased) strings.checkServersBtn else primaryLabel,
+                                            primary = true,
+                                            leadingIcon = Icons.Rounded.PlayArrow,
+                                            onClick = {
+                                                playbackReturnFocus.requester = primaryFocus
+                                                onPlayPrimary(playS, playE, playEpTitle)
+                                            },
+                                            modifier = Modifier.focusRequester(primaryFocus),
                                         )
                                     }
-                                } else {
-                                    TvActionButton(
-                                        label = if (item.isUnreleased) strings.checkServersBtn else primaryLabel,
-                                        primary = true,
-                                        leadingIcon = Icons.Rounded.PlayArrow,
-                                        onClick = {
-                                            playbackReturnFocus.requester = primaryFocus
-                                            onPlayPrimary(playS, playE, playEpTitle)
-                                        },
-                                        modifier = Modifier.focusRequester(primaryFocus),
-                                    )
                                 }
                                 if (primaryTrailer != null) {
                                     TvActionButton(
@@ -501,10 +571,10 @@ fun DetailScreen(
                                         primary = false,
                                         leadingIcon = Icons.Rounded.PlayCircleOutline,
                                         onClick = { onPlayTrailer(primaryTrailer.youtubeId, "${item.title} — ${primaryTrailer.title}") },
-                                        modifier = if (torBoxUnavailable && !item.isUnreleased) Modifier.focusRequester(primaryFocus) else Modifier,
+                                        modifier = if (torBoxUnavailable && !item.isUnreleased && !isSeriesTargetUnreleased) Modifier.focusRequester(primaryFocus) else Modifier,
                                     )
                                 }
-                                if (canHostWatchParty && !item.isUnreleased && !torBoxUnavailable) {
+                                if (canHostWatchParty && !item.isUnreleased && !isSeriesTargetUnreleased && !torBoxUnavailable) {
                                     TvActionButton(
                                         label = strings.wpWatchTogetherBtn,
                                         primary = false,
@@ -634,45 +704,47 @@ fun DetailScreen(
                                         )
                                     }
                                 }
-                                // Compact icon-only Servers button on the far right
-                                FocusableSurface(
-                                    onClick = {
-                                        pendingStreamSeason = playS
-                                        pendingStreamEpisode = playE
-                                        pendingStreamEpTitle = playEpTitle
-                                        onFetchStreams(playS, playE)
-                                        showStreamPicker = true
-                                    },
-                                    modifier = Modifier
-                                        .size(width = 44.dp, height = 42.dp)
-                                        .focusRequester(serversBtnFocus)
-                                        .then(
-                                            if (torBoxUnavailable && !item.isUnreleased && primaryTrailer == null) {
-                                                Modifier.focusRequester(primaryFocus)
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
-                                    shape = RoundedCornerShape(999.dp),
-                                    containerColor = Color(0xCC18181D),
-                                    focusedContainerColor = accent.primary,
-                                    scaleOnFocus = 1.06f,
-                                ) { focused ->
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Tune,
-                                            contentDescription = strings.serversBtn,
-                                            tint = if (focused) accent.onPrimary else Color.White,
-                                            modifier = Modifier.size(19.dp),
-                                        )
+                                // Compact icon-only Servers button on the far right (hidden when target episode is unreleased)
+                                if (!isSeriesTargetUnreleased) {
+                                    FocusableSurface(
+                                        onClick = {
+                                            pendingStreamSeason = playS
+                                            pendingStreamEpisode = playE
+                                            pendingStreamEpTitle = playEpTitle
+                                            onFetchStreams(playS, playE)
+                                            showStreamPicker = true
+                                        },
+                                        modifier = Modifier
+                                            .size(width = 44.dp, height = 42.dp)
+                                            .focusRequester(serversBtnFocus)
+                                            .then(
+                                                if (torBoxUnavailable && !item.isUnreleased && primaryTrailer == null) {
+                                                    Modifier.focusRequester(primaryFocus)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        shape = RoundedCornerShape(999.dp),
+                                        containerColor = Color(0xCC18181D),
+                                        focusedContainerColor = accent.primary,
+                                        scaleOnFocus = 1.06f,
+                                    ) { focused ->
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Tune,
+                                                contentDescription = strings.serversBtn,
+                                                tint = if (focused) accent.onPrimary else Color.White,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                        if (torBoxUnavailable && !item.isUnreleased) {
+                        if (torBoxUnavailable && !item.isUnreleased && !isSeriesTargetUnreleased) {
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 text = "${strings.unavailableOnTorboxTitle} — ${strings.unavailableOnTorboxBody}",
@@ -756,6 +828,7 @@ fun DetailScreen(
                     item(key = "seasons_bar", contentType = "seasons_bar") {
                         Column(modifier = Modifier.padding(horizontal = 48.dp, vertical = 8.dp)) {
                             val axisLock = LocalDesktopScrollAxisLock.current
+                            dev.couchplay.shared.ui.components.ProvideTvPivotRowBringIntoViewSpec {
                             LazyRow(
                                 state = seasonListState,
                                 userScrollEnabled = !axisLock.enabled,
@@ -786,6 +859,7 @@ fun DetailScreen(
                                     )
                                 }
                             }
+                            }
                         }
                     }
 
@@ -800,20 +874,34 @@ fun DetailScreen(
                                 ?: getProgress(item.canonicalKey(), ep.season, ep.episode)
                             val epWatched = EpisodeKey(ep.season, ep.episode) in progressResolution.watchedEpisodeKeys ||
                                 (!simklConnected && epProg?.completed == true)
+                            val epUnreleased = ShowProgressResolver.isEpisodeUnreleased(
+                                episode = ep,
+                                detail = detail,
+                                isWatched = epWatched,
+                                todayIso = todayIso,
+                            )
                             Box(modifier = Modifier.padding(horizontal = 48.dp, vertical = 5.dp)) {
                                 EpisodeRow(
                                     episode = ep,
                                     progress = epProg,
                                     isWatched = epWatched,
+                                    isUnreleased = epUnreleased,
+                                    showBackdropUrl = item.backdropUrl,
+                                    todayIso = todayIso,
                                     firstEpisodeFocusRequester = if (isFirstEp) firstEpisodeFocus else null,
                                     upFocusRequester = if (isFirstEp) activeSeasonFocus else null,
                                     onPlay = { onPlayPrimary(ep.season, ep.episode, ep.title) },
+                                    onUnreleasedClick = { onShowToast(strings.episodeNotReleasedToast) },
                                     onPickStreams = {
-                                        pendingStreamSeason = ep.season
-                                        pendingStreamEpisode = ep.episode
-                                        pendingStreamEpTitle = ep.title
-                                        onFetchStreams(ep.season, ep.episode)
-                                        showStreamPicker = true
+                                        if (epUnreleased) {
+                                            onShowToast(strings.episodeNotReleasedToast)
+                                        } else {
+                                            pendingStreamSeason = ep.season
+                                            pendingStreamEpisode = ep.episode
+                                            pendingStreamEpTitle = ep.title
+                                            onFetchStreams(ep.season, ep.episode)
+                                            showStreamPicker = true
+                                        }
                                     },
                                 )
                             }
@@ -906,6 +994,7 @@ fun DetailScreen(
                     }
                 }
             }
+        }
         }
 
         // Top-left floating circular Liquid Glass Back button with deterministic ArrowDown -> Play routing
@@ -1035,14 +1124,33 @@ private fun EpisodeRow(
     episode: Episode,
     progress: WatchProgress?,
     isWatched: Boolean,
+    isUnreleased: Boolean,
+    showBackdropUrl: String?,
+    todayIso: String,
     firstEpisodeFocusRequester: FocusRequester? = null,
     upFocusRequester: FocusRequester? = null,
     onPlay: () -> Unit,
+    onUnreleasedClick: () -> Unit,
     onPickStreams: () -> Unit,
 ) {
     val playbackReturnFocus = LocalPlaybackReturnFocus.current
     val strings = LocalAppStrings.current
     val epFocus = firstEpisodeFocusRequester ?: remember(episode.id) { FocusRequester() }
+    val parsedAirDate = remember(episode.released) { ShowProgressResolver.parseIsoDate(episode.released) }
+    val fallbackShowBackdrop = remember(showBackdropUrl) { TmdbImageUrls.capStillUrl(showBackdropUrl) }
+    var epThumbFailed by remember(episode.id, episode.thumbnailUrl) { mutableStateOf(false) }
+    var backdropFallbackFailed by remember(episode.id, showBackdropUrl) { mutableStateOf(false) }
+    val unreleasedBadgeText = remember(isUnreleased, episode.released, strings.isFrench, todayIso) {
+        if (isUnreleased) {
+            ShowProgressResolver.formatUnreleasedEpisodeBadge(
+                airDateIso = episode.released,
+                isFrench = strings.isFrench,
+                todayIso = todayIso,
+            )
+        } else {
+            ""
+        }
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1050,8 +1158,12 @@ private fun EpisodeRow(
     ) {
         FocusableSurface(
             onClick = {
-                playbackReturnFocus.requester = epFocus
-                onPlay()
+                if (isUnreleased) {
+                    onUnreleasedClick()
+                } else {
+                    playbackReturnFocus.requester = epFocus
+                    onPlay()
+                }
             },
             modifier = Modifier
                 .weight(1f)
@@ -1064,14 +1176,16 @@ private fun EpisodeRow(
                     },
                 ),
             shape = RoundedCornerShape(14.dp),
-            containerColor = Color(0xDE14161F),
+            containerColor = if (isUnreleased) Color(0xB811131B) else Color(0xDE14161F),
             focusedContainerColor = CouchColors.SurfaceElevated,
             scaleOnFocus = 1.015f,
             recomposeContentOnFocus = false,
             contentAlignment = Alignment.CenterStart,
         ) {
             Row(
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier
+                    .graphicsLayer { alpha = if (isUnreleased) 0.60f else 1f }
+                    .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -1080,43 +1194,95 @@ private fun EpisodeRow(
                         .width(176.dp)
                         .height(99.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1A1D26)),
+                        .background(if (isUnreleased) Color(0xFF14161E) else Color(0xFF1A1D26)),
                 ) {
-                    val epThumbUrl = episode.thumbnailUrl
-                    if (!epThumbUrl.isNullOrBlank()) {
-                        ResilientCardImage(
-                            url = epThumbUrl,
-                            contentDescription = episode.title,
-                            tvWidthPx = 360,
-                            tvHeightPx = 202,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = CouchColors.TextMuted,
-                                modifier = Modifier.size(28.dp),
+                    if (isUnreleased) {
+                        if (!fallbackShowBackdrop.isNullOrBlank() && !backdropFallbackFailed) {
+                            key(fallbackShowBackdrop) {
+                                ResilientCardImage(
+                                    url = fallbackShowBackdrop,
+                                    contentDescription = episode.title,
+                                    tvWidthPx = 500,
+                                    tvHeightPx = 281,
+                                    contentScale = ContentScale.Crop,
+                                    onFinalError = { backdropFallbackFailed = true },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0x9E0B0D14)),
                             )
                         }
-                    }
-
-                    if (!isWatched && progress != null && !progress.completed && progress.positionMs > 5_000L) {
                         Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .background(Color.White.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(progress.progressFraction())
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xB80E1018))
+                                    .border(1.dp, Color(0x38FFFFFF), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (parsedAirDate != null) Icons.Rounded.CalendarMonth else Icons.Rounded.Lock,
+                                    contentDescription = unreleasedBadgeText,
+                                    tint = Color(0xFFE5E7EB),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        val primaryEpThumb = episode.thumbnailUrl?.takeIf { it.isNotBlank() && !epThumbFailed }
+                        val fallbackThumb = fallbackShowBackdrop?.takeIf { it.isNotBlank() && !backdropFallbackFailed }
+                        val activeThumb = primaryEpThumb ?: fallbackThumb
+                        if (activeThumb != null) {
+                            key(activeThumb) {
+                                ResilientCardImage(
+                                    url = activeThumb,
+                                    contentDescription = episode.title,
+                                    tvWidthPx = 500,
+                                    tvHeightPx = 281,
+                                    contentScale = ContentScale.Crop,
+                                    onFinalError = {
+                                        if (primaryEpThumb != null && activeThumb == primaryEpThumb) {
+                                            epThumbFailed = true
+                                        } else {
+                                            backdropFallbackFailed = true
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = CouchColors.TextMuted,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                        }
+
+                        if (!isWatched && progress != null && !progress.completed && progress.positionMs > 5_000L) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
                                     .height(3.dp)
-                                    .background(LocalAndromedaAccent.current.primary),
-                            )
+                                    .background(Color.White.copy(alpha = 0.25f)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(progress.progressFraction())
+                                        .height(3.dp)
+                                        .background(LocalAndromedaAccent.current.primary),
+                                )
+                            }
                         }
                     }
                 }
@@ -1134,7 +1300,7 @@ private fun EpisodeRow(
                         Text(
                             text = localizedEpisodeTitle(episode.episode, episode.title, strings),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = CouchColors.TextPrimary,
+                            color = if (isUnreleased) CouchColors.TextSecondary else CouchColors.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -1145,6 +1311,32 @@ private fun EpisodeRow(
                                 contentDescription = strings.badgeWatched,
                                 tint = CouchColors.WatchedEmerald,
                                 modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    if (isUnreleased && unreleasedBadgeText.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0x28FFFFFF))
+                                .border(0.75.dp, Color(0x38FFFFFF), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (parsedAirDate != null) Icons.Rounded.CalendarMonth else Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = Color(0xFFE5E7EB),
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = unreleasedBadgeText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color(0xFFE5E7EB),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -1526,15 +1718,16 @@ private fun DetailTabButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isTv = LocalIsTvDevice.current
     FocusableSurface(
         onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(8.dp),
         containerColor = Color.Transparent,
         focusedContainerColor = Color(0x1EFFFFFF),
-        scaleOnFocus = 1.04f,
+        scaleOnFocus = if (isTv) 1.05f else 1.04f,
         contentAlignment = Alignment.Center,
-    ) {
+    ) { focused ->
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1544,13 +1737,14 @@ private fun DetailTabButton(
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 ),
-                color = if (selected) CouchColors.TextPrimary else CouchColors.TextMuted,
+                color = if (selected || focused) CouchColors.TextPrimary else CouchColors.TextSecondary,
             )
             Spacer(Modifier.height(5.dp))
             Box(
                 modifier = Modifier
-                    .width(if (selected) 36.dp else 0.dp)
-                    .height(2.dp)
+                    .width(if (selected) 40.dp else 0.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(1.5.dp))
                     .background(if (selected) LocalAndromedaAccent.current.primary else Color.Transparent),
             )
         }
@@ -1574,6 +1768,7 @@ private fun MovieCollectionSection(
             color = CouchColors.TextPrimary,
             modifier = Modifier.padding(horizontal = 48.dp, vertical = 8.dp),
         )
+        dev.couchplay.shared.ui.components.ProvideTvPivotRowBringIntoViewSpec {
         LazyRow(
             state = listState,
             userScrollEnabled = !axisLock.enabled,
@@ -1647,6 +1842,7 @@ private fun MovieCollectionSection(
                 }
             }
         }
+        }
     }
 }
 
@@ -1666,6 +1862,7 @@ private fun SimilarTitlesSection(
             color = CouchColors.TextPrimary,
             modifier = Modifier.padding(horizontal = 48.dp, vertical = 8.dp),
         )
+        dev.couchplay.shared.ui.components.ProvideTvPivotRowBringIntoViewSpec {
         LazyRow(
             state = listState,
             userScrollEnabled = !axisLock.enabled,
@@ -1711,6 +1908,7 @@ private fun SimilarTitlesSection(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1814,6 +2012,7 @@ private fun DetailRotatingHeroBackdrop(
     val platformContext = LocalPlatformContext.current
     val isTv = LocalIsTvDevice.current
     val reduceAnimations = LocalReduceAnimations.current
+    val windowActive = LocalAppWindowActive.current
 
     var backdropPool by remember(movieKey, primaryArtUrl) {
         mutableStateOf(listOfNotNull(primaryArtUrl?.takeIf { it.isNotBlank() }))
@@ -1839,8 +2038,8 @@ private fun DetailRotatingHeroBackdrop(
         }
     }
 
-    LaunchedEffect(movieKey, isMovie, backdropPool, isPaused, reduceAnimations, isTv, platformContext) {
-        if (!isMovie || backdropPool.size <= 1 || isPaused) return@LaunchedEffect
+    LaunchedEffect(movieKey, isMovie, backdropPool, isPaused, windowActive, reduceAnimations, isTv, platformContext) {
+        if (!isMovie || backdropPool.size <= 1 || isPaused || !windowActive) return@LaunchedEffect
         while (true) {
             delay(7_500L)
             val nextIdx = (currentIndex + 1) % backdropPool.size
@@ -1899,8 +2098,10 @@ private fun DetailRotatingHeroBackdrop(
         }
     }
 
-    val model0 = rememberOptimizedImageModel(slot0Url, tvWidthPx = 1920, tvHeightPx = 1080)
-    val model1 = rememberOptimizedImageModel(slot1Url, tvWidthPx = 1920, tvHeightPx = 1080)
+    val backdropWidth = dev.couchplay.shared.platform.homeBackdropWidthPx()
+    val backdropHeight = backdropWidth * 9 / 16
+    val model0 = rememberOptimizedImageModel(slot0Url, tvWidthPx = backdropWidth, tvHeightPx = backdropHeight)
+    val model1 = rememberOptimizedImageModel(slot1Url, tvWidthPx = backdropWidth, tvHeightPx = backdropHeight)
     val cropAlignment = remember { BiasAlignment(horizontalBias = 0f, verticalBias = -0.6f) }
 
     Box(modifier = modifier) {
@@ -1910,6 +2111,7 @@ private fun DetailRotatingHeroBackdrop(
                 model = model0,
                 contentDescription = if (activeSlot == 0) contentDescription else null,
                 contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.Medium,
                 alignment = cropAlignment,
                 onSuccess = {
                     if (pendingSlot == 0 && pendingUrl == slot0Url) pendingReadyGate?.complete(true)
@@ -1935,6 +2137,7 @@ private fun DetailRotatingHeroBackdrop(
                 model = model1,
                 contentDescription = if (activeSlot == 1) contentDescription else null,
                 contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.Medium,
                 alignment = cropAlignment,
                 onSuccess = {
                     if (pendingSlot == 1 && pendingUrl == slot1Url) pendingReadyGate?.complete(true)

@@ -174,7 +174,7 @@ class PromptIUpgradesTest {
         """.trimIndent()
         val urls = parseMovieDetailBackdrops(body, primary)
         assertEquals(8, urls.size)
-        assertEquals(primary, urls.first())
+        assertEquals("https://image.tmdb.org/t/p/w1280/primary.jpg", urls.first())
         // Primary duplicate must appear only once
         assertEquals(1, urls.count { it.endsWith("/primary.jpg") })
         // Textless stills rank ahead of English title-overlay backdrop

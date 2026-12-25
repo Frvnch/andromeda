@@ -4,8 +4,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -105,6 +108,7 @@ import dev.couchplay.shared.ui.components.TvDialogWrapper
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
 import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
+import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -344,16 +348,17 @@ fun LiveSportsScreen(
             return
         }
 
+        val horizontalPad = dev.couchplay.shared.ui.components.TvSafeSpacing.horizontalMargin(isTv, desktopDefault = 44.dp)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = if (isTv) 72.dp else 80.dp),
+                .padding(top = if (isTv) 80.dp else 80.dp),
         ) {
             // Header row mirroring DiscoverScreen (clean title + subtle Settings notice + quick-jump button + Refresh)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 44.dp),
+                    .padding(horizontal = horizontalPad),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom,
             ) {
@@ -490,7 +495,7 @@ fun LiveSportsScreen(
             Spacer(Modifier.height(10.dp))
             HorizontalDivider(
                 color = Color(0x14FFFFFF),
-                modifier = Modifier.padding(horizontal = 44.dp),
+                modifier = Modifier.padding(horizontal = horizontalPad),
             )
             Spacer(Modifier.height(10.dp))
 
@@ -593,6 +598,9 @@ fun LiveSportsScreen(
                                 }
                             }
 
+                            dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+                                isAtTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+                            ) {
                             LazyVerticalGrid(
                                 state = gridState,
                                 columns = GridCells.Adaptive(if (isTv) 290.dp else 310.dp),
@@ -687,6 +695,7 @@ fun LiveSportsScreen(
                             }
                         }
                     }
+                    }
                 }
 
                 // Right Pane: Vertical Team & Country Filter Rail (Team Sports ONLY: Hockey, Basketball, Football, Baseball, Soccer)
@@ -699,7 +708,7 @@ fun LiveSportsScreen(
                     }
                     Column(
                         modifier = Modifier
-                            .padding(end = 44.dp, top = 6.dp, bottom = 24.dp)
+                            .padding(end = horizontalPad, top = 6.dp, bottom = 24.dp)
                             .width(if (isTv) 252.dp else 284.dp)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(18.dp))

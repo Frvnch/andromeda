@@ -13,9 +13,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -51,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -79,6 +82,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -129,6 +134,7 @@ import dev.couchplay.shared.ui.components.CurrentlyWatchingCard
 import dev.couchplay.shared.ui.components.FluidShelfSection
 import dev.couchplay.shared.ui.components.HomeCustomizeModal
 import dev.couchplay.shared.ui.components.ImdbRatingBadge
+import dev.couchplay.shared.ui.components.LocalAppWindowActive
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalPlaybackReturnFocus
 import dev.couchplay.shared.ui.components.LocalReduceAnimations
@@ -141,6 +147,7 @@ import dev.couchplay.shared.ui.components.WatchedBadge
 import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.components.preloadOptimizedImage
 import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
+import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.theme.CouchColors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -289,6 +296,7 @@ fun HomeScreen(
         }
     }
     var showCustomizeModal by remember { mutableStateOf(false) }
+    var heroHasFocus by remember { mutableStateOf(false) }
 
     fun snapHomeToTop() {
         if (!isTv) return
@@ -375,6 +383,10 @@ fun HomeScreen(
     ) {
         val heroHeight = minOf(maxHeight, maxWidth * 9f / 16f).coerceAtLeast(400.dp)
         PixelStarsBackground(intensity = 0.24f)
+        dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+            isAtTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+            lockAllVisible = { heroHasFocus },
+        ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -391,6 +403,7 @@ fun HomeScreen(
                     isHeroVisibleState = isHeroVisibleState,
                     heroPrimaryFocus = heroPrimaryFocus,
                     onSnapHomeToTop = ::snapHomeToTop,
+                    onHeroFocusChanged = { heroHasFocus = it },
                     onUpToTopNav = { navCoordinator.focusTopNav() },
                     onEnrichItem = onEnrichItem,
                     onOpenDetail = onOpenDetail,
@@ -759,6 +772,7 @@ fun HomeScreen(
                 }
             }
         }
+        }
 
         if (showCustomizeModal) {
             HomeCustomizeModal(
@@ -792,6 +806,7 @@ private fun HomeHeroShowcase(
     isHeroVisibleState: State<Boolean>,
     heroPrimaryFocus: FocusRequester,
     onSnapHomeToTop: () -> Unit,
+    onHeroFocusChanged: (Boolean) -> Unit = {},
     onUpToTopNav: () -> Boolean,
     onEnrichItem: suspend (MediaItem) -> MediaItem,
     loadBackdrops: suspend (MediaItem) -> List<String>,
@@ -802,7 +817,7 @@ private fun HomeHeroShowcase(
     val platformContext = LocalPlatformContext.current
     val strings = LocalAppStrings.current
     val playbackReturnFocus = LocalPlaybackReturnFocus.current
-    val artWidth = if (isTv) dev.couchplay.shared.platform.homeBackdropWidthPx() else 1280
+    val artWidth = dev.couchplay.shared.platform.homeBackdropWidthPx()
     val artHeight = artWidth * 9 / 16
     val isHeroVisible = isHeroVisibleState.value
 
@@ -852,9 +867,10 @@ private fun HomeHeroShowcase(
     val activeHero = (committedHero ?: targetHero)?.let { enrichedHeroMap["${it.type}:${it.id}"] ?: it }
 
     val singleGallery = heroSlides.singleOrNull()?.let { galleries[it.galleryKey()].orEmpty().size > 1 } == true
+    val windowActive = LocalAppWindowActive.current
     val slideProgress = remember(heroSlides, carouselStep) { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(heroSlides, carouselStep, singleGallery, heroHovered, isHeroVisible, reduceAnimations) {
-        if ((heroSlides.size <= 1 && !singleGallery) || heroHovered || !isHeroVisible) {
+    LaunchedEffect(heroSlides, carouselStep, singleGallery, heroHovered, isHeroVisible, windowActive, reduceAnimations) {
+        if ((heroSlides.size <= 1 && !singleGallery) || heroHovered || !isHeroVisible || !windowActive) {
             return@LaunchedEffect
         }
         val remaining = ((1f - slideProgress.value) * 7_500).toInt()
@@ -908,6 +924,7 @@ private fun HomeHeroShowcase(
             .then(
                 if (isTv) {
                     Modifier.onFocusChanged { state ->
+                        onHeroFocusChanged(state.hasFocus)
                         if (state.hasFocus) onSnapHomeToTop()
                     }
                 } else {
@@ -960,47 +977,81 @@ private fun HomeHeroShowcase(
         )
 
         if (heroSlides.size > 1) {
-            FocusableSurface(
-                onClick = {
-                    carouselStep++
-                },
+            HeroSlideProgressIndicator(
+                slideCount = heroSlides.size,
+                safeIndex = safeIndex,
+                slideProgress = slideProgress,
+                isTv = isTv,
+                nextSlideDesc = strings.homeNextSlideDesc,
+                onUpToTopNav = onUpToTopNav,
+                onNext = { carouselStep++ },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 48.dp, bottom = 32.dp)
-                    .semantics { contentDescription = "${strings.homeNextSlideDesc} · ${safeIndex + 1}/${heroSlides.size}" }
-                    .then(
-                        if (isTv) Modifier.onPreviewKeyEvent { ev ->
-                            ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown && onUpToTopNav()
-                        } else Modifier,
-                    ),
-                shape = RoundedCornerShape(12.dp),
-                containerColor = Color.Transparent,
-                focusedContainerColor = Color.Transparent,
-                scaleOnFocus = 1f,
-            ) { highlighted ->
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp).height(29.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    .padding(end = 48.dp, bottom = 32.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Isolated hero slide progress indicator that reads [slideProgress] strictly during the draw/layer
+ * phase (`graphicsLayer { scaleX = ... }`) so the 7.5s linear timer never recomposes [HomeHeroShowcase].
+ */
+@Composable
+private fun HeroSlideProgressIndicator(
+    slideCount: Int,
+    safeIndex: Int,
+    slideProgress: Animatable<Float, *>,
+    isTv: Boolean,
+    nextSlideDesc: String,
+    onUpToTopNav: () -> Boolean,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accentColor = dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.primary
+    FocusableSurface(
+        onClick = onNext,
+        modifier = modifier
+            .semantics { contentDescription = "$nextSlideDesc · ${safeIndex + 1}/$slideCount" }
+            .then(
+                if (isTv) Modifier.onPreviewKeyEvent { ev ->
+                    ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown && onUpToTopNav()
+                } else Modifier,
+            ),
+        shape = RoundedCornerShape(12.dp),
+        containerColor = Color.Transparent,
+        focusedContainerColor = Color.Transparent,
+        scaleOnFocus = 1f,
+    ) { highlighted ->
+        val barHeight = if (highlighted) 5.dp else 3.dp
+        val barWidth = if (isTv) 19.dp else 23.dp
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp).height(29.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            for (index in 0 until slideCount) {
+                Box(
+                    modifier = Modifier
+                        .width(barWidth)
+                        .height(barHeight)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.28f)),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    heroSlides.indices.forEach { index ->
-                        val fraction = when {
-                            index < safeIndex -> 1f
-                            index == safeIndex -> slideProgress.value
-                            else -> 0f
-                        }
-                        Box(
-                            modifier = Modifier.width(if (isTv) 19.dp else 23.dp).height(if (highlighted) 5.dp else 3.dp)
-                                .background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(2.dp)),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Box(
-                                Modifier.fillMaxWidth(fraction)
-                                    .height(if (highlighted) 5.dp else 3.dp)
-                                    .background(dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.primary, RoundedCornerShape(2.dp)),
-                            )
-                        }
-                    }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                scaleX = when {
+                                    index < safeIndex -> 1f
+                                    index == safeIndex -> slideProgress.value.coerceIn(0f, 1f)
+                                    else -> 0f
+                                }
+                            }
+                            .background(accentColor),
+                    )
                 }
             }
         }
@@ -1597,6 +1648,7 @@ private fun HeroBackdropImage(model: Any, isTv: Boolean, onReady: (Boolean) -> U
         model = model,
         contentDescription = null,
         contentScale = ContentScale.Fit,
+        filterQuality = FilterQuality.Medium,
         alignment = AbsoluteAlignment.CenterRight,
         onSuccess = {
             val image = it.result.image

@@ -51,6 +51,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.couchplay.shared.platform.trimAndroidTvImageMemory
 import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.OverlayTrapEntry
@@ -223,6 +224,7 @@ fun AndroidTrailerPlayer(
             factory = { ctx ->
                 val container = FrameLayout(ctx).apply {
                     setBackgroundColor(AndroidColor.TRANSPARENT)
+                    forceHasOverlappingRendering(false)
                 }
                 var customFullscreenView: View? = null
                 var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -280,6 +282,11 @@ fun AndroidTrailerPlayer(
                         }
                     }
                 }
+                container.tag = {
+                    customViewCallback?.onCustomViewHidden()
+                    customFullscreenView = null
+                    customViewCallback = null
+                }
                 container.addView(
                     wv,
                     FrameLayout.LayoutParams(
@@ -291,11 +298,23 @@ fun AndroidTrailerPlayer(
                 container
             },
             onRelease = { container ->
+                @Suppress("UNCHECKED_CAST")
+                (container.tag as? () -> Unit)?.invoke()
+                container.tag = null
                 val wv = webViewRef
                 container.removeAllViews()
-                wv?.stopLoading()
-                wv?.destroy()
+                wv?.let { view ->
+                    view.webChromeClient = null
+                    view.webViewClient = WebViewClient()
+                    view.stopLoading()
+                    view.loadUrl("about:blank")
+                    view.clearHistory()
+                    view.onPause()
+                    view.removeAllViews()
+                    view.destroy()
+                }
                 webViewRef = null
+                trimAndroidTvImageMemory(context.applicationContext, trimAll = false)
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -340,7 +359,7 @@ fun AndroidTrailerPlayer(
             onClick = onExit,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 28.dp, top = 20.dp)
+                .padding(start = 48.dp, top = 27.dp)
                 .focusRequester(backFocus),
         )
     }

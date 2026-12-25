@@ -41,11 +41,8 @@ data class TwitchChatMessage(
 class TwitchChatClient(
     private val scope: CoroutineScope,
 ) {
-    private val client = OkHttpClient.Builder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .pingInterval(30, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient
+        get() = SHARED_CLIENT
 
     private val _messages = MutableStateFlow<List<TwitchChatMessage>>(emptyList())
     val messages: StateFlow<List<TwitchChatMessage>> = _messages.asStateFlow()
@@ -101,6 +98,8 @@ class TwitchChatClient(
         socket?.close(1000, "closed")
         socket = null
         _connected.value = false
+        _messages.value = emptyList()
+        thirdPartyEmotes = emptyMap()
     }
 
     private fun openSocket(channel: String) {
@@ -381,5 +380,12 @@ class TwitchChatClient(
     companion object {
         private const val MAX_MESSAGES = 120
         private val IRC_REGEX = Regex("""^(?:@([^ ]+) )?(?::([^ ]+) )?([A-Z0-9]+)(?: ([^:]*?))?(?: :(.*))?$""")
+        private val SHARED_CLIENT: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .pingInterval(30, TimeUnit.SECONDS)
+                .build()
+        }
     }
 }

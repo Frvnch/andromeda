@@ -49,7 +49,7 @@ class DiscoveryFeedProviderTest {
         assertEquals(7.9, recent[0].rating)
         assertEquals("1000002", recent[0].tmdbId)
         assertEquals("tt1000002", recent[0].imdbId)
-        assertEquals("https://image.tmdb.org/t/p/w500/def.jpg", recent[0].posterUrl)
+        assertEquals("https://image.tmdb.org/t/p/w342/def.jpg", recent[0].posterUrl)
         assertEquals("Unrated Newer Indie", recent[1].title)
 
         assertEquals(1, upcoming.size)

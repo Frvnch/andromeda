@@ -1,5 +1,7 @@
 package dev.couchplay.shared.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -59,6 +62,7 @@ import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.PosterCard
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
+import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -162,10 +166,13 @@ fun CatalogScreen(
                         else navCoordinator.onScrolledBelowTop?.invoke()
                     }
                 }
+                dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+                    isAtTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+                ) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = if (isTv) 72.dp else 82.dp, bottom = 52.dp),
+                    contentPadding = PaddingValues(top = if (isTv) 80.dp else 82.dp, bottom = 52.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     item(key = "cat_title_$title", contentType = "category_title") {
@@ -331,6 +338,7 @@ fun CatalogScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

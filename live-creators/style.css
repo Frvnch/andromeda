@@ -332,6 +332,7 @@ body,.shell,.stage,.video{background:#000}
 .creator-card{
   min-width:0;position:relative;border-radius:16px;overflow:hidden;
   background:#111113;border:1px solid #ffffff14;
+  content-visibility:auto;contain-intrinsic-size:auto 240px;
   transition:transform .16s ease,background .16s ease,border-color .16s ease,opacity .16s ease
 }
 .creator-card.is-offline{opacity:.72}
@@ -350,7 +351,6 @@ body,.shell,.stage,.video{background:#000}
 .status-pill,.streams-pill,.plat-badge{
   display:inline-flex;align-items:center;gap:5px;height:23px;padding:0 6px 0 8px;border-radius:7px;border:none;
   font-size:10.5px;line-height:1;font-weight:700;letter-spacing:-.025em;
-  box-shadow:0 2px 3px -1px rgba(0,0,0,.22),0 8px 18px -6px rgba(0,0,0,.48);
   white-space:nowrap;user-select:none;cursor:default
 }
 .status-pill svg,.streams-pill svg,.plat-badge svg{width:11px;height:11px;flex:none;display:block}
@@ -362,7 +362,7 @@ body,.shell,.stage,.video{background:#000}
 .plat-badge.plat-twitch.is-live{background:#6d28d9;color:#fff;transform:rotate(1.6deg)}
 .plat-badge.plat-kick.is-live{background:#15803d;color:#fff;transform:rotate(-1.6deg)}
 .plat-badge.plat-youtube.is-live{background:#dc143c;color:#fff;transform:rotate(-1.4deg)}
-.watch-play{z-index:2;width:44px;height:44px;background:var(--accent);color:var(--on-accent);box-shadow:0 8px 24px rgba(0,0,0,.55)}
+.watch-play{z-index:2;width:44px;height:44px;background:var(--accent);color:var(--on-accent)}
 .creator-footer{
   display:flex;align-items:center;gap:10px;width:100%;
   padding:10px 42px 10px 12px;min-width:0

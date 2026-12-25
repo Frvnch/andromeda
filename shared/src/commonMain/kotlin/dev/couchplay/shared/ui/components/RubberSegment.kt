@@ -504,8 +504,13 @@ fun <T> RubberSegmentControl(
                                 indication = null,
                                 role = Role.Tab,
                             ) {
-                                currentOnSelect(item.value)
-                                currentOnItemActivated?.invoke(item.value)
+                                val activated = currentOnItemActivated
+                                if (isTv && activated != null) {
+                                    activated.invoke(item.value)
+                                } else {
+                                    currentOnSelect(item.value)
+                                    activated?.invoke(item.value)
+                                }
                             }
                             .drawWithContent {
                                 val r = if (trackTint.alpha > 0f) minOf(thumbRadiusPx, size.height / 2f) else size.height / 2f

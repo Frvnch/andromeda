@@ -1,6 +1,8 @@
 package dev.couchplay.shared.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -282,37 +285,39 @@ fun FluidShelfSection(
         // drop shadows, and 1.045x scale never clip against the carousel viewport edges.
         Spacer(Modifier.height(if (isTv) 0.dp else 2.dp))
 
-        LazyRow(
-            state = listState,
-            userScrollEnabled = !useDesktopAxisLock,
-            contentPadding = PaddingValues(
-                start = horizontalPadding,
-                end = horizontalPadding,
-                top = 14.dp,
-                bottom = 14.dp,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (isTv) Modifier.focusGroup() else Modifier)
-                .then(
-                    if (isTv && onUpFromRow != null) {
-                        Modifier.onPreviewKeyEvent { ev ->
-                            if (ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
-                                onUpFromRow()
-                            } else {
-                                false
-                            }
-                        }
-                    } else {
-                        Modifier
-                    },
-                )
-                .then(
-                    if (useDesktopAxisLock) Modifier.fluidHorizontalWheelScroll(listState, axisLock) else Modifier,
+        ProvideTvPivotRowBringIntoViewSpec {
+            LazyRow(
+                state = listState,
+                userScrollEnabled = !useDesktopAxisLock,
+                contentPadding = PaddingValues(
+                    start = horizontalPadding,
+                    end = horizontalPadding,
+                    top = 14.dp,
+                    bottom = 14.dp,
                 ),
-            content = content,
-        )
+                horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isTv) Modifier.focusGroup() else Modifier)
+                    .then(
+                        if (isTv && onUpFromRow != null) {
+                            Modifier.onPreviewKeyEvent { ev ->
+                                if (ev.key == Key.DirectionUp && ev.type == KeyEventType.KeyDown) {
+                                    onUpFromRow()
+                                } else {
+                                    false
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .then(
+                        if (useDesktopAxisLock) Modifier.fluidHorizontalWheelScroll(listState, axisLock) else Modifier,
+                    ),
+                content = content,
+            )
+        }
     }
 }
 

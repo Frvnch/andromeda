@@ -22,7 +22,7 @@ class HeroGalleryTest {
         val images = listOf(art(0, 1280, 720), art(0, 1920, 1920), art(0, language = "\"en\""),
             art(1, 3840, 2160)) + (1..8).map { art(it) }
         val urls = parseHeroBackdrops("""{"backdrops":[${images.joinToString()}]}""")
-        assertEquals((1..6).map { "https://image.tmdb.org/t/p/original/$it.jpg" }, urls)
+        assertEquals((1..6).map { "https://image.tmdb.org/t/p/w1280/$it.jpg" }, urls)
     }
 
     @Test fun rotatesBeforeRepeatingAndHandlesMissingArt() {

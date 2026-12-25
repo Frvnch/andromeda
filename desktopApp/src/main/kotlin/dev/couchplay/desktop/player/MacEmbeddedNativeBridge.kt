@@ -60,6 +60,41 @@ object MacEmbeddedNativeBridge {
     @JvmStatic
     external fun nativeDetach()
 
+    @JvmStatic
+    external fun nativeRegisterLifecycleObserver(
+        awtWindow: Window,
+        callback: NativeEventCallback,
+    )
+
+    @JvmStatic
+    external fun nativeUnregisterLifecycleObserver()
+
+    fun registerLifecycleObserver(window: Window, onEvent: (String) -> Unit): Boolean {
+        if (!ensureLoaded()) return false
+        return try {
+            nativeRegisterLifecycleObserver(
+                window,
+                object : NativeEventCallback {
+                    override fun onEvent(json: String) {
+                        onEvent(json)
+                    }
+                },
+            )
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    fun unregisterLifecycleObserver() {
+        if (!loaded) return
+        try {
+            nativeUnregisterLifecycleObserver()
+        } catch (_: UnsatisfiedLinkError) {
+            // Older bundled dylib without lifecycle export
+        }
+    }
+
     fun isMacOs(): Boolean = System.getProperty("os.name").lowercase().contains("mac")
 
     @Synchronized

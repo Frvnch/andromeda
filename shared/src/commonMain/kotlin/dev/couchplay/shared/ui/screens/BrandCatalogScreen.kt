@@ -1,7 +1,9 @@
 package dev.couchplay.shared.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -52,6 +55,7 @@ import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.RequestInitialFocusEffect
 import dev.couchplay.shared.ui.components.SegmentedPillRow
 import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -94,15 +98,16 @@ fun BrandCatalogScreen(
     Box(modifier = modifier.fillMaxSize()) {
         PixelStarsBackground(intensity = 0.08f)
 
+        val horizontalPad = dev.couchplay.shared.ui.components.TvSafeSpacing.horizontalMargin(isTv, desktopDefault = 44.dp)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = if (isTv) 18.dp else 34.dp),
+                .padding(top = if (isTv) 27.dp else 34.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 44.dp + topStartInset, end = 44.dp),
+                    .padding(start = horizontalPad + topStartInset, end = horizontalPad),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -192,7 +197,7 @@ fun BrandCatalogScreen(
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(
                 color = Color(0x14FFFFFF),
-                modifier = Modifier.padding(horizontal = 44.dp),
+                modifier = Modifier.padding(horizontal = horizontalPad),
             )
             Spacer(Modifier.height(16.dp))
 
@@ -213,10 +218,13 @@ fun BrandCatalogScreen(
                     )
                 }
                 else -> {
+                    dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+                        isAtTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+                    ) {
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Adaptive(172.dp),
-                        contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 4.dp, bottom = 48.dp),
+                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 4.dp, bottom = 48.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
@@ -271,6 +279,7 @@ fun BrandCatalogScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

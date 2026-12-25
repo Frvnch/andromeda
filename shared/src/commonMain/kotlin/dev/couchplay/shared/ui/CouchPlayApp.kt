@@ -1,7 +1,12 @@
 package dev.couchplay.shared.ui
 
+import dev.couchplay.shared.ui.components.AlertToastCard
+import dev.couchplay.shared.ui.components.AlertToastVariant
 import dev.couchplay.shared.ui.components.InsetToast
+import dev.couchplay.shared.ui.components.inferAlertToastVariant
+import dev.couchplay.shared.ui.components.splitAlertToastMessage
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import dev.couchplay.shared.ui.components.InsetToastStack
@@ -88,6 +93,7 @@ import dev.couchplay.shared.ui.components.DesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.FocusTrapRegistry
 import dev.couchplay.shared.ui.components.CharacterAvatarPickerModal
 import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.LocalAppWindowActive
 import dev.couchplay.shared.ui.components.LocalCardQuickActions
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
@@ -136,7 +142,9 @@ import dev.couchplay.shared.ui.theme.CouchPlayTheme
 import coil3.compose.LocalPlatformContext
 import androidx.compose.material3.CircularProgressIndicator
 import dev.couchplay.shared.ui.components.ResilientCardImage
+import dev.couchplay.shared.ui.components.clearImageMemoryCache
 import dev.couchplay.shared.ui.components.preloadOptimizedImage
+import dev.couchplay.shared.ui.screens.clearPreparedHeroTitles
 import dev.couchplay.shared.ui.screens.prepareHeroTitle
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -152,6 +160,7 @@ fun CouchPlayApp(
         platform = if (isMacDesktop) AppPlatform.DESKTOP else AppPlatform.TV,
     ),
     focusTrapRegistry: FocusTrapRegistry = remember { FocusTrapRegistry() },
+    isWindowActive: Boolean = true,
     companionUrl: String? = null,
     liveCreatorsContent: (@Composable (settings: Boolean) -> Unit)? = null,
     creatorsFullscreen: Boolean = false,
@@ -230,8 +239,12 @@ fun CouchPlayApp(
         val frenchUi = profileState.preferences.uiLanguage == "fr"
         val watching = destination is AppDestination.Player || destination is AppDestination.Trailer
 
-        LaunchedEffect(profileState.profile.id, watching, selectedTab == NavTab.HOME, onboardingUi.active) {
-            if (!watching && !onboardingUi.active) {
+        LaunchedEffect(controller, isWindowActive) {
+            controller.setAppWindowActive(isWindowActive)
+        }
+
+        LaunchedEffect(profileState.profile.id, watching, onboardingUi.active, isWindowActive) {
+            if (!watching && !onboardingUi.active && isWindowActive) {
                 while (true) {
                     controller.refreshAppNotifications(force = true)
                     delay(60_000L)
@@ -251,7 +264,17 @@ fun CouchPlayApp(
             // Keep incoming notifications silent dot-only on Chromecast / Android TV (no unclickable corner popups).
             if (previous != null && !showProfileSwitcher && !platformConfig.isTV) {
                 released.filter { it.id !in previous && it.id !in combinedReadNotifIds }.take(3).asReversed()
-                    .forEach { toasts.add(0, InsetToast(++toastId, it.title, it.category.displayLabel(frenchUi))) }
+                    .forEach {
+                        toasts.add(
+                            0,
+                            InsetToast(
+                                id = ++toastId,
+                                title = it.category.displayLabel(frenchUi),
+                                description = it.title,
+                                variant = AlertToastVariant.INFO,
+                            ),
+                        )
+                    }
             }
             seenNotificationIds = (previous.orEmpty() + released.map { it.id }).toList().takeLast(500).toSet()
             while (toasts.size > 3) toasts.removeAt(toasts.lastIndex)
@@ -284,14 +307,22 @@ fun CouchPlayApp(
 
         LaunchedEffect(controller) {
             controller.uiToastEvents.collect { ev ->
-                toasts.add(0, InsetToast(++toastId, ev.message, ev.category, ev.durationMs))
+                val (t, d) = if (!ev.category.isNullOrBlank() && ev.description.isNullOrBlank()) {
+                    ev.category.trim() to ev.message.trim()
+                } else {
+                    splitAlertToastMessage(ev.message, ev.description)
+                }
+                val v = ev.variant ?: inferAlertToastVariant(ev.message, ev.category)
+                toasts.add(0, InsetToast(++toastId, title = t, description = d, variant = v, durationMs = ev.durationMs))
                 while (toasts.size > 3) toasts.removeAt(toasts.lastIndex)
             }
         }
 
         LaunchedEffect(statusBanner) {
             statusBanner?.let { message ->
-                toasts.add(0, InsetToast(++toastId, message))
+                val (t, d) = splitAlertToastMessage(message)
+                val v = inferAlertToastVariant(message)
+                toasts.add(0, InsetToast(++toastId, title = t, description = d, variant = v))
                 while (toasts.size > 3) toasts.removeAt(toasts.lastIndex)
                 controller.clearStatusBanner()
             }
@@ -333,6 +364,7 @@ fun CouchPlayApp(
         CompositionLocalProvider(
             LocalPlatformConfig provides platformConfig,
             LocalIsTvDevice provides isTvDevice,
+            LocalAppWindowActive provides isWindowActive,
             LocalReduceAnimations provides reduceAnimations,
             LocalTvShootingStars provides (isTvDevice && profileState.preferences.reduceAnimations != true),
             LocalFocusTrapRegistry provides focusTrapRegistry,
@@ -490,13 +522,22 @@ fun CouchPlayApp(
                                 val topEdgeHoverInteraction = remember { MutableInteractionSource() }
                                 val topEdgeHovered by topEdgeHoverInteraction.collectIsHoveredAsState()
 
+                                val browsePlatformContext = LocalPlatformContext.current
                                 var lastSelectedTab by remember { mutableStateOf(selectedTab) }
-                                LaunchedEffect(selectedTab, isTvDevice) {
+                                LaunchedEffect(selectedTab, isTvDevice, browsePlatformContext) {
                                     topNavScrollState.reset()
-                                    if (isTvDevice && lastSelectedTab != selectedTab) {
-                                        tvNavCoordinator.resetCarouselsToStart()
-                                        controller.browseViewState.resetScrollPositionsWithPrefix("tab_${lastSelectedTab.name}")
-                                        controller.browseViewState.resetScrollPositionsWithPrefix("tab_${selectedTab.name}")
+                                    if (lastSelectedTab != selectedTab) {
+                                        if (isTvDevice) {
+                                            tvNavCoordinator.resetCarouselsToStart()
+                                            controller.browseViewState.resetScrollPositionsWithPrefix("tab_${lastSelectedTab.name}")
+                                            controller.browseViewState.resetScrollPositionsWithPrefix("tab_${selectedTab.name}")
+                                            clearImageMemoryCache(browsePlatformContext, trimOnly = true)
+                                            clearPreparedHeroTitles()
+                                        } else {
+                                            // Drop off-screen decoded image surfaces when leaving a top-level tab on Desktop/macOS.
+                                            clearImageMemoryCache(browsePlatformContext)
+                                            clearPreparedHeroTitles()
+                                        }
                                     }
                                     lastSelectedTab = selectedTab
                                 }
@@ -913,12 +954,16 @@ fun CouchPlayApp(
 
                 addToListTargetItem?.let { targetItem ->
                     val modalBundle by controller.simklLibraryBundle.collectAsState()
-                    val containingIds = remember(modalBundle, targetItem) {
+                    val hiddenListIds = profileState.preferences.hiddenSimklListIds
+                    val visibleLists = remember(modalBundle.customLists, hiddenListIds) {
+                        modalBundle.customLists.filterNot { it.id in hiddenListIds }
+                    }
+                    val containingIds = remember(modalBundle, hiddenListIds, targetItem) {
                         controller.customListIdsContaining(targetItem)
                     }
                     dev.couchplay.shared.ui.components.AddToSimklListModal(
                         item = targetItem,
-                        lists = modalBundle.customLists,
+                        lists = visibleLists,
                         containingListIds = containingIds,
                         simklConnected = profileState.simkl.connected,
                         onToggleList = { listId, listName ->
@@ -966,34 +1011,17 @@ fun CouchPlayApp(
 
                 // Non-blocking IP relay fallback notice (visible even over playback launch / active player)
                 ipFallbackNotice?.let { notice ->
-                    Box(
+                    val (title, description) = remember(notice) { splitAlertToastMessage(notice) }
+                    AlertToastCard(
+                        variant = AlertToastVariant.WARNING,
+                        title = title,
+                        description = description,
+                        onClose = { controller.dismissIpFallbackNotice() },
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 24.dp, start = 24.dp, end = 24.dp)
-                            .focusProperties { canFocus = false }
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xEB0A0A0C))
-                            .border(1.dp, Color(0x99F59E0B), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 16.dp, vertical = 9.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(androidx.compose.foundation.shape.CircleShape)
-                                    .background(Color(0xFFF59E0B)),
-                            )
-                            Text(
-                                text = notice,
-                                color = Color(0xFFFDE68A),
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
+                            .padding(top = 20.dp, start = 24.dp, end = 24.dp)
+                            .widthIn(min = 280.dp, max = 440.dp),
+                    )
                 }
 
                 // Subtle non-focusable indicator when simulating TV mode on Mac Desktop (`--mode=tv` / `?mode=tv` / Cmd+Shift+T)
@@ -1078,12 +1106,14 @@ private fun DetailDestinationHost(
     val streamsLoading by controller.streamsLoading.collectAsState()
     val detailLibraryBundle by controller.simklLibraryBundle.collectAsState()
     val detailPlanToWatch by controller.simklPlanToWatch.collectAsState()
+    val detailProfileState by controller.activeProfileState.collectAsState()
+    val detailHiddenListIds = detailProfileState.preferences.hiddenSimklListIds
 
     val activeDetail = detailState ?: MediaDetail(dest.item)
     val isInWatchlist = remember(detailLibraryBundle, detailPlanToWatch, activeDetail.item) {
         controller.isItemInWatchlist(activeDetail.item)
     }
-    val isInAnyCustomList = remember(detailLibraryBundle, activeDetail.item) {
+    val isInAnyCustomList = remember(detailLibraryBundle, detailHiddenListIds, activeDetail.item) {
         controller.customListIdsContaining(activeDetail.item).isNotEmpty()
     }
     key(dest.item.canonicalKey()) {
@@ -1097,9 +1127,15 @@ private fun DetailDestinationHost(
             // presented together. Later ratings/stream updates never reopen it.
             val context = LocalPlatformContext.current
             val isTv = LocalIsTvDevice.current
+            DisposableEffect(dest.item.canonicalKey(), isTv, context) {
+                onDispose {
+                    clearImageMemoryCache(context, trimOnly = isTv)
+                    clearPreparedHeroTitles()
+                }
+            }
             val art = activeDetail.item.backdropUrl ?: activeDetail.item.posterUrl
             val logo = activeDetail.item.logoUrl
-            val backdropWidth = if (isTv) 1920 else 1280
+            val backdropWidth = dev.couchplay.shared.platform.homeBackdropWidthPx()
             var revealed by remember { mutableStateOf(false) }
             var useTextTitle by remember { mutableStateOf(false) }
             if (!revealed) {
@@ -1232,6 +1268,7 @@ private fun DetailDestinationHost(
                 returnFocusTarget = detailReturnFocusTarget,
                 onConsumeReturnFocusTarget = { controller.consumeDetailReturnFocusTarget() },
                 loadMovieBackdrops = { controller.tmdbCatalog.loadMovieDetailBackdrops(it, controller.cloudBaseUrl.value) },
+                onShowToast = { msg -> controller.showToast(msg) },
                 onBack = { controller.navigateBack() },
                 topStartInset = topStartInset,
                 modifier = Modifier.fillMaxSize(),
@@ -1316,6 +1353,8 @@ private fun BrowseTabHost(
     onOpenNotifications: () -> Unit = {},
 ) {
     val appStrings = LocalAppStrings.current
+    // Key strictly on the active tab so inactive tab view trees and image painters unmount cleanly.
+    key(tab) {
     when (tab) {
         NavTab.HOME -> {
             val homeRows by controller.homeRows.collectAsState()
@@ -1671,6 +1710,7 @@ private fun BrowseTabHost(
                 onNotifyStatus = { controller.showStatusMessage(it) },
             )
         }
+    }
     }
 }
 

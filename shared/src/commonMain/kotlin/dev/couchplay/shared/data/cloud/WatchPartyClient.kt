@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -43,9 +44,18 @@ import kotlinx.serialization.json.put
 class WatchPartyClient(
     private val http: HttpClient = createPlatformHttpClient(),
 ) {
+    @kotlin.concurrent.Volatile
+    private var wsHttpCreated = false
     private val wsHttp: HttpClient by lazy {
+        wsHttpCreated = true
         http.config {
             install(WebSockets)
+        }
+    }
+
+    fun close() {
+        if (wsHttpCreated) {
+            runCatching { wsHttp.close() }
         }
     }
 
@@ -375,6 +385,11 @@ class WatchPartyClient(
         suspend fun close() {
             listenerJob.cancel()
             runCatching { ws.close() }
+        }
+
+        fun closeNow() {
+            listenerJob.cancel()
+            runCatching { ws.cancel() }
         }
     }
 

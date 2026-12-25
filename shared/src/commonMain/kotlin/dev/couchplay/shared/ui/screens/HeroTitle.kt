@@ -74,9 +74,15 @@ internal suspend fun prepareHeroTitle(context: PlatformContext, url: String?, is
     }
 }
 
+internal fun clearPreparedHeroTitles() {
+    preparedTitles.clear()
+}
+
 private suspend fun decodeTitle(context: PlatformContext, url: String, isTv: Boolean): TitleArt? {
-    val request = buildOptimizedImageRequest(context, url, 1200, 400, isTv)
-        .newBuilder().size(1200, 400).build()
+    val targetW = 800
+    val targetH = 260
+    val request = buildOptimizedImageRequest(context, url, targetW, targetH, isTv)
+        .newBuilder().size(targetW, targetH).build()
     val image = SingletonImageLoader.get(context).execute(request).image as? BitmapImage ?: return null
     val art = withContext(Dispatchers.Default) {
         val bitmap = image.heroBitmap()
@@ -85,7 +91,7 @@ private suspend fun decodeTitle(context: PlatformContext, url: String, isTv: Boo
         visibleLogoBounds(pixels, bitmap.width, bitmap.height)?.let { TitleArt(bitmap, it) }
     } ?: return null
     preparedTitles[url] = art
-    while (preparedTitles.size > (if (isTv) 3 else 8)) preparedTitles.remove(preparedTitles.keys.first())
+    while (preparedTitles.size > (if (isTv) 3 else 4)) preparedTitles.remove(preparedTitles.keys.first())
     return art
 }
 

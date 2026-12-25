@@ -233,11 +233,15 @@ object WindowsMpvLibraryLoader {
 internal class WindowsMpvEngine(
     private val preferredAudioLang: String,
     private val preferredSubLang: String = "off",
-    private val onFirstFrame: () -> Unit,
-    private val onTick1s: (posMs: Long, durMs: Long, playing: Boolean) -> Unit,
-    private val onEnded: (durMs: Long) -> Unit,
-    private val onDurationReady: (durationMs: Long, loadGen: Int) -> Unit = { _, _ -> },
+    onFirstFrame: () -> Unit,
+    onTick1s: (posMs: Long, durMs: Long, playing: Boolean) -> Unit,
+    onEnded: (durMs: Long) -> Unit,
+    onDurationReady: (durationMs: Long, loadGen: Int) -> Unit = { _, _ -> },
 ) {
+    @Volatile private var onFirstFrameCb: (() -> Unit)? = onFirstFrame
+    @Volatile private var onTick1sCb: ((posMs: Long, durMs: Long, playing: Boolean) -> Unit)? = onTick1s
+    @Volatile private var onEndedCb: ((durMs: Long) -> Unit)? = onEnded
+    @Volatile private var onDurationReadyCb: ((durationMs: Long, loadGen: Int) -> Unit)? = onDurationReady
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
     private val disposed = AtomicBoolean(false)
@@ -345,7 +349,7 @@ internal class WindowsMpvEngine(
                 buffering = false,
                 errorMessage = "Could not acquire native video surface handle.",
             )
-            onFirstFrame()
+            onFirstFrameCb?.invoke()
             return false
         }
 
@@ -405,7 +409,7 @@ internal class WindowsMpvEngine(
                 errorMessage = WindowsMpvLibraryLoader.lastLoadError()
                     ?: "Built-in video engine (libmpv-2.dll) could not be loaded.",
             )
-            onFirstFrame()
+            onFirstFrameCb?.invoke()
             return
         }
 
@@ -421,7 +425,7 @@ internal class WindowsMpvEngine(
                     buffering = false,
                     errorMessage = "Failed to create libmpv playback context.",
                 )
-                onFirstFrame()
+                onFirstFrameCb?.invoke()
                 return
             }
 
@@ -473,8 +477,8 @@ internal class WindowsMpvEngine(
                 mpv.mpv_set_option_string(ctx, "cache-pause-initial", "yes")
                 mpv.mpv_set_option_string(ctx, "cache-pause-wait", "4")
                 mpv.mpv_set_option_string(ctx, "demuxer-readahead-secs", "10")
-                mpv.mpv_set_option_string(ctx, "demuxer-max-bytes", "64MiB")
-                mpv.mpv_set_option_string(ctx, "demuxer-max-back-bytes", "64MiB")
+                mpv.mpv_set_option_string(ctx, "demuxer-max-bytes", "32MiB")
+                mpv.mpv_set_option_string(ctx, "demuxer-max-back-bytes", "16MiB")
                 mpv.mpv_set_option_string(ctx, "speed", "1.00")
                 mpv.mpv_set_option_string(ctx, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2")
                 mpv.mpv_set_option_string(
@@ -488,8 +492,8 @@ internal class WindowsMpvEngine(
             } else {
                 // VOD Movies & TV Shows Profile (intact)
                 mpv.mpv_set_option_string(ctx, "keep-open", "yes")
-                mpv.mpv_set_option_string(ctx, "demuxer-max-bytes", "150MiB")
-                mpv.mpv_set_option_string(ctx, "demuxer-max-back-bytes", "50MiB")
+                mpv.mpv_set_option_string(ctx, "demuxer-max-bytes", "80MiB")
+                mpv.mpv_set_option_string(ctx, "demuxer-max-back-bytes", "25MiB")
                 mpv.mpv_set_option_string(ctx, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=4")
                 mpv.mpv_set_option_string(ctx, "speed", defaultSpeed.coerceIn(0.5f, 2.5f).toString())
             }
@@ -506,7 +510,7 @@ internal class WindowsMpvEngine(
                     buffering = false,
                     errorMessage = "Built-in video engine initialization failed (error $initRc).",
                 )
-                onFirstFrame()
+                onFirstFrameCb?.invoke()
                 return
             }
 
@@ -961,18 +965,28 @@ internal class WindowsMpvEngine(
      */
     fun dispose() {
         if (!disposed.compareAndSet(false, true)) return
-        pollThread?.interrupt()
+        val prevPoll = pollThread
         pollThread = null
+        prevPoll?.interrupt()
         runCatching { cmdExecutor.shutdownNow() }
+        onFirstFrameCb = null
+        onTick1sCb = null
+        onEndedCb = null
+        onDurationReadyCb = null
+        _state.value = _state.value.copy(
+            audioTracks = emptyList(),
+            subtitleTracks = emptyList(),
+            firstFrameReady = false,
+        )
 
         thread(isDaemon = true, name = "andromeda-win-mpv-dispose") {
-            // Proactively signal mpv to abort any in-flight network connect before waiting on lock
-            val quickLib = lib
-            val quickCtx = handle
-            if (quickLib != null && quickCtx != null) {
-                runCatching { quickLib.mpv_command(quickCtx, arrayOf("quit", null)) }
-            }
+            runCatching { prevPoll?.join(350L) }
             synchronized(lock) {
+                val quickLib = lib
+                val quickCtx = handle
+                if (quickLib != null && quickCtx != null) {
+                    runCatching { quickLib.mpv_command(quickCtx, arrayOf("quit", null)) }
+                }
                 destroyHandleLocked()
             }
         }
@@ -982,15 +996,21 @@ internal class WindowsMpvEngine(
         val mpv = lib
         val ctx = handle
         handle = null
+        lib = null
         isLiveProfile = false
         detectedLiveStream = false
         maxObservedLiveEdgeMs = 0L
+        lastTrackListJson = ""
+        currentUrl = ""
+        liveRecoveryTimestamps.clear()
         _state.value = _state.value.copy(
             isLiveStream = false,
             firstFrameReady = false,
             liveEdgeMs = 0L,
             behindLiveSec = 0L,
             liveSeekable = false,
+            audioTracks = emptyList(),
+            subtitleTracks = emptyList(),
         )
         if (mpv != null && ctx != null) {
             runCatching { mpv.mpv_terminate_destroy(ctx) }
@@ -1392,10 +1412,10 @@ internal class WindowsMpvEngine(
             }
         }
 
-        if (emitDurationReadyMs > 0L) onDurationReady(emitDurationReadyMs, emitDurationReadyGen)
-        if (emitFirstFrame) onFirstFrame()
-        if (shouldEmitTick) onTick1s(tickPosMs, tickDurMs, tickPlaying)
-        if (emitEndedDurMs > 0L) onEnded(emitEndedDurMs)
+        if (emitDurationReadyMs > 0L) onDurationReadyCb?.invoke(emitDurationReadyMs, emitDurationReadyGen)
+        if (emitFirstFrame) onFirstFrameCb?.invoke()
+        if (shouldEmitTick) onTick1sCb?.invoke(tickPosMs, tickDurMs, tickPlaying)
+        if (emitEndedDurMs > 0L) onEndedCb?.invoke(emitEndedDurMs)
     }
 
     private fun parseTrackList(rawJson: String): Pair<List<WindowsMpvAudioTrack>, List<WindowsMpvSubTrack>> {

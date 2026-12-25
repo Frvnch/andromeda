@@ -13,6 +13,8 @@ data class ShowProgressResolution(
     val isRewatching: Boolean = false,
     val watchedSeasonNumbers: Set<Int> = emptySet(),
     val watchedEpisodeKeys: Set<EpisodeKey> = emptySet(),
+    val isTargetUnreleased: Boolean = false,
+    val targetAirDateIso: String? = null,
 ) {
     fun primaryButtonLabel(mediaType: MediaType, isFrench: Boolean): String = when (mediaType) {
         MediaType.MOVIE -> when {
@@ -43,11 +45,141 @@ data class ShowProgressResolution(
  */
 object ShowProgressResolver {
     private val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+    private val UPCOMING_OR_AIRING_STATUSES = setOf(
+        "planned",
+        "in production",
+        "pilot",
+        "returning series",
+        "continuing",
+        "upcoming",
+    )
+    private val ENDED_STATUSES = setOf("ended", "canceled", "cancelled")
+    private val EMPTY_SEASONS_UPCOMING_STATUSES = setOf("planned", "in production", "pilot", "upcoming")
+    private val SHORT_MONTHS_EN = arrayOf(
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    )
+    private val SHORT_MONTHS_FR = arrayOf(
+        "janv.", "févr.", "mars", "avr.", "mai", "juin",
+        "juil.", "août", "sept.", "oct.", "nov.", "déc.",
+    )
+
+    fun parseIsoDate(raw: String?): String? {
+        val date = raw?.trim()?.take(10) ?: return null
+        if (date.length != 10 || !ISO_DATE_REGEX.matches(date)) return null
+        return date
+    }
+
+    fun isShowUpcomingOrAiring(
+        item: MediaItem,
+        showStatus: String? = null,
+        todayIso: String = localDateIsoToday(),
+    ): Boolean {
+        if (item.isUnreleased) return true
+        val status = showStatus?.trim()?.lowercase()
+        if (!status.isNullOrEmpty()) {
+            if (status in UPCOMING_OR_AIRING_STATUSES) return true
+            if (status in ENDED_STATUSES) return false
+        }
+        val firstAir = parseIsoDate(item.releaseDate)
+        if (firstAir != null) return firstAir > todayIso
+        val todayYear = todayIso.take(4).toIntOrNull()
+        if (item.year != null && todayYear != null && item.year < todayYear) return false
+        return true
+    }
+
+    fun isEpisodeUnreleased(
+        episode: Episode,
+        detail: MediaDetail,
+        isWatched: Boolean = false,
+        todayIso: String = localDateIsoToday(),
+    ): Boolean {
+        val airDate = parseIsoDate(episode.released)
+        if (airDate != null) return airDate > todayIso
+        if (isWatched) return false
+        val seasonHasFuture = detail.seasons
+            .firstOrNull { it.number == episode.season }
+            ?.episodes
+            ?.any { parseIsoDate(it.released)?.let { d -> d > todayIso } == true } == true
+        return seasonHasFuture || isShowUpcomingOrAiring(detail.item, detail.showStatus, todayIso)
+    }
 
     fun isEpisodeUnaired(released: String?, todayIso: String = localDateIsoToday()): Boolean {
-        val date = released?.trim()?.take(10) ?: return false
-        if (date.length != 10 || !ISO_DATE_REGEX.matches(date)) return false
+        val date = parseIsoDate(released) ?: return false
         return date > todayIso
+    }
+
+    fun daysBetweenIsoDates(fromIso: String, toIso: String): Int? {
+        val from = parseIsoDate(fromIso) ?: return null
+        val to = parseIsoDate(toIso) ?: return null
+        val fromDays = civilToEpochDay(from) ?: return null
+        val toDays = civilToEpochDay(to) ?: return null
+        return (toDays - fromDays).toInt()
+    }
+
+    private fun civilToEpochDay(isoDate: String): Long? {
+        val year = isoDate.substring(0, 4).toIntOrNull() ?: return null
+        val month = isoDate.substring(5, 7).toIntOrNull() ?: return null
+        val day = isoDate.substring(8, 10).toIntOrNull() ?: return null
+        if (month !in 1..12 || day !in 1..31) return null
+        val y = if (month <= 2) year - 1L else year.toLong()
+        val era = (if (y >= 0) y else y - 399) / 400
+        val yoe = y - era * 400
+        val mp = month + if (month > 2) -3 else 9
+        val doy = (153 * mp + 2) / 5 + day - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097 + doe - 719468
+    }
+
+    fun formatUnreleasedEpisodeBadge(
+        airDateIso: String?,
+        isFrench: Boolean,
+        todayIso: String = localDateIsoToday(),
+    ): String {
+        val date = parseIsoDate(airDateIso)
+        if (date != null) {
+            val days = daysBetweenIsoDates(todayIso, date)
+            if (days != null && days in 1..7) {
+                return if (isFrench) {
+                    if (days == 1) "Dans 1 jour" else "Dans $days jours"
+                } else {
+                    if (days == 1) "In 1 day" else "In $days days"
+                }
+            }
+            val year = date.substring(0, 4)
+            val monthIdx = (date.substring(5, 7).toIntOrNull() ?: 1) - 1
+            val day = date.substring(8, 10).toIntOrNull() ?: 1
+            return if (isFrench) {
+                val mon = SHORT_MONTHS_FR.getOrNull(monthIdx) ?: return "Sort le $date"
+                "Sort le $day $mon $year"
+            } else {
+                val mon = SHORT_MONTHS_EN.getOrNull(monthIdx) ?: return "Releases $date"
+                "Releases $mon $day, $year"
+            }
+        }
+        return if (isFrench) "Pas encore sorti • À venir" else "Not Released • TBA"
+    }
+
+    fun formatUpcomingHeroButtonLabel(
+        season: Int,
+        episode: Int,
+        airDateIso: String?,
+        isFrench: Boolean,
+    ): String {
+        val date = parseIsoDate(airDateIso)
+        if (date != null) {
+            val monthIdx = (date.substring(5, 7).toIntOrNull() ?: 1) - 1
+            val day = date.substring(8, 10).toIntOrNull() ?: 1
+            val prefix = if (season > 0 && episode > 0) "S$season E$episode • " else ""
+            return if (isFrench) {
+                val mon = SHORT_MONTHS_FR.getOrNull(monthIdx) ?: return "${prefix}Sort le $date"
+                "${prefix}Sort le $day $mon"
+            } else {
+                val mon = SHORT_MONTHS_EN.getOrNull(monthIdx) ?: return "${prefix}Releases $date"
+                "${prefix}Releases $mon $day"
+            }
+        }
+        return if (isFrench) "Bientôt • À venir" else "Coming Soon • TBA"
     }
 
     fun nextAiredRegularEpisode(
@@ -58,7 +190,10 @@ object ShowProgressResolver {
         .filter { it.number > 0 }
         .flatMap { it.episodes.asSequence() }
         .filter { it.season > 0 && it.episode > 0 }
-        .filter { EpisodeKey(it.season, it.episode) > after && !isEpisodeUnaired(it.released, todayIso) }
+        .filter {
+            EpisodeKey(it.season, it.episode) > after &&
+                !isEpisodeUnreleased(it, detail, isWatched = false, todayIso = todayIso)
+        }
         .minByOrNull { EpisodeKey(it.season, it.episode) }
 
     fun matchesProgress(progress: WatchProgress, item: MediaItem): Boolean {
@@ -146,8 +281,9 @@ object ShowProgressResolver {
         if (simklHistory?.allAiredCompleted == true) {
             for (season in regularSeasons) {
                 for (ep in season.episodes) {
-                    if (!isEpisodeUnaired(ep.released, todayIso)) {
-                        watchedKeys.add(EpisodeKey(ep.season, ep.episode))
+                    val key = EpisodeKey(ep.season, ep.episode)
+                    if (!isEpisodeUnreleased(ep, detail, isWatched = key in watchedKeys, todayIso = todayIso)) {
+                        watchedKeys.add(key)
                     }
                 }
             }
@@ -156,7 +292,10 @@ object ShowProgressResolver {
         // Fully watched seasons (100% of aired episodes in that season are watched)
         val watchedSeasonNumbers = LinkedHashSet<Int>()
         for (season in detail.seasons) {
-            val airedEps = season.episodes.filter { !isEpisodeUnaired(it.released, todayIso) }
+            val airedEps = season.episodes.filter { ep ->
+                val isEpWatched = EpisodeKey(ep.season, ep.episode) in watchedKeys
+                !isEpisodeUnreleased(ep, detail, isWatched = isEpWatched, todayIso = todayIso)
+            }
             if (airedEps.isNotEmpty() && airedEps.all { EpisodeKey(it.season, it.episode) in watchedKeys }) {
                 watchedSeasonNumbers.add(season.number)
             }
@@ -166,7 +305,10 @@ object ShowProgressResolver {
         val allRegularEps = effectiveSeasons.flatMap { s -> s.episodes.sortedBy { it.episode } }
         val airedRegularEps = regularSeasons
             .flatMap { s -> s.episodes.sortedBy { it.episode } }
-            .filter { !isEpisodeUnaired(it.released, todayIso) }
+            .filter { ep ->
+                val isEpWatched = EpisodeKey(ep.season, ep.episode) in watchedKeys
+                !isEpisodeUnreleased(ep, detail, isWatched = isEpWatched, todayIso = todayIso)
+            }
 
         val activeInProgress = matchingProgress
             .filter { wp ->
@@ -269,22 +411,86 @@ object ShowProgressResolver {
                 val anyUnwatched = candidatePool.firstOrNull { ep ->
                     EpisodeKey(ep.season, ep.episode) !in watchedKeys
                 }
-                val chosen = afterMax ?: fromSimklNext ?: anyUnwatched ?: candidatePool.first()
+                val chosenAired = afterMax ?: fromSimklNext ?: anyUnwatched
+                if (chosenAired != null) {
+                    val chosenUnreleased = isEpisodeUnreleased(
+                        chosenAired,
+                        detail,
+                        isWatched = EpisodeKey(chosenAired.season, chosenAired.episode) in watchedKeys,
+                        todayIso = todayIso,
+                    )
+                    return ShowProgressResolution(
+                        targetSeason = chosenAired.season,
+                        targetEpisode = chosenAired.episode,
+                        targetEpisodeTitle = chosenAired.title,
+                        isResume = false,
+                        resumePositionMs = 0L,
+                        activeSeasonNumber = clampSeasonNumber(chosenAired.season),
+                        isFullyWatched = isFullyWatched,
+                        watchedSeasonNumbers = watchedSeasonNumbers,
+                        watchedEpisodeKeys = watchedKeys,
+                        isTargetUnreleased = chosenUnreleased,
+                        targetAirDateIso = if (chosenUnreleased) parseIsoDate(chosenAired.released) else null,
+                    )
+                }
+
+                val afterMaxUnreleased = if (maxWatchedKey != null) {
+                    allRegularEps.firstOrNull { ep ->
+                        val k = EpisodeKey(ep.season, ep.episode)
+                        k > maxWatchedKey &&
+                            k !in watchedKeys &&
+                            isEpisodeUnreleased(ep, detail, isWatched = false, todayIso = todayIso)
+                    }
+                } else {
+                    null
+                }
+                val anyUnreleased = allRegularEps.firstOrNull { ep ->
+                    val k = EpisodeKey(ep.season, ep.episode)
+                    k !in watchedKeys &&
+                        isEpisodeUnreleased(ep, detail, isWatched = false, todayIso = todayIso)
+                }
+                val nextUnreleased = afterMaxUnreleased ?: anyUnreleased
+                if (nextUnreleased != null) {
+                    return ShowProgressResolution(
+                        targetSeason = nextUnreleased.season,
+                        targetEpisode = nextUnreleased.episode,
+                        targetEpisodeTitle = nextUnreleased.title,
+                        isResume = false,
+                        resumePositionMs = 0L,
+                        activeSeasonNumber = clampSeasonNumber(nextUnreleased.season),
+                        isFullyWatched = isFullyWatched,
+                        watchedSeasonNumbers = watchedSeasonNumbers,
+                        watchedEpisodeKeys = watchedKeys,
+                        isTargetUnreleased = true,
+                        targetAirDateIso = parseIsoDate(nextUnreleased.released),
+                    )
+                }
+
+                val fallbackEp = candidatePool.first()
+                val fallbackUnreleased = isEpisodeUnreleased(
+                    fallbackEp,
+                    detail,
+                    isWatched = EpisodeKey(fallbackEp.season, fallbackEp.episode) in watchedKeys,
+                    todayIso = todayIso,
+                )
                 return ShowProgressResolution(
-                    targetSeason = chosen.season,
-                    targetEpisode = chosen.episode,
-                    targetEpisodeTitle = chosen.title,
+                    targetSeason = fallbackEp.season,
+                    targetEpisode = fallbackEp.episode,
+                    targetEpisodeTitle = fallbackEp.title,
                     isResume = false,
                     resumePositionMs = 0L,
-                    activeSeasonNumber = clampSeasonNumber(chosen.season),
+                    activeSeasonNumber = clampSeasonNumber(fallbackEp.season),
                     isFullyWatched = isFullyWatched,
                     watchedSeasonNumbers = watchedSeasonNumbers,
                     watchedEpisodeKeys = watchedKeys,
+                    isTargetUnreleased = fallbackUnreleased,
+                    targetAirDateIso = if (fallbackUnreleased) parseIsoDate(fallbackEp.released) else null,
                 )
             }
 
             // Priority 3: Never started -> Play S1 E1 (first episode of first regular season)
             val firstEp = candidatePool.first()
+            val firstUnreleased = isEpisodeUnreleased(firstEp, detail, isWatched = false, todayIso = todayIso)
             return ShowProgressResolution(
                 targetSeason = firstEp.season,
                 targetEpisode = firstEp.episode,
@@ -295,8 +501,14 @@ object ShowProgressResolver {
                 isFullyWatched = isFullyWatched,
                 watchedSeasonNumbers = watchedSeasonNumbers,
                 watchedEpisodeKeys = watchedKeys,
+                isTargetUnreleased = firstUnreleased,
+                targetAirDateIso = if (firstUnreleased) parseIsoDate(firstEp.released) else null,
             )
         }
+
+        val emptySeasonsUpcoming = item.isUnreleased ||
+            parseIsoDate(item.releaseDate)?.let { it > todayIso } == true ||
+            detail.showStatus?.trim()?.lowercase() in EMPTY_SEASONS_UPCOMING_STATUSES
 
         // Seasons not loaded yet: use Simkl next_to_watch or last+1 if available
         if (simklHistory != null && simklHistory.nextSeason > 0 && simklHistory.nextEpisode > 0) {
@@ -310,6 +522,8 @@ object ShowProgressResolver {
                 isFullyWatched = isFullyWatched,
                 watchedSeasonNumbers = watchedSeasonNumbers,
                 watchedEpisodeKeys = watchedKeys,
+                isTargetUnreleased = emptySeasonsUpcoming,
+                targetAirDateIso = if (emptySeasonsUpcoming) parseIsoDate(item.releaseDate) else null,
             )
         }
         if (maxWatchedKey != null) {
@@ -323,6 +537,8 @@ object ShowProgressResolver {
                 isFullyWatched = isFullyWatched,
                 watchedSeasonNumbers = watchedSeasonNumbers,
                 watchedEpisodeKeys = watchedKeys,
+                isTargetUnreleased = emptySeasonsUpcoming,
+                targetAirDateIso = if (emptySeasonsUpcoming) parseIsoDate(item.releaseDate) else null,
             )
         }
 
@@ -336,6 +552,8 @@ object ShowProgressResolver {
             isFullyWatched = isFullyWatched,
             watchedSeasonNumbers = watchedSeasonNumbers,
             watchedEpisodeKeys = watchedKeys,
+            isTargetUnreleased = emptySeasonsUpcoming,
+            targetAirDateIso = if (emptySeasonsUpcoming) parseIsoDate(item.releaseDate) else null,
         )
     }
 }

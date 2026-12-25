@@ -283,7 +283,7 @@ class TmdbCatalogProvider(
 
     // Cache resolved TMDB /3/search/keyword IDs so numeric IDs are NEVER guessed or hardcoded
     private val keywordCacheMutex = Mutex()
-    private val resolvedKeywordIdCache = HashMap<String, Int?>()
+    private val resolvedKeywordIdCache = LinkedHashMap<String, Int?>()
     private val docPoolCacheMutex = Mutex()
     private var cachedCinemetaDocPool: Pair<Long, List<MediaItem>>? = null
     private data class CursorPagedPool(
@@ -304,24 +304,48 @@ class TmdbCatalogProvider(
         val castMembers: List<CastMember> = emptyList(),
         val collection: MovieCollectionInfo? = null,
         val similarItems: List<MediaItem> = emptyList(),
+        val showStatus: String? = null,
+        val firstAirDate: String? = null,
     )
 
     private val brandLogoCacheMutex = Mutex()
     private val brandLogoUrlCache = HashMap<String, String>()
     private val brandFallbackCacheMutex = Mutex()
-    private val brandFallbackCatalogCache = HashMap<String, Pair<Long, List<MediaItem>>>()
+    private val brandFallbackCatalogCache = LinkedHashMap<String, Pair<Long, List<MediaItem>>>()
     private val quebecFallbackCacheMutex = Mutex()
-    private val quebecFallbackCache = HashMap<String, CursorPagedPool>()
+    private val quebecFallbackCache = LinkedHashMap<String, CursorPagedPool>()
     private val detailExtrasCacheMutex = Mutex()
-    private val detailExtrasCache = HashMap<String, DetailExtrasResult>()
+    private val detailExtrasCache = LinkedHashMap<String, DetailExtrasResult>()
     private val movieDetailBackdropCacheMutex = Mutex()
-    private val movieDetailBackdropCache = HashMap<String, List<String>>()
+    private val movieDetailBackdropCache = LinkedHashMap<String, List<String>>()
     private val collectionCacheMutex = Mutex()
-    private val collectionCache = HashMap<String, MovieCollectionInfo>()
+    private val collectionCache = LinkedHashMap<String, MovieCollectionInfo>()
     private val personCacheMutex = Mutex()
-    private val personFilmographyCache = HashMap<String, PersonFilmography>()
+    private val personFilmographyCache = LinkedHashMap<String, PersonFilmography>()
     private val expectedRuntimeCacheMutex = Mutex()
-    private val expectedRuntimeCache = HashMap<String, Int>()
+    private val expectedRuntimeCache = LinkedHashMap<String, Int>()
+
+    private fun <K, V> putBounded(map: LinkedHashMap<K, V>, key: K, value: V, maxSize: Int) {
+        if (map.containsKey(key)) {
+            map.remove(key)
+        } else {
+            while (map.size >= maxSize) {
+                val oldest = map.keys.firstOrNull() ?: break
+                map.remove(oldest)
+            }
+        }
+        map[key] = value
+    }
+
+    suspend fun trimReloadableCaches() {
+        docPoolCacheMutex.withLock { cachedCinemetaDocPool = null }
+        brandFallbackCacheMutex.withLock { brandFallbackCatalogCache.clear() }
+        quebecFallbackCacheMutex.withLock { quebecFallbackCache.clear() }
+        detailExtrasCacheMutex.withLock { detailExtrasCache.clear() }
+        movieDetailBackdropCacheMutex.withLock { movieDetailBackdropCache.clear() }
+        collectionCacheMutex.withLock { collectionCache.clear() }
+        personCacheMutex.withLock { personFilmographyCache.clear() }
+    }
 
     suspend fun clearLanguageCaches() {
         brandFallbackCacheMutex.withLock { brandFallbackCatalogCache.clear() }
@@ -873,7 +897,7 @@ class TmdbCatalogProvider(
                     if (!resp.status.isSuccess()) null else parseTmdbKeywordSearchId(resp.bodyAsText(), clean)
                 }.getOrNull()
                 keywordCacheMutex.withLock {
-                    resolvedKeywordIdCache[cacheKey] = id
+                    putBounded(resolvedKeywordIdCache, cacheKey, id, 64)
                 }
                 id
             }
@@ -1176,7 +1200,7 @@ class TmdbCatalogProvider(
                 if (response.status.isSuccess()) {
                     val parsed = parseMovieDetailBackdrops(response.bodyAsText(), primary)
                     movieDetailBackdropCacheMutex.withLock {
-                        movieDetailBackdropCache[cacheKey] = parsed
+                        putBounded(movieDetailBackdropCache, cacheKey, parsed, 24)
                     }
                     parsed
                 } else {
@@ -1460,7 +1484,7 @@ class TmdbCatalogProvider(
 
             if (loaded.isNotEmpty()) {
                 brandFallbackCacheMutex.withLock {
-                    brandFallbackCatalogCache[cacheKey] = currentTimeMillis() to loaded
+                    putBounded(brandFallbackCatalogCache, cacheKey, currentTimeMillis() to loaded, 12)
                 }
             }
             loaded
@@ -2279,7 +2303,7 @@ class TmdbCatalogProvider(
                                 name = colName,
                                 parts = overlayImdbRatings(base, parts),
                             )
-                            collectionCacheMutex.withLock { collectionCache[colCacheKey] = builtCol }
+                            collectionCacheMutex.withLock { putBounded(collectionCache, colCacheKey, builtCol, 16) }
                             builtCol
                         } else {
                             null
@@ -2320,14 +2344,20 @@ class TmdbCatalogProvider(
             detailObj["runtime"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
         }
 
+        val showStatus = detailObj["status"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val firstAirDate = (if (item.type == MediaType.SERIES) detailObj["first_air_date"] else detailObj["release_date"])
+            ?.jsonPrimitive?.contentOrNull?.trim()?.take(10)?.takeIf { it.length == 10 }
+
         val result = DetailExtrasResult(
             tmdbId = tmdbId,
             runtimeMinutes = runtimeMinutes,
             castMembers = castMembers,
             collection = collectionInfo,
             similarItems = ratedSimilar,
+            showStatus = showStatus,
+            firstAirDate = firstAirDate,
         )
-        detailExtrasCacheMutex.withLock { detailExtrasCache[cacheKey] = result }
+        detailExtrasCacheMutex.withLock { putBounded(detailExtrasCache, cacheKey, result, 24) }
         result
     }
 
@@ -2376,7 +2406,7 @@ class TmdbCatalogProvider(
                     val obj = fetchTmdbJsonObject("$base/v1/tmdb/movie/$tmdbId?language=en-US")
                     val mins = obj?.get("runtime")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
                     if (mins != null) {
-                        expectedRuntimeCacheMutex.withLock { expectedRuntimeCache[mKey] = mins }
+                        expectedRuntimeCacheMutex.withLock { putBounded(expectedRuntimeCache, mKey, mins, 64) }
                         return@withContext mins * 60
                     }
                 } else {
@@ -2390,7 +2420,7 @@ class TmdbCatalogProvider(
                         )
                         val epMins = epObj?.get("runtime")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
                         if (epMins != null) {
-                            expectedRuntimeCacheMutex.withLock { expectedRuntimeCache[epKey] = epMins }
+                            expectedRuntimeCacheMutex.withLock { putBounded(expectedRuntimeCache, epKey, epMins, 64) }
                             return@withContext epMins * 60
                         }
                     }
@@ -2406,7 +2436,7 @@ class TmdbCatalogProvider(
                         ?: showObj?.get("last_episode_to_air")?.jsonObject
                             ?.get("runtime")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
                     if (showMins != null) {
-                        expectedRuntimeCacheMutex.withLock { expectedRuntimeCache[showKey] = showMins }
+                        expectedRuntimeCacheMutex.withLock { putBounded(expectedRuntimeCache, showKey, showMins, 64) }
                         return@withContext showMins * 60
                     }
                 }
@@ -2515,7 +2545,7 @@ class TmdbCatalogProvider(
             movies = movies,
             series = series,
         )
-        personCacheMutex.withLock { personFilmographyCache[cacheKey] = result }
+        personCacheMutex.withLock { putBounded(personFilmographyCache, cacheKey, result, 16) }
         result
     }
 
@@ -3233,7 +3263,7 @@ class TmdbCatalogProvider(
                 hasNextPage = hasNext,
             )
             quebecFallbackCacheMutex.withLock {
-                quebecFallbackCache[cacheKey] = pool
+                putBounded(quebecFallbackCache, cacheKey, pool, 12)
             }
             if (batchItems.isEmpty() && !hasNext) break
         }
@@ -3743,7 +3773,7 @@ class TmdbCatalogProvider(
             title = title,
             year = year,
             rating = voteAvg,
-            posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
+            posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" },
             backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
             overview = overview,
             genres = genres,
@@ -4396,7 +4426,7 @@ internal fun parseHeroBackdrops(body: String): List<String> {
         if (!path.startsWith("/") || !path.endsWith(".jpg")) return@mapNotNull null
         // This Brand New Day source frame itself cuts off the actor above the nose.
         if (path == "/qeQJx07rK2xm8SD2sJxFKhE7gs0.jpg") return@mapNotNull null
-        "https://image.tmdb.org/t/p/original$path"
+        "https://image.tmdb.org/t/p/w1280$path"
     }.distinct().take(6).toList()
 }
 
@@ -4419,6 +4449,7 @@ internal fun parseMovieDetailBackdrops(body: String, primaryBackdropUrl: String?
     val out = ArrayList<String>(8)
     val seenPathKeys = HashSet<String>()
     val cleanPrimary = primaryBackdropUrl?.trim()?.takeIf { it.isNotBlank() }
+        ?.let { dev.couchplay.shared.model.TmdbImageUrls.capBackdropUrl(it) }
     if (cleanPrimary != null) {
         out.add(cleanPrimary)
         extractTmdbFilePathKey(cleanPrimary)?.let { seenPathKeys.add(it) }

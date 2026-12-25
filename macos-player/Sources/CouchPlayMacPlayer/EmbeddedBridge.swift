@@ -107,6 +107,10 @@ final class TrailerRootView: NSView, WKNavigationDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        cleanup()
+    }
+
     @objc private func onBack() { onClose() }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -319,6 +323,7 @@ final class EmbeddedHostController {
             activeVm = nil
         }
         if let cv = activeCinemaView {
+            cv.cleanup()
             cv.removeFromSuperview()
             activeCinemaView = nil
         }
@@ -410,7 +415,122 @@ final class EmbeddedHostController {
     }
 }
 
+// MARK: - macOS Occlusion, Minimize, Active & Memory Pressure Monitor
+
+final class MacLifecycleMonitor {
+    static let shared = MacLifecycleMonitor()
+
+    private weak var observedWindow: NSWindow?
+    private var observers: [NSObjectProtocol] = []
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
+    private var callback: AndromedaEventCallback?
+
+    func register(windowLayerPtr: UnsafeMutableRawPointer?, callback: AndromedaEventCallback?) {
+        DispatchQueue.main.async {
+            self.unregisterInternal()
+            self.callback = callback
+            var win: NSWindow?
+            if let raw = windowLayerPtr {
+                let layer = Unmanaged<CALayer>.fromOpaque(raw).takeRetainedValue()
+                win = NSApp.windows.first { w in
+                    guard let cv = w.contentView else { return false }
+                    return cv.layer === layer || cv.layer?.sublayers?.contains(where: { $0 === layer }) == true
+                }
+            }
+            if win == nil {
+                win = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible })
+            }
+            self.observedWindow = win
+
+            let nc = NotificationCenter.default
+            var lastActive = true
+            let emitActive: () -> Void = { [weak self] in
+                guard let self else { return }
+                let visible = self.observedWindow.map {
+                    $0.occlusionState.contains(.visible) && !$0.isMiniaturized
+                } ?? true
+                let active = NSApp.isActive && visible
+                if active != lastActive {
+                    lastActive = active
+                    self.fire("{\"type\":\"windowActive\",\"active\":\(active ? "true" : "false")}")
+                }
+            }
+
+            if let win {
+                self.observers.append(
+                    nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: win, queue: .main) { _ in
+                        emitActive()
+                    }
+                )
+                self.observers.append(
+                    nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: win, queue: .main) { _ in
+                        emitActive()
+                    }
+                )
+                self.observers.append(
+                    nc.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: win, queue: .main) { _ in
+                        emitActive()
+                    }
+                )
+            }
+            self.observers.append(
+                nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+                    emitActive()
+                }
+            )
+            self.observers.append(
+                nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                    emitActive()
+                }
+            )
+
+            let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+            pressure.setEventHandler { [weak self] in
+                CinemaRootView.clearPortraitCache()
+                self?.fire("{\"type\":\"memoryPressure\"}")
+            }
+            pressure.resume()
+            self.memoryPressureSource = pressure
+        }
+    }
+
+    func unregister() {
+        DispatchQueue.main.async {
+            self.unregisterInternal()
+        }
+    }
+
+    private func unregisterInternal() {
+        for obs in observers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        observers.removeAll()
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
+        observedWindow = nil
+        callback = nil
+    }
+
+    private func fire(_ json: String) {
+        guard let cb = callback else { return }
+        json.withCString { ptr in cb(ptr) }
+    }
+}
+
 // MARK: - C ABI Exports for JNI / JAWT Shim
+
+@_cdecl("andromeda_register_lifecycle_observer")
+public func andromeda_register_lifecycle_observer(
+    _ windowLayerPtr: UnsafeMutableRawPointer?,
+    _ callback: AndromedaEventCallback?
+) {
+    MacLifecycleMonitor.shared.register(windowLayerPtr: windowLayerPtr, callback: callback)
+}
+
+@_cdecl("andromeda_unregister_lifecycle_observer")
+public func andromeda_unregister_lifecycle_observer() {
+    MacLifecycleMonitor.shared.unregister()
+}
 
 @_cdecl("andromeda_attach_player")
 public func andromeda_attach_player(

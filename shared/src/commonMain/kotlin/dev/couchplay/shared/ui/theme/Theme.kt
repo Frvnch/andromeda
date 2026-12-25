@@ -208,7 +208,7 @@ object CouchColors {
     val FocusWhite = Color(0xFFFFFFFF)
     val TextPrimary = Color(0xFFF5F5F7)
     val TextSecondary = Color(0xA8F5F5F7)
-    val TextMuted = Color(0x66F5F5F7)
+    val TextMuted = Color(0x8CF5F5F7)
 
     // Semantic accents (primary UI accent is driven dynamically by LocalAndromedaAccent)
     val AccentStarlight = Color(0xFFF5C518)

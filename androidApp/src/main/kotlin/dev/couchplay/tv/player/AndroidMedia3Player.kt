@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -65,7 +66,10 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VideoLibrary
 import dev.couchplay.shared.data.sources.StreamMetadataParser
+import dev.couchplay.shared.ui.components.AlertToastCard
+import dev.couchplay.shared.ui.components.AlertToastVariant
 import dev.couchplay.shared.ui.components.parseHexColor
+import dev.couchplay.shared.ui.components.splitAlertToastMessage
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -115,6 +119,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem as Media3Item
@@ -156,6 +163,7 @@ import dev.couchplay.shared.model.SubtitleStyleConfig
 import dev.couchplay.shared.model.SubtitleTrackOption
 import dev.couchplay.shared.platform.ResilientDohDns
 import dev.couchplay.shared.platform.formatTimeMs
+import dev.couchplay.shared.platform.trimAndroidTvImageMemory
 import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.AutoPlayNextOverlay
 import dev.couchplay.shared.ui.components.FocusTrappedOverlay
@@ -323,6 +331,8 @@ fun AndroidMedia3Player(
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
+    val lifecycleOwner = LocalLifecycleOwner.current
     val strings = LocalAppStrings.current
     val reduceAnimations = LocalReduceAnimations.current
     val scope = rememberCoroutineScope()
@@ -507,7 +517,7 @@ fun AndroidMedia3Player(
     // - VOD keeps the exact Chromecast HD-tuned buffer profile intact.
     val exoPlayer = remember(initialIsLive) {
         val dsFactory = OkHttpDataSource.Factory(okHttp)
-        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+        val mediaSourceFactory = DefaultMediaSourceFactory(appContext)
             .setDataSourceFactory(dsFactory)
             .setLiveTargetOffsetMs(LIVE_SAFE_OFFSET_MS)
             .setLiveMinOffsetMs(LIVE_MIN_OFFSET_MS)
@@ -516,7 +526,7 @@ fun AndroidMedia3Player(
             .setLiveMaxSpeed(LIVE_MAX_PLAYBACK_SPEED)
         // EXTENSION_RENDERER_MODE_ON: uses platform hardware decoders/passthrough first and automatically
         // falls back to bundled FFmpeg audio decoder for AC3, E-AC-3, DTS, DTS-HD, TrueHD, MLP.
-        val renderersFactory = DefaultRenderersFactory(context)
+        val renderersFactory = DefaultRenderersFactory(appContext)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
         val loadControl = if (initialIsLive) {
@@ -533,7 +543,7 @@ fun AndroidMedia3Player(
                     /* backBufferDurationMs = */ 60_000,
                     /* retainBackBufferFromKeyframe = */ true,
                 )
-                .setTargetBufferBytes(32 * 1024 * 1024)
+                .setTargetBufferBytes(24 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
@@ -545,7 +555,7 @@ fun AndroidMedia3Player(
                     /* bufferForPlaybackMs = */ 2_000,
                     /* bufferForPlaybackAfterRebufferMs = */ 4_000,
                 )
-                .setTargetBufferBytes(32 * 1024 * 1024)
+                .setTargetBufferBytes(24 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
         }
@@ -560,7 +570,7 @@ fun AndroidMedia3Player(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        ExoPlayer.Builder(context, renderersFactory)
+        ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setLivePlaybackSpeedControl(liveSpeedControl)
@@ -1204,9 +1214,37 @@ fun AndroidMedia3Player(
                 loadedSaveProgressRef.get()(pos, dur, latestStream.url)
             }
             loadedEpisodeKeyRef.set(null)
+            cueDelayJob?.cancel()
+            cueDelayJob = null
+            currentHeadersRef.set(emptyMap())
+            playerViewRef?.player = null
+            playerViewRef = null
             exoPlayer.removeListener(listener)
+            runCatching { exoPlayer.clearVideoSurface() }
+            runCatching { exoPlayer.stop() }
+            runCatching { exoPlayer.clearMediaItems() }
             exoPlayer.release()
+            runCatching { okHttp.dispatcher.cancelAll() }
+            runCatching { okHttp.connectionPool.evictAll() }
+            runCatching { okHttp.dispatcher.executorService.shutdown() }
+            trimAndroidTvImageMemory(appContext, trimAll = false)
         }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                val pos = exoPlayer.currentPosition
+                val dur = exoPlayer.duration
+                if (!latestIsLive && !rejectedCurrentStreamRef.get() && dur > 0L && loadedEpisodeKeyRef.get() == latestActiveEpisodeKey) {
+                    loadedSaveProgressRef.get()(pos, dur, latestStream.url)
+                }
+                exoPlayer.pause()
+                isPlaying = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(watchPartyRemoteCommands, exoPlayer) {
@@ -1481,9 +1519,9 @@ fun AndroidMedia3Player(
         )
     }
 
-    DisposableEffect(context, exoPlayer) {
+    DisposableEffect(appContext, exoPlayer) {
         val session = runCatching {
-            MediaSession(context, "AndromedaTvPlayer").apply {
+            MediaSession(appContext, "AndromedaTvPlayer").apply {
                 setCallback(
                     object : MediaSession.Callback() {
                         override fun onPlay() {
@@ -1592,17 +1630,17 @@ fun AndroidMedia3Player(
         val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         val noisyRegistered = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED)
+                appContext.registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
-                context.registerReceiver(noisyReceiver, noisyFilter)
+                appContext.registerReceiver(noisyReceiver, noisyFilter)
             }
             true
         }.getOrDefault(false)
 
         onDispose {
             if (noisyRegistered) {
-                runCatching { context.unregisterReceiver(noisyReceiver) }
+                runCatching { appContext.unregisterReceiver(noisyReceiver) }
             }
             mediaSessionRef.value = null
             session?.let { s ->
@@ -1913,6 +1951,7 @@ fun AndroidMedia3Player(
                     keepScreenOn = true
                     isFocusable = false
                     isFocusableInTouchMode = false
+                    forceHasOverlappingRendering(false)
                     subtitleView?.let { applySubtitleStyle(it, playerSettings.subtitleStyle) }
                     playerViewRef = this
                 }
@@ -1923,6 +1962,11 @@ fun AndroidMedia3Player(
                 pv.subtitleView?.visibility = if (watchPartySession?.isHost == false)
                     android.view.View.INVISIBLE else android.view.View.VISIBLE
                 pv.subtitleView?.let { applySubtitleStyle(it, playerSettings.subtitleStyle) }
+            },
+            onRelease = { pv ->
+                pv.player = null
+                pv.keepScreenOn = false
+                if (playerViewRef === pv) playerViewRef = null
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -2122,22 +2166,15 @@ fun AndroidMedia3Player(
                 .padding(top = 28.dp),
         ) {
             failoverToastText?.let { msg ->
-                Box(
+                val (title, description) = remember(msg) { splitAlertToastMessage(msg) }
+                AlertToastCard(
+                    variant = AlertToastVariant.WARNING,
+                    title = title,
+                    description = description,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xEB10131C))
-                        .border(1.dp, Color(0x66F5C418), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = msg,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                        .padding(horizontal = 24.dp)
+                        .widthIn(min = 260.dp, max = 460.dp),
+                )
             }
         }
 

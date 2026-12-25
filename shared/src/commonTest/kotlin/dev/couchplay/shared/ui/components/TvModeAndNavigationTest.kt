@@ -399,8 +399,12 @@ class TvModeAndNavigationTest {
         )
         for (width in listOf(1920, 3840)) {
             assertEquals(
-                "https://image.tmdb.org/t/p/original/abc.jpg",
+                "https://image.tmdb.org/t/p/w1280/abc.jpg",
                 optimizeTmdbUrlForTv("https://image.tmdb.org/t/p/w1280/abc.jpg", tvWidthPx = width),
+            )
+            assertEquals(
+                "https://image.tmdb.org/t/p/w1280/abc.jpg",
+                optimizeTmdbUrlForTv("https://image.tmdb.org/t/p/original/abc.jpg", tvWidthPx = width),
             )
         }
         // Never upscales smaller CDN variants
@@ -506,6 +510,24 @@ class TvModeAndNavigationTest {
                 "BringIntoView must reach a fixed point in 1 step (container=$containerSize, card=$cardSize, start=$startOffset, settled=$settledOffset)",
             )
         }
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    @Test
+    fun topLockedTvBringIntoViewSpecPreventsHeroShiftAtTopAndScrollsOffscreenRows() {
+        val atTopSpec = TopLockedTvBringIntoViewSpec(isAtTop = { true }, lockAllVisible = { false })
+        // Hero Play/Trailer/Details button near the bottom of a 765px viewport must NOT shift vertically
+        assertEquals(0f, atTopSpec.calculateScrollDistance(offset = 693f, size = 44f, containerSize = 765f))
+        assertEquals(0f, atTopSpec.calculateScrollDistance(offset = 0f, size = 44f, containerSize = 765f))
+
+        // Lower row extending past containerSize must still scroll cleanly into view
+        val offscreenDelta = atTopSpec.calculateScrollDistance(offset = 765f, size = 200f, containerSize = 765f)
+        assertTrue(offscreenDelta > 0f, "Offscreen row below fold must scroll into view, got $offscreenDelta")
+
+        // When hero row explicitly holds focus, lockAllVisible suppresses any vertical shift
+        val heroLockedSpec = TopLockedTvBringIntoViewSpec(isAtTop = { false }, lockAllVisible = { true })
+        assertEquals(0f, heroLockedSpec.calculateScrollDistance(offset = 693f, size = 44f, containerSize = 765f))
+        assertEquals(0f, heroLockedSpec.calculateScrollDistance(offset = -120f, size = 200f, containerSize = 765f))
     }
 
     @Test

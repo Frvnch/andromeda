@@ -59,6 +59,14 @@ class AniListProvider(
     private val rowPageCache = HashMap<String, CachedPage>()
     private val homeRowCache = HashMap<String, Pair<Long, CatalogRow>>()
 
+    suspend fun clearCaches() {
+        cacheMutex.withLock {
+            categoryRowsCache.clear()
+            rowPageCache.clear()
+            homeRowCache.clear()
+        }
+    }
+
     data class AnimeRowSpec(
         val id: String,
         val titleEn: String,

@@ -29,6 +29,7 @@ import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.data.update.UpdateInstallPhase
 import dev.couchplay.shared.platform.AndroidFileStore
 import dev.couchplay.shared.platform.AndroidSecureStore
+import dev.couchplay.shared.platform.clearAndroidTvImageOkHttpIdleConnections
 import dev.couchplay.shared.platform.configureAndroidTvImageLoader
 import dev.couchplay.shared.platform.trimAndroidTvImageMemory
 import dev.couchplay.shared.ui.CouchPlayApp
@@ -51,6 +52,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var controller: CouchPlayController
     private lateinit var companionServer: TvCompanionServer
     private lateinit var androidUpdater: AndroidAppUpdater
+    private lateinit var liveMetadataProvider: LiveCreatorsMetadataProvider
+    private lateinit var liveAuthStore: TvProviderAuthStore
+    private lateinit var liveDeviceAuthClient: TvProviderDeviceAuthClient
+    private lateinit var liveFollowingProvider: TvFollowingFeedProvider
+    private var isWindowActive by mutableStateOf(true)
     private var wasBackgrounded: Boolean = false
 
     private fun detectAndroidPlatform(): PlatformConfig {
@@ -158,6 +164,10 @@ class MainActivity : ComponentActivity() {
             simklManager = controller.simklManager,
             onSourcesOrSettingsChanged = { controller.onCompanionStateChanged() },
         )
+        liveMetadataProvider = LiveCreatorsMetadataProvider()
+        liveAuthStore = TvProviderAuthStore(applicationContext)
+        liveDeviceAuthClient = TvProviderDeviceAuthClient(liveAuthStore)
+        liveFollowingProvider = TvFollowingFeedProvider(applicationContext, liveAuthStore)
         val platformConfig = detectAndroidPlatform()
 
         setContent {
@@ -175,10 +185,6 @@ class MainActivity : ComponentActivity() {
                 val currentDestination by controller.destination.collectAsState()
                 val focusTrapRegistry = remember { FocusTrapRegistry() }
                 var companionUrl by remember { mutableStateOf<String?>(null) }
-                val liveMetadataProvider = remember { LiveCreatorsMetadataProvider() }
-                val liveAuthStore = remember { TvProviderAuthStore(applicationContext) }
-                val liveDeviceAuthClient = remember(liveAuthStore) { TvProviderDeviceAuthClient(liveAuthStore) }
-                val liveFollowingProvider = remember(liveAuthStore) { TvFollowingFeedProvider(applicationContext, liveAuthStore) }
                 var creatorsFullscreen by remember { mutableStateOf(false) }
                 val needsTranslucentVideoWindow = creatorsFullscreen ||
                     currentDestination is dev.couchplay.shared.ui.AppDestination.Trailer
@@ -215,6 +221,7 @@ class MainActivity : ComponentActivity() {
                     isMacDesktop = false,
                     platformConfig = platformConfig,
                     focusTrapRegistry = focusTrapRegistry,
+                    isWindowActive = isWindowActive,
                     companionUrl = companionUrl,
                     creatorsFullscreen = creatorsFullscreen,
                     liveCreatorsContent = { isSettings ->
@@ -344,6 +351,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        isWindowActive = true
         if (wasBackgrounded) {
             wasBackgrounded = false
             if (::controller.isInitialized) {
@@ -354,6 +362,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        isWindowActive = false
         wasBackgrounded = true
     }
 
@@ -378,8 +387,15 @@ class MainActivity : ComponentActivity() {
                 level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
                 trimAndroidTvImageMemory(this, trimAll = true)
+                clearAndroidTvImageOkHttpIdleConnections()
+                if (::controller.isInitialized) {
+                    controller.trimReloadableCachesOnMemoryPressure()
+                }
+                if (::liveFollowingProvider.isInitialized) {
+                    liveFollowingProvider.trimMemory(clearFollows = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                }
             }
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
                 trimAndroidTvImageMemory(this, trimAll = false)
             }
         }
@@ -392,6 +408,8 @@ class MainActivity : ComponentActivity() {
         ApkInstallResultReceiver.setFallbackInstaller(null)
         ApkInstallResultReceiver.setCallback(null)
         if (::companionServer.isInitialized) companionServer.stop()
+        if (::liveFollowingProvider.isInitialized) liveFollowingProvider.close()
+        if (::liveMetadataProvider.isInitialized) liveMetadataProvider.close()
         if (::controller.isInitialized) controller.dispose()
     }
 }

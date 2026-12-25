@@ -1,6 +1,8 @@
 package dev.couchplay.shared.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,12 +19,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +51,7 @@ import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.TvIconCircleButton
+import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 
@@ -112,7 +117,12 @@ fun PersonScreen(
             activeItems.chunked(columns)
         }
 
+        val personListState = rememberLazyListState()
+        dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+            isAtTop = { personListState.firstVisibleItemIndex == 0 && personListState.firstVisibleItemScrollOffset == 0 },
+        ) {
         LazyColumn(
+            state = personListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = horizontalPad,
@@ -309,6 +319,7 @@ fun PersonScreen(
                 }
             }
         }
+        }
 
         // Top-left floating circular Back button
         TvIconCircleButton(
@@ -385,8 +396,8 @@ private fun PersonPosterCard(
                     ResilientCardImage(
                         url = poster,
                         contentDescription = item.title,
-                        tvWidthPx = 280,
-                        tvHeightPx = 420,
+                        tvWidthPx = 342,
+                        tvHeightPx = 513,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )

@@ -378,4 +378,162 @@ class TvAndGlobalFeaturesTest {
         assertEquals("EN", langsVostfr.badgeLabel)
         assertFalse(langsVostfr.hasFrench)
     }
+
+    @Test
+    fun unreleasedEpisodeDetectionHandlesNullTbaStatusesAndUnstartedShows() {
+        val today = "2026-10-09"
+        val futureEp = Episode("s1e1", 1, 1, "Pilot", released = "2026-10-14")
+        val pastEp = Episode("s1e1_past", 1, 1, "Pilot", released = "2025-05-01")
+        val tbaEp = Episode("s1e2_tba", 1, 2, "TBA", released = null)
+        val blankTbaEp = Episode("s1e3_tba", 1, 3, "TBA Blank", released = "   ")
+
+        val plannedDetail = MediaDetail(
+            item = MediaItem("tmdb:100", "src_tmdb", MediaType.SERIES, "Upcoming Show", releaseDate = null),
+            seasons = listOf(Season(1, "Season 1", listOf(tbaEp, blankTbaEp))),
+            showStatus = "Planned",
+        )
+        assertTrue(ShowProgressResolver.isEpisodeUnreleased(futureEp, plannedDetail, isWatched = false, todayIso = today))
+        assertFalse(ShowProgressResolver.isEpisodeUnreleased(pastEp, plannedDetail, isWatched = false, todayIso = today))
+        assertTrue(ShowProgressResolver.isEpisodeUnreleased(tbaEp, plannedDetail, isWatched = false, todayIso = today))
+        assertTrue(ShowProgressResolver.isEpisodeUnreleased(blankTbaEp, plannedDetail, isWatched = false, todayIso = today))
+        assertFalse(ShowProgressResolver.isEpisodeUnreleased(tbaEp, plannedDetail, isWatched = true, todayIso = today))
+
+        for (status in listOf("Planned", "In Production", "Pilot", "Returning Series")) {
+            val d = plannedDetail.copy(showStatus = status)
+            assertTrue(
+                ShowProgressResolver.isEpisodeUnreleased(tbaEp, d, isWatched = false, todayIso = today),
+                "TBA episode should be unreleased for status=$status",
+            )
+        }
+
+        val nullFirstAirDetail = MediaDetail(
+            item = MediaItem("tmdb:101", "src_tmdb", MediaType.SERIES, "Mystery Show", releaseDate = null, year = null),
+            seasons = listOf(Season(1, "Season 1", listOf(tbaEp))),
+            showStatus = null,
+        )
+        assertTrue(ShowProgressResolver.isEpisodeUnreleased(tbaEp, nullFirstAirDetail, isWatched = false, todayIso = today))
+
+        val endedDetail = MediaDetail(
+            item = MediaItem("tmdb:102", "src_tmdb", MediaType.SERIES, "Old Show", releaseDate = "2018-01-01", year = 2018),
+            seasons = listOf(Season(1, "Season 1", listOf(tbaEp))),
+            showStatus = "Ended",
+        )
+        assertFalse(ShowProgressResolver.isEpisodeUnreleased(tbaEp, endedDetail, isWatched = false, todayIso = today))
+
+        // Unstarted upcoming TBA show must resolve target as unreleased
+        val unstartedRes = ShowProgressResolver.resolve(plannedDetail, emptyList(), WatchedIndex.EMPTY, todayIso = today)
+        assertTrue(unstartedRes.isTargetUnreleased)
+        assertEquals(1, unstartedRes.targetSeason)
+        assertEquals(2, unstartedRes.targetEpisode)
+        assertEquals(null, unstartedRes.targetAirDateIso)
+
+        // Started show whose next unwatched episode is future/unreleased must resolve target as unreleased
+        val partialDetail = MediaDetail(
+            item = MediaItem("tmdb:103", "src_tmdb", MediaType.SERIES, "Airing Show", releaseDate = "2026-09-01", year = 2026),
+            seasons = listOf(Season(1, "Season 1", listOf(pastEp, Episode("s1e2", 1, 2, "Next", released = "2026-10-14")))),
+            showStatus = "Returning Series",
+        )
+        val watchedEp1 = listOf(
+            WatchProgress("tmdb:103", MediaType.SERIES, "Airing Show", season = 1, episode = 1, positionMs = 1000, durationMs = 1000, completed = true),
+        )
+        val partialRes = ShowProgressResolver.resolve(partialDetail, watchedEp1, WatchedIndex.EMPTY, todayIso = today)
+        assertTrue(partialRes.isTargetUnreleased)
+        assertEquals(1, partialRes.targetSeason)
+        assertEquals(2, partialRes.targetEpisode)
+        assertEquals("2026-10-14", partialRes.targetAirDateIso)
+
+        // EN / FR badge and hero button formatting
+        assertEquals("In 5 days", ShowProgressResolver.formatUnreleasedEpisodeBadge("2026-10-14", isFrench = false, todayIso = today))
+        assertEquals("Dans 5 jours", ShowProgressResolver.formatUnreleasedEpisodeBadge("2026-10-14", isFrench = true, todayIso = today))
+        assertEquals("In 1 day", ShowProgressResolver.formatUnreleasedEpisodeBadge("2026-10-10", isFrench = false, todayIso = today))
+        assertEquals("Dans 1 jour", ShowProgressResolver.formatUnreleasedEpisodeBadge("2026-10-10", isFrench = true, todayIso = today))
+        assertEquals("Releases Oct 24, 2026", ShowProgressResolver.formatUnreleasedEpisodeBadge("2026-10-24", isFrench = false, todayIso = today))
+        assertEquals("Sort le 24 oct. 2026", ShowProgressResolver.formatUnreleasedEpisodeBadge("2026-10-24", isFrench = true, todayIso = today))
+        assertEquals("Not Released • TBA", ShowProgressResolver.formatUnreleasedEpisodeBadge(null, isFrench = false, todayIso = today))
+        assertEquals("Pas encore sorti • À venir", ShowProgressResolver.formatUnreleasedEpisodeBadge(null, isFrench = true, todayIso = today))
+
+        assertEquals("S1 E1 • Releases Oct 14", ShowProgressResolver.formatUpcomingHeroButtonLabel(1, 1, "2026-10-14", isFrench = false))
+        assertEquals("S1 E1 • Sort le 14 oct.", ShowProgressResolver.formatUpcomingHeroButtonLabel(1, 1, "2026-10-14", isFrench = true))
+        assertEquals("Coming Soon • TBA", ShowProgressResolver.formatUpcomingHeroButtonLabel(1, 1, null, isFrench = false))
+        assertEquals("Bientôt • À venir", ShowProgressResolver.formatUpcomingHeroButtonLabel(1, 1, null, isFrench = true))
+    }
+
+    @Test
+    fun alertToastSplittingAndVariantInferenceCoverEnAndFrNotifications() {
+        val ipSplit = dev.couchplay.shared.ui.components.splitAlertToastMessage(
+            "IP protection unavailable right now — connected directly",
+        )
+        assertEquals("IP protection unavailable right now" to "Connected directly", ipSplit)
+
+        val wlSplit = dev.couchplay.shared.ui.components.splitAlertToastMessage(
+            "Added to Watchlist · The Expanse",
+        )
+        assertEquals("Added to Watchlist" to "The Expanse", wlSplit)
+
+        val explicitSplit = dev.couchplay.shared.ui.components.splitAlertToastMessage(
+            "Title here",
+            explicitDescription = "Details here",
+        )
+        assertEquals("Title here" to "Details here", explicitSplit)
+
+        val plainSplit = dev.couchplay.shared.ui.components.splitAlertToastMessage("List hidden")
+        assertEquals("List hidden" to null, plainSplit)
+
+        val simklSyncedEn = dev.couchplay.shared.ui.components.splitAlertToastMessage(
+            "Synced Simkl (1 watching · 2 release alerts)",
+        )
+        assertEquals("Synced Simkl" to "1 watching · 2 release alerts", simklSyncedEn)
+
+        val simklSyncedFr = dev.couchplay.shared.ui.components.splitAlertToastMessage(
+            "Simkl synchronisé (1 en cours · 2 alertes de sorties)",
+        )
+        assertEquals("Simkl synchronisé" to "1 en cours · 2 alertes de sorties", simklSyncedFr)
+
+        val parenNoMidSplit = dev.couchplay.shared.ui.components.splitAlertToastMessage(
+            "Marked \"Invasion\" as watched (synced to Simkl)",
+        )
+        assertEquals("Marked \"Invasion\" as watched (synced to Simkl)" to null, parenNoMidSplit)
+
+        // Variant inference EN & FR
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.WARNING,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("IP protection unavailable right now — connected directly"),
+        )
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.WARNING,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("Protection IP indisponible — connexion directe"),
+        )
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.WARNING,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("This episode hasn't released yet"),
+        )
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.WARNING,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("Cet épisode n'est pas encore sorti"),
+        )
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.SUCCESS,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("Added to Watchlist · The Expanse"),
+        )
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.SUCCESS,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("Ajouté à la liste à voir · The Expanse"),
+        )
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.INFO,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("Removed from Watchlist · The Expanse"),
+        )
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.INFO,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("Retiré de « Favorites »"),
+        )
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.ERROR,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("Could not update Simkl list."),
+        )
+        assertEquals(
+            dev.couchplay.shared.ui.components.AlertToastVariant.ERROR,
+            dev.couchplay.shared.ui.components.inferAlertToastVariant("Échec vérification TorBox : invalid key"),
+        )
+    }
 }

@@ -65,6 +65,20 @@ class TvFollowingFeedProvider(
 
     fun snapshot(): List<LiveChannel> = cachedFollows.value
 
+    fun trimMemory(clearFollows: Boolean = false) {
+        runCatching { http.connectionPool.evictAll() }
+        if (clearFollows) {
+            cachedFollows.value = emptyList()
+            lastRefreshMs = 0L
+        }
+    }
+
+    fun close() {
+        runCatching { http.dispatcher.cancelAll() }
+        runCatching { http.connectionPool.evictAll() }
+        runCatching { http.dispatcher.executorService.shutdown() }
+    }
+
     suspend fun refreshLiveFollows(force: Boolean = false): List<LiveChannel> {
         val now = System.currentTimeMillis()
         if (!force && lastRefreshMs > 0L && (now - lastRefreshMs) < CACHE_TTL_MS) {
@@ -397,28 +411,33 @@ class TvFollowingFeedProvider(
         return withTimeoutOrNull(18_000L) {
             suspendCancellableCoroutine { cont ->
                 var wv: WebView? = null
+                var pollRunnable: Runnable? = null
                 var finished = false
+                fun teardownWebView() {
+                    pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                    pollRunnable = null
+                    runCatching {
+                        wv?.let { view ->
+                            view.webViewClient = WebViewClient()
+                            view.stopLoading()
+                            view.loadUrl("about:blank")
+                            view.clearHistory()
+                            view.onPause()
+                            view.removeAllViews()
+                            view.destroy()
+                        }
+                    }
+                    wv = null
+                }
                 fun finish(items: List<LiveChannel>) {
                     if (finished) return
                     finished = true
-                    mainHandler.post {
-                        runCatching {
-                            wv?.stopLoading()
-                            wv?.destroy()
-                        }
-                        wv = null
-                    }
+                    mainHandler.post { teardownWebView() }
                     if (cont.isActive) cont.resume(items)
                 }
 
                 cont.invokeOnCancellation {
-                    mainHandler.post {
-                        runCatching {
-                            wv?.stopLoading()
-                            wv?.destroy()
-                        }
-                        wv = null
-                    }
+                    mainHandler.post { teardownWebView() }
                 }
 
                 mainHandler.post {
@@ -482,11 +501,16 @@ class TvFollowingFeedProvider(
                                             if (attempts >= 8) {
                                                 finish(if (links != null) parseScrapedLinks(platform, links) else emptyList())
                                             } else {
-                                                mainHandler.postDelayed(::pollDom, 1100L)
+                                                pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                                                val nextPoll = Runnable { pollDom() }
+                                                pollRunnable = nextPoll
+                                                mainHandler.postDelayed(nextPoll, 1100L)
                                             }
                                         }
                                     }
-                                    mainHandler.postDelayed(::pollDom, 1600L)
+                                    val initialPoll = Runnable { pollDom() }
+                                    pollRunnable = initialPoll
+                                    mainHandler.postDelayed(initialPoll, 1600L)
                                 }
                             }
                             layout(0, 0, 1280, 900)

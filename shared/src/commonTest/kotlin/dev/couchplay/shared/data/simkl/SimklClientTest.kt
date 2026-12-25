@@ -986,6 +986,58 @@ class SimklClientTest {
     }
 
     @Test
+    fun buildsWholeShowHistoryPayloadUsingTmdbFallbackIdsWhenSimklIdMissing() {
+        val invasion = SimklCandidate(
+            simklId = 0L,
+            isShow = true,
+            title = "Invasion",
+            year = 2021,
+            season = 0,
+            episode = 0,
+            tmdbId = "96777",
+        )
+        val parsed = Json.parseToJsonElement(
+            client.buildHistoryPayloadJson(invasion, "2026-12-25T12:00:00Z"),
+        ).jsonObject
+        val show = parsed["shows"]!!.jsonArray[0].jsonObject
+        assertEquals("Invasion", show["title"]!!.jsonPrimitive.content)
+        assertEquals(2021, show["year"]!!.jsonPrimitive.content.toInt())
+        val ids = show["ids"]!!.jsonObject
+        assertFalse(ids.containsKey("simkl"))
+        assertEquals("96777", ids["tmdb"]!!.jsonPrimitive.content)
+        assertEquals("2026-12-25T12:00:00Z", show["watched_at"]!!.jsonPrimitive.content)
+        assertFalse(show.containsKey("seasons"))
+        assertEquals("tv:tmdb:96777", invasion.dedupeKey())
+    }
+
+    @Test
+    fun resolveCandidateUsesTmdbIdWithoutNetworkPreSearch() = kotlinx.coroutines.test.runTest {
+        val item = dev.couchplay.shared.model.MediaItem(
+            id = "tmdb:96777",
+            sourceId = "src_tmdb",
+            type = dev.couchplay.shared.model.MediaType.SERIES,
+            title = "Invasion",
+            year = 2021,
+            tmdbId = "96777",
+        )
+        val cand = client.resolveCandidate(
+            clientId = "",
+            accessToken = "",
+            item = item,
+            season = 0,
+            episode = 0,
+            episodeTitle = "",
+            watchingCache = emptyList(),
+        )
+        assertNotNull(cand)
+        assertEquals(0L, cand.simklId)
+        assertEquals("96777", cand.tmdbId)
+        assertEquals("Invasion", cand.title)
+        assertEquals(2021, cand.year)
+        assertTrue(cand.isShow)
+    }
+
+    @Test
     fun buildsBatchHistoryPayloadWithMoviesWholeShowsAndEpisodes() {
         val payload = client.buildBatchHistoryPayloadJson(
             movies = listOf(

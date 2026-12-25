@@ -277,6 +277,34 @@ final class MpvOpenGLLayer: CAOpenGLLayer {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        teardownRenderContext()
+    }
+
+    override func releaseCGLContext(_ ctx: CGLContextObj) {
+        lock.lock()
+        let matchesOwned = (ownedCglCtx == ctx)
+        let rc = matchesOwned ? renderCtx : nil
+        let curApi = matchesOwned ? api : nil
+        if matchesOwned {
+            renderCtx = nil
+            mpvHandle = nil
+            ownedCglCtx = nil
+            api = nil
+        }
+        lock.unlock()
+
+        if let curApi, let rc {
+            curApi.renderContextSetUpdateCallback(rc, nil, nil)
+            CGLLockContext(ctx)
+            CGLSetCurrentContext(ctx)
+            curApi.renderContextFree(rc)
+            CGLSetCurrentContext(nil)
+            CGLUnlockContext(ctx)
+        }
+        super.releaseCGLContext(ctx)
+    }
+
     func bind(api: LibMpvAPI, mpv: MpvHandle) {
         lock.lock()
         self.api = api
@@ -490,7 +518,9 @@ final class MpvOpenGLLayer: CAOpenGLLayer {
             loggedFirstFrame = true
             mpvDiagLog("first CAOpenGLLayer draw fbo=\(fboId) size=\(w)x\(h) status=\(renderSt)")
         }
+        // Only dispatch the first-frame callback once rather than hopping to main on every video frame.
         let frameCb = onFrameRendered
+        onFrameRendered = nil
         lock.unlock()
 
         if let cb = frameCb {
@@ -501,11 +531,17 @@ final class MpvOpenGLLayer: CAOpenGLLayer {
     func teardownRenderContext() {
         lock.lock()
         shuttingDown = true
+        drawQueued = false
+        pendingRenderInit = false
         let rc = renderCtx
         let ctx = ownedCglCtx
         let curApi = api
         renderCtx = nil
         mpvHandle = nil
+        ownedCglCtx = nil
+        api = nil
+        onRenderContextReady = nil
+        onFrameRendered = nil
         lock.unlock()
 
         if let curApi, let rc {
@@ -657,6 +693,10 @@ final class MpvEngine {
     init?() {
         guard let api = LibMpvAPI.shared else { return nil }
         self.api = api
+    }
+
+    deinit {
+        destroy()
     }
 
     func attachAndStart(
@@ -1519,17 +1559,32 @@ final class MpvEngine {
         mpv = nil
         let layer = glLayer
         glLayer = nil
+        pendingUrlToLoad = nil
+        loadedUrl = ""
+        liveRecoveryTimestamps.removeAll()
+        onFileLoaded = nil
+        onTimePosChanged = nil
+        onDurationChanged = nil
+        onLiveMetricsChanged = nil
+        onPauseChanged = nil
+        onCaptionChanged = nil
+        onBufferingChanged = nil
+        onTracksUpdated = nil
+        onVideoDimensions = nil
+        onPlaybackEnded = nil
+        onPlaybackError = nil
         stateLock.unlock()
 
         // 1. Always free mpv_render_context BEFORE mpv_terminate_destroy (libmpv lifecycle requirement!)
         layer?.teardownRenderContext()
 
-        // 2. Detach wakeup callback and keep `self` alive until mpv_terminate_destroy joins all mpv threads
+        // 2. Detach wakeup callback and serialize mpv_terminate_destroy onto eventQueue so drainEvents()
+        //    is guaranteed completely finished before libmpv tears down its handle.
         if let handle {
             api.setWakeupCallback(handle, nil, nil)
             let apiRef = self.api
             let keepAlive = self
-            DispatchQueue.global(qos: .utility).async {
+            eventQueue.async {
                 apiRef.terminateDestroy(handle)
                 _ = keepAlive
             }

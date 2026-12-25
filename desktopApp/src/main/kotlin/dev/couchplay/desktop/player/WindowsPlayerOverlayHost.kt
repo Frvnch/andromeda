@@ -42,10 +42,11 @@ internal class WindowsPlayerOverlayHost(
     private val hostWindow: Window,
     private val fullscreenController: WindowsFullscreenController,
     compositionLocalContext: CompositionLocalContext,
-    private val anchorProvider: () -> Component?,
+    anchorProvider: () -> Component?,
     onPreviewKeyEvent: (ComposeKeyEvent) -> Boolean,
     content: @Composable () -> Unit,
 ) {
+    private var anchorProviderRef: (() -> Component?)? = anchorProvider
     private var dialog: ComposeDialog? = null
     private var attachedCanvas: Canvas? = null
     private var canvasListener: ComponentAdapter? = null
@@ -221,6 +222,7 @@ internal class WindowsPlayerOverlayHost(
     fun dispose() {
         if (disposed) return
         disposed = true
+        anchorProviderRef = null
         onEdt {
             runCatching { hostWindow.removeComponentListener(hostComponentListener) }
             runCatching { hostWindow.removeWindowListener(hostWindowListener) }
@@ -231,6 +233,7 @@ internal class WindowsPlayerOverlayHost(
             if (overlay != null) {
                 runCatching { overlay.cursor = Cursor.getDefaultCursor() }
                 runCatching { overlay.isVisible = false }
+                runCatching { overlay.setContent {} }
                 runCatching { overlay.dispose() }
             }
         }
@@ -247,7 +250,7 @@ internal class WindowsPlayerOverlayHost(
     }
 
     private fun resolveAnchorComponent(): Component? {
-        val provided = anchorProvider()
+        val provided = anchorProviderRef?.invoke()
         if (provided != null && provided.isShowing && provided.width > 0 && provided.height > 0) {
             return provided
         }

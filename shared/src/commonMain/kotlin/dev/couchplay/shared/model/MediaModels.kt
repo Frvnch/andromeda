@@ -1,5 +1,6 @@
 package dev.couchplay.shared.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,7 @@ enum class SourceCapability {
     SUBTITLES,
 }
 
+@Immutable
 @Serializable
 data class MediaItem(
     val id: String,
@@ -172,6 +174,7 @@ internal fun MediaItem.isFutureUnreleased(todayIso: String): Boolean {
 internal fun isFutureUnreleasedTestBridge(item: MediaItem, todayIso: String): Boolean =
     item.isFutureUnreleased(todayIso)
 
+@Immutable
 @Serializable
 data class Episode(
     val id: String,
@@ -226,6 +229,7 @@ data class MultiSourceRatings(
         imdbScore != null || rtCritics != null || rtAudience != null || metacriticScore != null
 }
 
+@Immutable
 @Serializable
 data class CastMember(
     val id: Int,
@@ -267,6 +271,7 @@ data class MediaDetail(
     val castMembers: List<CastMember> = emptyList(),
     val collection: MovieCollectionInfo? = null,
     val similarItems: List<MediaItem> = emptyList(),
+    val showStatus: String? = null,
 )
 
 @Serializable
@@ -355,6 +360,7 @@ data class StreamServerGroup(
     }
 }
 
+@Immutable
 @Serializable
 data class CatalogRow(
     val id: String,
@@ -364,6 +370,7 @@ data class CatalogRow(
     val mediaType: MediaType? = null,
 )
 
+@Immutable
 @Serializable
 data class EpisodeKey(
     val season: Int,

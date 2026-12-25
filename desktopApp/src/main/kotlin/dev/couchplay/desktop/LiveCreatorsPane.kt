@@ -51,6 +51,7 @@ internal class LiveCreatorsPane private constructor(private val executable: File
     private fun stopNative() = synchronized(frames) {
         nativePlayer?.stop()
         nativePlayer = null
+        video = null
         viewport = Rectangle()
     }
 
@@ -97,6 +98,10 @@ internal class LiveCreatorsPane private constructor(private val executable: File
     private var progress = 0.0
     private var startProgress = 0.0
     private var started = 0L
+    private val idleShutdownTimer = javax.swing.Timer(10_000) {
+        if (!active) close()
+    }.apply { isRepeats = false }
+
     private val slide = javax.swing.Timer(15) {
         val t = ((System.nanoTime() - started) / 190_000_000.0).coerceIn(0.0, 1.0)
         val distance = (if (shown) 1.0 else 0.0) - startProgress
@@ -281,6 +286,7 @@ internal class LiveCreatorsPane private constructor(private val executable: File
     }
 
     fun showPage(settings: Boolean, prefs: UserPreferences, onFullscreen: (Boolean) -> Unit) {
+        idleShutdownTimer.stop()
         fullscreen = onFullscreen
         active = true
         if (process?.isAlive != true) {
@@ -403,16 +409,31 @@ internal class LiveCreatorsPane private constructor(private val executable: File
 
     fun leave() {
         active = false
+        slide.stop()
         stopNative()
         inCinema = false
         controls(0,0,0,0)
         send("page hidden")
         fullscreen(false)
         synchronized(frames) { backgroundFrame = null; video = null }
+        if (isWindows && process?.isAlive == true) {
+            idleShutdownTimer.restart()
+        }
+    }
+
+    fun closeIfInactive() {
+        if (!active) {
+            idleShutdownTimer.stop()
+            close()
+        }
     }
 
     fun close() {
+        idleShutdownTimer.stop()
+        slide.stop()
         stopNative()
+        fullscreen = {}
+        synchronized(frames) { backgroundFrame = null; video = null }
         val child = process ?: return
         process = null
         synchronized(sendLock) {
@@ -503,7 +524,11 @@ internal class LiveCreatorsPane private constructor(private val executable: File
                     val length = w*h*4
                     if (bytes.size < length) bytes = ByteArray(length)
                     input.readFully(bytes,0,length)
-                    if (!active) continue
+                    if (!active) {
+                        spare = null
+                        if (bytes.size > 65536) bytes = ByteArray(0)
+                        continue
+                    }
                     val pixels = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
                     if (layer == 3) {
                         synchronized(frames) {

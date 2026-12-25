@@ -685,7 +685,17 @@ final class CinemaRootView: NSView {
     private let castStripHeader = NSTextField(labelWithString: "")
     private let castStripRow = NSStackView()
     private var renderedCastSignature: String = ""
-    private static let castPortraitCache = NSCache<NSString, NSImage>()
+    private var imageTasks: [URLSessionDataTask] = []
+    private static let castPortraitCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 12 * 1024 * 1024
+        return cache
+    }()
+
+    static func clearPortraitCache() {
+        castPortraitCache.removeAllObjects()
+    }
 
     private var popoverClickHandlers: [() -> Void] = []
 
@@ -700,6 +710,24 @@ final class CinemaRootView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        cleanup()
+    }
+
+    func cleanup() {
+        cubeLoader.stopAnimating()
+        for task in imageTasks {
+            task.cancel()
+        }
+        imageTasks.removeAll()
+        popoverClickHandlers.removeAll()
+        videoHost.mpvLayer?.teardownRenderContext()
+        videoHost.playerLayer?.player = nil
+        autoPlayThumbView.image = nil
+        loadedAutoPlayThumbUrl = ""
+        CinemaRootView.castPortraitCache.removeAllObjects()
+    }
 
     private func applyFrameCornerMask() {
         let radius: CGFloat = vm.isFullscreen ? 0 : 12
@@ -1794,15 +1822,17 @@ final class CinemaRootView: NSView {
                     if let cached = CinemaRootView.castPortraitCache.object(forKey: key) {
                         autoPlayThumbView.image = cached
                     } else {
-                        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+                        let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
                             guard let data, let img = NSImage(data: data) else { return }
-                            CinemaRootView.castPortraitCache.setObject(img, forKey: key)
+                            CinemaRootView.castPortraitCache.setObject(img, forKey: key, cost: data.count)
                             DispatchQueue.main.async {
                                 if self?.loadedAutoPlayThumbUrl == thumbStr {
                                     self?.autoPlayThumbView.image = img
                                 }
                             }
-                        }.resume()
+                        }
+                        imageTasks.append(task)
+                        task.resume()
                     }
                 }
             } else {
@@ -1861,14 +1891,16 @@ final class CinemaRootView: NSView {
                     imgView.image = cached
                     initial.isHidden = true
                 } else {
-                    URLSession.shared.dataTask(with: url) { data, _, _ in
+                    let task = URLSession.shared.dataTask(with: url) { [weak imgView, weak initial] data, _, _ in
                         guard let data, let image = NSImage(data: data) else { return }
-                        CinemaRootView.castPortraitCache.setObject(image, forKey: cacheKey)
+                        CinemaRootView.castPortraitCache.setObject(image, forKey: cacheKey, cost: data.count)
                         DispatchQueue.main.async {
-                            imgView.image = image
-                            initial.isHidden = true
+                            imgView?.image = image
+                            initial?.isHidden = true
                         }
-                    }.resume()
+                    }
+                    imageTasks.append(task)
+                    task.resume()
                 }
             }
 

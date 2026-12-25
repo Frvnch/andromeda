@@ -1,7 +1,9 @@
 package dev.couchplay.shared.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,6 +88,7 @@ import dev.couchplay.shared.ui.components.RegisterTvTextEditBackHandler
 import dev.couchplay.shared.ui.components.SegmentedPillRow
 import dev.couchplay.shared.ui.components.isTvSelectKey
 import dev.couchplay.shared.ui.components.matteSurface
+import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -721,6 +725,9 @@ fun SearchScreen(
                                     else navCoordinator.onScrolledBelowTop?.invoke()
                                 }
                             }
+                            dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+                                isAtTop = { preListState.firstVisibleItemIndex == 0 && preListState.firstVisibleItemScrollOffset == 0 },
+                            ) {
                             LazyColumn(
                                 state = preListState,
                                 contentPadding = PaddingValues(bottom = 48.dp),
@@ -773,6 +780,7 @@ fun SearchScreen(
                                     }
                                 }
                             }
+                            }
                         }
                         else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
@@ -808,6 +816,9 @@ fun SearchScreen(
                             else navCoordinator.onScrolledBelowTop?.invoke()
                         }
                     }
+                    dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+                        isAtTop = { resGridState.firstVisibleItemIndex == 0 && resGridState.firstVisibleItemScrollOffset == 0 },
+                    ) {
                     LazyVerticalGrid(
                         state = resGridState,
                         columns = GridCells.Adaptive(248.dp),
@@ -843,6 +854,7 @@ fun SearchScreen(
                                 },
                             )
                         }
+                    }
                     }
                 }
             }

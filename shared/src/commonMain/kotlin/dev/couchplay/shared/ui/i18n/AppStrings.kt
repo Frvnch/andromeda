@@ -386,6 +386,7 @@ interface AppStrings {
     val serversBtn: String
     val watchTrailerBtn: String
     val checkServersBtn: String
+    val episodeNotReleasedToast: String
     val mediaTypeMovie: String
     val mediaTypeTvShow: String
     val badgeUnreleased: String
@@ -1251,6 +1252,7 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val serversBtn = "Servers"
     override val watchTrailerBtn = "Watch Trailer"
     override val checkServersBtn = "Check Servers"
+    override val episodeNotReleasedToast = "This episode hasn't released yet"
     override val mediaTypeMovie = "Movie"
     override val mediaTypeTvShow = "TV Show"
     override val badgeUnreleased = "UNRELEASED"
@@ -2091,6 +2093,7 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val serversBtn = "Serveurs"
     override val watchTrailerBtn = "Bande-annonce"
     override val checkServersBtn = "Serveurs"
+    override val episodeNotReleasedToast = "Cet épisode n'est pas encore sorti"
     override val mediaTypeMovie = "Film"
     override val mediaTypeTvShow = "Série TV"
     override val badgeUnreleased = "À VENIR"

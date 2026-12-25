@@ -1,7 +1,9 @@
 package dev.couchplay.shared.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -693,10 +696,11 @@ fun SimklScreen(
             }
         }
 
+        val horizontalPad = dev.couchplay.shared.ui.components.TvSafeSpacing.horizontalMargin(isTv, desktopDefault = 44.dp)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 44.dp, end = 44.dp, top = if (isTv) 72.dp else 80.dp),
+                .padding(start = horizontalPad, end = horizontalPad, top = if (isTv) 80.dp else 80.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp),
         ) {
             // Top Row: Library Title (broken standalone top-right Sync button removed — use Row 3 Sync action)
@@ -1187,6 +1191,9 @@ fun SimklScreen(
                     val listsPageKey = "${pageKey}_lists"
                     val listsPendingFocusKey = rememberPendingFocusKeyFor(listsPageKey)
                     val listGridState = rememberPersistentLazyGridState(key = listsPageKey, itemCount = filteredLists.size)
+                    dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+                        isAtTop = { listGridState.firstVisibleItemIndex == 0 && listGridState.firstVisibleItemScrollOffset == 0 },
+                    ) {
                     LazyVerticalGrid(
                         state = listGridState,
                         columns = GridCells.Adaptive(248.dp),
@@ -1249,6 +1256,7 @@ fun SimklScreen(
                                 },
                             )
                         }
+                    }
                     }
                 }
                 syncStatus == SimklSyncStatus.AUTH_EXPIRED && totalLibraryCount == 0 -> {
@@ -1431,6 +1439,9 @@ fun SimklScreen(
                         gridState.scrollToItem(0, 0)
                     }
                 }
+                dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+                    isAtTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+                ) {
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(168.dp),
@@ -1504,6 +1515,7 @@ fun SimklScreen(
                             )
                         }
                     }
+                }
                 }
                 }
             }
@@ -1655,8 +1667,8 @@ private fun SimklListThumbnailCard(
                                 ResilientCardImage(
                                     url = poster,
                                     contentDescription = null,
-                                    tvWidthPx = 280,
-                                    tvHeightPx = 300,
+                                    tvWidthPx = 342,
+                                    tvHeightPx = 513,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
                                 )

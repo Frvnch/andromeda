@@ -1,8 +1,10 @@
 package dev.couchplay.shared.ui.screens
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,8 +76,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -118,7 +121,9 @@ import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.SegmentedPillRow
 import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.TvPivotBringIntoViewSpec
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
+import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -318,19 +323,20 @@ fun DiscoverScreen(
         else -> strings.discoverPillRating
     }
 
+    val horizontalPad = dev.couchplay.shared.ui.components.TvSafeSpacing.horizontalMargin(isTv, desktopDefault = 44.dp)
     Box(modifier = modifier.fillMaxSize()) {
         PixelStarsBackground(intensity = 0.08f)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = if (isTv) 72.dp else 80.dp),
+                .padding(top = if (isTv) 80.dp else 80.dp),
         ) {
             // Header row: Left title + Right All | Movies | TV Shows & Sort controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 44.dp),
+                    .padding(horizontal = horizontalPad),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom,
             ) {
@@ -441,7 +447,7 @@ fun DiscoverScreen(
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(
                 color = Color(0x14FFFFFF),
-                modifier = Modifier.padding(horizontal = 44.dp),
+                modifier = Modifier.padding(horizontal = horizontalPad),
             )
             Spacer(Modifier.height(12.dp))
 
@@ -449,7 +455,7 @@ fun DiscoverScreen(
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 44.dp)
+                    .padding(horizontal = horizontalPad)
                     .then(
                         if (isTv) {
                             Modifier.onPreviewKeyEvent { ev ->
@@ -731,10 +737,13 @@ fun DiscoverScreen(
                             gridState.scrollToItem(0, 0)
                         }
                     }
+                    dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
+                        isAtTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+                    ) {
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Adaptive(172.dp),
-                        contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 4.dp, bottom = 44.dp),
+                        contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 4.dp, bottom = 44.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
@@ -756,11 +765,24 @@ fun DiscoverScreen(
                                             color = Color.White,
                                         )
                                         val bywListState = rememberLazyListState()
+                                        dev.couchplay.shared.ui.components.ProvideTvPivotRowBringIntoViewSpec {
                                         LazyRow(
                                             state = bywListState,
                                             userScrollEnabled = !axisLock.enabled,
+                                            contentPadding = PaddingValues(horizontal = horizontalPad),
                                             horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                            modifier = Modifier.fluidHorizontalWheelScroll(bywListState, axisLock),
+                                            modifier = Modifier
+                                                .layout { measurable, constraints ->
+                                                    val padPx = horizontalPad.roundToPx()
+                                                    val fullWidth = (constraints.maxWidth + padPx * 2).coerceAtLeast(0)
+                                                    val placeable = measurable.measure(
+                                                        constraints.copy(minWidth = fullWidth, maxWidth = fullWidth),
+                                                    )
+                                                    layout(constraints.maxWidth, placeable.height) {
+                                                        placeable.placeRelative(-padPx, 0)
+                                                    }
+                                                }
+                                                .fluidHorizontalWheelScroll(bywListState, axisLock),
                                         ) {
                                             items(
                                                 items = bywItems.take(16),
@@ -773,6 +795,7 @@ fun DiscoverScreen(
                                                     modifier = Modifier.width(152.dp),
                                                 )
                                             }
+                                        }
                                         }
                                         HorizontalDivider(color = Color(0x14FFFFFF), modifier = Modifier.padding(top = 6.dp))
                                     }
@@ -827,6 +850,7 @@ fun DiscoverScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1468,8 +1492,10 @@ fun VerticalDiscoverPosterCard(
             ) {
                 val typeLabel = if (item.type == MediaType.SERIES) strings.mediaTypeTvShow else strings.mediaTypeMovie
                 if (item.isUnreleased || item.isNewSeason) {
-                    val shortDt = item.releaseDate?.let {
-                        dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(it, strings.isFrench)
+                    val shortDt = remember(item.releaseDate, strings.isFrench) {
+                        item.releaseDate?.let {
+                            dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(it, strings.isFrench)
+                        }
                     }
                     Text(
                         text = if (shortDt != null) "${strings.outOnPrefix} $shortDt" else strings.comingSoonLabel,

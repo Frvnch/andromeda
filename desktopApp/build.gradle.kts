@@ -82,6 +82,12 @@ compose.desktop {
             "-Dandromeda.version.code=$andromedaVersionCode",
             "-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua",
             "-Dapple.awt.application.name=Andromeda",
+            "-XX:+UseG1GC",
+            "-Xmx768m",
+            "-XX:MaxHeapFreeRatio=35",
+            "-XX:MinHeapFreeRatio=15",
+            "-XX:G1PeriodicGCInterval=60000",
+            "-XX:+G1PeriodicGCInvokesConcurrent",
         )
         if (andromedaUpdatePublicKey.isNotEmpty()) {
             appJvmArgs += "-Dandromeda.update.public.key=$andromedaUpdatePublicKey"

@@ -2461,7 +2461,7 @@ async function startLibrary() {
 void startLibrary();
 setInterval(syncFeeds, 300_000);
 setInterval(refreshProfiles, 90_000);
-setInterval(() => { syncPlayerTime(); if (!inactive() && !dialog.open) videoControl?.refresh?.(); }, 1000);
+setInterval(() => { if (inactive()) return; syncPlayerTime(); if (!dialog.open) videoControl?.refresh?.(); }, 1000);
 document.addEventListener('visibilitychange', refreshProfiles);
 document.addEventListener('error', event => {
   if (!event.target.matches?.('.avatar img, .stage-avatar img, .creator-art > img, .platform-pill img')) return;

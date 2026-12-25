@@ -68,6 +68,9 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import dev.couchplay.shared.ui.components.AlertToastCard
+import dev.couchplay.shared.ui.components.inferAlertToastVariant
+import dev.couchplay.shared.ui.components.splitAlertToastMessage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -127,6 +130,7 @@ import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -181,6 +185,7 @@ fun AndroidLivePlayer(
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val strings = LocalAppStrings.current
     val fr = strings.isFrench
     val accent = LocalAndromedaAccent.current
@@ -240,7 +245,7 @@ fun AndroidLivePlayer(
         }
     }
     val native = remember(playbackUrl, reloadNonce, useWeb, twitchUrl) {
-        if (useWeb || (kickChannel == null && twitchUrl == null)) null else ExoPlayer.Builder(context)
+        if (useWeb || (kickChannel == null && twitchUrl == null)) null else ExoPlayer.Builder(appContext)
             .setLoadControl(DefaultLoadControl.Builder()
                 .setBufferDurationsMs(6000, 15000, 1600, 3500).build())
             .build()
@@ -251,7 +256,7 @@ fun AndroidLivePlayer(
     }
 
     // Native chat clients (Twitch IRC, YouTube Live Chat API, Kick Pusher WebSocket — zero second WebView!)
-    val providerAuthStore = remember(context) { TvProviderAuthStore(context) }
+    val providerAuthStore = remember(appContext) { TvProviderAuthStore(appContext) }
     val twitchChatClient = remember(scope) { TwitchChatClient(scope) }
     val youtubeChatClient = remember(scope) { YouTubeChatClient(scope) }
     val kickChatClient = remember(scope) { KickChatClient(scope) }
@@ -360,38 +365,41 @@ fun AndroidLivePlayer(
                                 surfaceView,
                                 bmp,
                                 { copyResult ->
-                                    if (copyResult == PixelCopy.SUCCESS) {
+                                    if (copyResult == PixelCopy.SUCCESS && scope.isActive) {
                                         scope.launch(Dispatchers.IO) {
-                                            val saved = runCatching {
-                                                val w = bmp.width
-                                                val h = bmp.height
-                                                val stepX = (w / 16).coerceAtLeast(1)
-                                                val stepY = (h / 9).coerceAtLeast(1)
-                                                var sum = 0L
-                                                var count = 0L
-                                                var y = 0
-                                                while (y < h) {
-                                                    var x = 0
-                                                    while (x < w) {
-                                                        val px = bmp.getPixel(x, y)
-                                                        sum += AndroidColor.red(px) + AndroidColor.green(px) + AndroidColor.blue(px)
-                                                        count += 3L
-                                                        x += stepX
+                                            val saved = try {
+                                                runCatching {
+                                                    val w = bmp.width
+                                                    val h = bmp.height
+                                                    val stepX = (w / 16).coerceAtLeast(1)
+                                                    val stepY = (h / 9).coerceAtLeast(1)
+                                                    var sum = 0L
+                                                    var count = 0L
+                                                    var y = 0
+                                                    while (y < h) {
+                                                        var x = 0
+                                                        while (x < w) {
+                                                            val px = bmp.getPixel(x, y)
+                                                            sum += AndroidColor.red(px) + AndroidColor.green(px) + AndroidColor.blue(px)
+                                                            count += 3L
+                                                            x += stepX
+                                                        }
+                                                        y += stepY
                                                     }
-                                                    y += stepY
-                                                }
-                                                if (count > 0 && (sum / count) >= 10L) {
-                                                    val dest = liveCapturedThumbFile(context, session.channel.id)
-                                                    dest.parentFile?.mkdirs()
-                                                    FileOutputStream(dest).use { out ->
-                                                        bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
+                                                    if (count > 0 && (sum / count) >= 10L) {
+                                                        val dest = liveCapturedThumbFile(appContext, session.channel.id)
+                                                        dest.parentFile?.mkdirs()
+                                                        FileOutputStream(dest).use { out ->
+                                                            bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
+                                                        }
+                                                        true
+                                                    } else {
+                                                        false
                                                     }
-                                                    true
-                                                } else {
-                                                    false
-                                                }
-                                            }.getOrDefault(false)
-                                            runCatching { bmp.recycle() }
+                                                }.getOrDefault(false)
+                                            } finally {
+                                                runCatching { bmp.recycle() }
+                                            }
                                             if (saved) {
                                                 withContext(Dispatchers.Main.immediate) {
                                                     onFirstFrameCaptured()
@@ -413,7 +421,12 @@ fun AndroidLivePlayer(
         native?.addListener(listener)
         onDispose {
             captureJob?.cancel()
+            nativePlayerView?.player = null
+            nativePlayerView = null
             native?.removeListener(listener)
+            runCatching { native?.clearVideoSurface() }
+            runCatching { native?.stop() }
+            runCatching { native?.clearMediaItems() }
             native?.release()
         }
     }
@@ -820,6 +833,7 @@ fun AndroidLivePlayer(
                                 keepScreenOn = true
                                 isFocusable = false
                                 isFocusableInTouchMode = false
+                                forceHasOverlappingRendering(false)
                                 nativePlayerView = this
                             }
                         },
@@ -838,6 +852,7 @@ fun AndroidLivePlayer(
                         factory = { ctx ->
                             val container = FrameLayout(ctx).apply {
                                 setBackgroundColor(AndroidColor.TRANSPARENT)
+                                forceHasOverlappingRendering(false)
                             }
                             var customFullscreenView: View? = null
                             var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -953,9 +968,24 @@ fun AndroidLivePlayer(
                         onRelease = { container ->
                             val wv = webViewRef
                             container.removeAllViews()
-                            wv?.stopLoading()
-                            wv?.destroy()
+                            wv?.let { view ->
+                                runCatching {
+                                    view.evaluateJavascript(
+                                        "if(window.__andromedaMuteGuard){clearInterval(window.__andromedaMuteGuard);window.__andromedaMuteGuard=null;}",
+                                        null,
+                                    )
+                                }
+                                view.webChromeClient = null
+                                view.webViewClient = WebViewClient()
+                                view.stopLoading()
+                                view.loadUrl("about:blank")
+                                view.clearHistory()
+                                view.onPause()
+                                view.removeAllViews()
+                                view.destroy()
+                            }
                             webViewRef = null
+                            trimAndroidTvImageMemory(appContext, trimAll = false)
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -985,7 +1015,7 @@ fun AndroidLivePlayer(
                                     colors = listOf(Color(0xC8000000), Color.Transparent),
                                 ),
                             )
-                            .padding(horizontal = 24.dp, vertical = 16.dp),
+                            .padding(start = 48.dp, end = 48.dp, top = 27.dp, bottom = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1045,19 +1075,19 @@ fun AndroidLivePlayer(
                     }
                 }
 
-                // Transient status pill
+                // Transient status notice (AlertToast design)
                 statusNotice?.let { notice ->
-                    Box(
+                    val (title, description) = remember(notice) { splitAlertToastMessage(notice) }
+                    val variant = remember(notice) { inferAlertToastVariant(notice) }
+                    AlertToastCard(
+                        variant = variant,
+                        title = title,
+                        description = description,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 74.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xE6121217))
-                            .border(1.dp, Color(0xFF282830), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        Text(notice, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    }
+                            .padding(top = 74.dp, start = 24.dp, end = 24.dp)
+                            .widthIn(min = 240.dp, max = 420.dp),
+                    )
                 }
 
                 // Bottom Full-Width Cinema Control Bar (matches Mac & Windows .cinema-hud)
@@ -1068,7 +1098,7 @@ fun AndroidLivePlayer(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                        .padding(start = 48.dp, end = 48.dp, bottom = 27.dp),
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),

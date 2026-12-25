@@ -158,7 +158,7 @@ class StremioAddonProviderTest {
         assertEquals("The 100", items[0].title)
         assertEquals("48866", items[0].tmdbId)
         assertEquals("tt2661044", items[0].imdbId)
-        assertEquals("https://image.tmdb.org/t/p/w500/poster.jpg", items[0].posterUrl)
+        assertEquals("https://image.tmdb.org/t/p/w342/poster.jpg", items[0].posterUrl)
         assertTrue(items[0].backdropUrl?.contains("originalnull") != true)
     }
 

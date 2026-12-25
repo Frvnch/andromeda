@@ -130,6 +130,9 @@ dependencies {
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.webkit:webkit:1.12.1")
+
+    // Debug-only memory leak detection — strictly excluded from release builds
+    debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
 }
 
 tasks.matching {

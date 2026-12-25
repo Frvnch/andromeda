@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -67,6 +69,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -145,6 +148,7 @@ fun UpdatePromptModal(
         onDismissRequest = {
             when {
                 uiState.isBusy -> onCancelDownload()
+                uiState.isPreviewOnly -> onDismiss()
                 uiState.phase == UpdateInstallPhase.NEEDS_PERMISSION -> onDismiss()
                 else -> onLater()
             }
@@ -158,7 +162,11 @@ fun UpdatePromptModal(
             key = uiState.phase,
         )
 
-        val backdropColor = if (isTv) Color(0xEC000000) else Color(0xCF000000)
+        val backdropColor = if (uiState.isPreviewOnly) {
+            if (isTv) Color(0xEC000000) else Color(0xCC000000)
+        } else {
+            if (isTv) Color(0xEC000000) else Color(0xCF000000)
+        }
         val modalBg = Color(0xFF0B0B0E)
         val modalBorder = Color(0x1CFFFFFF)
 
@@ -166,16 +174,40 @@ fun UpdatePromptModal(
             modifier = Modifier
                 .fillMaxSize()
                 .background(backdropColor)
-                .clickable(enabled = !uiState.isBusy, onClick = onLater)
+                .clickable(
+                    enabled = !uiState.isBusy,
+                    onClick = if (uiState.isPreviewOnly) onDismiss else onLater,
+                )
                 .padding(
                     horizontal = if (isTv) 48.dp else 28.dp,
                     vertical = if (isTv) 18.dp else 28.dp,
                 ),
             contentAlignment = Alignment.Center,
         ) {
+            if (uiState.isPreviewOnly && activeSlide != null) {
+                OriginOnboardingUpdateDialog(
+                    slide = activeSlide,
+                    slideIndex = safeIndex,
+                    totalSlides = slides.size,
+                    preferences = preferences,
+                    isFrench = strings.isFrench,
+                    isTv = isTv,
+                    reduceAnimations = reduceAnimations,
+                    primaryActionFocus = primaryActionFocus,
+                    onPrev = { if (safeIndex > 0) currentSlideIndex = safeIndex - 1 },
+                    onNext = {
+                        if (safeIndex < slides.lastIndex) currentSlideIndex = safeIndex + 1
+                    },
+                    onSelectSlide = { idx ->
+                        currentSlideIndex = idx.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
+                    },
+                    onDismiss = onDismiss,
+                    onToggleOptIn = onToggleFeatureOptIn,
+                )
+            } else {
             Column(
                 modifier = Modifier
-                    .widthIn(min = if (uiState.isPreviewOnly) 480.dp else 400.dp, max = if (uiState.isPreviewOnly) 660.dp else 520.dp)
+                    .widthIn(min = 400.dp, max = 520.dp)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(modalBg)
@@ -199,7 +231,7 @@ fun UpdatePromptModal(
                         }
                     }
                     .padding(
-                        horizontal = if (isTv) 24.dp else 24.dp,
+                        horizontal = 24.dp,
                         vertical = if (isTv) 18.dp else 22.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 16.dp),
@@ -591,6 +623,424 @@ fun UpdatePromptModal(
                     }
                 }
             }
+            }
+        }
+    }
+}
+
+/**
+ * `@originui` Onboarding Dialog layout adapted to Andromeda's pure-OLED dark surface:
+ * - Zero outer padding (`p-0`), top inset rounded visual stage (`p-2`, `rounded-lg`)
+ * - Floating top-right close `×` button (`right-3 top-3`)
+ * - Left-aligned title & description, optional inline opt-in bar
+ * - Bottom row with step dots on the left and ghost `Skip` + primary `Next →` / `Okay` on the right
+ */
+@Composable
+private fun OriginOnboardingUpdateDialog(
+    slide: ReleaseFeatureSlide,
+    slideIndex: Int,
+    totalSlides: Int,
+    preferences: UserPreferences,
+    isFrench: Boolean,
+    isTv: Boolean,
+    reduceAnimations: Boolean,
+    primaryActionFocus: FocusRequester,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onSelectSlide: (Int) -> Unit,
+    onDismiss: () -> Unit,
+    onToggleOptIn: (featureKey: String, enabled: Boolean) -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+    val dialogShape = RoundedCornerShape(12.dp)
+    val stageShape = RoundedCornerShape(8.dp)
+    val isLastSlide = slideIndex >= (totalSlides - 1).coerceAtLeast(0)
+
+    Box(
+        modifier = Modifier
+            .widthIn(min = 420.dp, max = 480.dp)
+            .fillMaxWidth()
+            .clip(dialogShape)
+            .background(Color(0xFF0B0B0E))
+            .border(1.dp, Color(0x1CFFFFFF), dialogShape)
+            .clickable(enabled = false, onClick = {})
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && totalSlides > 1) {
+                    when (ev.key) {
+                        Key.MediaNext, Key.PageDown -> {
+                            onNext()
+                            true
+                        }
+                        Key.MediaPrevious, Key.PageUp -> {
+                            onPrev()
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            if (!isTv) {
+                                onNext()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Key.DirectionLeft -> {
+                            if (!isTv) {
+                                onPrev()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
+            .then(
+                if (isTv || totalSlides <= 1) {
+                    Modifier
+                } else {
+                    Modifier.pointerInput(slideIndex, totalSlides) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragAccum = 0f },
+                            onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
+                            onDragEnd = {
+                                if (dragAccum < -48f) onNext()
+                                else if (dragAccum > 48f) onPrev()
+                                dragAccum = 0f
+                            },
+                        )
+                    }
+                },
+            ),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Top inset preview stage (`p-2`, `rounded-lg`) keeping all 8 existing preview visuals
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(8.dp)
+                    .height(if (isTv) 176.dp else 192.dp)
+                    .clip(stageShape)
+                    .background(Color(0xFF070709))
+                    .border(0.75.dp, Color(0x14FFFFFF), stageShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                val renderStage: @Composable (ReleaseFeatureSlide) -> Unit = { target ->
+                    if (target.imageUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = target.imageUrl,
+                            contentDescription = target.localizedTitle(isFrench),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        FeatureMiniPreview(
+                            slideId = target.id,
+                            iconKey = target.icon,
+                            accent = accent.primary,
+                            onAccent = accent.onPrimary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    }
+                }
+                if (reduceAnimations) {
+                    renderStage(slide)
+                } else {
+                    AnimatedContent(
+                        targetState = slide,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
+                        label = "originUpdateStage",
+                    ) { target ->
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            renderStage(target)
+                        }
+                    }
+                }
+            }
+
+            // Content body (`px-6 pb-6 pt-3`, `space-y-6`)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                // Left-aligned header (`DialogHeader`)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = slide.localizedTitle(isFrench),
+                        style = LocalTextStyle.current.copy(
+                            fontSize = 18.sp,
+                            lineHeight = 23.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.3).sp,
+                            lineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Center,
+                                trim = LineHeightStyle.Trim.Both,
+                            ),
+                        ),
+                        color = Color.White,
+                        textAlign = TextAlign.Start,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = slide.localizedCaption(isFrench),
+                        style = LocalTextStyle.current.copy(
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        color = CouchColors.TextSecondary,
+                        textAlign = TextAlign.Start,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // Inline opt-in bar (e.g., LIVE tab & Hide my IP)
+                if (slide.hasOptIn) {
+                    val enabled = optInCurrentValue(slide.optInFeatureKey, preferences, slide.optInDefaultEnabled)
+                    val disableLabel = if (isTabToggleFeature(slide.optInFeatureKey)) {
+                        strings.updateOptInKeepHiddenBtn
+                    } else {
+                        strings.updateOptInKeepOffBtn
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF17171C))
+                            .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = slide.localizedOptInPrompt(isFrench),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FocusableSurface(
+                                onClick = { onToggleOptIn(slide.optInFeatureKey, true) },
+                                shape = RoundedCornerShape(8.dp),
+                                containerColor = if (enabled) accent.primary else Color(0xFF23232A),
+                                focusedContainerColor = accent.primary,
+                                scaleOnFocus = 1.03f,
+                                contentAlignment = Alignment.Center,
+                            ) { highlighted ->
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = if (enabled || highlighted) accent.onPrimary else CouchColors.TextSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = strings.updateOptInEnableBtn,
+                                        color = if (enabled || highlighted) accent.onPrimary else CouchColors.TextSecondary,
+                                        style = LocalTextStyle.current.copy(
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeightStyle = LineHeightStyle(
+                                                alignment = LineHeightStyle.Alignment.Center,
+                                                trim = LineHeightStyle.Trim.Both,
+                                            ),
+                                        ),
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                            FocusableSurface(
+                                onClick = { onToggleOptIn(slide.optInFeatureKey, false) },
+                                shape = RoundedCornerShape(8.dp),
+                                containerColor = if (!enabled) Color(0xFF34343D) else Color(0xFF23232A),
+                                focusedContainerColor = Color(0xFF42424E),
+                                scaleOnFocus = 1.03f,
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = if (!enabled) Color.White else CouchColors.TextSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = disableLabel,
+                                        color = if (!enabled) Color.White else CouchColors.TextSecondary,
+                                        style = LocalTextStyle.current.copy(
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeightStyle = LineHeightStyle(
+                                                alignment = LineHeightStyle.Alignment.Center,
+                                                trim = LineHeightStyle.Trim.Both,
+                                            ),
+                                        ),
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom row: Step dots left + Skip & Next/Okay right
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        repeat(totalSlides) { idx ->
+                            val active = idx == slideIndex
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (active) accent.primary else accent.primary.copy(alpha = 0.22f))
+                                    .then(
+                                        if (isTv) Modifier else Modifier.clickable { onSelectSlide(idx) },
+                                    ),
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FocusableSurface(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(8.dp),
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color(0x1EFFFFFF),
+                            scaleOnFocus = 1.03f,
+                            contentAlignment = Alignment.Center,
+                        ) { focused ->
+                            Text(
+                                text = if (isFrench) "Passer" else "Skip",
+                                color = if (focused) Color.White else CouchColors.TextSecondary,
+                                style = LocalTextStyle.current.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeightStyle = LineHeightStyle(
+                                        alignment = LineHeightStyle.Alignment.Center,
+                                        trim = LineHeightStyle.Trim.Both,
+                                    ),
+                                ),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+
+                        FocusableSurface(
+                            onClick = if (isLastSlide) onDismiss else onNext,
+                            modifier = Modifier.focusRequester(primaryActionFocus),
+                            shape = RoundedCornerShape(8.dp),
+                            containerColor = accent.primary,
+                            focusedContainerColor = accent.primary,
+                            scaleOnFocus = 1.03f,
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isLastSlide) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (isFrench) "D'accord" else "Okay",
+                                        color = accent.onPrimary,
+                                        style = LocalTextStyle.current.copy(
+                                            fontSize = 13.sp,
+                                            lineHeight = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeightStyle = LineHeightStyle(
+                                                alignment = LineHeightStyle.Alignment.Center,
+                                                trim = LineHeightStyle.Trim.Both,
+                                            ),
+                                        ),
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Text(
+                                        text = if (isFrench) "Suivant" else "Next",
+                                        color = accent.onPrimary,
+                                        style = LocalTextStyle.current.copy(
+                                            fontSize = 13.sp,
+                                            lineHeight = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeightStyle = LineHeightStyle(
+                                                alignment = LineHeightStyle.Alignment.Center,
+                                                trim = LineHeightStyle.Trim.Both,
+                                            ),
+                                        ),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = null,
+                                        tint = accent.onPrimary.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top-right floating Close button (`right-3 top-3`)
+        FocusableSurface(
+            onClick = onDismiss,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 12.dp, end = 12.dp)
+                .size(28.dp),
+            shape = RoundedCornerShape(8.dp),
+            containerColor = Color(0x9909090B),
+            focusedContainerColor = Color(0xFF2B2B33),
+            scaleOnFocus = 1.04f,
+            contentAlignment = Alignment.Center,
+        ) { focused ->
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = strings.closeBtn,
+                tint = if (focused) Color.White else Color(0xB3FFFFFF),
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }
@@ -861,8 +1311,15 @@ private fun FeatureSlideCardContent(
                                 Text(
                                     text = strings.updateOptInEnableBtn,
                                     color = if (enabled || highlighted) globalAccent.onPrimary else CouchColors.TextSecondary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = LocalTextStyle.current.copy(
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        lineHeightStyle = LineHeightStyle(
+                                            alignment = LineHeightStyle.Alignment.Center,
+                                            trim = LineHeightStyle.Trim.Both,
+                                        ),
+                                    ),
                                     textAlign = TextAlign.Center,
                                 )
                             }
@@ -889,8 +1346,15 @@ private fun FeatureSlideCardContent(
                                 Text(
                                     text = disableLabel,
                                     color = if (!enabled) Color.White else CouchColors.TextSecondary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = LocalTextStyle.current.copy(
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        lineHeightStyle = LineHeightStyle(
+                                            alignment = LineHeightStyle.Alignment.Center,
+                                            trim = LineHeightStyle.Trim.Both,
+                                        ),
+                                    ),
                                     textAlign = TextAlign.Center,
                                 )
                             }
@@ -902,9 +1366,6 @@ private fun FeatureSlideCardContent(
     }
 }
 
-/**
- * Clean, flat, zero-glow miniature Andromeda UI mockups for each What's New carousel slide.
- */
 @Composable
 private fun FeatureMiniPreview(
     slideId: String,
@@ -914,6 +1375,8 @@ private fun FeatureMiniPreview(
     modifier: Modifier = Modifier,
 ) {
     val key = when {
+        slideId.contains("optim", true) || slideId.contains("perf", true) || iconKey.equals("speed", true) -> "optimization"
+        slideId.contains("tag", true) || slideId.contains("badge", true) || iconKey.equals("tag", true) -> "tags"
         slideId.contains("live", true) || iconKey.equals("live", true) -> "live"
         slideId.contains("player", true) || iconKey.equals("movie", true) -> "player"
         slideId.contains("simkl", true) || slideId.contains("list", true) -> "lists"
@@ -923,6 +1386,160 @@ private fun FeatureMiniPreview(
     }
 
     when (key) {
+        "optimization" -> {
+            // Flat pure-OLED cross-device optimization card (macOS / Windows / Android TV)
+            Column(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(118.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0E0E12))
+                    .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(Modifier.size(6.dp).background(Color(0xFF22C55E), CircleShape))
+                        Text(
+                            text = "ALL DEVICES",
+                            color = Color.White,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        Triple("macOS", "Idle Pause", 0.90f),
+                        Triple("Windows", "RAM Trim", 0.86f),
+                        Triple("Android TV", "300ms Nav", 0.94f),
+                    ).forEachIndexed { idx, (platform, tag, fill) ->
+                        val barColor = if (idx == 2) accent else Color(0xFF22C55E)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0xFF17171C))
+                                .border(0.75.dp, Color(0x16FFFFFF), RoundedCornerShape(7.dp))
+                                .padding(horizontal = 9.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = platform,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(0x26FFFFFF)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(fill)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(barColor),
+                                )
+                            }
+                            Text(
+                                text = tag,
+                                color = CouchColors.TextSecondary,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        "tags" -> {
+            // Flat pure-OLED collage showcasing the real redesigned matte AndromedaTag pills
+            Column(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(118.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0E0E12))
+                    .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AndromedaTag(
+                        text = "LIVE",
+                        tone = AndromedaTagTone.CRIMSON,
+                        mark = AndromedaTagMark.LIVE_SIGNAL,
+                        compact = true,
+                        tilted = true,
+                    )
+                    AndromedaTag(
+                        text = "4K HDR",
+                        tone = AndromedaTagTone.VIOLET,
+                        mark = AndromedaTagMark.RESOLUTION_FRAME,
+                        compact = true,
+                        tilted = true,
+                    )
+                    AndromedaTag(
+                        text = "WATCHED",
+                        tone = AndromedaTagTone.EMERALD,
+                        mark = AndromedaTagMark.EYE,
+                        compact = true,
+                        tilted = true,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AndromedaTag(
+                        text = "NEW SEASON",
+                        tone = AndromedaTagTone.COBALT,
+                        mark = AndromedaTagMark.CALENDAR,
+                        compact = true,
+                        tilted = true,
+                    )
+                    AndromedaTag(
+                        text = "UPCOMING",
+                        tone = AndromedaTagTone.AMBER,
+                        mark = AndromedaTagMark.HOURGLASS,
+                        compact = true,
+                        tilted = true,
+                    )
+                    AndromedaTag(
+                        text = "INSTANT",
+                        tone = AndromedaTagTone.TEAL,
+                        mark = AndromedaTagMark.BOLT,
+                        compact = true,
+                        tilted = true,
+                    )
+                }
+            }
+        }
+
         "live" -> {
             // Minimal pure-black LIVE grid + chat sidebar mockup
             Row(
@@ -951,10 +1568,10 @@ private fun FeatureMiniPreview(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         listOf(
-                            Triple("Twitch", Color(0xFF9146FF), Color(0xFF22C55E)),
-                            Triple("Kick", Color(0xFF53FC18), Color(0xFF22C55E)),
-                            Triple("YouTube", Color(0xFFFF0033), Color(0xFFEF4444)),
-                        ).forEach { (platformName, dotColor, statusColor) ->
+                            "Twitch" to Color(0xFF9146FF),
+                            "Kick" to Color(0xFF53FC18),
+                            "YouTube" to Color(0xFFFF0033),
+                        ).forEach { (platformName, dotColor) ->
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -972,32 +1589,16 @@ private fun FeatureMiniPreview(
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(Color(0xFF1F1F26))
                                         .padding(horizontal = 6.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(6.dp)
-                                            .background(statusColor, CircleShape),
+                                    Text(
+                                        text = platformName,
+                                        color = Color.White,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
                                     )
-                                    Row(
-                                        modifier = Modifier.align(Alignment.Center),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .background(dotColor, CircleShape),
-                                        )
-                                        Text(
-                                            text = platformName,
-                                            color = Color.White,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 1,
-                                        )
-                                    }
                                 }
                                 Spacer(Modifier.height(5.dp))
                                 Row(

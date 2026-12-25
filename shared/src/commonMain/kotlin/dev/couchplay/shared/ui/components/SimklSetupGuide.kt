@@ -532,39 +532,26 @@ fun SimklPinAuthorizationCard(
 
         simklAuthUi.statusMessage.isNotBlank() -> {
             val isErr = simklAuthUi.isError
-            val bg = if (isErr) Color(0x1FFF453A) else Color(0x1F30D158)
-            val borderCol = if (isErr) Color(0x55FF453A) else Color(0x4430D158)
-            val fg = if (isErr) Color(0xFFFF9A94) else CouchColors.WatchedEmerald
-            Row(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(bg)
-                    .border(1.dp, borderCol, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(
-                    imageVector = if (isErr) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = simklAuthUi.statusMessage,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = fg,
-                    modifier = Modifier.weight(1f),
-                )
-                if (isErr) {
-                    TvActionButton(
-                        label = if (isFrench) "Réessayer" else "Retry",
-                        compact = true,
-                        onClick = onRegenerate,
-                    )
-                }
+            val (title, description) = remember(simklAuthUi.statusMessage) {
+                splitAlertToastMessage(simklAuthUi.statusMessage)
             }
+            AlertToastCard(
+                variant = if (isErr) AlertToastVariant.ERROR else AlertToastVariant.SUCCESS,
+                title = title,
+                description = description,
+                trailingAction = if (isErr) {
+                    {
+                        TvActionButton(
+                            label = if (isFrench) "Réessayer" else "Retry",
+                            compact = true,
+                            onClick = onRegenerate,
+                        )
+                    }
+                } else {
+                    null
+                },
+                modifier = modifier.fillMaxWidth(),
+            )
         }
     }
 }

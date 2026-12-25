@@ -154,6 +154,15 @@ class LiveCreatorsMetadataProvider(
         return out
     }
 
+    suspend fun clearCache() {
+        cacheMutex.withLock { cache.clear() }
+        snapshotCache.value = emptyMap()
+    }
+
+    fun close() {
+        runCatching { http.close() }
+    }
+
     suspend fun refreshChannels(
         channels: List<LiveChannel>,
         force: Boolean = false,

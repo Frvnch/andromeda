@@ -36,7 +36,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -98,7 +97,6 @@ fun PosterCard(
 ) {
     val isTv = LocalIsTvDevice.current
     val strings = LocalAppStrings.current
-    val reduceAnimations = LocalReduceAnimations.current
     val quickActions = LocalCardQuickActions.current
     val effectiveFocusRequester = focusRequester ?: if (isTv && quickActions != null) remember(item.id) { FocusRequester() } else null
     val focusedState = remember { mutableStateOf(false) }
@@ -113,19 +111,25 @@ fun PosterCard(
     } else {
         null
     }
-    if (isTv && focusedState.value && primaryUrl != null) {
-        val context = coil3.compose.LocalPlatformContext.current
-        androidx.compose.runtime.LaunchedEffect(primaryUrl) {
-            // Do not fetch large images for cards the remote scrolls past.
-            kotlinx.coroutines.delay(300L)
-            preloadOptimizedImage(context, primaryUrl, 1920, 1080, isTv = true)
-        }
-    }
     val isPortraitFallback = primaryUrl != null && (
         backdropFailed ||
             item.backdropUrl.isNullOrBlank() ||
             (!item.posterUrl.isNullOrBlank() && primaryUrl == item.posterUrl)
     )
+    if (isTv) {
+        val context = coil3.compose.LocalPlatformContext.current
+        androidx.compose.runtime.LaunchedEffect(primaryUrl, isPortraitFallback, context) {
+            if (primaryUrl != null && !isPortraitFallback) {
+                androidx.compose.runtime.snapshotFlow { focusedState.value }.collect { focused ->
+                    if (focused) {
+                        // Do not fetch large images for cards the remote scrolls past.
+                        kotlinx.coroutines.delay(350L)
+                        preloadOptimizedImage(context, primaryUrl, 1280, 720, isTv = true)
+                    }
+                }
+            }
+        }
+    }
 
     val colModifier = if (cardWidth != null) modifier.width(cardWidth) else modifier.fillMaxWidth()
 
@@ -162,23 +166,11 @@ fun PosterCard(
                 },
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (effectiveFocusRequester != null) Modifier.focusRequester(effectiveFocusRequester) else Modifier)
-                    .then(
-                        if (!isTv && !reduceAnimations) {
-                            Modifier.shadow(
-                                elevation = if (focusedState.value) 18.dp else 8.dp,
-                                shape = RoundedCornerShape(12.dp),
-                                ambientColor = Color.Black,
-                                spotColor = Color.Black,
-                            )
-                        } else {
-                            Modifier
-                        },
-                    ),
+                    .then(if (effectiveFocusRequester != null) Modifier.focusRequester(effectiveFocusRequester) else Modifier),
                 shape = RoundedCornerShape(12.dp),
                 containerColor = CouchColors.SurfaceDark,
                 focusedContainerColor = CouchColors.SurfaceElevated,
-                scaleOnFocus = if (isTv) 1.045f else 1.045f,
+                scaleOnFocus = if (isTv) 1.05f else 1.045f,
                 recomposeContentOnFocus = false,
                 onFocusedChange = { isF ->
                     focusedState.value = isF
@@ -191,14 +183,14 @@ fun PosterCard(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(CardFallbackBrush),
+                                    .then(if (isTv) Modifier.background(Color(0xFF14161E)) else Modifier.background(CardFallbackBrush)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 ResilientCardImage(
                                     url = primaryUrl,
                                     contentDescription = item.title,
-                                    tvWidthPx = 220,
-                                    tvHeightPx = 330,
+                                    tvWidthPx = 342,
+                                    tvHeightPx = 513,
                                     contentScale = ContentScale.Fit,
                                     alignment = Alignment.Center,
                                     onFinalError = { posterFailed = true },
@@ -211,8 +203,8 @@ fun PosterCard(
                             ResilientCardImage(
                                 url = primaryUrl,
                                 contentDescription = item.title,
-                                tvWidthPx = 420,
-                                tvHeightPx = 236,
+                                tvWidthPx = 560,
+                                tvHeightPx = 315,
                                 contentScale = ContentScale.Crop,
                                 alignment = Alignment.Center,
                                 onFinalError = { backdropFailed = true },
@@ -231,7 +223,7 @@ fun PosterCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(CardFallbackBrush)
+                                .then(if (isTv) Modifier.background(Color(0xFF14161E)) else Modifier.background(CardFallbackBrush))
                                 .padding(16.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -397,7 +389,6 @@ internal fun WatchedCheckBadge(modifier: Modifier = Modifier) {
             .size(24.dp)
             .graphicsLayer {
                 rotationZ = -2f
-                shadowElevation = 6.dp.toPx()
                 shape = RoundedCornerShape(7.dp)
                 clip = true
             }
@@ -540,7 +531,6 @@ fun CurrentlyWatchingCard(
 ) {
     val isTv = LocalIsTvDevice.current
     val strings = LocalAppStrings.current
-    val reduceAnimations = LocalReduceAnimations.current
     val quickActions = LocalCardQuickActions.current
     val effectiveFocusRequester = focusRequester ?: if (isTv && quickActions != null && mediaItem != null) remember(title) { FocusRequester() } else null
     var backdropFailed by remember(title, backdropUrl) { mutableStateOf(false) }
@@ -588,8 +578,7 @@ fun CurrentlyWatchingCard(
             },
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (effectiveFocusRequester != null) Modifier.focusRequester(effectiveFocusRequester) else Modifier)
-                .then(if (!isTv && !reduceAnimations) Modifier.shadow(10.dp, RoundedCornerShape(14.dp)) else Modifier),
+                .then(if (effectiveFocusRequester != null) Modifier.focusRequester(effectiveFocusRequester) else Modifier),
             shape = RoundedCornerShape(14.dp),
             containerColor = CouchColors.SurfaceDark,
             focusedContainerColor = CouchColors.SurfaceElevated,
@@ -608,8 +597,8 @@ fun CurrentlyWatchingCard(
                             ResilientCardImage(
                                 url = artUrl,
                                 contentDescription = title,
-                                tvWidthPx = 220,
-                                tvHeightPx = 330,
+                                tvWidthPx = 342,
+                                tvHeightPx = 513,
                                 contentScale = ContentScale.Fit,
                                 alignment = Alignment.Center,
                                 onFinalError = { posterFailed = true },
@@ -622,8 +611,8 @@ fun CurrentlyWatchingCard(
                         ResilientCardImage(
                             url = artUrl,
                             contentDescription = title,
-                            tvWidthPx = 420,
-                            tvHeightPx = 236,
+                            tvWidthPx = 560,
+                            tvHeightPx = 315,
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.Center,
                             onFinalError = { backdropFailed = true },

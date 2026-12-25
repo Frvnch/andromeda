@@ -121,6 +121,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import dev.couchplay.shared.data.live.LiveBroadcastStream
 import dev.couchplay.shared.data.live.LiveChannelStatus
 import dev.couchplay.shared.data.live.LiveCreatorsMetadataProvider
@@ -133,6 +135,7 @@ import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.InsetSwitch
+import dev.couchplay.shared.ui.components.LocalAppWindowActive
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
 import dev.couchplay.shared.ui.components.OverlayTrapEntry
@@ -371,8 +374,9 @@ fun TvLiveCreatorsHost(
     }
 
     // Refresh live metadata & auto-detected follows on tab open, library edits, account sign-ins, and periodically
-    LaunchedEffect(library, activeSession == null, isSettings, accountRevision) {
-        if (activeSession == null) {
+    val appWindowActive = LocalAppWindowActive.current
+    LaunchedEffect(library, activeSession == null, isSettings, accountRevision, appWindowActive) {
+        if (activeSession == null && appWindowActive) {
             triggerRefresh(force = accountRevision > 0)
             if (!isSettings) {
                 while (true) {
@@ -521,8 +525,16 @@ fun TvLiveCreatorsHost(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             if (!stream.thumbnail.isNullOrBlank()) {
+                                val pickerCtx = LocalContext.current
+                                val pickerThumbModel = remember(stream.thumbnail, pickerCtx) {
+                                    ImageRequest.Builder(pickerCtx)
+                                        .data(stream.thumbnail)
+                                        .size(320, 180)
+                                        .precision(Precision.INEXACT)
+                                        .build()
+                                }
                                 AsyncImage(
-                                    model = stream.thumbnail,
+                                    model = pickerThumbModel,
                                     contentDescription = stream.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -637,7 +649,7 @@ private fun TvLiveLibraryScreen(
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(3),
-            contentPadding = PaddingValues(start = 44.dp, end = 44.dp, top = 16.dp, bottom = 56.dp),
+            contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 16.dp, bottom = 56.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier.fillMaxSize(),
@@ -868,6 +880,25 @@ private fun LiveChannelCard(
     val ytStreamCount = status?.platforms?.get("youtube")?.streams?.size ?: 0
     val available = LiveCreatorsModel.availablePlatforms(channel)
 
+    val context = LocalContext.current
+    val thumbModel = remember(effectiveThumbModel, context) {
+        effectiveThumbModel?.let { data ->
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(480, 270)
+                .precision(Precision.INEXACT)
+                .build()
+        }
+    }
+    val avatarModel = remember(avatar, context) {
+        avatar?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(128, 128)
+                .precision(Precision.INEXACT)
+                .build()
+        }
+    }
     FocusableSurface(
         onClick = onClick,
         modifier = Modifier
@@ -876,7 +907,7 @@ private fun LiveChannelCard(
         shape = RoundedCornerShape(16.dp),
         containerColor = Color(0xFF111113),
         focusedContainerColor = Color(0xFF1E1E21),
-        scaleOnFocus = 1.03f,
+        scaleOnFocus = 1.05f,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -889,16 +920,12 @@ private fun LiveChannelCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFF161618), Color(0xFF0A0A0C)),
-                            ),
-                        ),
+                        .background(Color(0xFF111114)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (effectiveThumbModel == null && !avatar.isNullOrBlank()) {
+                    if (effectiveThumbModel == null && avatarModel != null) {
                         AsyncImage(
-                            model = avatar,
+                            model = avatarModel,
                             contentDescription = displayName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.size(64.dp).clip(CircleShape),
@@ -912,9 +939,9 @@ private fun LiveChannelCard(
                         )
                     }
                 }
-                if (effectiveThumbModel != null) {
+                if (thumbModel != null) {
                     AsyncImage(
-                        model = effectiveThumbModel,
+                        model = thumbModel,
                         contentDescription = displayName,
                         contentScale = ContentScale.Crop,
                         onError = { if (effectiveThumbModel == thumbnail) providerThumbError = true },
@@ -1012,9 +1039,9 @@ private fun LiveChannelCard(
                         tint = Color.White,
                         modifier = Modifier.size(18.dp),
                     )
-                    if (!avatar.isNullOrBlank()) {
+                    if (avatarModel != null) {
                         AsyncImage(
-                            model = avatar,
+                            model = avatarModel,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize().clip(CircleShape),
@@ -1482,8 +1509,16 @@ private fun TvLiveSettingsSection(
                             fontWeight = FontWeight.Bold,
                         )
                         if (!rowAvatar.isNullOrBlank()) {
+                            val rowCtx = LocalContext.current
+                            val rowAvatarModel = remember(rowAvatar, rowCtx) {
+                                ImageRequest.Builder(rowCtx)
+                                    .data(rowAvatar)
+                                    .size(128, 128)
+                                    .precision(Precision.INEXACT)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = rowAvatar,
+                                model = rowAvatarModel,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -2767,7 +2802,13 @@ private fun ProviderAccountSignInModal(
                             onRelease = { wv ->
                                 runCatching { CookieManager.getInstance().flush() }
                                 wv.removeJavascriptInterface("AndromedaSignIn")
+                                wv.webChromeClient = null
+                                wv.webViewClient = WebViewClient()
                                 wv.stopLoading()
+                                wv.loadUrl("about:blank")
+                                wv.clearHistory()
+                                wv.onPause()
+                                wv.removeAllViews()
                                 wv.destroy()
                                 if (signInWebView === wv) signInWebView = null
                             },

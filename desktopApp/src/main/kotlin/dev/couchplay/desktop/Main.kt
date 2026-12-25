@@ -47,6 +47,8 @@ import dev.couchplay.shared.data.simkl.SimklMarkStatus
 import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.platform.DesktopFileStore
 import dev.couchplay.shared.platform.DesktopSecureStore
+import dev.couchplay.shared.platform.clearDesktopImageMemoryCache
+import dev.couchplay.shared.platform.configureDesktopImageLoader
 import dev.couchplay.shared.ui.CouchPlayApp
 import dev.couchplay.shared.ui.CouchPlayController
 import dev.couchplay.shared.ui.components.AppPlatform
@@ -65,6 +67,30 @@ private interface Dwmapi : Library {
         pvAttribute: IntByReference,
         cbAttribute: Int,
     ): Int
+}
+
+private interface Kernel32Mem : com.sun.jna.win32.StdCallLibrary {
+    fun GetCurrentProcess(): Pointer?
+    fun SetProcessWorkingSetSize(
+        hProcess: Pointer?,
+        dwMinimumWorkingSetSize: Pointer?,
+        dwMaximumWorkingSetSize: Pointer?,
+    ): Boolean
+}
+
+private object WindowsMemoryTrim {
+    private val kernel32: Kernel32Mem? by lazy {
+        runCatching { Native.load("kernel32", Kernel32Mem::class.java) }.getOrNull()
+    }
+
+    fun trimWorkingSet() {
+        runCatching {
+            val k32 = kernel32 ?: return
+            val proc = k32.GetCurrentProcess() ?: return
+            val minusOne = Pointer.createConstant(-1L)
+            k32.SetProcessWorkingSetSize(proc, minusOne, minusOne)
+        }
+    }
 }
 
 private fun applyWindowsDarkTitleBar(window: AwtWindow) {
@@ -100,6 +126,10 @@ fun main(args: Array<String>) {
 
     application {
         val dataDir = DesktopSecureStore.defaultDataDir()
+        remember {
+            configureDesktopImageLoader(dataDir.resolve("cache"), isMacOs = isMac)
+            true
+        }
         val controllerHolder = remember { arrayOfNulls<CouchPlayController>(1) }
         val desktopUpdater = remember {
             DesktopAppUpdater(
@@ -107,6 +137,7 @@ fun main(args: Array<String>) {
                     javax.swing.SwingUtilities.invokeLater {
                         WindowsWakeLock.release()
                         if (MacEmbeddedNativeBridge.ensureLoaded()) {
+                            runCatching { MacEmbeddedNativeBridge.unregisterLifecycleObserver() }
                             MacEmbeddedNativeBridge.nativeDetach()
                         }
                         controllerHolder[0]?.dispose()
@@ -165,10 +196,13 @@ fun main(args: Array<String>) {
         )
         var creatorsFullscreen by remember { mutableStateOf(false) }
         var previousPlacement by remember { mutableStateOf(WindowPlacement.Floating) }
+        var isAppWindowActive by remember { mutableStateOf(true) }
+        val creatorsRef = remember { arrayOfNulls<LiveCreatorsPane>(1) }
         Window(
             onCloseRequest = {
                 WindowsWakeLock.release()
                 if (MacEmbeddedNativeBridge.ensureLoaded()) {
+                    runCatching { MacEmbeddedNativeBridge.unregisterLifecycleObserver() }
                     MacEmbeddedNativeBridge.nativeDetach()
                 }
                 controller.dispose()
@@ -213,6 +247,103 @@ fun main(args: Array<String>) {
                 }
             }
 
+            if (isMac || isWindows) {
+                DisposableEffect(window, controller) {
+                    var windowMinimized = (window.extendedState and java.awt.Frame.ICONIFIED) != 0
+                    var windowFocused = window.isActive
+                    var windowVisible = window.isShowing
+                    var nativeVisible = true
+                    val minimizeTrimTimer: javax.swing.Timer? = if (isWindows) {
+                        javax.swing.Timer(350) {
+                            if (windowMinimized || !windowVisible) {
+                                thread(isDaemon = true, name = "andromeda-win-mem-trim") {
+                                    runCatching { System.gc() }
+                                    WindowsMemoryTrim.trimWorkingSet()
+                                }
+                            }
+                        }.apply { isRepeats = false }
+                    } else {
+                        null
+                    }
+                    fun syncWindowActiveState() {
+                        val active = !windowMinimized && windowFocused && windowVisible && nativeVisible
+                        isAppWindowActive = active
+                        if (active) {
+                            minimizeTrimTimer?.stop()
+                        } else if (isWindows && (windowMinimized || !windowVisible)) {
+                            clearDesktopImageMemoryCache(trimOnly = false)
+                            controller.trimReloadableCachesOnMemoryPressure()
+                            creatorsRef[0]?.closeIfInactive()
+                            minimizeTrimTimer?.restart()
+                        } else {
+                            clearDesktopImageMemoryCache(trimOnly = true)
+                        }
+                    }
+                    val adapter = object : java.awt.event.WindowAdapter() {
+                        override fun windowIconified(e: java.awt.event.WindowEvent) {
+                            windowMinimized = true
+                            syncWindowActiveState()
+                        }
+                        override fun windowDeiconified(e: java.awt.event.WindowEvent) {
+                            windowMinimized = false
+                            syncWindowActiveState()
+                        }
+                        override fun windowActivated(e: java.awt.event.WindowEvent) {
+                            windowFocused = true
+                            syncWindowActiveState()
+                        }
+                        override fun windowDeactivated(e: java.awt.event.WindowEvent) {
+                            windowFocused = false
+                            syncWindowActiveState()
+                        }
+                    }
+                    val stateListener = java.awt.event.WindowStateListener { e ->
+                        windowMinimized = (e.newState and java.awt.Frame.ICONIFIED) != 0
+                        syncWindowActiveState()
+                    }
+                    val componentListener = object : java.awt.event.ComponentAdapter() {
+                        override fun componentHidden(e: java.awt.event.ComponentEvent) {
+                            windowVisible = false
+                            syncWindowActiveState()
+                        }
+                        override fun componentShown(e: java.awt.event.ComponentEvent) {
+                            windowVisible = true
+                            syncWindowActiveState()
+                        }
+                    }
+                    window.addWindowListener(adapter)
+                    window.addWindowStateListener(stateListener)
+                    window.addComponentListener(componentListener)
+                    if (isMac) {
+                        runCatching {
+                            MacEmbeddedNativeBridge.registerLifecycleObserver(window) { json ->
+                                javax.swing.SwingUtilities.invokeLater {
+                                    when {
+                                        json.contains("\"memoryPressure\"") -> {
+                                            clearDesktopImageMemoryCache(trimOnly = false)
+                                            controller.trimReloadableCachesOnMemoryPressure()
+                                        }
+                                        json.contains("\"windowActive\"") -> {
+                                            nativeVisible = json.contains("\"active\":true")
+                                            syncWindowActiveState()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    onDispose {
+                        minimizeTrimTimer?.stop()
+                        window.removeWindowListener(adapter)
+                        window.removeWindowStateListener(stateListener)
+                        window.removeComponentListener(componentListener)
+                        if (isMac) {
+                            runCatching { MacEmbeddedNativeBridge.unregisterLifecycleObserver() }
+                        }
+                    }
+                }
+            }
+
             LaunchedEffect(Unit) {
                 if (System.getenv("ANDROMEDA_PREVIEW_UPDATE") != null) {
                     kotlinx.coroutines.delay(4000)
@@ -228,7 +359,11 @@ fun main(args: Array<String>) {
                 } else null
             }
             DisposableEffect(creators) {
-                onDispose { creators?.close() }
+                creatorsRef[0] = creators
+                onDispose {
+                    if (creatorsRef[0] === creators) creatorsRef[0] = null
+                    creators?.close()
+                }
             }
             LaunchedEffect(creators, profileState.preferences.accentColorHex, profileState.preferences.uiLanguage, profileState.preferences.liveLibrary) {
                 creators?.update(profileState.preferences)
@@ -258,6 +393,7 @@ fun main(args: Array<String>) {
                             }
                             onDispose {
                                 creators.leave()
+                                cinema?.dispose()
                             }
                         }
                     }
@@ -266,6 +402,7 @@ fun main(args: Array<String>) {
                 isMacDesktop = isMac,
                 platformConfig = platformConfig,
                 focusTrapRegistry = focusTrapRegistry,
+                isWindowActive = isAppWindowActive,
                 trailerContent = { dest ->
                     DesktopTrailerScreen(
                         hostWindow = window,
@@ -412,6 +549,17 @@ private class WindowsLiveCinema(private val owner: AwtWindow, private val pane: 
             embedded.repaint()
         }
         pane.requestFocusInWindow()
+    }
+
+    fun dispose() {
+        val dlg = dialog ?: return
+        dialog = null
+        if (pane.parent !== embedded) {
+            embedded.add(pane)
+            embedded.revalidate()
+            embedded.repaint()
+        }
+        runCatching { dlg.dispose() }
     }
 }
 

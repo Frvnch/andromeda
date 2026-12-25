@@ -109,6 +109,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.couchplay.shared.data.cloud.IpRelayClient
+import dev.couchplay.shared.ui.components.AlertToastCard
+import dev.couchplay.shared.ui.components.AlertToastVariant
+import dev.couchplay.shared.ui.components.inferAlertToastVariant
+import dev.couchplay.shared.ui.components.splitAlertToastMessage
 import dev.couchplay.shared.data.cloud.WatchPartyRemoteCommand
 import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.data.simkl.SimklCandidate
@@ -125,6 +129,7 @@ import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleLanguageFilter
 import dev.couchplay.shared.model.SubtitleTrackOption
+import dev.couchplay.shared.platform.clearDesktopImageMemoryCache
 import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.PauseXRayCastStrip
@@ -596,8 +601,31 @@ internal fun WindowsEmbeddedPlayerScreen(
     val hasFatalError = fatalErrorMessage != null
 
     val canvasRef = remember(engine) { arrayOfNulls<Canvas>(1) }
+    val canvasComponentListenerRef = remember(engine) { arrayOfNulls<ComponentAdapter>(1) }
+    val canvasMouseListenerRef = remember(engine) { arrayOfNulls<MouseAdapter>(1) }
+    val canvasMouseMotionListenerRef = remember(engine) { arrayOfNulls<MouseMotionAdapter>(1) }
+    val canvasKeyListenerRef = remember(engine) { arrayOfNulls<KeyAdapter>(1) }
     val overlayHostRef = remember(engine) { arrayOfNulls<WindowsPlayerOverlayHost>(1) }
     val attachedCanvasFlag = remember(engine) { booleanArrayOf(false) }
+
+    fun detachCanvasListeners() {
+        val c = canvasRef[0]
+        if (c != null) {
+            canvasComponentListenerRef[0]?.let { runCatching { c.removeComponentListener(it) } }
+            canvasMouseListenerRef[0]?.let { runCatching { c.removeMouseListener(it) } }
+            canvasMouseMotionListenerRef[0]?.let { runCatching { c.removeMouseMotionListener(it) } }
+            canvasKeyListenerRef[0]?.let { runCatching { c.removeKeyListener(it) } }
+            runCatching {
+                c.ignoreRepaint = false
+                c.cursor = Cursor.getDefaultCursor()
+            }
+        }
+        canvasComponentListenerRef[0] = null
+        canvasMouseListenerRef[0] = null
+        canvasMouseMotionListenerRef[0] = null
+        canvasKeyListenerRef[0] = null
+        canvasRef[0] = null
+    }
 
     val hiddenCursor = remember {
         runCatching {
@@ -668,10 +696,8 @@ internal fun WindowsEmbeddedPlayerScreen(
         overlayHostRef[0]?.dispose()
         overlayHostRef[0] = null
         SwingUtilities.invokeLater {
-            runCatching {
-                canvasRef[0]?.cursor = Cursor.getDefaultCursor()
-                hostWindow.cursor = Cursor.getDefaultCursor()
-            }
+            detachCanvasListeners()
+            runCatching { hostWindow.cursor = Cursor.getDefaultCursor() }
         }
         fullscreenController.restoreIfNeeded()
         isFullscreen = false
@@ -1546,13 +1572,12 @@ internal fun WindowsEmbeddedPlayerScreen(
         onDispose {
             WindowsWakeLock.release()
             focusTrapRegistry.activePlayerBackHandler = null
+            onDurationRejectedCallbackRef[0] = null
             overlayHostRef[0]?.dispose()
             overlayHostRef[0] = null
             SwingUtilities.invokeLater {
-                runCatching {
-                    canvasRef[0]?.cursor = Cursor.getDefaultCursor()
-                    hostWindow.cursor = Cursor.getDefaultCursor()
-                }
+                detachCanvasListeners()
+                runCatching { hostWindow.cursor = Cursor.getDefaultCursor() }
             }
             fullscreenController.restoreIfNeeded()
             if (exitGuard.compareAndSet(false, true)) {
@@ -1563,6 +1588,7 @@ internal fun WindowsEmbeddedPlayerScreen(
                 }
             }
             engine.dispose()
+            clearDesktopImageMemoryCache(trimOnly = false)
         }
     }
 
@@ -1618,13 +1644,18 @@ internal fun WindowsEmbeddedPlayerScreen(
                                 }
                             }
                         }
+
+                        override fun removeNotify() {
+                            detachCanvasListeners()
+                            super.removeNotify()
+                        }
                     }
                     canvas.background = AwtColor.BLACK
                     canvas.isFocusable = true
                     canvasRef[0] = canvas
                     overlayHostRef[0]?.attachCanvas(canvas)
 
-                    canvas.addComponentListener(object : ComponentAdapter() {
+                    val compListener = object : ComponentAdapter() {
                         override fun componentShown(e: ComponentEvent?) {
                             overlayHostRef[0]?.syncBounds(bringToFront = false)
                             if (!attachedCanvasFlag[0] && canvas.isDisplayable) {
@@ -1642,9 +1673,11 @@ internal fun WindowsEmbeddedPlayerScreen(
                                 activeLoadGen = engine.state.value.loadGeneration
                             }
                         }
-                    })
+                    }
+                    canvasComponentListenerRef[0] = compListener
+                    canvas.addComponentListener(compListener)
 
-                    canvas.addMouseListener(object : MouseAdapter() {
+                    val mouseListener = object : MouseAdapter() {
                         override fun mouseClicked(e: MouseEvent) {
                             canvas.requestFocusInWindow()
                             val clickCount = e.clickCount
@@ -1660,9 +1693,11 @@ internal fun WindowsEmbeddedPlayerScreen(
                                 }
                             }
                         }
-                    })
+                    }
+                    canvasMouseListenerRef[0] = mouseListener
+                    canvas.addMouseListener(mouseListener)
 
-                    canvas.addMouseMotionListener(object : MouseMotionAdapter() {
+                    val mouseMotionListener = object : MouseMotionAdapter() {
                         override fun mouseMoved(e: MouseEvent) {
                             val sx = e.xOnScreen
                             val sy = e.yOnScreen
@@ -1670,9 +1705,11 @@ internal fun WindowsEmbeddedPlayerScreen(
                                 handlePhysicalPointerMove(sx, sy)
                             }
                         }
-                    })
+                    }
+                    canvasMouseMotionListenerRef[0] = mouseMotionListener
+                    canvas.addMouseMotionListener(mouseMotionListener)
 
-                    canvas.addKeyListener(object : KeyAdapter() {
+                    val keyListener = object : KeyAdapter() {
                         override fun keyPressed(e: KeyEvent) {
                             val code = e.keyCode
                             val hasMod = e.isControlDown || e.isMetaDown || e.isAltDown
@@ -1682,7 +1719,9 @@ internal fun WindowsEmbeddedPlayerScreen(
                                 handleUnifiedKeyCode(code)
                             }
                         }
-                    })
+                    }
+                    canvasKeyListenerRef[0] = keyListener
+                    canvas.addKeyListener(keyListener)
 
                     container.add(canvas, BorderLayout.CENTER)
                     container
@@ -1929,32 +1968,33 @@ private fun WindowsFloatingPlayerHud(
             )
         }
 
-        // Brief Action Feedback Toast Pill anchored cleanly (Mac-matched glass pill)
+        // Brief Action Feedback Toast anchored cleanly at top center (AlertToast design)
         if (toastFeedback != null) {
-            Row(
+            val (title, description) = remember(toastFeedback.label) {
+                splitAlertToastMessage(toastFeedback.label)
+            }
+            val (variant, iconOverride) = when (toastFeedback.icon) {
+                Icons.Rounded.Warning -> AlertToastVariant.WARNING to null
+                Icons.Rounded.ContentCopy -> AlertToastVariant.SUCCESS to null
+                else -> {
+                    val inferred = inferAlertToastVariant(toastFeedback.label)
+                    if (inferred == AlertToastVariant.WARNING || inferred == AlertToastVariant.ERROR) {
+                        inferred to null
+                    } else {
+                        AlertToastVariant.INFO to toastFeedback.icon
+                    }
+                }
+            }
+            AlertToastCard(
+                variant = variant,
+                title = title,
+                description = description,
+                iconOverride = iconOverride,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 24.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MacGlassPopoverSurface)
-                    .border(BorderStroke(0.75.dp, MacGlassBorder), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = toastFeedback.icon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = toastFeedback.label,
-                    color = Color.White,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+                    .padding(top = 24.dp, start = 24.dp, end = 24.dp)
+                    .widthIn(min = 200.dp, max = 440.dp),
+            )
         }
 
         // Standalone Watch Party buffering indicator (visible even when HUD fades out)

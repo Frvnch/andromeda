@@ -1,5 +1,7 @@
 package dev.couchplay.shared.ui.screens
 
+import dev.couchplay.shared.ui.components.AlertToastCard
+import dev.couchplay.shared.ui.components.AlertToastVariant
 import dev.couchplay.shared.ui.components.InsetError
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -887,73 +889,20 @@ fun AdminFeedbackToastBanner(
         feedbackCategoryDisplayName(toast.report.category, strings)
     }
 
-    Row(
-        modifier = modifier
-            .widthIn(max = 520.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xF5141723))
-            .border(1.dp, Color(0x55FF5B6E), RoundedCornerShape(16.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(Color(0x2BFF5B6E)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.NotificationsActive,
-                contentDescription = null,
-                tint = Color(0xFFFF6B7D),
-                modifier = Modifier.size(18.dp),
+    AlertToastCard(
+        variant = AlertToastVariant.INFO,
+        title = headline,
+        description = subline,
+        trailingAction = {
+            TvActionButton(
+                label = strings.adminFeedbackToastViewBtn,
+                primary = true,
+                compact = true,
+                onClick = onView,
             )
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = headline,
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subline,
-                color = CouchColors.TextSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        TvActionButton(
-            label = strings.adminFeedbackToastViewBtn,
-            primary = true,
-            compact = true,
-            onClick = onView,
-        )
-
-        FocusableSurface(
-            onClick = onDismiss,
-            modifier = Modifier.size(30.dp),
-            shape = CircleShape,
-            containerColor = Color(0x18FFFFFF),
-            focusedContainerColor = Color.White,
-            contentAlignment = Alignment.Center,
-        ) { focused ->
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = strings.adminFeedbackToastDismissBtn,
-                tint = if (focused) CouchColors.BgVoid else CouchColors.TextSecondary,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
+        },
+        onClose = onDismiss,
+        focusableClose = true,
+        modifier = modifier.widthIn(max = 520.dp),
+    )
 }

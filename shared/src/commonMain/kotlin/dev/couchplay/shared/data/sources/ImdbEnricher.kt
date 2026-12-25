@@ -322,6 +322,7 @@ class ImdbEnricher(
             director = base.director ?: imdbDetail?.director,
             certification = base.certification ?: imdbDetail?.certification,
             trailers = base.trailers.ifEmpty { imdbDetail?.trailers.orEmpty() },
+            showStatus = base.showStatus ?: imdbDetail?.showStatus,
         )
     }
 

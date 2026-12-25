@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
@@ -763,12 +764,17 @@ fun AndromedaTag(
 
     Row(
         modifier = modifier
-            .graphicsLayer {
-                if (tilted) rotationZ = tiltDegrees
-                shadowElevation = if (tilted) 8.dp.toPx() else 3.dp.toPx()
-                this.shape = shape
-                clip = true
-            }
+            .then(
+                if (tilted) {
+                    Modifier.graphicsLayer {
+                        rotationZ = tiltDegrees
+                        this.shape = shape
+                        clip = true
+                    }
+                } else {
+                    Modifier.clip(shape)
+                },
+            )
             .background(tone.bg)
             .heightIn(min = if (compact) 21.dp else 26.dp)
             .padding(

@@ -311,7 +311,7 @@ class StremioAddonProvider(
                     episode = eNum,
                     title = epTitle,
                     overview = v["overview"]?.jsonPrimitive?.contentOrNull ?: "",
-                    thumbnailUrl = v["thumbnail"]?.jsonPrimitive?.contentOrNull,
+                    thumbnailUrl = dev.couchplay.shared.model.TmdbImageUrls.capStillUrl(v["thumbnail"]?.jsonPrimitive?.contentOrNull),
                     released = v["released"]?.jsonPrimitive?.contentOrNull,
                     runtimeMinutes = epRuntimeMinutes,
                 )
@@ -334,12 +334,14 @@ class StremioAddonProvider(
         } else {
             parsedItem
         }
+        val showStatus = metaObj["status"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
         MediaDetail(
             item = mergedItem,
             seasons = seasons,
             cast = cast,
             director = director,
             trailers = trailers,
+            showStatus = showStatus,
         )
     } catch (_: Throwable) {
         null
@@ -468,7 +470,9 @@ class StremioAddonProvider(
         val runtime = parseRuntimeMinutes(m["runtime"]?.jsonPrimitive?.contentOrNull)
         val rawPoster = cleanImageUrl(m["poster"]?.jsonPrimitive?.contentOrNull)
         val posterUrl = upgradePosterUrl(rawPoster)
-        val backdropUrl = cleanImageUrl(m["background"]?.jsonPrimitive?.contentOrNull)
+        val backdropUrl = dev.couchplay.shared.model.TmdbImageUrls.capBackdropUrl(
+            cleanImageUrl(m["background"]?.jsonPrimitive?.contentOrNull),
+        )
             ?: imdbId?.let { "https://images.metahub.space/background/medium/$it/img" }
             ?: posterUrl
         val logoUrl = cleanImageUrl(m["logo"]?.jsonPrimitive?.contentOrNull)
@@ -573,9 +577,9 @@ class StremioAddonProvider(
 
         fun upgradePosterUrl(url: String?): String? {
             val clean = cleanImageUrl(url) ?: return null
-            return clean
-                .replace("/poster/small/", "/poster/medium/")
-                .replace("/t/p/w342/", "/t/p/w500/")
+            return dev.couchplay.shared.model.TmdbImageUrls.capPosterUrl(
+                clean.replace("/poster/small/", "/poster/medium/"),
+            )
         }
 
         fun upgradeMetahubPoster(url: String?): String? = upgradePosterUrl(url)

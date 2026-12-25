@@ -159,6 +159,28 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
   ],
   "slides": [
     {
+      "id": "device_optimization",
+      "icon": "speed",
+      "accentHex": "#22C55E",
+      "badgeEn": "Performance · All Devices",
+      "badgeFr": "Performance · Tous les appareils",
+      "titleEn": "Global Device Optimization",
+      "titleFr": "Optimisation sur tous les appareils",
+      "captionEn": "Faster lazy tab loading, lower RAM & GPU usage on macOS, Windows, and Android TV, plus smoother D-pad navigation.",
+      "captionFr": "Chargement paresseux des onglets, RAM et GPU réduits sur macOS, Windows et Android TV, et navigation TV plus fluide."
+    },
+    {
+      "id": "redesigned_tags",
+      "icon": "tag",
+      "accentHex": "#EC4899",
+      "badgeEn": "Visual Polish",
+      "badgeFr": "Finition visuelle",
+      "titleEn": "New Matte Tags & Badges",
+      "titleFr": "Nouveaux badges mats",
+      "captionEn": "Deep OLED-native tag colors with custom icons across cards, LIVE streams, server picker, and unreleased episodes.",
+      "captionFr": "Badges OLED aux couleurs profondes avec icônes dédiées sur les cartes, flux LIVE, serveurs et épisodes à venir."
+    },
+    {
       "id": "live_hub",
       "icon": "live",
       "accentHex": "#FF2E55",

@@ -185,6 +185,7 @@ final class LocalHlsServer {
     func stop() {
         running = false
         if listenSocket >= 0 {
+            shutdown(listenSocket, SHUT_RDWR)
             close(listenSocket)
             listenSocket = -1
         }

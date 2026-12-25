@@ -308,7 +308,7 @@ class DiscoveryFeedProvider(
                 type = MediaType.MOVIE,
                 title = title,
                 year = releaseDate.take(4).toIntOrNull(),
-                posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
+                posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" },
                 backdropUrl = "https://image.tmdb.org/t/p/w1280$backdropPath",
                 overview = obj["overview"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank {
                     if (isFrench) "Sortie le ${formatShortDate(releaseDate, true)}" else "Releasing ${formatShortDate(releaseDate)}"
@@ -350,7 +350,7 @@ class DiscoveryFeedProvider(
                 type = MediaType.SERIES,
                 title = title,
                 year = firstAir.take(4).toIntOrNull(),
-                posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
+                posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" },
                 backdropUrl = "https://image.tmdb.org/t/p/w1280$backdropPath",
                 overview = obj["overview"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank {
                     if (isFrench) "Première le ${formatShortDate(firstAir, true)}" else "Premiering ${formatShortDate(firstAir)}"
@@ -391,7 +391,7 @@ class DiscoveryFeedProvider(
                 type = MediaType.SERIES,
                 title = title,
                 year = obj["first_air_date"]?.jsonPrimitive?.contentOrNull?.take(4)?.toIntOrNull(),
-                posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
+                posterUrl = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" },
                 backdropUrl = "https://image.tmdb.org/t/p/w1280$backdropPath",
                 overview = obj["overview"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 genres = genres,

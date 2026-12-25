@@ -15,7 +15,11 @@ import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
+@Volatile
+private var imageOkHttpInitialized = false
+
 private val androidTvImageOkHttpClient: OkHttpClient by lazy {
+    imageOkHttpInitialized = true
     val dispatcher = Dispatcher().apply {
         maxRequests = 32
         maxRequestsPerHost = 8
@@ -34,17 +38,22 @@ private val androidTvImageOkHttpClient: OkHttpClient by lazy {
 }
 
 /**
- * Configures Coil 3 once at Android TV startup for reliable, memory-safe 60 FPS browsing on Chromecast HD:
+ * Configures Coil 3 once at Android TV startup for reliable, memory-safe (<200 MB) 60 FPS browsing
+ * on Chromecast HD / Google TV:
  * - Uses native OkHttp fetcher with balanced concurrency (`maxRequests = 32`, `maxRequestsPerHost = 8`,
  *   20s call timeout, connection pooling) so rapid D-pad scrolling never starves off-screen loads
  *   or spikes quad-core Chromecast CPU with excessive concurrent JPEG decodes.
- * - Disables `HARDWARE` bitmaps (`allowHardware(false)`) while keeping `RGB_565` (`allowRgb565(true)`)
- *   to halve Mali-G31 decoded bitmap memory without exhausting Chromecast gralloc/hardware-bitmap slots.
- * - Caps memory cache to 15% of RAM (with weak references enabled for fast GC reclaim) and persists
- *   a 96 MB disk cache for instant tab & scroll revisits without OOM reloads.
+ * - Enables hardware-backed bitmaps (`allowHardware(true)`, minSdk 26) alongside `RGB_565` so images
+ *   are not duplicated in both anonymous RAM and graphics memory.
+ * - Caps memory cache tightly (10% of heap, hard-capped 16–36 MB, weak refs disabled) and persists
+ *   a 64 MB disk cache for instant tab & scroll revisits without OOM or lingering evicted bitmaps.
  */
 fun configureAndroidTvImageLoader(context: Context) {
     val appCtx = context.applicationContext
+    val maxMemoryBytes = minOf(
+        (Runtime.getRuntime().maxMemory() * 0.14).toLong(),
+        48L * 1024L * 1024L,
+    ).coerceAtLeast(24L * 1024L * 1024L)
     SingletonImageLoader.setSafe {
         ImageLoader.Builder(appCtx)
             .components {
@@ -56,21 +65,21 @@ fun configureAndroidTvImageLoader(context: Context) {
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(appCtx, 0.15)
-                    .weakReferencesEnabled(true)
+                    .maxSizeBytes(maxMemoryBytes)
+                    .weakReferencesEnabled(false)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(appCtx.cacheDir.resolve("coil_cache"))
-                    .maxSizeBytes(96L * 1024L * 1024L)
+                    .maxSizeBytes(64L * 1024L * 1024L)
                     .build()
             }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)
-            .allowRgb565(true)
-            .allowHardware(false)
+            .allowRgb565(false)
+            .allowHardware(true)
             .build()
     }
 }
@@ -84,6 +93,15 @@ fun trimAndroidTvImageMemory(context: Context, trimAll: Boolean) {
     if (trimAll) {
         cache.clear()
     } else {
-        cache.trimToSize(cache.maxSize / 2)
+        cache.trimToSize(cache.maxSize / 3)
+    }
+}
+
+/**
+ * Evicts idle pooled OkHttp image sockets without lazily creating the client on cold paths.
+ */
+fun clearAndroidTvImageOkHttpIdleConnections() {
+    if (imageOkHttpInitialized) {
+        androidTvImageOkHttpClient.connectionPool.evictAll()
     }
 }

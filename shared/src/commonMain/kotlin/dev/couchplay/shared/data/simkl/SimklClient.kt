@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -114,9 +115,17 @@ data class SimklCandidate(
     val episode: Int = 0,
     val rewatchId: Long = 0L,
     val isLikelyRewatch: Boolean = false,
+    val imdbId: String? = null,
+    val tmdbId: String? = null,
+    val isAnime: Boolean = false,
 ) {
     fun dedupeKey(): String {
-        val base = if (simklId > 0L) "id:$simklId" else "t:${SimklClient.normalizeTitle(title)}"
+        val base = when {
+            simklId > 0L -> "id:$simklId"
+            !imdbId.isNullOrBlank() -> "imdb:${imdbId.trim().lowercase()}"
+            !tmdbId.isNullOrBlank() -> "tmdb:${tmdbId.trim()}"
+            else -> "t:${SimklClient.normalizeTitle(title)}"
+        }
         return if (isShow && season > 0 && episode > 0) {
             "tv:$base:s${season}e$episode"
         } else {
@@ -1432,37 +1441,32 @@ class SimklClient(
     ): SimklCandidate? = withContext(Dispatchers.Default) {
         val isShow = item.type == MediaType.SERIES
         val normTitle = normalizeTitle(item.title)
-        val localMatch = watchingCache.firstOrNull {
-            it.normalizedTitle == normTitle || (item.year != null && it.year == item.year && it.normalizedTitle.contains(normTitle))
+        val effectiveSimkl = item.simklId?.takeIf { it > 0L }
+        val effectiveImdb = item.imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+            ?: item.id.trim().takeIf { it.startsWith("tt", ignoreCase = true) }
+        val effectiveTmdb = item.tmdbId?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotBlank() }
+            ?: item.id.trim().takeIf { it.startsWith("tmdb:", ignoreCase = true) }
+                ?.removePrefix("tmdb:")?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotBlank() }
+
+        val localMatch = watchingCache.firstOrNull { ws ->
+            (effectiveSimkl != null && ws.simklId == effectiveSimkl) ||
+                (!effectiveImdb.isNullOrBlank() && ws.imdbId?.equals(effectiveImdb, ignoreCase = true) == true) ||
+                (!effectiveTmdb.isNullOrBlank() && ws.tmdbId == effectiveTmdb)
+        } ?: watchingCache.firstOrNull { ws ->
+            ws.normalizedTitle == normTitle &&
+                (item.year == null || ws.year <= 1900 || ws.year == item.year)
         }
 
-        var resolvedId = localMatch?.simklId ?: 0L
-        if (resolvedId <= 0L && clientId.isNotBlank()) {
-            val idParam = when {
-                !item.imdbId.isNullOrBlank() -> "imdb=${urlEncode(item.imdbId)}"
-                !item.tmdbId.isNullOrBlank() -> "tmdb=${urlEncode(item.tmdbId)}"
-                else -> null
-            }
-            if (idParam != null) {
-                val resp = executeHttp(
-                    "GET",
-                    "$API_BASE/search/id?$idParam&client_id=${urlEncode(clientId)}",
-                    null,
-                    null,
-                    clientId,
-                    accessToken.ifBlank { null },
-                )
-                if (!resp.ioError && resp.code in 200..299) {
-                    resolvedId = parseFirstSimklIdFromArray(resp.body, isShow)
-                }
-            }
-        }
-
-        if (resolvedId <= 0L && clientId.isNotBlank()) {
+        var resolvedId = effectiveSimkl ?: localMatch?.simklId ?: 0L
+        // Simkl's POST /sync/history resolves external imdb/tmdb IDs server-side without pre-searching,
+        // so only call /search/$endpoint when we lack every reliable identifier (avoids 429 bursts).
+        if (resolvedId <= 0L && effectiveImdb.isNullOrBlank() && effectiveTmdb.isNullOrBlank() &&
+            clientId.isNotBlank() && item.title.isNotBlank()
+        ) {
             val endpoint = if (isShow) "tv" else "movie"
             val resp = executeHttp(
                 "GET",
-                "$API_BASE/search/$endpoint?q=${urlEncode(item.title)}&limit=5&client_id=${urlEncode(clientId)}",
+                "$API_BASE/search/$endpoint?q=${urlEncode(item.title)}&limit=10&client_id=${urlEncode(clientId)}",
                 null,
                 null,
                 clientId,
@@ -1473,7 +1477,9 @@ class SimklClient(
             }
         }
 
-        if (resolvedId <= 0L) return@withContext null
+        if (resolvedId <= 0L && effectiveImdb.isNullOrBlank() && effectiveTmdb.isNullOrBlank() && item.title.isBlank()) {
+            return@withContext null
+        }
 
         val likelyRewatch = if (isShow && localMatch != null && season > 0 && episode > 0 && localMatch.lastSeason > 0) {
             season < localMatch.lastSeason || (season == localMatch.lastSeason && episode <= localMatch.lastEpisode)
@@ -1491,6 +1497,9 @@ class SimklClient(
             episode = if (isShow) episode else 0,
             rewatchId = localMatch?.rewatchId ?: 0L,
             isLikelyRewatch = likelyRewatch || isRewatch,
+            imdbId = effectiveImdb ?: localMatch?.imdbId,
+            tmdbId = effectiveTmdb ?: localMatch?.tmdbId,
+            isAnime = item.isAnime,
         )
     }
 
@@ -1503,7 +1512,7 @@ class SimklClient(
             return@withContext SimklMarkResult(SimklMarkStatus.NOT_SIGNED_IN, message = "Connect Simkl in Settings first") to null
         }
         val payload = buildHistoryPayloadJson(candidate, isoUtcNow())
-        val resp = executeHttp(
+        var resp = executeHttp(
             "POST",
             "$API_BASE/sync/history?allow_rewatch=yes",
             "application/json",
@@ -1511,8 +1520,25 @@ class SimklClient(
             clientId,
             accessToken,
         )
-        if (resp.ioError || resp.code >= 500) {
-            return@withContext SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE, message = "Offline — queued for Simkl") to payload
+        if (resp.code == 429) {
+            val waitMs = resp.retryAfterSec.coerceIn(1L, 3L) * 1_000L
+            delay(waitMs)
+            resp = executeHttp(
+                "POST",
+                "$API_BASE/sync/history?allow_rewatch=yes",
+                "application/json",
+                payload,
+                clientId,
+                accessToken,
+            )
+        }
+        if (resp.ioError || resp.code == 429 || resp.code >= 500) {
+            val queuedMsg = if (resp.code == 429) {
+                "Simkl rate limit — queued for sync"
+            } else {
+                "Offline — queued for Simkl"
+            }
+            return@withContext SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE, message = queuedMsg) to payload
         }
         if (resp.code !in 200..299) {
             return@withContext SimklMarkResult(SimklMarkStatus.ERROR, message = "Simkl HTTP ${resp.code}") to null
@@ -1639,7 +1665,7 @@ class SimklClient(
     ): Boolean = withContext(Dispatchers.Default) {
         if (clientId.isBlank() || accessToken.isBlank()) return@withContext false
         val payload = buildItemSyncPayloadJson(item = item, resolvedSimklId = resolvedSimklId)
-        val resp = executeHttp(
+        var resp = executeHttp(
             "POST",
             "$API_BASE/sync/history/remove",
             "application/json",
@@ -1647,6 +1673,17 @@ class SimklClient(
             clientId,
             accessToken,
         )
+        if (resp.code == 429) {
+            delay(resp.retryAfterSec.coerceIn(1L, 3L) * 1_000L)
+            resp = executeHttp(
+                "POST",
+                "$API_BASE/sync/history/remove",
+                "application/json",
+                payload,
+                clientId,
+                accessToken,
+            )
+        }
         !resp.ioError && resp.code in 200..299
     }
 
@@ -1658,7 +1695,7 @@ class SimklClient(
     ): Boolean = withContext(Dispatchers.Default) {
         if (clientId.isBlank() || accessToken.isBlank()) return@withContext false
         val payload = buildItemSyncPayloadJson(item = item, resolvedSimklId = resolvedSimklId, toList = "plantowatch")
-        val resp = executeHttp(
+        var resp = executeHttp(
             "POST",
             "$API_BASE/sync/add-to-list",
             "application/json",
@@ -1666,6 +1703,17 @@ class SimklClient(
             clientId,
             accessToken,
         )
+        if (resp.code == 429) {
+            delay(resp.retryAfterSec.coerceIn(1L, 3L) * 1_000L)
+            resp = executeHttp(
+                "POST",
+                "$API_BASE/sync/add-to-list",
+                "application/json",
+                payload,
+                clientId,
+                accessToken,
+            )
+        }
         !resp.ioError && resp.code in 200..299
     }
 
@@ -1968,13 +2016,26 @@ class SimklClient(
 
     internal fun buildHistoryPayloadJson(candidate: SimklCandidate, watchedAtIso: String): String {
         val root = buildJsonObject {
-            val ids = buildJsonObject { put("simkl", candidate.simklId) }
+            val tmdbLong = candidate.tmdbId?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+            val cleanImdb = candidate.imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+            val ids = buildJsonObject {
+                if (candidate.simklId > 0L) put("simkl", candidate.simklId)
+                if (!cleanImdb.isNullOrBlank()) put("imdb", cleanImdb)
+                if (tmdbLong != null) put("tmdb", tmdbLong)
+            }
+            val bucketKey = when {
+                candidate.isShow && candidate.isAnime -> "anime"
+                candidate.isShow -> "shows"
+                else -> "movies"
+            }
             if (candidate.isShow && candidate.season > 0 && candidate.episode > 0) {
                 put(
-                    "shows",
+                    bucketKey,
                     buildJsonArray {
                         add(
                             buildJsonObject {
+                                if (candidate.title.isNotBlank()) put("title", candidate.title)
+                                if (candidate.year > 1900) put("year", candidate.year)
                                 put("ids", ids)
                                 if (candidate.rewatchId > 0L) put("rewatch_id", candidate.rewatchId)
                                 put(
@@ -2004,10 +2065,12 @@ class SimklClient(
                 )
             } else if (candidate.isShow) {
                 put(
-                    "shows",
+                    bucketKey,
                     buildJsonArray {
                         add(
                             buildJsonObject {
+                                if (candidate.title.isNotBlank()) put("title", candidate.title)
+                                if (candidate.year > 1900) put("year", candidate.year)
                                 put("ids", ids)
                                 if (candidate.rewatchId > 0L) put("rewatch_id", candidate.rewatchId)
                                 put("watched_at", watchedAtIso)
@@ -2017,10 +2080,12 @@ class SimklClient(
                 )
             } else {
                 put(
-                    "movies",
+                    bucketKey,
                     buildJsonArray {
                         add(
                             buildJsonObject {
+                                if (candidate.title.isNotBlank()) put("title", candidate.title)
+                                if (candidate.year > 1900) put("year", candidate.year)
                                 put("ids", ids)
                                 put("watched_at", watchedAtIso)
                             },
@@ -2037,12 +2102,17 @@ class SimklClient(
             val arr = json.parseToJsonElement(body).jsonArray
             for (el in arr) {
                 val obj = el.jsonObject
-                val type = obj["type"]?.jsonPrimitive?.contentOrNull
+                val type = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase()
                 if (expectShow && type == "movie") continue
-                if (!expectShow && (type == "show" || type == "anime")) continue
-                val inner = obj["show"]?.jsonObject ?: obj["movie"]?.jsonObject ?: obj
-                val sid = inner["ids"]?.jsonObject?.get("simkl")?.jsonPrimitive?.longOrNull
-                    ?: inner["ids"]?.jsonObject?.get("simkl_id")?.jsonPrimitive?.longOrNull
+                if (!expectShow && (type == "show" || type == "tv" || type == "anime")) continue
+                val inner = obj["show"]?.jsonObject
+                    ?: obj["tv"]?.jsonObject
+                    ?: obj["anime"]?.jsonObject
+                    ?: obj["movie"]?.jsonObject
+                    ?: obj
+                val idsObj = inner["ids"]?.jsonObject
+                val sid = idsObj?.get("simkl")?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+                    ?: idsObj?.get("simkl_id")?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
                     ?: 0L
                 if (sid > 0L) return sid
             }

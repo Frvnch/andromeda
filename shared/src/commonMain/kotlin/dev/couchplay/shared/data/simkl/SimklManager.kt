@@ -126,6 +126,7 @@ class SimklManager(
     private var pollJob: Job? = null
     private var metaEnrichJob: Job? = null
     private var upcomingResolveJob: Job? = null
+    private var retryFlushJob: Job? = null
     private val dedupeMap = HashMap<String, Long>()
     private val retryQueue = ArrayList<String>()
 
@@ -248,6 +249,8 @@ class SimklManager(
         metaEnrichJob = null
         upcomingResolveJob?.cancel()
         upcomingResolveJob = null
+        retryFlushJob?.cancel()
+        retryFlushJob = null
         dedupeMap.clear()
         retryQueue.clear()
         rateLimitUntilMs = 0L
@@ -391,6 +394,8 @@ class SimklManager(
         metaEnrichJob = null
         upcomingResolveJob?.cancel()
         upcomingResolveJob = null
+        retryFlushJob?.cancel()
+        retryFlushJob = null
         val pid = activeProfileId()
         val cid = getClientId(pid)
         val tok = secretStore.getSecret(keyRefreshToken(pid)).ifBlank {
@@ -826,6 +831,7 @@ class SimklManager(
         episode: Int,
         episodeTitle: String,
         isRewatch: Boolean = false,
+        ignoreDedupe: Boolean = false,
     ): SimklCandidate? {
         val cfg = syncRepository.activeProfileState.value.simkl
         if (!cfg.enabled || !cfg.connected) return null
@@ -834,7 +840,7 @@ class SimklManager(
         val at = ensureFreshToken(pid) ?: return null
         val cache = _watchingShows.value.ifEmpty { loadWatchingCache() }
         val cand = client.resolveCandidate(cid, at, item, season, episode, episodeTitle, cache, isRewatch = isRewatch) ?: return null
-        if (isRecentlyMarked(cand.dedupeKey())) return null
+        if (!ignoreDedupe && isRecentlyMarked(cand.dedupeKey())) return null
         return cand
     }
 
@@ -847,6 +853,7 @@ class SimklManager(
         if (result.status == SimklMarkStatus.QUEUED_OFFLINE && queuedPayload != null) {
             markDedupe(candidate.dedupeKey())
             retryQueue.add(queuedPayload)
+            scheduleRetryQueueFlush()
             if (!candidate.isShow) {
                 _completedWatchedIndex.value = _completedWatchedIndex.value + WatchedIndex.fromRecords(
                     listOf(
@@ -854,6 +861,9 @@ class SimklManager(
                             type = MediaType.MOVIE,
                             title = candidate.title,
                             year = candidate.year.takeIf { it > 1900 },
+                            imdbId = candidate.imdbId,
+                            tmdbId = candidate.tmdbId,
+                            simklId = candidate.simklId.takeIf { it > 0L },
                             canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
                         ),
                     ),
@@ -863,6 +873,8 @@ class SimklManager(
                     showHistories = listOf(
                         ShowWatchedHistory(
                             simklId = candidate.simklId.takeIf { it > 0L },
+                            imdbId = candidate.imdbId,
+                            tmdbId = candidate.tmdbId,
                             canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
                             title = candidate.title,
                             year = candidate.year.takeIf { it > 1900 },
@@ -879,6 +891,8 @@ class SimklManager(
                             type = MediaType.SERIES,
                             title = candidate.title,
                             year = candidate.year.takeIf { it > 1900 },
+                            imdbId = candidate.imdbId,
+                            tmdbId = candidate.tmdbId,
                             simklId = candidate.simklId.takeIf { it > 0L },
                             canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
                         ),
@@ -894,6 +908,9 @@ class SimklManager(
                             type = MediaType.MOVIE,
                             title = candidate.title,
                             year = candidate.year.takeIf { it > 1900 },
+                            imdbId = candidate.imdbId,
+                            tmdbId = candidate.tmdbId,
+                            simklId = candidate.simklId.takeIf { it > 0L },
                             canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
                         ),
                     ),
@@ -903,6 +920,8 @@ class SimklManager(
                     showHistories = listOf(
                         ShowWatchedHistory(
                             simklId = candidate.simklId.takeIf { it > 0L },
+                            imdbId = candidate.imdbId,
+                            tmdbId = candidate.tmdbId,
                             canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
                             title = candidate.title,
                             year = candidate.year.takeIf { it > 1900 },
@@ -919,6 +938,8 @@ class SimklManager(
                             type = MediaType.SERIES,
                             title = candidate.title,
                             year = candidate.year.takeIf { it > 1900 },
+                            imdbId = candidate.imdbId,
+                            tmdbId = candidate.tmdbId,
                             simklId = candidate.simklId.takeIf { it > 0L },
                             canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
                         ),
@@ -1188,6 +1209,20 @@ class SimklManager(
         _libraryBundle.value = updatedLib
         saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, updatedLib, _userStats.value, _recommendations.value)
 
+        val sidToken = item.simklId?.takeIf { it > 0L }?.let { "id:$it" }
+        val imdbToken = item.imdbId?.trim()?.lowercase()?.takeIf { it.startsWith("tt") }?.let { "imdb:$it" }
+        val tmdbToken = (item.tmdbId?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotBlank() }
+            ?: item.id.trim().takeIf { it.startsWith("tmdb:", ignoreCase = true) }
+                ?.removePrefix("tmdb:")?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotBlank() })
+            ?.let { "tmdb:$it" }
+        val titleToken = "t:${SimklClient.normalizeTitle(item.title)}"
+        dedupeMap.keys.removeAll { key ->
+            (sidToken != null && key.contains(sidToken)) ||
+                (imdbToken != null && key.contains(imdbToken)) ||
+                (tmdbToken != null && key.contains(tmdbToken)) ||
+                (titleToken != "t:" && key.contains(titleToken))
+        }
+
         val cfg = syncRepository.activeProfileState.value.simkl
         if (!cfg.connected) return false
         val pid = activeProfileId()
@@ -1275,6 +1310,20 @@ class SimklManager(
         _libraryBundle.value = updatedLib
         saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, updatedLib, _userStats.value, _recommendations.value)
 
+        val sidToken = item.simklId?.takeIf { it > 0L }?.let { "id:$it" }
+        val imdbToken = item.imdbId?.trim()?.lowercase()?.takeIf { it.startsWith("tt") }?.let { "imdb:$it" }
+        val tmdbToken = (item.tmdbId?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotBlank() }
+            ?: item.id.trim().takeIf { it.startsWith("tmdb:", ignoreCase = true) }
+                ?.removePrefix("tmdb:")?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotBlank() })
+            ?.let { "tmdb:$it" }
+        val titleToken = "t:${SimklClient.normalizeTitle(item.title)}"
+        dedupeMap.keys.removeAll { key ->
+            (sidToken != null && key.contains(sidToken)) ||
+                (imdbToken != null && key.contains(imdbToken)) ||
+                (tmdbToken != null && key.contains(tmdbToken)) ||
+                (titleToken != "t:" && key.contains(titleToken))
+        }
+
         val cfg = syncRepository.activeProfileState.value.simkl
         if (!cfg.connected) return false
         val pid = activeProfileId()
@@ -1350,6 +1399,23 @@ class SimklManager(
         } else {
             // Legacy Simkl V1 tokens do not expire and have no refresh token.
             secretStore.removeSecret(keyExpiresAt(profileId))
+        }
+    }
+
+    private fun scheduleRetryQueueFlush(delayMs: Long = 15_000L) {
+        retryFlushJob?.cancel()
+        retryFlushJob = scope.launch {
+            delay(delayMs)
+            if (retryQueue.isEmpty()) return@launch
+            val cfg = syncRepository.activeProfileState.value.simkl
+            if (!cfg.enabled || !cfg.connected) return@launch
+            val pid = activeProfileId()
+            val cid = getClientId(pid)
+            val at = ensureFreshToken(pid) ?: return@launch
+            flushRetryQueue(cid, at)
+            if (retryQueue.isEmpty()) {
+                syncWatchingNow()
+            }
         }
     }
 

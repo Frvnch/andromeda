@@ -5,6 +5,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -15,6 +16,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -27,6 +29,7 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.size.Precision
+import dev.couchplay.shared.model.TmdbImageUrls
 import kotlinx.coroutines.delay
 
 /**
@@ -97,6 +100,12 @@ val LocalIsTvDevice = staticCompositionLocalOf { false }
 val LocalReduceAnimations = staticCompositionLocalOf { false }
 
 /**
+ * True when the application window is visible, active, and not minimized/occluded.
+ * Defaults `true` so Android TV and headless previews keep normal behavior.
+ */
+val LocalAppWindowActive = androidx.compose.runtime.compositionLocalOf { true }
+
+/**
  * TV overscan-safe margin helpers so cards, titles, and controls stay cleanly inside
  * Chromecast / Android TV 5% safe zones without affecting Mac Desktop margins.
  */
@@ -107,10 +116,10 @@ object TvSafeSpacing {
     fun topBarHorizontalPadding(isTv: Boolean, topStartInset: Dp = 0.dp): Pair<Dp, Dp> {
         val start = when {
             topStartInset > 0.dp -> topStartInset + 18.dp
-            isTv -> 44.dp
+            isTv -> 48.dp
             else -> 32.dp
         }
-        val end = if (isTv) 44.dp else 32.dp
+        val end = if (isTv) 48.dp else 32.dp
         return start to end
     }
 }
@@ -224,6 +233,77 @@ object TvPivotBringIntoViewSpec : BringIntoViewSpec {
 }
 
 /**
+ * TV vertical [BringIntoViewSpec] that prevents vertical screen shifts when moving focus
+ * horizontally across elements that are already fully visible at the top of the screen
+ * (e.g., Home hero Play/Trailer/Details, Details hero action bar, top rows of grids).
+ * Once scrolled or when a lower item extends off-screen, delegates to [TvPivotBringIntoViewSpec].
+ */
+@OptIn(ExperimentalFoundationApi::class)
+internal class TopLockedTvBringIntoViewSpec(
+    private val isAtTop: () -> Boolean,
+    private val lockAllVisible: () -> Boolean = { false },
+) : BringIntoViewSpec {
+    override val scrollAnimationSpec: AnimationSpec<Float> = snap()
+
+    override fun calculateScrollDistance(
+        offset: Float,
+        size: Float,
+        containerSize: Float,
+    ): Float {
+        if (containerSize <= 0f || size <= 0f) return 0f
+        if (lockAllVisible()) return 0f
+        if (isAtTop() && offset >= 0f && offset + size <= containerSize) return 0f
+        return TvPivotBringIntoViewSpec.calculateScrollDistance(offset, size, containerSize)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun rememberTopLockedTvBringIntoViewSpec(
+    isAtTop: () -> Boolean,
+    lockAllVisible: () -> Boolean = { false },
+): BringIntoViewSpec {
+    val isTv = LocalIsTvDevice.current
+    val fallback = LocalBringIntoViewSpec.current
+    val currentIsAtTop by rememberUpdatedState(isAtTop)
+    val currentLockAll by rememberUpdatedState(lockAllVisible)
+    return if (isTv) {
+        remember {
+            TopLockedTvBringIntoViewSpec(
+                isAtTop = { currentIsAtTop() },
+                lockAllVisible = { currentLockAll() },
+            )
+        }
+    } else {
+        fallback
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ProvideTopLockedTvBringIntoViewSpec(
+    isAtTop: () -> Boolean,
+    lockAllVisible: () -> Boolean = { false },
+    content: @Composable () -> Unit,
+) {
+    val spec = rememberTopLockedTvBringIntoViewSpec(isAtTop = isAtTop, lockAllVisible = lockAllVisible)
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalBringIntoViewSpec provides spec,
+        content = content,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ProvideTvPivotRowBringIntoViewSpec(content: @Composable () -> Unit) {
+    val spec = if (LocalIsTvDevice.current) TvPivotBringIntoViewSpec else LocalBringIntoViewSpec.current
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalBringIntoViewSpec provides spec,
+        content = content,
+    )
+}
+
+/**
  * Unified modal / overlay wrapper backed by [FocusTrappedOverlay].
  * Traps D-pad & keyboard focus inside the overlay on BOTH Android TV and Desktop,
  * blocks background page scrolling/interaction, and restores focus on close.
@@ -262,33 +342,24 @@ fun TvModalFocusEffect(focusRequester: FocusRequester, key: Any? = Unit) {
     }
 }
 
-private val TmdbSizeRegex = Regex("""(https?://image\.tmdb\.org/t/p/)(original|w\d+)(/)""")
-
 /**
  * Rewrites oversized TMDB CDN image URLs (`original`, `w1280`) to appropriately sized variants
- * for Chromecast HD (`w342` for poster cards, `w500` for 16:9 cards, `w780` for hero/backdrops)
- * so Android TV never downloads or decodes multi-megabyte 4K bitmaps during D-pad scrolling.
+ * (`w342` for poster cards, `w500` for 16:9/episode stills, `w780`/`w1280` max for hero/backdrops)
+ * so neither TV nor macOS Desktop ever downloads or decodes multi-megabyte 4K `original` bitmaps.
  */
-internal fun optimizeTmdbUrlForTv(url: String, tvWidthPx: Int): String {
-    if (!url.contains("image.tmdb.org/t/p/")) return url
-    if (tvWidthPx > 1280) return TmdbSizeRegex.replace(url) { "${it.groupValues[1]}original/" }
-    val targetBucket = when {
-        tvWidthPx <= 200 -> "w185"
-        tvWidthPx <= 360 -> "w342"
-        tvWidthPx <= 540 -> "w500"
-        tvWidthPx <= 1080 -> "w780"
-        else -> "w1280"
-    }
-    return TmdbSizeRegex.replace(url) { match ->
-        val current = match.groupValues[2]
-        // Never upscale a smaller variant (e.g., keep w185/w300 as-is)
-        val currentPx = current.removePrefix("w").toIntOrNull()
-        val targetPx = targetBucket.removePrefix("w").toIntOrNull() ?: 780
-        if (currentPx != null && currentPx <= targetPx) {
-            match.value
-        } else {
-            "${match.groupValues[1]}$targetBucket${match.groupValues[3]}"
-        }
+internal fun optimizeTmdbUrlForTv(url: String, tvWidthPx: Int): String =
+    TmdbImageUrls.capTmdbUrl(url, tvWidthPx)
+
+/**
+ * Clears or trims decoded bitmaps from Coil's in-memory cache (called on tab switches,
+ * leaving Details screens, or macOS memory pressure warnings).
+ */
+fun clearImageMemoryCache(platformContext: PlatformContext, trimOnly: Boolean = false) {
+    val cache = SingletonImageLoader.get(platformContext).memoryCache ?: return
+    if (trimOnly) {
+        cache.trimToSize(cache.maxSize / 4)
+    } else {
+        cache.clear()
     }
 }
 
@@ -303,20 +374,48 @@ fun buildOptimizedImageRequest(
     tvHeightPx: Int,
     isTv: Boolean,
 ): ImageRequest {
-    val resolvedUrl = if (isTv) optimizeTmdbUrlForTv(url, tvWidthPx) else url
+    val resolvedUrl = if (tvWidthPx > 1280) {
+        TmdbImageUrls.resolveHeroBackdropUrl(url, tvWidthPx)
+    } else {
+        TmdbImageUrls.capTmdbUrl(url, tvWidthPx)
+    }
     val builder = ImageRequest.Builder(platformContext)
         .data(resolvedUrl)
         .memoryCachePolicy(CachePolicy.ENABLED)
         .diskCachePolicy(CachePolicy.ENABLED)
         .networkCachePolicy(CachePolicy.ENABLED)
     if (isTv) {
-        if (tvWidthPx > 1280) {
+        val cappedW = tvWidthPx.coerceAtMost(1920)
+        val cappedH = tvHeightPx.coerceAtMost(1080)
+        if (cappedW > 1280) {
             dev.couchplay.shared.platform.configureBackdropColor(builder)
             // Separate full-screen decodes from the low-resolution card even
             // when the provider uses the same URL for every requested size.
-            builder.memoryCacheKey("backdrop:${tvWidthPx}x${tvHeightPx}:$resolvedUrl")
+            builder.memoryCacheKey("backdrop:${cappedW}x${cappedH}:$resolvedUrl")
         }
-        builder.size(tvWidthPx, tvHeightPx).precision(Precision.INEXACT)
+        builder.size(cappedW, cappedH).precision(Precision.INEXACT)
+    } else if (tvWidthPx > 1280) {
+        // Full-screen Home & Details hero backdrops stay crisp on Retina macOS (2560x1440)
+        // and Full HD desktop (1920x1080) without affecting card/poster decodes.
+        val cappedW = tvWidthPx.coerceAtMost(2560)
+        val cappedH = tvHeightPx.coerceAtMost(1440)
+        builder.memoryCacheKey("backdrop:${cappedW}x${cappedH}:$resolvedUrl")
+        builder.size(cappedW, cappedH).precision(Precision.INEXACT)
+    } else {
+        // Bound Desktop/macOS decoded textures to Retina 2x display dimensions
+        // so oversized textures are never retained in unified memory.
+        val maxW = when {
+            tvWidthPx <= 200 -> 200
+            tvWidthPx <= 300 -> 300
+            tvWidthPx <= 360 -> 360
+            tvWidthPx <= 540 -> 540
+            tvWidthPx <= 1080 -> 780
+            else -> 1280
+        }
+        val scale = if (tvWidthPx > 0) (maxW.toFloat() / tvWidthPx.toFloat()).coerceAtMost(1.35f) else 1f
+        val decodeW = (tvWidthPx * scale).toInt().coerceIn(64, maxW)
+        val decodeH = (tvHeightPx * scale).toInt().coerceIn(64, maxW)
+        builder.size(decodeW, decodeH).precision(Precision.INEXACT)
     }
     return builder.build()
 }
@@ -340,8 +439,8 @@ suspend fun preloadOptimizedImage(
 }
 
 /**
- * In TV mode, builds a CDN-downsampled and size-constrained [ImageRequest] so Chromecast HD
- * never downloads or decodes full 1080p/4K bitmaps for cards. On Mac Desktop, returns the raw URL unchanged.
+ * Builds a CDN-downsampled and size-constrained [ImageRequest] so neither Chromecast HD
+ * nor macOS Desktop downloads or decodes full 4K/`original` bitmaps for cards.
  */
 @Composable
 fun rememberOptimizedImageModel(
@@ -351,15 +450,14 @@ fun rememberOptimizedImageModel(
 ): Any? {
     if (url.isNullOrBlank()) return null
     val isTv = LocalIsTvDevice.current
-    if (!isTv) return url
     val platformContext = LocalPlatformContext.current
-    return remember(url, tvWidthPx, tvHeightPx, platformContext) {
+    return remember(url, tvWidthPx, tvHeightPx, isTv, platformContext) {
         buildOptimizedImageRequest(
             platformContext = platformContext,
             url = url,
             tvWidthPx = tvWidthPx,
             tvHeightPx = tvHeightPx,
-            isTv = true,
+            isTv = isTv,
         )
     }
 }
@@ -384,7 +482,7 @@ fun ResilientCardImage(
 ) {
     val currentOnFinalError by rememberUpdatedState(onFinalError)
     val model = rememberOptimizedImageModel(url, tvWidthPx = tvWidthPx, tvHeightPx = tvHeightPx)
-    val painter = rememberAsyncImagePainter(model = model)
+    val painter = rememberAsyncImagePainter(model = model, filterQuality = FilterQuality.Medium)
 
     // Observe painter state strictly inside a single coroutine without collectAsState() so
     // Empty -> Loading -> Success transitions never trigger Compose recompositions on TV cards.

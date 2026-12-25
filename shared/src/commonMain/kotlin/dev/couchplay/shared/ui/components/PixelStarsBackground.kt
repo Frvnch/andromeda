@@ -27,14 +27,15 @@ private data class PixelStar(val x: Float, val y: Float, val phase: Float, val s
 fun PixelStarsBackground(modifier: Modifier = Modifier, intensity: Float = 0.18f) {
     val reduced = LocalReduceAnimations.current
     val tv = LocalIsTvDevice.current
+    val windowActive = LocalAppWindowActive.current
     val streaks = !reduced || (tv && LocalTvShootingStars.current)
     val interval = 5f
     val stars = remember {
         val random = Random(173)
         List(190) { PixelStar(random.nextFloat(), random.nextFloat(), random.nextFloat() * 6.28f, random.nextFloat()) }
     }
-    val seconds by produceState(0f, reduced, tv, streaks) {
-        while (streaks) {
+    val seconds by produceState(0f, reduced, tv, streaks, windowActive) {
+        while (streaks && windowActive) {
             val phase = value % interval
             val tick = when {
                 tv && phase < 0.9f -> 40L
