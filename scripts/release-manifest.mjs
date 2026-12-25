@@ -273,6 +273,9 @@ function cmdSyncFiles(flags) {
     ...(flags.silent ? { silent: true } : {}),
     notes,
     changes,
+    ...(Array.isArray(existingManifest.slides) && existingManifest.slides.length > 0
+      ? { slides: existingManifest.slides }
+      : {}),
     platforms: existingPlatforms,
   };
   const manifestNew = `${JSON.stringify(nextManifest, null, 2)}\n`;
@@ -459,6 +462,9 @@ function cmdBuildManifest(flags) {
     ...(Boolean(flags.silent) || base.silent === true ? { silent: true } : {}),
     notes: String(base.notes || "").trim(),
     changes: Array.isArray(base.changes) ? base.changes : [],
+    ...(Array.isArray(base.slides) && base.slides.length > 0
+      ? { slides: base.slides }
+      : {}),
     platforms,
   };
 

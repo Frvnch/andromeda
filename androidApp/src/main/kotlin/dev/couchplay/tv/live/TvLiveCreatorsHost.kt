@@ -73,6 +73,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import dev.couchplay.shared.ui.components.AndromedaTag
+import dev.couchplay.shared.ui.components.AndromedaTagMark
+import dev.couchplay.shared.ui.components.AndromedaTagTone
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -935,50 +938,33 @@ private fun LiveChannelCard(
                 Row(
                     modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (isLive) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xE6DC2626))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text("LIVE", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
-                            if (viewersText.isNotEmpty()) {
-                                Text("· $viewersText", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
+                        AndromedaTag(
+                            text = if (viewersText.isNotEmpty()) "LIVE · $viewersText" else "LIVE",
+                            tone = AndromedaTagTone.CRIMSON,
+                            mark = AndromedaTagMark.LIVE_SIGNAL,
+                            compact = true,
+                            tilted = true,
+                        )
                         if (ytStreamCount > 1) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xCC111113))
-                                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                            ) {
-                                Text(
-                                    text = "$ytStreamCount ${if (fr) "FLUX" else "STREAMS"}",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xB8121214))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = if (fr) "HORS LIGNE" else "OFFLINE",
-                                color = CouchColors.TextSecondary,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
+                            AndromedaTag(
+                                text = "$ytStreamCount ${if (fr) "FLUX" else "STREAMS"}",
+                                tone = AndromedaTagTone.TEAL,
+                                mark = AndromedaTagMark.PLAY_CIRCLE,
+                                compact = true,
+                                tilted = true,
                             )
                         }
+                    } else {
+                        AndromedaTag(
+                            text = if (fr) "HORS LIGNE" else "OFFLINE",
+                            tone = AndromedaTagTone.CHARCOAL,
+                            mark = AndromedaTagMark.EYE_OFF,
+                            compact = true,
+                            tilted = true,
+                        )
                     }
                 }
 
@@ -986,28 +972,21 @@ private fun LiveChannelCard(
                 Row(
                     modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     available.forEach { platform ->
                         val platformLive = status?.platforms?.get(platform)?.isLive == true
-                        val badgeBg = when (platform) {
-                            "twitch" -> if (platformLive) Color(0xE69146FF) else Color(0xAA261B3B)
-                            "kick" -> if (platformLive) Color(0xE622C55E) else Color(0xAA162E1F)
-                            else -> if (platformLive) Color(0xE6EF4444) else Color(0xAA3A1919)
+                        val platTone = when (platform) {
+                            "twitch" -> if (platformLive) AndromedaTagTone.VIOLET else AndromedaTagTone.CHARCOAL
+                            "kick" -> if (platformLive) AndromedaTagTone.EMERALD else AndromedaTagTone.CHARCOAL
+                            else -> if (platformLive) AndromedaTagTone.CRIMSON else AndromedaTagTone.CHARCOAL
                         }
-                        val textColor = if (platform == "kick" && platformLive) Color.Black else Color.White
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(badgeBg)
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = LiveCreatorsModel.platformDisplayName(platform),
-                                color = textColor,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        AndromedaTag(
+                            text = LiveCreatorsModel.platformDisplayName(platform),
+                            tone = platTone,
+                            compact = true,
+                            tilted = false,
+                        )
                     }
                 }
             }
