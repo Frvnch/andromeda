@@ -130,7 +130,7 @@ fun BrandCatalogScreen(
                                 .height(46.dp)
                                 .widthIn(min = 76.dp, max = 148.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF141722))
+                                .background(CouchColors.SurfaceDark)
                                 .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(12.dp))
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,

@@ -129,6 +129,7 @@ import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
 import dev.couchplay.shared.ui.rememberPersistentLazyGridState
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.imageResource
 
@@ -348,12 +349,12 @@ fun DiscoverScreen(
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = Color(0xFFE50914),
+                            tint = LocalAndromedaAccent.current.primary,
                             modifier = Modifier.size(13.dp),
                         )
                         Text(
                             text = strings.discoverEyebrow,
-                            color = Color(0xFFE50914),
+                            color = LocalAndromedaAccent.current.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.4.sp,
@@ -1319,8 +1320,8 @@ fun BrandLogoCard(
             .semantics { contentDescription = brand.name }
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
         shape = RoundedCornerShape(16.dp),
-        containerColor = Color(0xFF141722),
-        focusedContainerColor = Color(0xFF1D2130),
+        containerColor = CouchColors.SurfaceDark,
+        focusedContainerColor = CouchColors.SurfaceElevated,
         scaleOnFocus = 1.04f,
         recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
@@ -1401,8 +1402,8 @@ fun VerticalDiscoverPosterCard(
                     .fillMaxSize()
                     .then(if (effectiveFocusRequester != null) Modifier.focusRequester(effectiveFocusRequester) else Modifier),
                 shape = RoundedCornerShape(12.dp),
-                containerColor = Color(0xFF151722),
-                focusedContainerColor = Color(0xFF1E2130),
+                containerColor = CouchColors.SurfaceDark,
+                focusedContainerColor = CouchColors.SurfaceElevated,
                 scaleOnFocus = 1.045f,
                 recomposeContentOnFocus = false,
                 onFocusedChange = { cardFocusedState.value = it },
@@ -1428,7 +1429,7 @@ fun VerticalDiscoverPosterCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF181C2A))
+                                .background(CouchColors.SurfaceElevated)
                                 .padding(12.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1593,7 +1594,7 @@ private fun GenreScrollArrow(icon: androidx.compose.ui.graphics.vector.ImageVect
         onClick = onClick,
         modifier = Modifier.size(28.dp),
         shape = CircleShape,
-        containerColor = Color(0xFF1A1C26),
+        containerColor = CouchColors.SurfaceDark,
         focusedContainerColor = Color.White,
         contentAlignment = Alignment.Center,
     ) { focused ->

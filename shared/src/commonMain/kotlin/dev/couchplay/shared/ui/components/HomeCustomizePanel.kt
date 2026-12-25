@@ -145,7 +145,7 @@ fun HomeCustomizeModal(
                 .fillMaxWidth()
                 .heightIn(max = 680.dp)
                 .clip(RoundedCornerShape(20.dp))
-                .background(Color(0xFF10121A))
+                .background(CouchColors.BgDeep)
                 .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(20.dp))
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -611,7 +611,7 @@ private fun CustomRowBuilderCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF161924))
+            .background(CouchColors.SurfaceDark)
             .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(14.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -855,7 +855,7 @@ private fun BuilderChip(
     FocusableSurface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        containerColor = if (selected) Color.White else Color(0xFF1F2333),
+        containerColor = if (selected) Color.White else CouchColors.SurfaceElevated,
         focusedContainerColor = Color.White,
         scaleOnFocus = 1.03f,
     ) { focused ->
@@ -883,7 +883,7 @@ private fun CustomizeIconButton(
         enabled = enabled,
         modifier = modifier.size(32.dp),
         shape = CircleShape,
-        containerColor = if (enabled) Color(0xFF1A1D2A) else Color(0xFF11131C),
+        containerColor = if (enabled) CouchColors.SurfaceElevated else CouchColors.SurfaceDark,
         focusedContainerColor = Color.White,
         contentAlignment = Alignment.Center,
     ) { focused ->

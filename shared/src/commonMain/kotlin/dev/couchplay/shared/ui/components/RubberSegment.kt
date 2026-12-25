@@ -153,7 +153,7 @@ fun <T> RubberSegmentControl(
     modifier: Modifier = Modifier,
     height: Dp = 38.dp,
     cornerRadius: Dp = 19.dp,
-    trackTint: Color = Color(0xCC11131B),
+    trackTint: Color = CouchColors.GlassDark,
     thumbColor: Color = dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.primary,
     activeContentColor: Color = dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.onPrimary,
     inactiveContentColor: Color = CouchColors.TextSecondary,

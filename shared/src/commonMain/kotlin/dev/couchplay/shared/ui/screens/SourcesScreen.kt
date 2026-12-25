@@ -395,7 +395,7 @@ fun SourcesScreen(
                     Column(
                         modifier = Modifier
                             .width(520.dp)
-                            .matteSurface(shape = RoundedCornerShape(22.dp), tint = Color(0xEA12141C))
+                            .matteSurface(shape = RoundedCornerShape(22.dp), tint = Color(0xEA121215))
                             .padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

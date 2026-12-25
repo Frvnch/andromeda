@@ -1032,7 +1032,7 @@ fun CouchPlayApp(
                             .padding(end = 18.dp, bottom = 14.dp)
                             .focusProperties { canFocus = false }
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xCC0D1018))
+                            .background(CouchColors.GlassDark)
                             .border(1.dp, Color(0x40F5C518), RoundedCornerShape(999.dp))
                             .padding(horizontal = 11.dp, vertical = 5.dp),
                     ) {

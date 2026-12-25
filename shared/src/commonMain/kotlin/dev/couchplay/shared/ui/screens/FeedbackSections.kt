@@ -151,7 +151,7 @@ fun LazyListScope.userFeedbackSettingsItems(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -368,7 +368,7 @@ fun LazyListScope.adminFeedbackInboxItems(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -511,7 +511,7 @@ fun LazyListScope.adminFeedbackInboxItems(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .groupedSurface(RoundedCornerShape(16.dp), Color(0xFF171822))
+                        .groupedSurface(RoundedCornerShape(16.dp), CouchColors.SurfaceDark)
                         .padding(28.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -828,7 +828,7 @@ private fun FeedbackSelectableChip(
         selected -> Color.White
         highlightAccent -> Color(0x2AFF5B6E)
         subtle -> Color(0x12FFFFFF)
-        else -> Color(0xFF1D202E)
+        else -> CouchColors.SurfaceElevated
     }
     val borderColor = when {
         selected -> Color.White
@@ -839,7 +839,7 @@ private fun FeedbackSelectableChip(
         onClick = onClick,
         shape = RoundedCornerShape(13.dp),
         containerColor = bg,
-        focusedContainerColor = if (selected) Color.White else Color(0xFF2B3044),
+        focusedContainerColor = if (selected) Color.White else Color(0xFF2A2A32),
         scaleOnFocus = 1.03f,
     ) { focused ->
         val fg = when {

@@ -509,7 +509,7 @@ fun SearchScreen(
                                 onClick = { onQueryChange("", filterType) },
                                 modifier = Modifier.size(38.dp),
                                 shape = CircleShape,
-                                containerColor = Color(0xCC161822),
+                                containerColor = Color(0xCC121215),
                                 focusedContainerColor = Color.White,
                                 scaleOnFocus = 1.06f,
                                 contentAlignment = Alignment.Center,
@@ -540,9 +540,9 @@ fun SearchScreen(
                     modifier = Modifier.height(if (isTv) 44.dp else 40.dp),
                     shape = RoundedCornerShape(22.dp),
                     containerColor = when {
-                        aiPillActive -> Color(0xFF1F2744)
-                        canRunAiSearch -> Color(0xCC161B29)
-                        else -> Color(0x9912141C)
+                        aiPillActive -> CouchColors.SurfaceElevated
+                        canRunAiSearch -> Color(0xCC18181D)
+                        else -> Color(0x99121215)
                     },
                     focusedContainerColor = Color.White,
                     scaleOnFocus = if (isTv) 1.04f else 1.02f,

@@ -333,7 +333,7 @@ private fun ShelfChevronButton(
         enabled = enabled,
         modifier = Modifier.size(30.dp),
         shape = CircleShape,
-        containerColor = if (enabled) Color(0x88141722) else Color(0x33141722),
+        containerColor = if (enabled) Color(0x88121215) else Color(0x33121215),
         focusedContainerColor = CouchColors.FocusWhite,
         scaleOnFocus = if (enabled) 1.06f else 1.0f,
         contentAlignment = Alignment.Center,

@@ -2675,10 +2675,11 @@ private fun WindowsHudIconButton(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
+        val accent = LocalAndromedaAccent.current
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) MacActiveYellow else Color(0xE6FFFFFF),
+            tint = if (active) accent.primary else Color(0xE6FFFFFF),
             modifier = Modifier.size(iconSizeDp.dp),
         )
     }
@@ -3453,9 +3454,10 @@ private fun WindowsFloatingAutoPlayCard(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
+        val accent = LocalAndromedaAccent.current
         Text(
             text = strings.playerNextEpisodeCountdownTemplate.replace("{s}", secondsLeft.toString()).uppercase(),
-            color = MacAmberAccent,
+            color = accent.primary,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.6.sp,
@@ -3480,14 +3482,14 @@ private fun WindowsFloatingAutoPlayCard(
                     .fillMaxWidth((1f - (secondsLeft.coerceIn(0, 10) / 10f)).coerceIn(0.05f, 1f))
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(1.5.dp))
-                    .background(MacAmberAccent),
+                    .background(accent.primary),
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(
                 onClick = onPlayNow,
                 shape = RoundedCornerShape(15.dp),
-                color = MacAmberAccent,
+                color = accent.primary,
             ) {
                 Box(
                     modifier = Modifier.height(30.dp).padding(horizontal = 14.dp),
@@ -3495,7 +3497,7 @@ private fun WindowsFloatingAutoPlayCard(
                 ) {
                     Text(
                         text = "▶  ${strings.playerPlayNowBtn}",
-                        color = Color.Black,
+                        color = accent.onPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
@@ -3562,11 +3564,12 @@ private fun WindowsFloatingErrorCard(
             overflow = TextOverflow.Ellipsis,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val accent = LocalAndromedaAccent.current
             if (hasMultipleServers) {
                 Surface(
                     onClick = onAutoTest,
                     shape = RoundedCornerShape(14.dp),
-                    color = MacActiveYellow,
+                    color = accent.primary,
                 ) {
                     Box(
                         modifier = Modifier.height(30.dp).padding(horizontal = 14.dp),
@@ -3574,7 +3577,7 @@ private fun WindowsFloatingErrorCard(
                     ) {
                         Text(
                             text = if (strings.isFrench) "Tester les serveurs" else "Auto-Test Servers",
-                            color = Color.Black,
+                            color = accent.onPrimary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,

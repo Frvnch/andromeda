@@ -759,6 +759,7 @@ fun AndromedaTag(
     tilted: Boolean = false,
     tiltDegrees: Float = tone.defaultTilt,
 ) {
+    val isTv = LocalIsTvDevice.current
     val shape = RoundedCornerShape(if (compact) 7.dp else 8.dp)
     val iconVector = mark.vector
 
@@ -776,7 +777,7 @@ fun AndromedaTag(
                 },
             )
             .background(tone.bg)
-            .heightIn(min = if (compact) 21.dp else 26.dp)
+            .heightIn(min = if (compact) (if (isTv) 23.dp else 21.dp) else 26.dp)
             .padding(
                 start = if (compact) 7.dp else 10.dp,
                 end = if (iconVector != null) (if (compact) 6.dp else 8.dp) else (if (compact) 7.dp else 10.dp),
@@ -789,8 +790,8 @@ fun AndromedaTag(
         Text(
             text = text,
             color = tone.fg,
-            fontSize = if (compact) 10.sp else 11.5.sp,
-            lineHeight = if (compact) 11.sp else 12.sp,
+            fontSize = if (compact) (if (isTv) 12.sp else 10.sp) else 12.sp,
+            lineHeight = if (compact) (if (isTv) 13.sp else 11.sp) else 13.sp,
             letterSpacing = if (compact) (-0.2).sp else (-0.25).sp,
             fontWeight = if (compact) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1,

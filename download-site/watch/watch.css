@@ -1,4 +1,4 @@
-:root { color-scheme: dark; --bg:#000; --surface:#111113; --accent:#ffb52c; --line:#ffffff21; }
+:root { color-scheme: dark; --bg:#000; --surface:#111113; --accent:#f59e0b; --line:#ffffff21; }
 * { box-sizing:border-box }
 [hidden] { display:none!important }
 body { margin:0; background:var(--bg); color:#fafafa; font:16px/1.5 system-ui,sans-serif }
@@ -26,7 +26,7 @@ button:disabled { opacity:.55; cursor:wait }
 #join label { color:#aaa; font-size:16px; font-weight:650; margin-bottom:4px }
 #join input { min-width:0; font:inherit; background:#252525; border:0; border-radius:15px; padding:13px 16px; margin-bottom:15px }
 #join input:focus { background:#404040; outline:1px solid #777 }
-#join button { background:#ff2d55; color:white; border:0; border-radius:10px; min-height:49px; padding:10px }
+#join button { background:#c81e3f; color:white; border:0; border-radius:10px; min-height:49px; padding:10px }
 #notice { color:#ffadb8; margin-top:8px }
 #notice:empty { display:none }
 #room { width:min(94vw,1480px); padding:24px 0 }
@@ -59,9 +59,9 @@ aside { display:flex; flex-direction:column; min-height:0; height:100%; padding:
 #caption { position:absolute; bottom:12%; left:50%; transform:translateX(-50%); width:max-content; max-width:90%; background:#000b; padding:0 .3em; white-space:pre-line; overflow-wrap:anywhere; text-align:center; font-weight:650; font-size:clamp(16px,2.1vw,42px); line-height:1.25 }
 #caption:empty { display:none }
 #screen.expanded { position:fixed; inset:0; z-index:10; height:100%; width:100%; border-radius:0 }
-#wip { position:fixed; inset:0; z-index:50; display:grid; place-items:center; padding:24px; background:rgba(0,0,0,.92); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px) }
+#wip { position:fixed; inset:0; z-index:50; display:grid; place-items:center; padding:24px; background:rgba(0,0,0,.96) }
 .wip-card { width:min(100%,540px); display:grid; justify-items:center; text-align:center; gap:14px; padding:44px 32px; border-radius:24px; background:#0d0d0f; border:1px solid #ffffff1f }
-.wip-pill { font-size:12px; font-weight:700; letter-spacing:2px; color:var(--accent); background:#ffb52c1a; border:1px solid #ffb52c44; padding:5px 12px; border-radius:999px; margin-top:6px }
+.wip-pill { font-size:12px; font-weight:700; letter-spacing:2px; color:var(--accent); background:#f59e0b1a; border:1px solid #f59e0b44; padding:5px 12px; border-radius:999px; margin-top:6px }
 .wip-card h1 { margin:4px 0 0; font-size:clamp(40px,8vw,64px); letter-spacing:-.05em; line-height:1.05; color:#fff }
 .wip-card p { margin:0; max-width:38ch; font-size:16px; color:#a8a8b0 }
 .wip-cta { margin-top:10px; text-decoration:none; display:inline-flex; align-items:center; justify-content:center; padding:13px 24px; border-radius:12px; background:var(--accent); color:#1b1000; font-weight:700; font-size:15px }

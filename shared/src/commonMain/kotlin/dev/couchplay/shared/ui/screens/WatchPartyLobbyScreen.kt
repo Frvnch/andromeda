@@ -164,10 +164,10 @@ fun WatchPartyLobbyScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    start = if (isTv) 36.dp else 28.dp,
-                    end = if (isTv) 36.dp else 28.dp,
-                    top = if (isTv) 24.dp else 18.dp,
-                    bottom = if (isTv) 24.dp else 22.dp,
+                    start = if (isTv) 48.dp else 28.dp,
+                    end = if (isTv) 48.dp else 28.dp,
+                    top = if (isTv) 28.dp else 18.dp,
+                    bottom = if (isTv) 28.dp else 22.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {

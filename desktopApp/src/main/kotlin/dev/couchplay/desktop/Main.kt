@@ -104,8 +104,8 @@ private fun applyWindowsDarkTitleBar(window: AwtWindow) {
             // Older Windows 10 1903/1909 fallback (attribute 19)
             dwmapi.DwmSetWindowAttribute(hwnd, 19, enableDark, 4)
         }
-        // Windows 11 obsidian caption bar tint (DWMWA_CAPTION_COLOR = 35, COLORREF = 0x00BBGGRR for #06070B)
-        dwmapi.DwmSetWindowAttribute(hwnd, 35, IntByReference(0x000B0706), 4)
+        // Windows 11 pure OLED black caption bar (DWMWA_CAPTION_COLOR = 35, COLORREF = 0x00BBGGRR for #000000)
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, IntByReference(0x00000000), 4)
     }
 }
 
@@ -235,9 +235,9 @@ fun main(args: Array<String>) {
             },
         ) {
             LaunchedEffect(isMac, isWindows) {
-                val obsidian = AwtColor(6, 7, 11)
-                window.background = obsidian
-                window.rootPane.background = obsidian
+                val oledVoid = AwtColor(0, 0, 0)
+                window.background = oledVoid
+                window.rootPane.background = oledVoid
                 if (isMac) {
                     window.rootPane.putClientProperty("apple.awt.fullWindowContent", true)
                     window.rootPane.putClientProperty("apple.awt.transparentTitleBar", true)

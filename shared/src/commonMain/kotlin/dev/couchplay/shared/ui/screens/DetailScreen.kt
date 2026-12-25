@@ -503,8 +503,8 @@ fun DetailScreen(
                                                 .height(44.dp)
                                                 .focusRequester(primaryFocus),
                                             shape = RoundedCornerShape(14.dp),
-                                            containerColor = Color(0x88161822),
-                                            focusedContainerColor = Color(0xCC242838),
+                                            containerColor = Color(0x88121215),
+                                            focusedContainerColor = Color(0xCC1C1C21),
                                             scaleOnFocus = 1f,
                                             contentAlignment = Alignment.Center,
                                         ) { focused ->
@@ -635,11 +635,13 @@ fun DetailScreen(
                                     }
                                 }
                                 // Compact Watchlist toggle button right beside action buttons (always crisp green when added)
-                                val watchlistGreen = Color(0xFF22C55E)
+                                val watchlistGreen = CouchColors.WatchedEmerald
                                 val watchlistGreenInk = Color(0xFF051A0C)
+                                val iconCircleW = if (isTv) 48.dp else 44.dp
+                                val iconCircleH = if (isTv) 48.dp else 42.dp
                                 FocusableSurface(
                                     onClick = onToggleWatchlist,
-                                    modifier = Modifier.size(width = 44.dp, height = 42.dp),
+                                    modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = if (isInWatchlist) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
                                     focusedContainerColor = if (isInWatchlist) watchlistGreen else accent.primary,
@@ -673,7 +675,7 @@ fun DetailScreen(
                                 // Compact Add-to-Custom-List button (synced to Simkl)
                                 FocusableSurface(
                                     onClick = onOpenAddToList,
-                                    modifier = Modifier.size(width = 44.dp, height = 42.dp),
+                                    modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = if (isInAnyCustomList) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
                                     focusedContainerColor = if (isInAnyCustomList) watchlistGreen else accent.primary,
@@ -715,7 +717,7 @@ fun DetailScreen(
                                             showStreamPicker = true
                                         },
                                         modifier = Modifier
-                                            .size(width = 44.dp, height = 42.dp)
+                                            .size(width = iconCircleW, height = iconCircleH)
                                             .focusRequester(serversBtnFocus)
                                             .then(
                                                 if (torBoxUnavailable && !item.isUnreleased && primaryTrailer == null) {
@@ -997,15 +999,18 @@ fun DetailScreen(
         }
         }
 
-        // Top-left floating circular Liquid Glass Back button with deterministic ArrowDown -> Play routing
+        // Top-left floating circular Back button with deterministic ArrowDown -> Play routing
         TvIconCircleButton(
             icon = AndromedaIcons.BackArrow,
             contentDescription = strings.backBtn,
             onClick = onBack,
-            sizeDp = 40,
+            sizeDp = if (isTv) 44 else 40,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 32.dp + topStartInset, top = 16.dp)
+                .padding(
+                    start = if (isTv) 48.dp else 32.dp + topStartInset,
+                    top = if (isTv) 28.dp else 16.dp,
+                )
                 .focusRequester(backBtnFocus)
                 .focusProperties {
                     down = primaryFocus
@@ -1176,7 +1181,7 @@ private fun EpisodeRow(
                     },
                 ),
             shape = RoundedCornerShape(14.dp),
-            containerColor = if (isUnreleased) Color(0xB811131B) else Color(0xDE14161F),
+            containerColor = if (isUnreleased) Color(0xB8121215) else Color(0xDE121215),
             focusedContainerColor = CouchColors.SurfaceElevated,
             scaleOnFocus = 1.015f,
             recomposeContentOnFocus = false,
@@ -1194,7 +1199,7 @@ private fun EpisodeRow(
                         .width(176.dp)
                         .height(99.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (isUnreleased) Color(0xFF14161E) else Color(0xFF1A1D26)),
+                        .background(if (isUnreleased) CouchColors.SurfaceDark else CouchColors.SurfaceElevated),
                 ) {
                     if (isUnreleased) {
                         if (!fallbackShowBackdrop.isNullOrBlank() && !backdropFallbackFailed) {
@@ -1212,7 +1217,7 @@ private fun EpisodeRow(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color(0x9E0B0D14)),
+                                    .background(Color(0x9E09090B)),
                             )
                         }
                         Box(
@@ -1223,7 +1228,7 @@ private fun EpisodeRow(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xB80E1018))
+                                    .background(Color(0xB809090B))
                                     .border(1.dp, Color(0x38FFFFFF), CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -1658,7 +1663,7 @@ private fun MultiSourceRatingsStrip(
                 tag = "TMDB",
                 value = formatOneDecimal(tmdb),
                 tagBg = Color(0xFF01B4E4),
-                tagFg = Color(0xFF0B1620),
+                tagFg = CouchColors.BgDeep,
             )
         }
     }
@@ -1675,7 +1680,7 @@ private fun RatingBadgePill(
         modifier = Modifier
             .height(22.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xB8141722))
+            .background(Color(0xB8121215))
             .border(0.75.dp, Color(0x28FFFFFF), RoundedCornerShape(6.dp)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1787,8 +1792,8 @@ private fun MovieCollectionSection(
                     FocusableSurface(
                         onClick = { if (!isCurrent) onSelectItem(part) },
                         shape = RoundedCornerShape(12.dp),
-                        containerColor = Color(0xFF1A1D26),
-                        focusedContainerColor = Color(0xFF252938),
+                        containerColor = CouchColors.SurfaceDark,
+                        focusedContainerColor = CouchColors.SurfaceElevated,
                         scaleOnFocus = 1.04f,
                         recomposeContentOnFocus = false,
                         modifier = Modifier
@@ -1877,8 +1882,8 @@ private fun SimilarTitlesSection(
                 FocusableSurface(
                     onClick = { onSelectItem(sim) },
                     shape = RoundedCornerShape(10.dp),
-                    containerColor = Color(0xFF1A1D26),
-                    focusedContainerColor = Color(0xFF252938),
+                    containerColor = CouchColors.SurfaceDark,
+                    focusedContainerColor = CouchColors.SurfaceElevated,
                     scaleOnFocus = 1.05f,
                     recomposeContentOnFocus = false,
                     modifier = Modifier
@@ -1939,7 +1944,7 @@ private fun CastCircleCard(
                 modifier = Modifier
                     .size(78.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF2A2D3A))
+                    .background(Color(0xFF28282F))
                     .border(
                         width = if (member.isDirectorOrCreator) 1.5.dp else 0.75.dp,
                         color = if (member.isDirectorOrCreator) Color(0xB8F5C518) else Color(0x28FFFFFF),

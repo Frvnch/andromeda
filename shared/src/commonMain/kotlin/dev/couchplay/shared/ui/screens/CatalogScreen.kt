@@ -356,7 +356,7 @@ private fun CatalogFilterPill(
         onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        containerColor = if (selected) Color.White else Color(0xFF171923),
+        containerColor = if (selected) Color.White else CouchColors.SurfaceDark,
         focusedContainerColor = Color.White,
         scaleOnFocus = 1.03f,
     ) { focused ->

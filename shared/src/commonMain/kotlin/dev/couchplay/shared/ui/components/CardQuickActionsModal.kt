@@ -354,7 +354,7 @@ fun CardQuickActionsModal(
                 modifier = Modifier
                     .widthIn(min = 380.dp, max = 460.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF131622))
+                    .background(CouchColors.SurfaceDark)
                     .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
                     .padding(horizontal = 24.dp, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -601,9 +601,9 @@ fun DesktopCardContextMenu(
                         menuSize = measured
                     }
                 }
-                .shadow(24.dp, RoundedCornerShape(14.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                .shadow(10.dp, RoundedCornerShape(14.dp), ambientColor = Color(0x66000000), spotColor = Color(0x88000000))
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFA211E24))
+                .background(Color(0xFA121215))
                 .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(14.dp))
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),

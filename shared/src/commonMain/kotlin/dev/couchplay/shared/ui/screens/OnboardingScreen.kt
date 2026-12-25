@@ -493,7 +493,7 @@ fun OnboardingScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .groupedSurface(RoundedCornerShape(14.dp), Color(0x990A0C12))
+                                            .groupedSurface(RoundedCornerShape(14.dp), Color(0x9909090B))
                                             .padding(18.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {

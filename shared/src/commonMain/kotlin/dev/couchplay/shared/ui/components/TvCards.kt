@@ -69,8 +69,8 @@ private val CardBottomScrimBrush = Brush.verticalGradient(
 )
 
 private val CardFallbackBrush = Brush.linearGradient(
-    0.0f to Color(0xFF1A1E2B),
-    1.0f to Color(0xFF0E1017),
+    0.0f to CouchColors.SurfaceElevated,
+    1.0f to CouchColors.BgDeep,
 )
 
 private val CwBottomScrimBrush = Brush.verticalGradient(
@@ -183,7 +183,7 @@ fun PosterCard(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .then(if (isTv) Modifier.background(Color(0xFF14161E)) else Modifier.background(CardFallbackBrush)),
+                                    .then(if (isTv) Modifier.background(CouchColors.SurfaceDark) else Modifier.background(CardFallbackBrush)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 ResilientCardImage(
@@ -223,7 +223,7 @@ fun PosterCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .then(if (isTv) Modifier.background(Color(0xFF14161E)) else Modifier.background(CardFallbackBrush))
+                                .then(if (isTv) Modifier.background(CouchColors.SurfaceDark) else Modifier.background(CardFallbackBrush))
                                 .padding(16.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -591,7 +591,7 @@ fun CurrentlyWatchingCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(CardFallbackBrush),
+                                .then(if (isTv) Modifier.background(CouchColors.SurfaceDark) else Modifier.background(CardFallbackBrush)),
                             contentAlignment = Alignment.Center,
                         ) {
                             ResilientCardImage(
@@ -623,7 +623,7 @@ fun CurrentlyWatchingCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(CardFallbackBrush),
+                            .then(if (isTv) Modifier.background(CouchColors.SurfaceDark) else Modifier.background(CardFallbackBrush)),
                     )
                 }
                 Box(

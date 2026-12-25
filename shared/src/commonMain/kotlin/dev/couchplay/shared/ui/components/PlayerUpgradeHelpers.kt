@@ -168,7 +168,7 @@ fun PauseXRayCastStrip(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xCC0D1018))
+            .background(CouchColors.GlassDark)
             .border(0.75.dp, Color(0x24FFFFFF), RoundedCornerShape(16.dp))
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -194,7 +194,7 @@ fun PauseXRayCastStrip(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF232736))
+                            .background(CouchColors.SurfaceElevated)
                             .border(0.75.dp, Color(0x28FFFFFF), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {

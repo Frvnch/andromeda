@@ -2009,7 +2009,7 @@ fun AndroidMedia3Player(
                     .align(Alignment.Center)
                     .width(460.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xEB0E1018))
+                    .background(Color(0xEB09090B))
                     .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
                     .padding(horizontal = 26.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -2039,7 +2039,7 @@ fun AndroidMedia3Player(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(72.dp)
-                    .matteSurface(CircleShape, Color(0xCC11131B)),
+                    .matteSurface(CircleShape, CouchColors.GlassDark),
                 contentAlignment = Alignment.Center,
             ) {
                 WiseBatCubeLoader(size = 42.dp)
@@ -2051,7 +2051,7 @@ fun AndroidMedia3Player(
                     castMembers = detail.castMembers,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 36.dp, bottom = 36.dp),
+                        .padding(start = 48.dp, bottom = 36.dp),
                 )
             }
             // Video.js iconic centered Big Play Button when paused
@@ -2061,7 +2061,7 @@ fun AndroidMedia3Player(
                     .align(Alignment.Center)
                     .size(74.dp),
                 shape = CircleShape,
-                containerColor = Color(0xCC11131B),
+                containerColor = CouchColors.GlassDark,
                 focusedContainerColor = Color.White,
                 scaleOnFocus = 1.08f,
                 contentAlignment = Alignment.Center,
@@ -2298,7 +2298,7 @@ fun AndroidMedia3Player(
                                 1.0f to Color.Transparent,
                             ),
                         )
-                        .padding(horizontal = 42.dp, vertical = 26.dp),
+                        .padding(horizontal = 48.dp, vertical = 28.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top,
                 ) {
@@ -2328,7 +2328,7 @@ fun AndroidMedia3Player(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isBehindLive) Color(0xCC2A2E3B) else Color(0xFFE50914))
+                                    .background(if (isBehindLive) Color(0xCC242429) else Color(0xFFE50914))
                                     .padding(horizontal = 9.dp, vertical = 4.dp),
                             ) {
                                 Text(
@@ -2400,7 +2400,7 @@ fun AndroidMedia3Player(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 28.dp, vertical = 22.dp),
+                        .padding(horizontal = 48.dp, vertical = 28.dp),
                 ) {
                     Box(
                         modifier = Modifier

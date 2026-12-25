@@ -1604,8 +1604,8 @@ private fun SimklListThumbnailCard(
                 .aspectRatio(16f / 10f)
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
             shape = RoundedCornerShape(14.dp),
-            containerColor = Color(0xFF151722),
-            focusedContainerColor = Color(0xFF1E2130),
+            containerColor = CouchColors.SurfaceDark,
+            focusedContainerColor = CouchColors.SurfaceElevated,
             scaleOnFocus = 1.04f,
             recomposeContentOnFocus = false,
         ) {
@@ -1679,7 +1679,7 @@ private fun SimklListThumbnailCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF1A1B24)),
+                                .background(CouchColors.SurfaceDark),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -1806,9 +1806,9 @@ private fun SimklListActionsOverlay(
                     .offset { IntOffset(clampedX, clampedY) }
                     .width(248.dp)
                     .onSizeChanged { if (it.width > 0 && it.height > 0) menuSize = it }
-                    .shadow(24.dp, RoundedCornerShape(14.dp))
+                    .shadow(10.dp, RoundedCornerShape(14.dp), ambientColor = Color(0x66000000), spotColor = Color(0x88000000))
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFA211E24))
+                    .background(Color(0xFA121215))
                     .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(14.dp))
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1855,7 +1855,7 @@ private fun SimklListActionsOverlay(
                     modifier = Modifier
                         .widthIn(min = 360.dp, max = 440.dp)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xFF131622))
+                        .background(CouchColors.SurfaceDark)
                         .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
                         .padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1955,7 +1955,7 @@ private fun AddSimklListDialog(
                 modifier = Modifier
                     .widthIn(min = 380.dp, max = 520.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF131622))
+                    .background(CouchColors.SurfaceDark)
                     .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),

@@ -146,6 +146,7 @@ import dev.couchplay.shared.ui.components.SimklSetupGuideCard
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvDialogWrapper
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
+import dev.couchplay.shared.ui.components.TvSafeSpacing
 import dev.couchplay.shared.ui.components.groupedSurface
 import dev.couchplay.shared.ui.components.parseHexColor
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
@@ -420,10 +421,10 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    start = if (isTv) 36.dp else 48.dp,
-                    end = if (isTv) 36.dp else 48.dp,
+                    start = TvSafeSpacing.horizontalMargin(isTv),
+                    end = TvSafeSpacing.horizontalMargin(isTv),
                     top = if (isTv) 70.dp else 78.dp,
-                    bottom = 24.dp,
+                    bottom = if (isTv) 28.dp else 24.dp,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -530,7 +531,20 @@ fun SettingsScreen(
                         },
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        visibleTabs.forEach { tab ->
+                        visibleTabs.forEachIndexed { index, tab ->
+                            val previousTab = visibleTabs.getOrNull(index - 1)
+                            val showGroupDivider = previousTab != null && (
+                                (previousTab in setOf(SettingsTab.PROFILE, SettingsTab.APPEARANCE, SettingsTab.GENERAL) &&
+                                    tab in setOf(SettingsTab.PLAYER, SettingsTab.LIVE_SPORTS, SettingsTab.LIVE_CREATORS, SettingsTab.LIBRARY)) ||
+                                    (previousTab !in setOf(SettingsTab.FEEDBACK, SettingsTab.ADMIN) &&
+                                        tab in setOf(SettingsTab.FEEDBACK, SettingsTab.ADMIN))
+                                )
+                            if (showGroupDivider) {
+                                HorizontalDivider(
+                                    color = Color(0x14FFFFFF),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
                             val selected = activeTab == tab
                             val label = when (tab) {
                                 SettingsTab.PROFILE -> strings.settingsProfile
@@ -557,7 +571,7 @@ fun SettingsScreen(
                                     .then(if (tabFocusRequester != null) Modifier.focusRequester(tabFocusRequester) else Modifier)
                                     .onFocusChanged { if (it.isFocused && isTv) activeTab = tab },
                                 shape = RoundedCornerShape(11.dp),
-                                containerColor = if (selected) Color(0xFF363436) else Color.Transparent,
+                                containerColor = if (selected) Color(0xFF242429) else Color.Transparent,
                                 focusedContainerColor = CouchColors.SurfaceElevated,
                                 scaleOnFocus = 1f,
                             ) { focused ->
@@ -2527,7 +2541,7 @@ fun SettingsScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(12.dp))
-                                                    .background(Color(0xFF10121A))
+                                                    .background(CouchColors.BgDeep)
                                                     .border(1.dp, Color(0x2830D158), RoundedCornerShape(12.dp))
                                                     .padding(14.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2571,7 +2585,7 @@ fun SettingsScreen(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .background(Color(0xFF10121A))
+                                                        .background(CouchColors.BgDeep)
                                                         .padding(14.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2694,7 +2708,7 @@ fun SettingsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0x9906070B))
+                        .background(Color(0x99000000))
                         .padding(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -2703,7 +2717,7 @@ fun SettingsScreen(
                             .widthIn(max = 460.dp)
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFF161822))
+                            .background(CouchColors.SurfaceDark)
                             .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(20.dp))
                             .padding(26.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),

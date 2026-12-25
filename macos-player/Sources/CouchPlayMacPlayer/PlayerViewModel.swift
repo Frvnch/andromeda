@@ -157,7 +157,7 @@ struct EmbeddedPlayerConfig: Codable {
     var isTorBox: Bool = false
     var expectedRuntimeSec: Int = 0
     var isFrench: Bool = false
-    var accentColorHex: String = "#E50914"
+    var accentColorHex: String = "#F59E0B"
     var preferredQuality: String = "1080p"
     var preferredAudioLang: String = "en"
     var preferredSubLang: String = "off"
@@ -194,7 +194,7 @@ struct EmbeddedPlayerConfig: Codable {
         isTorBox = try c.decodeIfPresent(Bool.self, forKey: .isTorBox) ?? false
         expectedRuntimeSec = try c.decodeIfPresent(Int.self, forKey: .expectedRuntimeSec) ?? 0
         isFrench = try c.decodeIfPresent(Bool.self, forKey: .isFrench) ?? false
-        accentColorHex = try c.decodeIfPresent(String.self, forKey: .accentColorHex) ?? "#E50914"
+        accentColorHex = try c.decodeIfPresent(String.self, forKey: .accentColorHex) ?? "#F59E0B"
         preferredQuality = try c.decodeIfPresent(String.self, forKey: .preferredQuality) ?? "1080p"
         preferredAudioLang = try c.decodeIfPresent(String.self, forKey: .preferredAudioLang) ?? "en"
         preferredSubLang = try c.decodeIfPresent(String.self, forKey: .preferredSubLang) ?? "off"

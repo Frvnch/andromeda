@@ -665,7 +665,16 @@ final class CinemaRootView: NSView {
     private let simklSubLabel = NSTextField(labelWithString: "")
     private let simklActionBadge = NSTextField(labelWithString: "Mark Watched")
 
-    private let amberAccent = NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
+    private var amberAccent: NSColor {
+        let hex = vm.config.accentColorHex.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+        if hex.count == 6, let rgb = UInt64(hex, radix: 16) {
+            let r = CGFloat((rgb >> 16) & 0xFF) / 255.0
+            let g = CGFloat((rgb >> 8) & 0xFF) / 255.0
+            let b = CGFloat(rgb & 0xFF) / 255.0
+            return NSColor(calibratedRed: r, green: g, blue: b, alpha: 1.0)
+        }
+        return NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
+    }
     private let autoPlayCard = makeGlassPanel(cornerRadius: 18)
     private let autoPlayHeader = NSTextField(labelWithString: "")
     private let autoPlayThumbView = NSImageView()

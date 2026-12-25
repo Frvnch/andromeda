@@ -143,18 +143,21 @@ fun UpdatePromptModal(
         currentSlideIndex = ((safeIndex + delta) % slides.size + slides.size) % slides.size
     }
 
+    val isPreviewLastSlide = !uiState.isPreviewOnly || safeIndex >= (slides.size - 1).coerceAtLeast(0)
+    val canDismissModal = !uiState.isBusy && isPreviewLastSlide
+
     TvDialogWrapper(
         overlayId = "update_prompt_modal",
         onDismissRequest = {
             when {
                 uiState.isBusy -> onCancelDownload()
-                uiState.isPreviewOnly -> onDismiss()
+                uiState.isPreviewOnly -> if (isPreviewLastSlide) onDismiss()
                 uiState.phase == UpdateInstallPhase.NEEDS_PERMISSION -> onDismiss()
                 else -> onLater()
             }
         },
-        dismissible = !uiState.isBusy,
-        dismissOnClickOutside = !uiState.isBusy,
+        dismissible = canDismissModal,
+        dismissOnClickOutside = canDismissModal,
         returnFocusRequester = returnFocusRequester,
     ) {
         TvModalFocusEffect(
@@ -175,7 +178,7 @@ fun UpdatePromptModal(
                 .fillMaxSize()
                 .background(backdropColor)
                 .clickable(
-                    enabled = !uiState.isBusy,
+                    enabled = canDismissModal,
                     onClick = if (uiState.isPreviewOnly) onDismiss else onLater,
                 )
                 .padding(
@@ -938,30 +941,6 @@ private fun OriginOnboardingUpdateDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         FocusableSurface(
-                            onClick = onDismiss,
-                            shape = RoundedCornerShape(8.dp),
-                            containerColor = Color.Transparent,
-                            focusedContainerColor = Color(0x1EFFFFFF),
-                            scaleOnFocus = 1.03f,
-                            contentAlignment = Alignment.Center,
-                        ) { focused ->
-                            Text(
-                                text = if (isFrench) "Passer" else "Skip",
-                                color = if (focused) Color.White else CouchColors.TextSecondary,
-                                style = LocalTextStyle.current.copy(
-                                    fontSize = 13.sp,
-                                    lineHeight = 16.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    lineHeightStyle = LineHeightStyle(
-                                        alignment = LineHeightStyle.Alignment.Center,
-                                        trim = LineHeightStyle.Trim.Both,
-                                    ),
-                                ),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            )
-                        }
-
-                        FocusableSurface(
                             onClick = if (isLastSlide) onDismiss else onNext,
                             modifier = Modifier.focusRequester(primaryActionFocus),
                             shape = RoundedCornerShape(8.dp),
@@ -1022,25 +1001,27 @@ private fun OriginOnboardingUpdateDialog(
             }
         }
 
-        // Top-right floating Close button (`right-3 top-3`)
-        FocusableSurface(
-            onClick = onDismiss,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 12.dp, end = 12.dp)
-                .size(28.dp),
-            shape = RoundedCornerShape(8.dp),
-            containerColor = Color(0x9909090B),
-            focusedContainerColor = Color(0xFF2B2B33),
-            scaleOnFocus = 1.04f,
-            contentAlignment = Alignment.Center,
-        ) { focused ->
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = strings.closeBtn,
-                tint = if (focused) Color.White else Color(0xB3FFFFFF),
-                modifier = Modifier.size(16.dp),
-            )
+        // Top-right floating Close button (`right-3 top-3`) — strictly shown only on the final slide
+        if (isLastSlide) {
+            FocusableSurface(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 12.dp)
+                    .size(28.dp),
+                shape = RoundedCornerShape(8.dp),
+                containerColor = Color(0x9909090B),
+                focusedContainerColor = Color(0xFF2B2B33),
+                scaleOnFocus = 1.04f,
+                contentAlignment = Alignment.Center,
+            ) { focused ->
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = strings.closeBtn,
+                    tint = if (focused) Color.White else Color(0xB3FFFFFF),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
@@ -1662,7 +1643,7 @@ private fun FeatureMiniPreview(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(5.dp))
-                                    .background(Color(0xFF0B0D14))
+                                    .background(CouchColors.BgDeep)
                                     .border(1.dp, Color(0xCCFFFFFF), RoundedCornerShape(5.dp))
                                     .padding(horizontal = 7.dp, vertical = 2.dp),
                                 contentAlignment = Alignment.Center,

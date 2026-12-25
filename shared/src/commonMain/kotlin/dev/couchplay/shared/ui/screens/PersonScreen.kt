@@ -95,8 +95,8 @@ fun PersonScreen(
 
     val topBackdropBrush = remember {
         Brush.verticalGradient(
-            0.0f to Color(0xFF1A1C26),
-            0.42f to Color(0xFF0E1016),
+            0.0f to CouchColors.SurfaceElevated,
+            0.42f to CouchColors.BgDeep,
             1.0f to CouchColors.BgVoid,
         )
     }
@@ -144,7 +144,7 @@ fun PersonScreen(
                             .width(120.dp)
                             .height(164.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF1D202C)),
+                            .background(CouchColors.SurfaceElevated),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (!displayProfile.isNullOrBlank()) {
@@ -322,14 +322,18 @@ fun PersonScreen(
         }
 
         // Top-left floating circular Back button
+        val isTv = dev.couchplay.shared.ui.components.LocalIsTvDevice.current
         TvIconCircleButton(
             icon = AndromedaIcons.BackArrow,
             contentDescription = strings.backBtn,
             onClick = onBack,
-            sizeDp = 40,
+            sizeDp = if (isTv) 44 else 40,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 32.dp + topStartInset, top = 16.dp),
+                .padding(
+                    start = if (isTv) 48.dp else 32.dp + topStartInset,
+                    top = if (isTv) 28.dp else 16.dp,
+                ),
         )
     }
 }
@@ -382,8 +386,8 @@ private fun PersonPosterCard(
         FocusableSurface(
             onClick = onClick,
             shape = RoundedCornerShape(12.dp),
-            containerColor = Color(0xFF1A1D26),
-            focusedContainerColor = Color(0xFF252938),
+            containerColor = CouchColors.SurfaceDark,
+            focusedContainerColor = CouchColors.SurfaceElevated,
             scaleOnFocus = 1.05f,
             recomposeContentOnFocus = false,
             modifier = Modifier

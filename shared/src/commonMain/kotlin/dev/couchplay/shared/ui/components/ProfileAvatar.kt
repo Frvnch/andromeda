@@ -145,7 +145,7 @@ fun ProfileAvatar(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(Color(0xFF181B24)),
+            .background(CouchColors.SurfaceDark),
         contentAlignment = Alignment.Center,
     ) {
         Image(

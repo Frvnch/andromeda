@@ -730,7 +730,7 @@ fun ReleaseNotificationsOverlay(
                     .width(500.dp)
                     .matteSurface(
                         shape = RoundedCornerShape(22.dp),
-                        tint = Color(0xF010121A),
+                        tint = CouchColors.BgDeep,
                     )
                     .then(if (isTv) Modifier else Modifier.clickable(enabled = false) {})
                     .padding(20.dp),
