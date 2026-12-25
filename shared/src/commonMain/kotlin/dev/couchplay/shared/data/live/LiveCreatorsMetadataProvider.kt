@@ -38,6 +38,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 data class LiveBroadcastStream(
     val videoId: String,
@@ -258,7 +259,14 @@ class LiveCreatorsMetadataProvider(
         val title = stream?.get("title")?.jsonPrimitive?.contentOrNull
         val viewers = stream?.get("viewersCount")?.jsonPrimitive?.intOrNull
         val startedAt = stream?.get("createdAt")?.jsonPrimitive?.contentOrNull
-        val thumbnail = if (isLive) trustedImage(stream?.get("previewImageURL")?.jsonPrimitive?.contentOrNull, "twitch") else null
+        val thumbnail = if (isLive) {
+            trustedImage(stream?.get("previewImageURL")?.jsonPrimitive?.contentOrNull, "twitch")
+                ?: login?.takeIf { it.isNotBlank() }?.let {
+                    "https://static-cdn.jtvnw.net/previews-ttv/live_user_${it.lowercase()}-640x360.jpg"
+                }
+        } else {
+            null
+        }
         val category = (stream?.get("game") as? JsonObject)?.get("displayName")?.jsonPrimitive?.contentOrNull
         return LiveSourceStatus(
             platform = "twitch",
@@ -318,6 +326,14 @@ class LiveCreatorsMetadataProvider(
         if (isEmptyFetchFailure(resolved)) {
             // Do not poison the 90s cache or wipe a previously-valid snapshot on transient failure.
             return snapshotCache.value[url]?.copy(source = source) ?: resolved
+        }
+
+        val existingSnap = snapshotCache.value[url]
+        if (resolved.avatar == null && existingSnap?.avatar != null) {
+            resolved = resolved.copy(avatar = existingSnap.avatar)
+        }
+        if (resolved.isLive && resolved.thumbnail == null && existingSnap?.thumbnail != null) {
+            resolved = resolved.copy(thumbnail = existingSnap.thumbnail)
         }
 
         cacheMutex.withLock {
@@ -588,11 +604,23 @@ class LiveCreatorsMetadataProvider(
         val title = livestream?.get("session_title")?.jsonPrimitive?.contentOrNull
         val viewers = livestream?.get("viewer_count")?.jsonPrimitive?.intOrNull
         val thumbObj = livestream?.get("thumbnail") as? JsonObject
+        val channelId = root["id"]?.jsonPrimitive?.longOrNull
+            ?: livestream?.get("channel_id")?.jsonPrimitive?.longOrNull
+        val srcsetUrl = thumbObj?.get("srcset")?.jsonPrimitive?.contentOrNull?.let { srcset ->
+            Regex("""(https://\S+?)\s+\d+w""").find(srcset)?.groupValues?.getOrNull(1)
+        }
         val thumbnail = trustedImage(
             thumbObj?.get("url")?.jsonPrimitive?.contentOrNull
-                ?: livestream?.get("thumbnail")?.jsonPrimitive?.contentOrNull,
+                ?: thumbObj?.get("src")?.jsonPrimitive?.contentOrNull
+                ?: srcsetUrl
+                ?: (livestream?.get("thumbnail") as? JsonPrimitive)?.contentOrNull,
             "kick",
-        )
+        ) ?: if (isLive && channelId != null) {
+            // Kick's channel API often omits the thumbnail; its public endpoint is keyed by channel id.
+            "https://web.kick.com/api/v1/channels/$channelId/thumbnail.jpeg?height=360"
+        } else {
+            null
+        }
         val categories = livestream?.get("categories") as? JsonArray
         val category = (categories?.firstOrNull() as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
         return LiveSourceStatus(

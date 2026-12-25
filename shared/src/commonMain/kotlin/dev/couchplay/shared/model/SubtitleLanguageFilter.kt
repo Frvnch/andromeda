@@ -9,6 +9,12 @@ enum class AllowedSubtitleLanguage(
     FRENCH(sortRank = 1, displayName = "French", canonicalCode = "fr"),
 }
 
+enum class StartupSubtitleMode {
+    EXPLICIT_LANGUAGE,
+    AUTO_FORCED_ONLY,
+    EXPLICIT_OFF,
+}
+
 data class ClassifiedSubtitle(
     val language: AllowedSubtitleLanguage,
     val isCanadian: Boolean = false,
@@ -271,6 +277,107 @@ object SubtitleLanguageFilter {
             val n = (baseCounts[base] ?: 0) + 1
             baseCounts[base] = n
             if (n > 1) "$base #$n" else base
+        }
+    }
+
+    /**
+     * Resolves how playback should choose a subtitle track on startup:
+     * - `"explicit_off"` -> never auto-enable subtitles (respects user's manual Off choice, Live, Watch Party guest).
+     * - blank / `"off"` / `"none"` / `"auto_forced"` -> auto-enable matching Forced subtitle track only.
+     * - any language code/name -> explicitly restore that subtitle language.
+     */
+    fun resolveStartupSubtitleMode(preferredSubLang: String?): StartupSubtitleMode {
+        val norm = preferredSubLang?.trim()?.lowercase().orEmpty()
+        return when (norm) {
+            "explicit_off" -> StartupSubtitleMode.EXPLICIT_OFF
+            "", "off", "none", "auto_forced" -> StartupSubtitleMode.AUTO_FORCED_ONLY
+            else -> StartupSubtitleMode.EXPLICIT_LANGUAGE
+        }
+    }
+
+    /**
+     * Picks the single best subtitle track to auto-enable on playback start, or `null` to keep subtitles OFF.
+     * - In [StartupSubtitleMode.EXPLICIT_OFF]: always returns `null`.
+     * - In [StartupSubtitleMode.EXPLICIT_LANGUAGE]: matches the requested EN/FR language (standard before SDH before forced; embedded before external).
+     * - In [StartupSubtitleMode.AUTO_FORCED_ONLY]: matches strictly a Forced subtitle track in the preferred audio/app language (embedded before external).
+     */
+    fun <T> pickStartupSubtitleTrack(
+        tracks: List<T>,
+        preferredSubLang: String?,
+        preferredAudioOrAppLang: String?,
+        languageOf: (T) -> String?,
+        labelOf: (T) -> String? = { null },
+        titleOf: (T) -> String? = { null },
+        isForcedFlagOf: (T) -> Boolean = { false },
+        isSdhFlagOf: (T) -> Boolean = { false },
+        isExternalOf: (T) -> Boolean = { false },
+    ): T? {
+        if (tracks.isEmpty()) return null
+        val mode = resolveStartupSubtitleMode(preferredSubLang)
+        if (mode == StartupSubtitleMode.EXPLICIT_OFF) return null
+
+        data class Candidate(
+            val index: Int,
+            val track: T,
+            val classified: ClassifiedSubtitle,
+            val isExternal: Boolean,
+        )
+
+        val classifiedTracks = tracks.mapIndexedNotNull { idx, tr ->
+            val cls = classifySubtitleTrack(
+                language = languageOf(tr),
+                label = labelOf(tr),
+                title = titleOf(tr),
+                isForcedFlag = isForcedFlagOf(tr),
+                isSdhFlag = isSdhFlagOf(tr),
+            ) ?: return@mapIndexedNotNull null
+            Candidate(idx, tr, cls, isExternalOf(tr))
+        }
+        if (classifiedTracks.isEmpty()) return null
+
+        return when (mode) {
+            StartupSubtitleMode.EXPLICIT_OFF -> null
+            StartupSubtitleMode.EXPLICIT_LANGUAGE -> {
+                val rawPref = preferredSubLang?.trim().orEmpty()
+                val desiredLang = classifySubtitleTrack(language = rawPref, label = rawPref)?.language
+                    ?: if (foldToAsciiLower(rawPref).let { it.startsWith("fr") || it.contains("french") || it.contains("francais") }) {
+                        AllowedSubtitleLanguage.FRENCH
+                    } else {
+                        AllowedSubtitleLanguage.ENGLISH
+                    }
+                classifiedTracks
+                    .filter { it.classified.language == desiredLang }
+                    .minWithOrNull(
+                        compareBy(
+                            { it.classified.isForced },
+                            { it.classified.isSdh },
+                            { it.isExternal },
+                            { it.index },
+                        ),
+                    )?.track
+            }
+            StartupSubtitleMode.AUTO_FORCED_ONLY -> {
+                val rawAudio = preferredAudioOrAppLang?.trim().orEmpty()
+                val normAudio = normalizeCode(rawAudio)
+                val audioFolded = foldToAsciiLower(rawAudio)
+                val desiredLang = when {
+                    isFrenchCode(normAudio) || FRENCH_LABEL_REGEX.containsMatchIn(audioFolded) -> AllowedSubtitleLanguage.FRENCH
+                    else -> AllowedSubtitleLanguage.ENGLISH
+                }
+                val preferCanadian = desiredLang == AllowedSubtitleLanguage.FRENCH && (
+                    isCanadianFrenchCode(normAudio) || CANADIAN_FRENCH_LABEL_REGEX.containsMatchIn(audioFolded)
+                    )
+                classifiedTracks
+                    .filter { it.classified.language == desiredLang && it.classified.isForced }
+                    .minWithOrNull(
+                        compareBy(
+                            { it.isExternal },
+                            { it.classified.isSdh },
+                            { if (preferCanadian) !it.classified.isCanadian else false },
+                            { it.index },
+                        ),
+                    )?.track
+            }
         }
     }
 

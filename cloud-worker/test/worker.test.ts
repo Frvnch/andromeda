@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { handleRequest, normalizeStremioManifestUrl, type Env } from "../src/index";
+import {
+  handleRequest,
+  normalizeStremioManifestUrl,
+  resetWorkerUsageStateForTests,
+  type Env,
+} from "../src/index";
 import { DEFAULT_RELEASE_MANIFEST } from "../src/releases";
 import {
   fetchUserSimklLibrary,
@@ -35,6 +40,7 @@ class MockD1Database {
   appSettings = new Map<string, { key: string; value: string; updated_at: number }>();
   imdbRatings = new Map<string, { tconst: string; rating: number; votes: number; updated_at: number }>();
   feedbackReports = new Map<string, Record<string, unknown>>();
+  workerDailyUsage = new Map<string, { day_utc: string; request_count: number; updated_at: number }>();
 
   async batch(stmts: Array<{ run(): Promise<unknown> }>) {
     const out = [];
@@ -231,9 +237,25 @@ class MockD1Database {
           rows.sort((a, b) => Number(b.created_at) - Number(a.created_at));
           return { results: rows.slice(0, limit).map((r) => ({ ...r })) as T[] };
         }
+        if (norm.startsWith("SELECT request_count FROM worker_daily_usage WHERE day_utc = ?")) {
+          const hit = db.workerDailyUsage.get(String(bound[0]));
+          return { results: hit ? ([{ request_count: hit.request_count }] as T[]) : [] };
+        }
         throw new Error(`Unhandled SELECT in MockD1: ${norm}`);
       },
       async run(): Promise<{ meta: { changes: number } }> {
+        if (norm.startsWith("INSERT INTO worker_daily_usage")) {
+          const day = String(bound[0]);
+          const delta = Number(bound[1]);
+          const updatedAt = Number(bound[2]);
+          const prev = db.workerDailyUsage.get(day);
+          db.workerDailyUsage.set(day, {
+            day_utc: day,
+            request_count: (prev?.request_count ?? 0) + delta,
+            updated_at: updatedAt,
+          });
+          return { meta: { changes: 1 } };
+        }
         if (norm.startsWith("INSERT INTO sessions")) {
           const [token_hash, user_id, device_name, created_at, last_seen_at] = bound;
           const role = norm.includes("'admin'") ? "admin" : "viewer";
@@ -1118,7 +1140,7 @@ describe("Andromeda Cloud Worker", () => {
       adminToken
     );
     expect(okSign.status).toBe(200);
-    expect(okSign.json.proxiedUrl).toContain("/v1/stream/proxy?token=");
+    expect(okSign.json.proxiedUrl).toContain("/proxy/torbox/stream?url=");
 
     // Unsigned proxy request rejected
     const badProxy = await handleRequest(
@@ -1842,5 +1864,209 @@ describe("Andromeda Cloud Worker", () => {
     expect(delRes.json.deletedId).toBe(report1Id);
     expect(delRes.json.unreadCount).toBe(4);
     expect((await req(env, "DELETE", `/admin/feedback/${report1Id}`, undefined, adminToken)).status).toBe(404);
+  });
+
+  it("relays TorBox API, TorBox streams, and Torrentio/Comet with zero IP headers & tracks daily usage", async () => {
+    resetWorkerUsageStateForTests();
+    const env = makeEnv();
+    const db = env.DB as unknown as MockD1Database;
+    const login = await req(env, "POST", "/v1/admin/login", { passcode: env.ADMIN_PASSWORD, deviceName: "Test" });
+    expect(login.status).toBe(200);
+    const adminToken = String(login.json.adminToken);
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+
+      if (urlStr.startsWith("https://api.torbox.app/")) {
+        expect(headers.get("CF-Connecting-IP")).toBeNull();
+        expect(headers.get("X-Forwarded-For")).toBeNull();
+        expect(headers.get("True-Client-IP")).toBeNull();
+        expect(headers.get("X-Real-IP")).toBeNull();
+        expect(headers.get("X-Andromeda-Session")).toBeNull();
+        expect(headers.get("Authorization")).toBe("Bearer tb_secret_123");
+        return new Response(JSON.stringify({ success: true, data: { email: "test@torbox.app" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (urlStr.startsWith("https://tb-cdn.io/")) {
+        expect(headers.get("CF-Connecting-IP")).toBeNull();
+        expect(headers.get("X-Forwarded-For")).toBeNull();
+        expect(headers.get("Range")).toBe("bytes=0-10");
+        expect(headers.get("If-Range")).toBe('"etag-1"');
+        return new Response("01234567890", {
+          status: 206,
+          headers: {
+            "Content-Type": "video/mp4",
+            "Content-Range": "bytes 0-10/100000000",
+            "Content-Length": "11",
+            "Accept-Ranges": "bytes",
+          },
+        });
+      }
+
+      if (urlStr.startsWith("https://torrentio.strem.fun/")) {
+        expect(headers.get("CF-Connecting-IP")).toBeNull();
+        expect(headers.get("X-Forwarded-For")).toBeNull();
+        if (urlStr.includes("blocked")) {
+          return new Response("<!DOCTYPE html><html><title>Just a moment...</title></html>", {
+            status: 403,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        return new Response(JSON.stringify({ streams: [{ name: "TB+ 1080p", url: "https://tb-cdn.io/video.mp4" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (urlStr.startsWith("https://comet.elfhosted.com/")) {
+        expect(headers.get("CF-Connecting-IP")).toBeNull();
+        if (urlStr.includes("challenge")) {
+          return new Response("<!doctype html><html><body>Attention Required</body></html>", {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        return new Response(JSON.stringify({ streams: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response("Unexpected upstream URL: " + urlStr, { status: 500 });
+    });
+
+    try {
+      // 1. TorBox API relay requires auth, rejects traversal, strips IP headers, forwards upstream auth
+      const unauthTb = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/torbox/api/v1/api/user/me"),
+        env
+      );
+      expect(unauthTb.status).toBe(401);
+
+      const travTb = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/torbox/api/%5csecret", {
+          headers: { "X-Andromeda-Session": adminToken },
+        }),
+        env
+      );
+      expect(travTb.status).toBe(400);
+
+      const okTb = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/torbox/api/v1/api/user/me?settings=false", {
+          headers: {
+            "X-Andromeda-Session": adminToken,
+            "X-Upstream-Authorization": "Bearer tb_secret_123",
+            "CF-Connecting-IP": "1.2.3.4",
+            "X-Forwarded-For": "1.2.3.4",
+            "True-Client-IP": "1.2.3.4",
+            "X-Real-IP": "1.2.3.4",
+          },
+        }),
+        env
+      );
+      expect(okTb.status).toBe(200);
+      expect((await okTb.json()) as Record<string, unknown>).toMatchObject({ success: true });
+
+      // 2. Batch sign TorBox stream URLs (non-TorBox hosts return null)
+      const batch = await req(
+        env,
+        "POST",
+        "/v1/stream/sign-batch",
+        { urls: ["https://tb-cdn.io/movie.mp4", "https://evil.example/video.mp4"] },
+        adminToken
+      );
+      expect(batch.status).toBe(200);
+      const proxiedList = batch.json.proxiedUrls as Array<string | null>;
+      expect(proxiedList[0]).toContain("/proxy/torbox/stream?url=");
+      expect(proxiedList[1]).toBeNull();
+
+      // 3. TorBox stream relay enforces allowlist & preserves 206 Range + If-Range
+      const evilStream = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/torbox/stream?url=" + encodeURIComponent("https://evil.example/x.mp4"), {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env
+      );
+      expect(evilStream.status).toBe(403);
+
+      const signedStream = await handleRequest(
+        new Request(String(proxiedList[0]), {
+          headers: {
+            Range: "bytes=0-10",
+            "If-Range": '"etag-1"',
+            "CF-Connecting-IP": "5.6.7.8",
+            "X-Forwarded-For": "5.6.7.8",
+          },
+        }),
+        env
+      );
+      expect(signedStream.status).toBe(206);
+      expect(signedStream.headers.get("Content-Range")).toBe("bytes 0-10/100000000");
+      expect(signedStream.headers.get("Accept-Ranges")).toBe("bytes");
+      expect(signedStream.headers.get("Content-Type")).toBe("video/mp4");
+      expect(await signedStream.text()).toBe("01234567890");
+
+      // 4. Torrentio & Comet relay + structured upstream_blocked detection
+      const torrentioOk = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/addon/torrentio/stream/movie/tt1234567.json", {
+          headers: { Authorization: `Bearer ${adminToken}`, "CF-Connecting-IP": "9.9.9.9" },
+        }),
+        env
+      );
+      expect(torrentioOk.status).toBe(200);
+      expect(await torrentioOk.json()).toMatchObject({ streams: [{ name: "TB+ 1080p" }] });
+
+      const torrentioBlocked = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/addon/torrentio/blocked/stream/movie/tt1234567.json", {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env
+      );
+      expect(torrentioBlocked.status).toBe(502);
+      expect(await torrentioBlocked.json()).toMatchObject({ error: "upstream_blocked", provider: "torrentio" });
+
+      const cometChallenge = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/addon/comet/challenge/stream/movie/tt1234567.json", {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env
+      );
+      expect(cometChallenge.status).toBe(502);
+      expect(await cometChallenge.json()).toMatchObject({ error: "upstream_blocked", provider: "comet" });
+
+      // 5. Daily usage endpoint reports ok / warning_70 / critical_90 / limit_reached accurately
+      const today = new Date().toISOString().slice(0, 10);
+      const usageOk = await req(env, "GET", "/admin/worker-usage", undefined, adminToken);
+      expect(usageOk.status).toBe(200);
+      expect(usageOk.json.dailyLimit).toBe(100_000);
+      expect(usageOk.json.status).toBe("ok");
+      expect(Number(usageOk.json.requestsToday)).toBeGreaterThanOrEqual(8);
+
+      db.workerDailyUsage.set(today, { day_utc: today, request_count: 72_000, updated_at: Date.now() });
+      const usageWarn = await req(env, "GET", "/admin/worker-usage", undefined, adminToken);
+      expect(usageWarn.json.status).toBe("warning_70");
+
+      db.workerDailyUsage.set(today, { day_utc: today, request_count: 91_000, updated_at: Date.now() });
+      const usageCrit = await req(env, "GET", "/admin/worker-usage", undefined, adminToken);
+      expect(usageCrit.json.status).toBe("critical_90");
+
+      db.workerDailyUsage.set(today, { day_utc: today, request_count: 100_000, updated_at: Date.now() });
+      const usageLimit = await req(env, "GET", "/admin/worker-usage", undefined, adminToken);
+      expect(usageLimit.json.status).toBe("limit_reached");
+
+      // 6. Phone Admin PWA contains Worker Usage card and threshold monitor
+      const phoneHtml = await handleRequest(new Request("https://andromeda-cloud.test/admin/phone"), env);
+      expect(phoneHtml.status).toBe(200);
+      const html = await phoneHtml.text();
+      expect(html).toContain("Cloudflare Worker Usage");
+      expect(html).toContain("/admin/worker-usage");
+      expect(html).toContain("andromeda_usage_alert_");
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 });

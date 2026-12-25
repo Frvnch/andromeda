@@ -1422,22 +1422,25 @@ final class MpvEngine {
 
         var forceSubOff = false
         if shouldAutoPickSub {
-            let prefSub = preferredSubLang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !prefSub.isEmpty && prefSub != "off" && prefSub != "none" {
-                let wantFr = prefSub.hasPrefix("fr") || prefSub.contains("french") || prefSub.contains("français")
-                let desiredSubLang: AllowedSubtitleLanguage = wantFr ? .french : .english
-                if let bestSub = sortedSubs.first(where: { $0.classified.language == desiredSubLang }) {
-                    if !bestSub.selected {
-                        setPropString("sid", "\(bestSub.id)")
-                    }
-                    autoPickedSubId = bestSub.id
-                } else {
-                    // Next episode lacks a track in the remembered language -> leave subtitles safely OFF
-                    setPropString("sid", "no")
-                    forceSubOff = true
+            if isLiveProfile {
+                setPropString("sid", "no")
+                forceSubOff = true
+            } else if let bestSub = pickStartupSubtitleTrack(
+                tracks: sortedSubs,
+                preferredSubLang: preferredSubLang,
+                preferredAudioOrAppLang: preferredAudioLang,
+                languageOf: { $0.classified.language.canonicalCode },
+                labelOf: { $0.classified.cleanLabel },
+                isForcedFlagOf: { $0.classified.isForced },
+                isSdhFlagOf: { $0.classified.isSdh },
+                isExternalOf: { _ in false }
+            ) {
+                if !bestSub.selected {
+                    setPropString("sid", "\(bestSub.id)")
                 }
+                autoPickedSubId = bestSub.id
             } else {
-                // Default OFF: disable any MKV default/forced subtitle track automatically enabled by mpv
+                // No forced track or explicit off -> disable any MKV default track auto-enabled by mpv
                 setPropString("sid", "no")
                 forceSubOff = true
             }

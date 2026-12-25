@@ -91,6 +91,9 @@ import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.platform.formatEpochDateTime
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
+import dev.couchplay.shared.ui.components.AndromedaTag
+import dev.couchplay.shared.ui.components.AndromedaTagMark
+import dev.couchplay.shared.ui.components.AndromedaTagTone
 import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
@@ -1211,31 +1214,14 @@ fun LiveSportEventCard(
                         else -> strings.sportsUpcomingBadge
                     }
                     if (topTag.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (isUpcoming) Color(0xE6141418) else Color(0xDE09090B))
-                                .border(
-                                    0.75.dp,
-                                    if (event.isLiveNow) accent.primary.copy(alpha = 0.72f) else Color(0x36FFFFFF),
-                                    RoundedCornerShape(6.dp),
-                                )
-                                .padding(horizontal = 7.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = topTag,
-                                color = if (event.isLiveNow) accent.primary else Color(0xFFB4B4BE),
-                                fontSize = 9.5.sp,
-                                lineHeight = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.4.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        AndromedaTag(
+                            text = topTag,
+                            tone = if (event.isLiveNow) AndromedaTagTone.CRIMSON else AndromedaTagTone.COBALT,
+                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                            mark = if (event.isLiveNow) AndromedaTagMark.LIVE_SIGNAL else AndromedaTagMark.CALENDAR,
+                            compact = true,
+                            tilted = true,
+                        )
                     }
                 }
             }

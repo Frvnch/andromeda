@@ -118,8 +118,51 @@ interface AppStrings {
     val filterWatched: String
     val filterFavorites: String
     val filterUpcoming: String
+    val filterLists: String
     val filterAnime: String
     val filterDocumentaries: String
+    val addSimklListBtn: String
+    val createListBtn: String
+    val importSimklListBtn: String
+    val createListDialogTitle: String
+    val createListNameLabel: String
+    val createListNamePlaceholder: String
+    val createListDescLabel: String
+    val createListDescPlaceholder: String
+    val createListPrivacyLabel: String
+    val privacyPublic: String
+    val privacyUnlisted: String
+    val privacyPrivate: String
+    val createListSubmitBtn: String
+    val addToListBtn: String
+    val addToListModalTitle: String
+    val addToListEmptyHint: String
+    val addToListNewBtn: String
+    val listToastCreated: String
+    val listToastAddedFmt: String
+    val listToastRemovedFmt: String
+    val listConnectSimklHint: String
+    val addSimklListTitle: String
+    val addSimklListSubtitle: String
+    val addSimklListPlaceholder: String
+    val addingSimklListBtn: String
+    val hideListAction: String
+    val unhideListAction: String
+    val openListAction: String
+    val removeListAction: String
+    val listsEmptyTitle: String
+    val listsEmptyBody: String
+    val listHiddenBadge: String
+    val listTitlesCountSingular: String
+    val listTitlesCountPlural: String
+    val hiddenListsChipTemplate: String
+    val settingsSimklListsTitle: String
+    val settingsSimklListsDesc: String
+    val settingsSimklListsEmpty: String
+    val watchlistToastAdded: String
+    val watchlistToastRemoved: String
+    val detailWatchlistBtn: String
+    val detailInWatchlistBtn: String
     val librarySearchPlaceholder: String
     val libraryEmptyTitle: String
     val libraryEmptyBody: String
@@ -139,6 +182,8 @@ interface AppStrings {
     val settingsHomePage: String
     val settingsLiveSports: String
     val settingsConnections: String
+    val settingsLibrary: String
+    val settingsLibrarySubtitle: String
     val settingsPlayer: String
     val settingsAdmin: String
     val settingsLiveSportsSubtitle: String
@@ -158,6 +203,11 @@ interface AppStrings {
     val reduceAnimationsDesc: String
     val settingsShowQuebecFilterLabel: String
     val settingsShowQuebecFilterDesc: String
+    val settingsHidePre1995Label: String
+    val settingsHidePre1995Desc: String
+    val settingsHideIpLabel: String
+    val settingsHideIpDesc: String
+    val ipProtectionFallbackNotice: String
     val resetAllSettings: String
     val resetAllSettingsDesc: String
     val resetBtn: String
@@ -259,7 +309,13 @@ interface AppStrings {
     val updateOfflineErrorMsg: String
     val updateWhatsNewHeading: String
     val updateNowBtn: String
+    val updateNowShortBtn: String
     val updateLaterBtn: String
+    val updateAvailableTitle: String
+    val updateAvailableReadyBody: String
+    val updateOptInEnableBtn: String
+    val updateOptInKeepHiddenBtn: String
+    val updateOptInKeepOffBtn: String
     val updateDownloadingLabel: String
     val updateVerifyingLabel: String
     val updateInstallingLabel: String
@@ -552,6 +608,7 @@ interface AppStrings {
     val playerPlaybackSpeed: String
     val playerQuality: String
     val playerServers: String
+    val playerSources: String
     val playerServersAndSources: String
     val playerEpisodes: String
     val playerExit: String
@@ -622,6 +679,19 @@ interface AppStrings {
     val profileUsernameReady: String
     val appearanceAccentTitle: String
     val appearanceAccentDesc: String
+    val appearanceCustomColorLabel: String
+    val appearanceHueLabel: String
+    val appearanceSaturationLabel: String
+    val appearanceBrightnessLabel: String
+    val appearanceHexLabel: String
+    val appearancePreviewLabel: String
+    val appearanceResetDefaultBtn: String
+    val appearanceQuickSwatchesLabel: String
+    val appearanceSaveSwatchBtn: String
+    val appearanceSwatchNamePlaceholder: String
+    val appearanceReplaceSwatchLabel: String
+    val appearanceRevertSwatchBtn: String
+    val appearanceRevertAllSwatchesBtn: String
     val appearanceHomeLayoutTitle: String
     val generalNotificationsTitle: String
     val generalNotificationsDesc: String
@@ -921,8 +991,51 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val filterWatched = "Watched"
     override val filterFavorites = "Favorites"
     override val filterUpcoming = "Upcoming"
+    override val filterLists = "Lists"
     override val filterAnime = "Anime"
     override val filterDocumentaries = "Documentaries"
+    override val addSimklListBtn = "Add Simkl List"
+    override val createListBtn = "Create List"
+    override val importSimklListBtn = "Import List"
+    override val createListDialogTitle = "Create Simkl List"
+    override val createListNameLabel = "List Name"
+    override val createListNamePlaceholder = "e.g. Weekend Sci-Fi Picks"
+    override val createListDescLabel = "Description (optional)"
+    override val createListDescPlaceholder = "What belongs in this list?"
+    override val createListPrivacyLabel = "Privacy"
+    override val privacyPublic = "Public"
+    override val privacyUnlisted = "Unlisted"
+    override val privacyPrivate = "Private"
+    override val createListSubmitBtn = "Create"
+    override val addToListBtn = "Add to List"
+    override val addToListModalTitle = "Add to List"
+    override val addToListEmptyHint = "No lists yet. Create your first Simkl list below."
+    override val addToListNewBtn = "New List"
+    override val listToastCreated = "List created"
+    override val listToastAddedFmt = "Added to \"%s\""
+    override val listToastRemovedFmt = "Removed from \"%s\""
+    override val listConnectSimklHint = "Connect Simkl in Settings → Library to sync custom lists"
+    override val addSimklListTitle = "Add Simkl List"
+    override val addSimklListSubtitle = "Paste any public/shared Simkl list URL or numeric list ID to add it to your Library."
+    override val addSimklListPlaceholder = "https://simkl.com/12345/list/67890/... or ID"
+    override val addingSimklListBtn = "Adding..."
+    override val hideListAction = "Hide List"
+    override val unhideListAction = "Unhide List"
+    override val openListAction = "Open List"
+    override val removeListAction = "Remove List"
+    override val listsEmptyTitle = "No Lists Yet"
+    override val listsEmptyBody = "Connect Simkl to sync your custom playlists, or add any Simkl list by URL or ID."
+    override val listHiddenBadge = "Hidden"
+    override val listTitlesCountSingular = "title"
+    override val listTitlesCountPlural = "titles"
+    override val hiddenListsChipTemplate = "Hidden ({n})"
+    override val settingsSimklListsTitle = "Simkl Lists"
+    override val settingsSimklListsDesc = "Add any public Simkl playlist URL or ID, hide or unhide lists from Library > Lists, or remove added lists."
+    override val settingsSimklListsEmpty = "No custom Simkl lists synced or added yet."
+    override val watchlistToastAdded = "Added to Watchlist"
+    override val watchlistToastRemoved = "Removed from Watchlist"
+    override val detailWatchlistBtn = "Watchlist"
+    override val detailInWatchlistBtn = "In Watchlist"
     override val librarySearchPlaceholder = "Search titles in library..."
     override val libraryEmptyTitle = "This Library View is Empty"
     override val libraryEmptyBody = "Mark movies or TV shows as watched, add them to your watchlist, or rate favorites on Simkl to populate this view."
@@ -940,6 +1053,8 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val settingsHomePage = "Home page"
     override val settingsLiveSports = "Live Sports"
     override val settingsConnections = "Connections"
+    override val settingsLibrary = "Library"
+    override val settingsLibrarySubtitle = "Connect your Simkl account and manage custom or hidden Simkl lists shown in Library."
     override val settingsPlayer = "Player"
     override val settingsAdmin = "Admin"
     override val settingsLiveSportsSubtitle = "Choose which sports appear in Live Sports, pick your favorite country, and follow your favorite teams."
@@ -959,6 +1074,11 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val reduceAnimationsDesc = "Disables non-essential motion, card zoom, and transitions for faster navigation."
     override val settingsShowQuebecFilterLabel = "Show Quebec Content Filters"
     override val settingsShowQuebecFilterDesc = "Show Québécois (Movies) and Télé Québécoise (TV Shows) filters in Discover."
+    override val settingsHidePre1995Label = "Hide Movies & Shows Before 1995"
+    override val settingsHidePre1995Desc = "Hide movies and TV shows released before 1995 across Home, Discover, and recommendations. Search is unaffected."
+    override val settingsHideIpLabel = "Hide my IP"
+    override val settingsHideIpDesc = "Routes TorBox, Torrentio, Comet, and video streams through Andromeda's Cloudflare Worker so your IP stays hidden."
+    override val ipProtectionFallbackNotice = "IP protection unavailable right now — connected directly"
     override val resetAllSettings = "Reset all settings"
     override val resetAllSettingsDesc = "Put every setting on this device back to its default."
     override val resetBtn = "Reset"
@@ -1059,7 +1179,13 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val updateOfflineErrorMsg = "Could not reach the update server. Check your connection."
     override val updateWhatsNewHeading = "WHAT'S NEW"
     override val updateNowBtn = "Update Now"
+    override val updateNowShortBtn = "Update"
     override val updateLaterBtn = "Later"
+    override val updateAvailableTitle = "New Update Available"
+    override val updateAvailableReadyBody = "Andromeda v{v} is ready to install. You'll see what's new the first time it opens after updating."
+    override val updateOptInEnableBtn = "Enable"
+    override val updateOptInKeepHiddenBtn = "Keep Hidden"
+    override val updateOptInKeepOffBtn = "Keep Off"
     override val updateDownloadingLabel = "Downloading update..."
     override val updateVerifyingLabel = "Verifying package integrity..."
     override val updateInstallingLabel = "Installing update..."
@@ -1341,6 +1467,7 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val playerPlaybackSpeed = "Playback Speed"
     override val playerQuality = "Quality"
     override val playerServers = "Servers"
+    override val playerSources = "Sources"
     override val playerServersAndSources = "Servers / Sources"
     override val playerEpisodes = "Episodes"
     override val playerExit = "Exit"
@@ -1410,6 +1537,19 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val profileUsernameReady = "Available to change now"
     override val appearanceAccentTitle = "Accent Color"
     override val appearanceAccentDesc = "Personalize buttons, active navigation pills, focus rings, toggles, and progress bars on pure black."
+    override val appearanceCustomColorLabel = "Custom Color"
+    override val appearanceHueLabel = "Hue"
+    override val appearanceSaturationLabel = "Saturation"
+    override val appearanceBrightnessLabel = "Brightness"
+    override val appearanceHexLabel = "Hex"
+    override val appearancePreviewLabel = "Preview"
+    override val appearanceResetDefaultBtn = "Reset to Default"
+    override val appearanceQuickSwatchesLabel = "QUICK SWATCHES"
+    override val appearanceSaveSwatchBtn = "Save Swatch"
+    override val appearanceSwatchNamePlaceholder = "Name this color"
+    override val appearanceReplaceSwatchLabel = "Replace a quick swatch"
+    override val appearanceRevertSwatchBtn = "Revert"
+    override val appearanceRevertAllSwatchesBtn = "Revert All"
     override val appearanceHomeLayoutTitle = "Home Page Layout"
     override val generalNotificationsTitle = "Notifications"
     override val generalNotificationsDesc = "Silent dot-only alerts for new episodes, film releases, Watch Parties, daily fun picks, and Admin messages. Automatically paused while watching."
@@ -1691,8 +1831,51 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val filterWatched = "Vus"
     override val filterFavorites = "Favoris"
     override val filterUpcoming = "À venir"
+    override val filterLists = "Listes"
     override val filterAnime = "Anime"
     override val filterDocumentaries = "Documentaires"
+    override val addSimklListBtn = "Ajouter une liste Simkl"
+    override val createListBtn = "Créer une liste"
+    override val importSimklListBtn = "Importer une liste"
+    override val createListDialogTitle = "Créer une liste Simkl"
+    override val createListNameLabel = "Nom de la liste"
+    override val createListNamePlaceholder = "ex. Films de science-fiction"
+    override val createListDescLabel = "Description (optionnelle)"
+    override val createListDescPlaceholder = "Que contient cette liste ?"
+    override val createListPrivacyLabel = "Confidentialité"
+    override val privacyPublic = "Publique"
+    override val privacyUnlisted = "Non répertoriée"
+    override val privacyPrivate = "Privée"
+    override val createListSubmitBtn = "Créer"
+    override val addToListBtn = "Ajouter à une liste"
+    override val addToListModalTitle = "Ajouter à une liste"
+    override val addToListEmptyHint = "Aucune liste pour l'instant. Créez votre première liste Simkl ci-dessous."
+    override val addToListNewBtn = "Nouvelle liste"
+    override val listToastCreated = "Liste créée"
+    override val listToastAddedFmt = "Ajouté à « %s »"
+    override val listToastRemovedFmt = "Retiré de « %s »"
+    override val listConnectSimklHint = "Connectez Simkl dans Paramètres → Bibliothèque pour synchroniser vos listes"
+    override val addSimklListTitle = "Ajouter une liste Simkl"
+    override val addSimklListSubtitle = "Collez l'URL d'une liste Simkl publique/partagée ou son identifiant numérique pour l'ajouter à votre Bibliothèque."
+    override val addSimklListPlaceholder = "https://simkl.com/12345/list/67890/... ou ID"
+    override val addingSimklListBtn = "Ajout..."
+    override val hideListAction = "Masquer la liste"
+    override val unhideListAction = "Afficher la liste"
+    override val openListAction = "Ouvrir la liste"
+    override val removeListAction = "Supprimer la liste"
+    override val listsEmptyTitle = "Aucune liste pour l'instant"
+    override val listsEmptyBody = "Connectez Simkl pour synchroniser vos listes personnalisées, ou ajoutez une liste Simkl par URL ou ID."
+    override val listHiddenBadge = "Masquée"
+    override val listTitlesCountSingular = "titre"
+    override val listTitlesCountPlural = "titres"
+    override val hiddenListsChipTemplate = "Masquées ({n})"
+    override val settingsSimklListsTitle = "Listes Simkl"
+    override val settingsSimklListsDesc = "Ajoutez n'importe quelle liste Simkl par URL ou ID, masquez ou réaffichez des listes, ou supprimez les listes ajoutées."
+    override val settingsSimklListsEmpty = "Aucune liste Simkl synchronisée ou ajoutée pour l'instant."
+    override val watchlistToastAdded = "Ajouté à la liste à voir"
+    override val watchlistToastRemoved = "Retiré de la liste à voir"
+    override val detailWatchlistBtn = "À voir"
+    override val detailInWatchlistBtn = "Dans À voir"
     override val librarySearchPlaceholder = "Rechercher dans la bibliothèque..."
     override val libraryEmptyTitle = "Cette vue est vide"
     override val libraryEmptyBody = "Marquez des films ou séries comme vus, ajoutez-les à votre liste ou notez vos favoris sur Simkl."
@@ -1710,6 +1893,8 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val settingsHomePage = "Page d'accueil"
     override val settingsLiveSports = "Sports en direct"
     override val settingsConnections = "Connexions"
+    override val settingsLibrary = "Bibliothèque"
+    override val settingsLibrarySubtitle = "Connectez votre compte Simkl et gérez les listes Simkl personnalisées ou masquées de la Bibliothèque."
     override val settingsPlayer = "Lecteur"
     override val settingsAdmin = "Admin"
     override val settingsLiveSportsSubtitle = "Choisissez les sports affichés dans Sports en direct, votre pays favori et vos équipes favorites."
@@ -1729,6 +1914,11 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val reduceAnimationsDesc = "Désactive les transitions et effets non essentiels pour une navigation plus rapide."
     override val settingsShowQuebecFilterLabel = "Afficher les filtres Québec (Films & Télé)"
     override val settingsShowQuebecFilterDesc = "Afficher les filtres Québécois (Films) et Télé Québécoise (Séries TV) dans Découvrir."
+    override val settingsHidePre1995Label = "Masquer les films et séries avant 1995"
+    override val settingsHidePre1995Desc = "Masque les films et séries sortis avant 1995 sur l'Accueil, Découvrir et les recommandations. La recherche n'est pas affectée."
+    override val settingsHideIpLabel = "Masquer mon IP"
+    override val settingsHideIpDesc = "Fait passer TorBox, Torrentio, Comet et les flux vidéo par le Cloudflare Worker d'Andromeda pour masquer votre adresse IP."
+    override val ipProtectionFallbackNotice = "Protection IP indisponible — connexion directe"
     override val resetAllSettings = "Réinitialiser les paramètres"
     override val resetAllSettingsDesc = "Restaure tous les paramètres de cet appareil par défaut."
     override val resetBtn = "Réinitialiser"
@@ -1829,7 +2019,13 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val updateOfflineErrorMsg = "Impossible de joindre le serveur de mises à jour. Vérifiez votre connexion."
     override val updateWhatsNewHeading = "NOUVEAUTÉS"
     override val updateNowBtn = "Mettre à jour"
+    override val updateNowShortBtn = "Mettre à jour"
     override val updateLaterBtn = "Plus tard"
+    override val updateAvailableTitle = "Nouvelle mise à jour disponible"
+    override val updateAvailableReadyBody = "Andromeda v{v} est prête à être installée. Vous découvrirez les nouveautés dès le premier lancement après la mise à jour."
+    override val updateOptInEnableBtn = "Activer"
+    override val updateOptInKeepHiddenBtn = "Garder masqué"
+    override val updateOptInKeepOffBtn = "Désactiver"
     override val updateDownloadingLabel = "Téléchargement de la mise à jour..."
     override val updateVerifyingLabel = "Vérification de l'intégrité..."
     override val updateInstallingLabel = "Installation en cours..."
@@ -2111,6 +2307,7 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val playerPlaybackSpeed = "Vitesse de lecture"
     override val playerQuality = "Qualité"
     override val playerServers = "Serveurs"
+    override val playerSources = "Sources"
     override val playerServersAndSources = "Serveurs / Sources"
     override val playerEpisodes = "Épisodes"
     override val playerExit = "Quitter"
@@ -2178,8 +2375,21 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val profileUsernamePlaceholder = "Nouveau nom d'utilisateur"
     override val profileUsernameSaveBtn = "Enregistrer"
     override val profileUsernameReady = "Modification disponible maintenant"
-    override val appearanceAccentTitle = "Couleur d'accent"
+    override val appearanceAccentTitle = "Couleur d'accentuation"
     override val appearanceAccentDesc = "Personnalisez les boutons, onglets actifs, bordures de focus, interrupteurs et barres de progression sur fond noir pur."
+    override val appearanceCustomColorLabel = "Couleur personnalisée"
+    override val appearanceHueLabel = "Teinte"
+    override val appearanceSaturationLabel = "Saturation"
+    override val appearanceBrightnessLabel = "Luminosité"
+    override val appearanceHexLabel = "Hex"
+    override val appearancePreviewLabel = "Aperçu"
+    override val appearanceResetDefaultBtn = "Réinitialiser par défaut"
+    override val appearanceQuickSwatchesLabel = "NUANCIER RAPIDE"
+    override val appearanceSaveSwatchBtn = "Enregistrer"
+    override val appearanceSwatchNamePlaceholder = "Nommer cette couleur"
+    override val appearanceReplaceSwatchLabel = "Remplacer une couleur rapide"
+    override val appearanceRevertSwatchBtn = "Rétablir"
+    override val appearanceRevertAllSwatchesBtn = "Tout rétablir"
     override val appearanceHomeLayoutTitle = "Disposition de l'accueil"
     override val generalNotificationsTitle = "Notifications"
     override val generalNotificationsDesc = "Alertes silencieuses (pastille discrète) pour les nouveaux épisodes, sorties films, soirées Watch Party, suggestions du jour et messages Admin. En pause pendant la lecture."

@@ -54,7 +54,7 @@ echo "1/5 Building embedded libAndromedaMacPlayer.dylib (AirPlay / PiP / libmpv 
 
 echo "2/5 Building Andromeda Desktop macOS .app bundle..."
 cd "$ROOT_DIR"
-./gradlew :desktopApp:createDistributable --console=plain "${GRADLE_EXTRA_ARGS[@]}"
+./gradlew :desktopApp:createDistributable --console=plain ${GRADLE_EXTRA_ARGS[@]+"${GRADLE_EXTRA_ARGS[@]}"}
 
 APP_PATH="$ROOT_DIR/desktopApp/build/compose/binaries/main/app/Andromeda.app"
 RES_DIR="$APP_PATH/Contents/Resources"

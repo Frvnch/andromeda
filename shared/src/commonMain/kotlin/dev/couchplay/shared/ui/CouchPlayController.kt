@@ -1,5 +1,6 @@
 package dev.couchplay.shared.ui
 
+import dev.couchplay.shared.ui.i18n.stringsForLanguage
 import dev.couchplay.shared.data.cloud.AdminFeedbackToastState
 import dev.couchplay.shared.data.cloud.AdminUiState
 import dev.couchplay.shared.data.cloud.AiSearchBannerState
@@ -7,13 +8,17 @@ import dev.couchplay.shared.data.cloud.CloudAccountClient
 import dev.couchplay.shared.data.cloud.CloudProfileSnapshot
 import dev.couchplay.shared.data.cloud.CloudSimklSecrets
 import dev.couchplay.shared.data.cloud.FeedbackReportDto
+import dev.couchplay.shared.data.cloud.IpRelayClient
+import dev.couchplay.shared.data.cloud.IpRelayConfig
 import dev.couchplay.shared.data.cloud.SeriesGraphShowRatings
 import dev.couchplay.shared.data.cloud.SportsAddonDto
 import dev.couchplay.shared.data.cloud.SubmitFeedbackResult
 import dev.couchplay.shared.data.simkl.SimklAuthUiState
 import dev.couchplay.shared.data.simkl.SimklCandidate
 import dev.couchplay.shared.data.simkl.SimklClient
+import dev.couchplay.shared.data.simkl.SimklCustomList
 import dev.couchplay.shared.data.simkl.SimklLibraryBundle
+import dev.couchplay.shared.data.simkl.SimklListFetchResult
 import dev.couchplay.shared.data.simkl.SimklManager
 import dev.couchplay.shared.data.simkl.SimklMarkResult
 import dev.couchplay.shared.data.simkl.SimklMarkStatus
@@ -73,6 +78,7 @@ import dev.couchplay.shared.model.NotificationFrequency
 import dev.couchplay.shared.model.NotificationPreferences
 import dev.couchplay.shared.model.PersonFilmography
 import dev.couchplay.shared.model.PlayerSettings
+import dev.couchplay.shared.model.SavedSimklListRef
 import dev.couchplay.shared.model.ShowTrackPreference
 import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.model.ProfileDataState
@@ -111,6 +117,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -204,6 +211,7 @@ enum class LibraryStatusFilter {
     WATCHED,
     FAVORITES,
     UPCOMING,
+    LISTS,
 }
 
 enum class LibraryTypeFilter {
@@ -227,6 +235,13 @@ data class LibraryUiState(
     val sortMode: LibrarySortMode = LibrarySortMode.DEFAULT,
     val userSelectedStatus: Boolean = false,
     val userSelectedType: Boolean = false,
+    val openedListId: Long? = null,
+)
+
+data class UiToastNotice(
+    val message: String,
+    val category: String? = null,
+    val durationMs: Long = 2_800L,
 )
 
 data class DiscoverUiState(
@@ -330,6 +345,16 @@ sealed interface AppDestination {
         val startPositionMs: Long,
         val expectedRuntimeSec: Int? = null,
     ) : AppDestination
+}
+
+internal fun shouldShowPostUpdateWhatsNew(
+    installedVersionCode: Int,
+    lastSeenVersionCode: Int,
+    preferencesCompleted: Boolean,
+): Boolean {
+    if (installedVersionCode <= 0) return false
+    if (lastSeenVersionCode > 0) return installedVersionCode > lastSeenVersionCode
+    return preferencesCompleted
 }
 
 class CouchPlayController(
@@ -603,11 +628,48 @@ class CouchPlayController(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val _ipFallbackNotice = MutableStateFlow<String?>(null)
+    val ipFallbackNotice: StateFlow<String?> = _ipFallbackNotice.asStateFlow()
+    private var lastIpFallbackNoticeMs: Long = 0L
+    private var ipFallbackNoticeJob: Job? = null
+
+    fun notifyIpRelayFallback() {
+        val now = currentTimeMillis()
+        if (now - lastIpFallbackNoticeMs < 60_000L && _ipFallbackNotice.value != null) return
+        if (now - lastIpFallbackNoticeMs < 60_000L) return
+        lastIpFallbackNoticeMs = now
+        val msg = stringsForLanguage(activeProfileState.value.preferences.uiLanguage).ipProtectionFallbackNotice
+        _ipFallbackNotice.value = msg
+        ipFallbackNoticeJob?.cancel()
+        ipFallbackNoticeJob = scope.launch {
+            delay(5_500L)
+            if (_ipFallbackNotice.value == msg) {
+                _ipFallbackNotice.value = null
+            }
+        }
+    }
+
+    private fun currentIpRelayConfig(): IpRelayConfig = IpRelayConfig(
+        enabled = activeProfileState.value.preferences.hideIpEnabled,
+        workerBaseUrl = store.cloudBaseUrl.value,
+        sessionToken = activeCloudSessionToken(),
+        onDirectFallback = { notifyIpRelayFallback() },
+    )
+
     private val _feedbackSubmitting = MutableStateFlow(false)
     val feedbackSubmitting: StateFlow<Boolean> = _feedbackSubmitting.asStateFlow()
 
     private val _adminFeedbackToast = MutableStateFlow<AdminFeedbackToastState?>(null)
     val adminFeedbackToast: StateFlow<AdminFeedbackToastState?> = _adminFeedbackToast.asStateFlow()
+
+    private val _uiToastEvents = kotlinx.coroutines.flow.MutableSharedFlow<UiToastNotice>(extraBufferCapacity = 16)
+    val uiToastEvents: kotlinx.coroutines.flow.SharedFlow<UiToastNotice> = _uiToastEvents.asSharedFlow()
+
+    private fun emitToast(message: String, category: String? = null, durationMs: Long = 2_800L) {
+        if (!_uiToastEvents.tryEmit(UiToastNotice(message = message, category = category, durationMs = durationMs))) {
+            _statusBanner.value = message
+        }
+    }
 
     private fun requiresAuthenticationGate(): Boolean {
         val profiles = store.allProfiles.value
@@ -715,6 +777,22 @@ class CouchPlayController(
         refreshHiddenCatalogTitles()
         if (!requiresAuthenticationGate()) {
             refreshHome()
+            // Show What's New carousel automatically on first bootup after updating to a new version
+            scope.launch {
+                delay(1_400L)
+                val persisted = store.getUpdateCheckPersistence()
+                val installedCode = platformUpdater.installedVersionCode
+                val prefsDone = activeProfileState.value.preferences.preferencesCompleted
+                if (shouldShowPostUpdateWhatsNew(installedCode, persisted.lastSeenVersionCode, prefsDone) &&
+                    _destination.value is AppDestination.Browse &&
+                    !_updateUi.value.modalVisible
+                ) {
+                    store.saveUpdateCheckPersistence(persisted.copy(lastSeenVersionCode = installedCode))
+                    openWhatsNewCarousel()
+                } else if (persisted.lastSeenVersionCode == 0 && installedCode > 0 && !prefsDone) {
+                    store.saveUpdateCheckPersistence(persisted.copy(lastSeenVersionCode = installedCode))
+                }
+            }
             if (isCurrentProfileAdminCapable() &&
                 secretStore.getSecret(KEY_ADMIN_TOKEN).isNotBlank() &&
                 store.cloudBaseUrl.value.isNotBlank()
@@ -1283,6 +1361,33 @@ class CouchPlayController(
         }
     }
 
+    private val recentlyUsedBywSeedKeys = LinkedHashSet<String>()
+    private val recentlyShownHomeRecKeys = LinkedHashSet<String>()
+    private var homeRotationNonce: Int = ((currentTimeMillis() / 1000L).toInt() and 0x7FFF)
+
+    private fun recordBywSeedsAndItems(rows: List<CatalogRow>) {
+        rows.forEach { row ->
+            val seedKey = row.id.removePrefix("byw_movie_").removePrefix("byw_series_")
+            if (seedKey.isNotBlank() && seedKey != row.id) {
+                recentlyUsedBywSeedKeys.remove(seedKey)
+                recentlyUsedBywSeedKeys.add(seedKey)
+            }
+            row.items.forEach { item ->
+                val ik = "${item.type}:${item.canonicalKey()}"
+                recentlyShownHomeRecKeys.remove(ik)
+                recentlyShownHomeRecKeys.add(ik)
+            }
+        }
+        while (recentlyUsedBywSeedKeys.size > 12) {
+            val first = recentlyUsedBywSeedKeys.firstOrNull() ?: break
+            recentlyUsedBywSeedKeys.remove(first)
+        }
+        while (recentlyShownHomeRecKeys.size > 120) {
+            val first = recentlyShownHomeRecKeys.firstOrNull() ?: break
+            recentlyShownHomeRecKeys.remove(first)
+        }
+    }
+
     private fun collectRecentWatchedSeeds(filterType: MediaType? = null): List<MediaItem> {
         val localCompleted = activeProfileState.value.progress
             .filter { it.completed || it.previouslyWatched }
@@ -1299,10 +1404,12 @@ class CouchPlayController(
                     tmdbId = wp.tmdbId ?: wp.canonicalId.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:"),
                 )
             }
-        val simklWatched = simklLibraryBundle.value.watched
-        return (localCompleted + simklWatched)
+        val lib = simklLibraryBundle.value
+        val activeWatching = simklWatchingShows.value.map { it.toMediaItem() }
+        return (localCompleted + lib.favoriteMovies + lib.favoriteShows + activeWatching + lib.watched)
             .filter { filterType == null || it.type == filterType }
             .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            .take(30)
     }
 
     private suspend fun refreshBecauseYouWatched(prefs: UserPreferences, baseUrl: String) {
@@ -1318,8 +1425,13 @@ class CouchPlayController(
                 prefs = prefs,
                 watchedIndex = combinedWatchedIndex(),
                 maxRows = 2,
+                shuffleNonce = homeRotationNonce,
+                recentlyUsedSeedKeys = recentlyUsedBywSeedKeys.toSet(),
+                recentlyShownItemKeys = recentlyShownHomeRecKeys.toSet(),
+                forceShow = false,
             )
         }.getOrDefault(emptyList())
+        recordBywSeedsAndItems(rows)
         _becauseYouWatchedRows.value = rows
     }
 
@@ -1675,7 +1787,7 @@ class CouchPlayController(
         }
 
         val prefsSnapshot = activeProfileState.value.preferences
-        val discoverCacheKey = "${prefsSnapshot.tmdbLanguageTag()}|${prefsSnapshot.uiLanguage}|${prefsSnapshot.isCategoryEnabled(ContentCategory.ANIMATION)}|${effectiveMediaFilter.name}|${effectiveSort.name}|${effectiveGenreId ?: "all"}|$effectiveQuebec|${providerId ?: "all"}|${effectiveMood?.id ?: "none"}|${yearFilter?.cacheKey ?: decadeFilter?.id ?: "any"}|${countryCode ?: "any"}|${languageCode ?: "any"}|${minRating ?: "any"}"
+        val discoverCacheKey = "${prefsSnapshot.tmdbLanguageTag()}|${prefsSnapshot.uiLanguage}|${prefsSnapshot.isCategoryEnabled(ContentCategory.ANIMATION)}|${prefsSnapshot.hideMoviesBefore1995}|${effectiveMediaFilter.name}|${effectiveSort.name}|${effectiveGenreId ?: "all"}|$effectiveQuebec|${providerId ?: "all"}|${effectiveMood?.id ?: "none"}|${yearFilter?.cacheKey ?: decadeFilter?.id ?: "any"}|${countryCode ?: "any"}|${languageCode ?: "any"}|${minRating ?: "any"}"
         if (!append && page == 1) {
             val cached = discoverPage1Cache[discoverCacheKey]
             val now = currentTimeMillis()
@@ -2079,7 +2191,13 @@ class CouchPlayController(
     }
 
     fun reshuffleSimklRecommendations() {
+        homeRotationNonce++
         simklManager.reshuffleRecommendations()
+        val prefs = activeProfileState.value.preferences
+        val baseUrl = store.cloudBaseUrl.value
+        scope.launch {
+            refreshBecauseYouWatched(prefs, baseUrl)
+        }
     }
 
     private var lastLiveCloudPullMs: Long = 0L
@@ -2245,23 +2363,88 @@ class CouchPlayController(
     }
 
     private suspend fun maybeProxyStream(stream: StreamSource): StreamSource {
-        if (_streamRoutingMode.value != "proxied") return stream
+        if (IpRelayClient.isProxiedStreamUrl(stream.url)) return stream
         val baseUrl = store.cloudBaseUrl.value
         val token = activeCloudSessionToken()
-        if (baseUrl.isBlank() || token.isBlank()) return stream
-        val kind = if (stream.isLive) "sports" else "torbox"
+        if (stream.isLive) {
+            if (_streamRoutingMode.value != "proxied") return stream
+            if (baseUrl.isBlank() || token.isBlank()) return stream
+            val signed = cloudClient.signProxiedStreamUrl(
+                rawBaseUrl = baseUrl,
+                sessionToken = token,
+                streamUrl = stream.url,
+                kind = "sports",
+                headers = stream.headers,
+            )
+            return if (signed.success && signed.proxiedUrl.isNotBlank()) {
+                stream.copy(url = signed.proxiedUrl, directFallbackUrl = stream.url, headers = emptyMap())
+            } else {
+                stream
+            }
+        }
+
+        if (!activeProfileState.value.preferences.hideIpEnabled) return stream
+        if (!TorBoxProvider.isTorBoxStream(stream)) return stream
+        if (baseUrl.isBlank() || token.isBlank()) {
+            notifyIpRelayFallback()
+            return stream
+        }
         val signed = cloudClient.signProxiedStreamUrl(
             rawBaseUrl = baseUrl,
             sessionToken = token,
             streamUrl = stream.url,
-            kind = kind,
+            kind = "torbox",
             headers = stream.headers,
         )
         return if (signed.success && signed.proxiedUrl.isNotBlank()) {
-            stream.copy(url = signed.proxiedUrl, headers = emptyMap())
+            stream.copy(url = signed.proxiedUrl, directFallbackUrl = stream.url, headers = emptyMap())
         } else {
+            if (signed.statusCode != 403) {
+                notifyIpRelayFallback()
+            }
             stream
         }
+    }
+
+    private suspend fun maybeProxyStreams(streams: List<StreamSource>): List<StreamSource> {
+        if (!activeProfileState.value.preferences.hideIpEnabled) return streams
+        val baseUrl = store.cloudBaseUrl.value
+        val token = activeCloudSessionToken()
+        val eligibleIndices = streams.indices.filter { idx ->
+            val s = streams[idx]
+            !s.isLive &&
+                s.isDirectPlayable &&
+                s.url.isNotBlank() &&
+                !IpRelayClient.isProxiedStreamUrl(s.url) &&
+                TorBoxProvider.isTorBoxStream(s)
+        }.take(30)
+        if (eligibleIndices.isEmpty()) return streams
+        if (baseUrl.isBlank() || token.isBlank()) {
+            notifyIpRelayFallback()
+            return streams
+        }
+        val res = cloudClient.signProxiedStreamUrlsBatch(
+            rawBaseUrl = baseUrl,
+            sessionToken = token,
+            streamUrls = eligibleIndices.map { streams[it].url },
+        )
+        if (!res.success) {
+            notifyIpRelayFallback()
+            return streams
+        }
+        val updated = streams.toMutableList()
+        eligibleIndices.forEachIndexed { pos, streamIdx ->
+            val proxied = res.proxiedUrls.getOrNull(pos)
+            if (!proxied.isNullOrBlank()) {
+                val orig = updated[streamIdx]
+                updated[streamIdx] = orig.copy(
+                    url = proxied,
+                    directFallbackUrl = orig.url,
+                    headers = emptyMap(),
+                )
+            }
+        }
+        return updated
     }
 
     suspend fun enrichHeroItem(item: MediaItem): MediaItem =
@@ -2800,6 +2983,28 @@ class CouchPlayController(
                     )
                     _detailState.value = updated
                     detailCache[detailCacheKey] = TimedCacheEntry(updated, currentTimeMillis())
+
+                    // Non-blocking Simkl API fallback for directors/cast missing TMDB profile photos
+                    val missingPortraits = updated.castMembers.filter { it.profileUrl.isNullOrBlank() }
+                    if (missingPortraits.isNotEmpty()) {
+                        launch {
+                            val fallbackMap = runCatching {
+                                simklManager.resolveMissingCastPortraits(updated.item, missingPortraits)
+                            }.getOrDefault(emptyMap())
+                            if (fallbackMap.isNotEmpty() && _detailState.value?.item?.canonicalKey() == targetKey) {
+                                val latest = _detailState.value ?: return@launch
+                                val patchedCast = latest.castMembers.map { m ->
+                                    if (m.profileUrl.isNullOrBlank()) {
+                                        val fb = fallbackMap[m.id]
+                                        if (!fb.isNullOrBlank()) m.copy(profileUrl = fb) else m
+                                    } else m
+                                }
+                                val patchedDetail = latest.copy(castMembers = patchedCast)
+                                _detailState.value = patchedDetail
+                                detailCache[detailCacheKey] = TimedCacheEntry(patchedDetail, currentTimeMillis())
+                            }
+                        }
+                    }
                 }
                 val tmdbForRatings = extras?.tmdbId
                     ?: loaded.item.tmdbId
@@ -2878,7 +3083,7 @@ class CouchPlayController(
                     }
                     val preferredLang = activeProfileState.value.preferences.contentLanguage
                     val rawStreams = runCatching {
-                        sourceManager.loadStreams(sources, loaded.item, s, e)
+                        sourceManager.loadStreams(sources, loaded.item, s, e, relayConfig = currentIpRelayConfig())
                     }.getOrDefault(emptyList())
                     val rankedStreams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
                     if (_detailState.value?.item?.canonicalKey() == loaded.item.canonicalKey()) {
@@ -3146,6 +3351,7 @@ class CouchPlayController(
                     item = item,
                     season = season,
                     episode = episode,
+                    relayConfig = currentIpRelayConfig(),
                 )
                 val ranked = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
                 if (_detailState.value?.item?.canonicalKey() == item.canonicalKey()) {
@@ -3272,7 +3478,7 @@ class CouchPlayController(
         }
 
         val preferredLang = activeProfileState.value.preferences.contentLanguage
-        val rawStreams = sourceManager.loadStreams(sources, resolvedItem, resolvedSeason, resolvedEpisode)
+        val rawStreams = sourceManager.loadStreams(sources, resolvedItem, resolvedSeason, resolvedEpisode, relayConfig = currentIpRelayConfig())
         val streams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
         if (!isLaunchStillCurrent(reqId)) {
             _streamsLoading.value = false
@@ -3369,6 +3575,7 @@ class CouchPlayController(
                         containerId = transcodeCand.torboxContainerId,
                         fileId = transcodeCand.torboxFileId,
                         targetQuality = normPrefQ,
+                        relayConfig = currentIpRelayConfig(),
                     )
                     if (!isLaunchStillCurrent(reqId)) return
                     if (!tr.url.isNullOrBlank()) {
@@ -3409,7 +3616,9 @@ class CouchPlayController(
             }
         ) return
 
-        val firstPlayable = maybeProxyStream(rawBest)
+        val proxiedStreams = maybeProxyStreams(streams)
+        val firstPlayable = proxiedStreams.firstOrNull { it.id == rawBest.id }
+            ?: maybeProxyStream(rawBest)
         rememberShowStreamPreference(resolvedItem, firstPlayable)
 
         val (fetchedSubs, expectedRuntimeSec) = kotlinx.coroutines.coroutineScope {
@@ -3456,7 +3665,7 @@ class CouchPlayController(
             item = resolvedItem,
             detail = resolvedDetail,
             stream = firstPlayable,
-            allStreams = streams,
+            allStreams = proxiedStreams,
             externalSubtitles = subs,
             season = resolvedSeason,
             episode = resolvedEpisode,
@@ -3977,17 +4186,25 @@ class CouchPlayController(
             val sessionKey = "${playbackSessionSeq}:${item.canonicalKey()}:S${season}E${episode}"
             if (autoMarkedWatchedSessions.add(sessionKey)) {
                 scope.launch {
-                    autoMarkWatchedAtThreshold(item, season, episode, episodeTitle)
+                    autoMarkWatchedAtThreshold(item, season, episode, episodeTitle, isRewatch = inRewatchSession)
                 }
             }
         }
     }
 
+    fun isItemInActiveRewatch(item: MediaItem, season: Int = 0, episode: Int = 0): Boolean =
+        store.getAllProgressForItem(item).any { wp ->
+            wp.isRewatch &&
+                !wp.completed &&
+                (item.type == MediaType.MOVIE || season <= 0 || (wp.season == season && wp.episode == episode))
+        }
+
     /**
      * Starts a fresh Rewatch session for an already-watched movie or TV show without wiping out
-     * prior Simkl or local watched history:
+     * prior Simkl or local watched history and WITHOUT sending any rewatch/watched call to Simkl.
      * - Movies: resets active playback position to 0:00 and re-adds to Continue Watching with a Rewatch badge.
      * - TV Shows: targets Season 1 Episode 1 (Play S1 E1) and advances episode-by-episode through rewatch.
+     * Simkl is notified ONLY when the user actually finishes the movie or each rewatched episode (>= 90%).
      */
     fun startRewatch(item: MediaItem, detail: MediaDetail? = null) {
         if (item.isLiveEvent || item.isUnreleased || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return
@@ -3995,7 +4212,17 @@ class CouchPlayController(
         val now = currentTimeMillis()
         scope.launch {
             val canonical = item.canonicalKey()
-            store.clearRewatch(canonical)
+            val allMatching = store.getAllProgressForItem(item)
+            val keysToClear = (allMatching.map { it.canonicalId } + canonical).distinct()
+            keysToClear.forEach { store.clearRewatch(it) }
+            clearContinueWatchingDismissal(
+                continueWatchingTombstoneKeys(
+                    canonicalId = canonical,
+                    imdbId = item.imdbId,
+                    tmdbId = item.tmdbId,
+                    title = item.title,
+                ),
+            )
             if (item.type == MediaType.MOVIE) {
                 val existing = store.getProgressForItem(item, 0, 0)
                 store.upsertProgress(
@@ -4057,11 +4284,13 @@ class CouchPlayController(
                 )
             }
             scheduleCloudBackup()
-            _statusBanner.value = if (isFr) {
-                "« ${item.title} » ajouté à En cours de lecture (Revoir)"
-            } else {
-                "Added \"${item.title}\" to Continue Watching (Rewatch)"
-            }
+            emitToast(
+                if (isFr) {
+                    "« ${item.title} » ajouté à En cours de lecture (Revoir)"
+                } else {
+                    "Added \"${item.title}\" to Continue Watching (Rewatch)"
+                },
+            )
         }
     }
 
@@ -4070,11 +4299,12 @@ class CouchPlayController(
         season: Int,
         episode: Int,
         episodeTitle: String,
+        isRewatch: Boolean = false,
     ) {
         if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return
         val simkl = activeProfileState.value.simkl
         if (!simkl.connected) return
-        val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle) ?: return
+        val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle, isRewatch = isRewatch) ?: return
         simklManager.markWatched(candidate)
         simklManager.syncWatchingNow()
     }
@@ -4091,6 +4321,17 @@ class CouchPlayController(
             .map { wp ->
                 WatchedTitleRecord(
                     type = MediaType.MOVIE,
+                    title = wp.title,
+                    imdbId = wp.imdbId ?: wp.canonicalId.takeIf { it.startsWith("tt") },
+                    tmdbId = wp.tmdbId,
+                    canonicalId = wp.canonicalId,
+                )
+            }
+        val localCompletedWholeShows = progress
+            .filter { (it.completed || it.previouslyWatched) && it.mediaType == MediaType.SERIES && (it.season <= 0 || it.episode <= 0) }
+            .map { wp ->
+                WatchedTitleRecord(
+                    type = MediaType.SERIES,
                     title = wp.title,
                     imdbId = wp.imdbId ?: wp.canonicalId.takeIf { it.startsWith("tt") },
                     tmdbId = wp.tmdbId,
@@ -4115,7 +4356,7 @@ class CouchPlayController(
                     lastEpisode = maxEp?.episode ?: 0,
                 )
             }
-        return WatchedIndex.fromRecords(localCompletedMovies, localShowHistories)
+        return WatchedIndex.fromRecords(localCompletedMovies + localCompletedWholeShows, localShowHistories)
     }
 
     fun getContinueWatching(): List<WatchProgress> = store.getContinueWatching()
@@ -5812,12 +6053,65 @@ class CouchPlayController(
     }
 
     fun setAccentColorHex(hex: String) {
+        val normalized = dev.couchplay.shared.ui.theme.normalizeAccentHex(hex) ?: return
         val cur = activeProfileState.value.preferences
-        if (cur.accentColorHex.equals(hex, ignoreCase = true)) return
+        if (cur.accentColorHex.equals(normalized, ignoreCase = true)) return
         scope.launch {
             store.updateUserPreferences(
                 cur.copy(
-                    accentColorHex = hex,
+                    accentColorHex = normalized,
+                    updatedAtMs = currentTimeMillis(),
+                ),
+            )
+            scheduleCloudBackup()
+        }
+    }
+
+    fun saveCustomAccentSwatch(slotIndex: Int, name: String, hex: String) {
+        if (slotIndex !in 0..11) return
+        val normalized = dev.couchplay.shared.ui.theme.normalizeAccentHex(hex) ?: return
+        val cleanName = name.trim().take(22).ifBlank { normalized }
+        val cur = activeProfileState.value.preferences
+        val nextOverrides = (cur.customAccentSwatches.filterNot { it.slotIndex == slotIndex } +
+            dev.couchplay.shared.model.SavedAccentSwatchOverride(
+                slotIndex = slotIndex,
+                name = cleanName,
+                hex = normalized,
+            )).sortedBy { it.slotIndex }
+        scope.launch {
+            store.updateUserPreferences(
+                cur.copy(
+                    accentColorHex = normalized,
+                    customAccentSwatches = nextOverrides,
+                    updatedAtMs = currentTimeMillis(),
+                ),
+            )
+            scheduleCloudBackup()
+        }
+    }
+
+    fun revertCustomAccentSwatch(slotIndex: Int) {
+        val cur = activeProfileState.value.preferences
+        val nextOverrides = cur.customAccentSwatches.filterNot { it.slotIndex == slotIndex }
+        if (nextOverrides.size == cur.customAccentSwatches.size) return
+        scope.launch {
+            store.updateUserPreferences(
+                cur.copy(
+                    customAccentSwatches = nextOverrides,
+                    updatedAtMs = currentTimeMillis(),
+                ),
+            )
+            scheduleCloudBackup()
+        }
+    }
+
+    fun revertAllCustomAccentSwatches() {
+        val cur = activeProfileState.value.preferences
+        if (cur.customAccentSwatches.isEmpty()) return
+        scope.launch {
+            store.updateUserPreferences(
+                cur.copy(
+                    customAccentSwatches = emptyList(),
                     updatedAtMs = currentTimeMillis(),
                 ),
             )
@@ -6120,16 +6414,16 @@ class CouchPlayController(
      */
     fun effectivePlayerSettingsFor(item: MediaItem): PlayerSettings {
         val base = activeProfileState.value.playerSettings
-        if (item.isLiveEvent) return base.copy(preferredSubLang = "off")
+        if (item.isLiveEvent) return base.copy(preferredSubLang = "explicit_off")
         val key = item.tmdbId?.takeIf { it.isNotBlank() }?.let { "tmdb:$it" } ?: item.canonicalKey()
         val mem = base.showTrackMemory[key]
         return base.copy(
             preferredAudioLang = mem?.audioLang?.takeIf { it.isNotBlank() } ?: base.preferredAudioLang,
-            // Always start playback with subtitles OFF unless the user explicitly turned them ON
-            // for this show/movie (which carries over across subsequent episodes or resumes).
+            // Auto-select Forced subtitles by default when no per-show preference exists.
+            // Respect explicit manual Off ("explicit_off") and carry over explicit language choices.
             preferredSubLang = when {
                 mem == null -> "off"
-                mem.subtitlesOff -> "off"
+                mem.subtitlesOff -> "explicit_off"
                 !mem.subtitleLang.isNullOrBlank() -> mem.subtitleLang
                 else -> "off"
             },
@@ -6303,7 +6597,7 @@ class CouchPlayController(
     fun connectTorBox(apiKey: String, displayName: String = "TorBox") {
         scope.launch {
             val cleanKey = apiKey.trim()
-            val user = TorBoxProvider.verifyApiKey(cleanKey)
+            val user = TorBoxProvider.verifyApiKey(cleanKey, relayConfig = currentIpRelayConfig())
             if (!user.success) {
                 _statusBanner.value = if (isUiFrench()) "Échec vérification TorBox : ${user.error}" else "TorBox check failed: ${user.error}"
                 return@launch
@@ -6448,6 +6742,7 @@ class CouchPlayController(
                         item = resolvedItem,
                         season = season,
                         episode = episode,
+                        relayConfig = currentIpRelayConfig(),
                     )
                     TorBoxProvider.rankStreams(raw, preferredLanguage = preferredLang)
                 }.getOrDefault(emptyList())
@@ -7449,6 +7744,9 @@ class CouchPlayController(
         episodeTitle: String,
     ): SimklCandidate? {
         if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return null
+        // Never fire secondary <90% Simkl prompts during an active rewatch;
+        // rewatches are logged to Simkl strictly at >= 90% completion in saveWatchProgress.
+        if (isItemInActiveRewatch(item, season, episode)) return null
         return simklManager.resolveForPrompt(item, season, episode, episodeTitle)
     }
 
@@ -7524,6 +7822,8 @@ class CouchPlayController(
                         completed = true,
                         isRewatch = false,
                         previouslyWatched = true,
+                        imdbId = item.imdbId,
+                        tmdbId = item.tmdbId,
                     ),
                 )
                 scheduleCloudBackup()
@@ -7548,26 +7848,164 @@ class CouchPlayController(
 
     fun isItemInFavorites(item: MediaItem): Boolean = simklManager.isInFavorites(item)
 
+    suspend fun addSimklList(rawInput: String): SimklListFetchResult {
+        val fr = isUiFrench()
+        val res = simklManager.addAndFetchCustomList(rawInput)
+        val loaded = res.list
+        if (loaded != null) {
+            val curPrefs = activeProfileState.value.preferences
+            val nextRefs = (curPrefs.addedSimklLists.filterNot { it.listId == loaded.id } +
+                SavedSimklListRef(
+                    listId = loaded.id,
+                    sourceUrl = loaded.sourceUrl,
+                    title = loaded.name,
+                ))
+            store.updateUserPreferences(
+                curPrefs.copy(
+                    addedSimklLists = nextRefs,
+                    hiddenSimklListIds = curPrefs.hiddenSimklListIds - loaded.id,
+                    updatedAtMs = currentTimeMillis(),
+                ),
+            )
+            scheduleCloudBackup()
+            emitToast(
+                if (fr) "Liste ajoutée : « ${loaded.name} »" else "Added list: \"${loaded.name}\"",
+            )
+        }
+        return res
+    }
+
+    fun setSimklListHidden(listId: Long, hidden: Boolean) {
+        scope.launch {
+            val fr = isUiFrench()
+            val curPrefs = activeProfileState.value.preferences
+            val nextHidden = if (hidden) curPrefs.hiddenSimklListIds + listId else curPrefs.hiddenSimklListIds - listId
+            store.updateUserPreferences(
+                curPrefs.copy(
+                    hiddenSimklListIds = nextHidden,
+                    updatedAtMs = currentTimeMillis(),
+                ),
+            )
+            if (hidden && _libraryUiState.value.openedListId == listId) {
+                _libraryUiState.value = _libraryUiState.value.copy(openedListId = null)
+            }
+            scheduleCloudBackup()
+            emitToast(
+                when {
+                    hidden && fr -> "Liste masquée"
+                    hidden -> "List hidden"
+                    fr -> "Liste affichée"
+                    else -> "List restored"
+                },
+            )
+        }
+    }
+
+    fun removeAddedSimklList(listId: Long) {
+        scope.launch {
+            val fr = isUiFrench()
+            val curPrefs = activeProfileState.value.preferences
+            store.updateUserPreferences(
+                curPrefs.copy(
+                    addedSimklLists = curPrefs.addedSimklLists.filterNot { it.listId == listId },
+                    hiddenSimklListIds = curPrefs.hiddenSimklListIds - listId,
+                    updatedAtMs = currentTimeMillis(),
+                ),
+            )
+            simklManager.removeCustomListFromCache(listId)
+            if (_libraryUiState.value.openedListId == listId) {
+                _libraryUiState.value = _libraryUiState.value.copy(openedListId = null)
+            }
+            scheduleCloudBackup()
+            emitToast(
+                if (fr) "Liste supprimée" else "List removed",
+            )
+        }
+    }
+
+    fun refreshSimklCustomLists() {
+        scope.launch {
+            simklManager.refreshCustomLists()
+        }
+    }
+
+    fun customListIdsContaining(item: MediaItem): Set<Long> =
+        simklManager.customListIdsContaining(item)
+
+    fun createSimklCustomList(
+        name: String,
+        description: String = "",
+        privacy: String = "public",
+        initialItem: MediaItem? = null,
+        onResult: ((dev.couchplay.shared.data.simkl.SimklCustomList?) -> Unit)? = null,
+    ) {
+        scope.launch {
+            val s = stringsForLanguage(activeProfileState.value.preferences.uiLanguage)
+            if (!activeProfileState.value.simkl.connected) {
+                emitToast(s.listConnectSimklHint, durationMs = 3_200L)
+                onResult?.invoke(null)
+                return@launch
+            }
+            val res = simklManager.createCustomList(name = name, description = description, privacy = privacy)
+            val created = res.list
+            if (!res.ok || created == null) {
+                emitToast(res.errorMessage.ifBlank { "Could not create Simkl list." }, durationMs = 3_600L)
+                onResult?.invoke(null)
+                return@launch
+            }
+            if (initialItem != null) {
+                val addRes = simklManager.toggleItemInCustomList(created.id, initialItem, add = true)
+                if (addRes.ok) {
+                    emitToast(s.listToastAddedFmt.replace("%s", created.name), durationMs = 2_800L)
+                } else {
+                    emitToast(addRes.errorMessage.ifBlank { s.listToastCreated }, durationMs = 3_400L)
+                }
+            } else {
+                emitToast("${s.listToastCreated} · ${created.name}", durationMs = 2_800L)
+            }
+            onResult?.invoke(created)
+        }
+    }
+
+    fun toggleItemInCustomList(listId: Long, listName: String, item: MediaItem) {
+        val add = listId !in simklManager.customListIdsContaining(item)
+        scope.launch {
+            val s = stringsForLanguage(activeProfileState.value.preferences.uiLanguage)
+            if (!activeProfileState.value.simkl.connected) {
+                emitToast(s.listConnectSimklHint, durationMs = 3_200L)
+                return@launch
+            }
+            val res = simklManager.toggleItemInCustomList(listId = listId, item = item, add = add)
+            if (res.ok) {
+                val msg = if (add) s.listToastAddedFmt else s.listToastRemovedFmt
+                emitToast(msg.replace("%s", listName), durationMs = 2_800L)
+            } else {
+                emitToast(res.errorMessage.ifBlank { "Could not update Simkl list." }, durationMs = 3_600L)
+            }
+        }
+    }
+
     fun toggleItemWatchlist(item: MediaItem) {
         val add = !simklManager.isInWatchlist(item)
         scope.launch {
             val fr = isUiFrench()
             val simklConnected = activeProfileState.value.simkl.connected
             if (!simklConnected) {
-                _statusBanner.value = if (fr) {
-                    "Connectez Simkl dans Paramètres → Connexions pour synchroniser votre liste"
-                } else {
-                    "Connect Simkl in Settings → Connections to sync your watchlist"
-                }
+                emitToast(
+                    if (fr) {
+                        "Connectez Simkl dans Paramètres → Bibliothèque pour synchroniser votre liste"
+                    } else {
+                        "Connect Simkl in Settings → Library to sync your watchlist"
+                    },
+                    durationMs = 3_000L,
+                )
                 return@launch
             }
-            val synced = simklManager.toggleWatchlist(item, add = add)
-            _statusBanner.value = when {
-                add && synced -> if (fr) "« ${item.title} » ajouté à la liste (Simkl)" else "Added \"${item.title}\" to Watchlist (Simkl)"
-                add -> if (fr) "« ${item.title} » ajouté à la liste (hors ligne)" else "Added \"${item.title}\" to Watchlist (offline)"
-                synced -> if (fr) "« ${item.title} » retiré de la liste (Simkl)" else "Removed \"${item.title}\" from Watchlist (Simkl)"
-                else -> if (fr) "« ${item.title} » retiré de la liste (hors ligne)" else "Removed \"${item.title}\" from Watchlist (offline)"
+            val label = stringsForLanguage(activeProfileState.value.preferences.uiLanguage).let { s ->
+                if (add) "${s.watchlistToastAdded} · ${item.title}" else "${s.watchlistToastRemoved} · ${item.title}"
             }
+            emitToast(label, durationMs = 2_800L)
+            simklManager.toggleWatchlist(item, add = add)
         }
     }
 
@@ -7577,20 +8015,24 @@ class CouchPlayController(
             val fr = isUiFrench()
             val simklConnected = activeProfileState.value.simkl.connected
             if (!simklConnected) {
-                _statusBanner.value = if (fr) {
-                    "Connectez Simkl dans Paramètres → Connexions pour synchroniser vos favoris"
-                } else {
-                    "Connect Simkl in Settings → Connections to sync favorites"
-                }
+                emitToast(
+                    if (fr) {
+                        "Connectez Simkl dans Paramètres → Bibliothèque pour synchroniser vos favoris"
+                    } else {
+                        "Connect Simkl in Settings → Library to sync favorites"
+                    },
+                )
                 return@launch
             }
             val synced = simklManager.toggleFavorite(item, add = add)
-            _statusBanner.value = when {
-                add && synced -> if (fr) "« ${item.title} » ajouté aux favoris (Simkl)" else "Added \"${item.title}\" to Favorites (Simkl)"
-                add -> if (fr) "« ${item.title} » ajouté aux favoris (hors ligne)" else "Added \"${item.title}\" to Favorites (offline)"
-                synced -> if (fr) "« ${item.title} » retiré des favoris (Simkl)" else "Removed \"${item.title}\" from Favorites (Simkl)"
-                else -> if (fr) "« ${item.title} » retiré des favoris (hors ligne)" else "Removed \"${item.title}\" from Favorites (offline)"
-            }
+            emitToast(
+                when {
+                    add && synced -> if (fr) "« ${item.title} » ajouté aux favoris" else "Added \"${item.title}\" to Favorites"
+                    add -> if (fr) "« ${item.title} » ajouté aux favoris (hors ligne)" else "Added \"${item.title}\" to Favorites (offline)"
+                    synced -> if (fr) "« ${item.title} » retiré des favoris" else "Removed \"${item.title}\" from Favorites"
+                    else -> if (fr) "« ${item.title} » retiré des favoris (hors ligne)" else "Removed \"${item.title}\" from Favorites (offline)"
+                },
+            )
         }
     }
 
@@ -7623,6 +8065,7 @@ class CouchPlayController(
         if (platformUpdater === NoOpPlatformAppUpdater) return
         val current = _updateUi.value
         if (current.checking || current.isBusy) return
+        if (previewUpdateActive) return
 
         val now = currentTimeMillis()
         val persisted = store.getUpdateCheckPersistence()
@@ -7636,6 +8079,7 @@ class CouchPlayController(
             if (manual) {
                 _updateUi.value = _updateUi.value.copy(
                     checking = true,
+                    isPreviewOnly = false,
                     lastCheckMessage = if (isFr) "Vérification des mises à jour..." else "Checking for updates...",
                     lastCheckIsError = false,
                 )
@@ -7800,17 +8244,133 @@ class CouchPlayController(
         }
     }
 
+    /** Dev-only: shows the compact "New Update Available" dialog with a fake manifest (nothing is downloaded). */
+    private var previewUpdateActive = false
+
+    fun previewUpdateAvailableModal() {
+        previewUpdateActive = true
+        updateCheckJob?.cancel()
+        val current = _updateUi.value
+        _updateUi.value = current.copy(
+            modalVisible = true,
+            isPreviewOnly = false,
+            availableManifest = dev.couchplay.shared.data.update.ReleaseManifest(
+                version = "99.0.0",
+                versionCode = platformUpdater.installedVersionCode + 1,
+            ),
+            phase = UpdateInstallPhase.AVAILABLE,
+            errorMessage = null,
+        )
+    }
+
     fun openAvailableUpdateModal() {
         val current = _updateUi.value
         if (current.availableManifest != null && current.targetArtifact != null) {
             _updateUi.value = current.copy(
                 modalVisible = true,
+                isPreviewOnly = false,
                 phase = if (current.isBusy) current.phase else UpdateInstallPhase.AVAILABLE,
                 errorMessage = if (current.isBusy) current.errorMessage else null,
             )
         } else {
             checkForUpdates(manual = true)
         }
+    }
+
+    /**
+     * Opens the redesigned What's New visual feature carousel in preview mode so users can
+     * browse both the previous LIVE update and Prompts F-I highlights and toggle opt-ins anytime.
+     */
+    fun openWhatsNewCarousel() {
+        val current = _updateUi.value
+        val existingManifest = current.availableManifest?.takeIf { it.slides.isNotEmpty() }
+        val manifest = existingManifest ?: dev.couchplay.shared.data.update.ReleaseManifest(
+            version = platformUpdater.installedVersionName,
+            versionCode = platformUpdater.installedVersionCode,
+            slides = listOf(
+                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
+                    id = "live_hub",
+                    icon = "live",
+                    accentHex = "#FF2E55",
+                    badgeEn = "Previous Update · LIVE",
+                    badgeFr = "Mise à jour · LIVE",
+                    titleEn = "LIVE Streaming Hub",
+                    titleFr = "Espace LIVE",
+                    captionEn = "Watch Twitch, Kick, and YouTube live with smooth unified chat, phone QR sign-in, and multi-stream switching.",
+                    captionFr = "Regardez Twitch, Kick et YouTube en direct avec chat unifié fluide, connexion QR et multi-flux.",
+                    optInFeatureKey = "show_live_tab",
+                    optInPromptEn = "Show the new LIVE tab in your navigation?",
+                    optInPromptFr = "Afficher le nouvel onglet LIVE dans votre navigation ?",
+                    optInDefaultEnabled = true,
+                ),
+                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
+                    id = "universal_player",
+                    icon = "movie",
+                    accentHex = "#8B5CF6",
+                    badgeEn = "Universal Player",
+                    badgeFr = "Lecteur universel",
+                    titleEn = "Unified Cinema Player",
+                    titleFr = "Lecteur cinéma unifié",
+                    captionEn = "Consistent sleek controls across macOS, Windows, and Android TV with scrub preview, forced subtitles, and TV trailers.",
+                    captionFr = "Contrôles unifiés sur macOS, Windows et Android TV avec aperçu de recherche, sous-titres forcés et bandes-annonces.",
+                ),
+                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
+                    id = "simkl_lists",
+                    icon = "sparkles",
+                    accentHex = "#38BDF8",
+                    badgeEn = "Library & Simkl",
+                    badgeFr = "Bibliothèque & Simkl",
+                    titleEn = "Simkl Lists & Library Settings",
+                    titleFr = "Listes Simkl et Bibliothèque",
+                    captionEn = "Browse owned and shared Simkl lists, fixed newest-first Watched sorting, safe Rewatch, and Watchlist toasts.",
+                    captionFr = "Parcourez vos listes Simkl, tri récent des vus corrigé, mode Revoir sécurisé et alertes de liste à voir.",
+                ),
+                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
+                    id = "accent_wheel",
+                    icon = "palette",
+                    accentHex = "#F59E0B",
+                    badgeEn = "Personalization",
+                    badgeFr = "Personnalisation",
+                    titleEn = "Custom Accent Color Wheel",
+                    titleFr = "Roue de couleur personnalisée",
+                    captionEn = "Pick any color from the interactive HSV wheel with automatic contrast-safe labels across every screen.",
+                    captionFr = "Choisissez n'importe quelle couleur depuis la roue HSV avec texte contrasté automatique partout.",
+                ),
+                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
+                    id = "privacy_relay",
+                    icon = "shield",
+                    accentHex = "#10B981",
+                    badgeEn = "Privacy",
+                    badgeFr = "Confidentialité",
+                    titleEn = "Built-In IP Privacy",
+                    titleFr = "Protection IP intégrée",
+                    captionEn = "Hide your IP during addon lookups and playback via Andromeda's Cloudflare relay with seamless fallback.",
+                    captionFr = "Masquez votre IP lors de la recherche et de la lecture via le relais Cloudflare avec bascule automatique.",
+                    optInFeatureKey = "hide_ip",
+                    optInPromptEn = "Enable Hide my IP protection?",
+                    optInPromptFr = "Activer la protection Masquer mon IP ?",
+                    optInDefaultEnabled = true,
+                ),
+                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
+                    id = "movie_previews",
+                    icon = "home",
+                    accentHex = "#06B6D4",
+                    badgeEn = "Discovery",
+                    badgeFr = "Découverte",
+                    titleEn = "Dynamic Backdrops & Fresh Picks",
+                    titleFr = "Décors dynamiques et sélections",
+                    captionEn = "Auto-rotating HD movie stills on Details, Simkl cast portrait fallback, and fresher Home recommendations.",
+                    captionFr = "Décors HD rotatifs sur les films, portraits Simkl manquants et recommandations renouvelées.",
+                ),
+            ),
+        )
+        _updateUi.value = current.copy(
+            modalVisible = true,
+            isPreviewOnly = true,
+            availableManifest = manifest,
+            phase = UpdateInstallPhase.AVAILABLE,
+            errorMessage = null,
+        )
     }
 
     fun openDirectInstallerFallback() {
@@ -7850,6 +8410,7 @@ class CouchPlayController(
     }
 
     fun snoozeAvailableUpdate() {
+        previewUpdateActive = false
         val current = _updateUi.value
         if (current.isBusy) return
         val versionCode = current.availableManifest?.effectiveVersionCode(platformUpdater.platform) ?: 0
@@ -7874,14 +8435,54 @@ class CouchPlayController(
     }
 
     fun dismissUpdateModal() {
+        previewUpdateActive = false
         if (_updateUi.value.isBusy) {
             cancelUpdateDownload()
             return
         }
+        val wasPreview = _updateUi.value.isPreviewOnly
         _updateUi.value = _updateUi.value.copy(
             modalVisible = false,
+            isPreviewOnly = false,
             errorMessage = null,
         )
+        if (wasPreview) {
+            scope.launch {
+                val installedCode = platformUpdater.installedVersionCode
+                val existing = store.getUpdateCheckPersistence()
+                if (installedCode > 0 && existing.lastSeenVersionCode < installedCode) {
+                    store.saveUpdateCheckPersistence(existing.copy(lastSeenVersionCode = installedCode))
+                }
+            }
+        }
+    }
+
+    /**
+     * Applies an interactive opt-in choice from the redesigned Update Available carousel
+     * (e.g., showing/hiding the LIVE tab or enabling/disabling Hide my IP) and records
+     * the feature key so it isn't prompted redundantly after updates.
+     */
+    fun applyUpdateFeatureOptIn(featureKey: String, enabled: Boolean) {
+        val key = featureKey.trim().lowercase()
+        val cur = activeProfileState.value.preferences
+        val updatedPrefs = when (key) {
+            "show_live_tab" -> cur.copy(showLiveTab = enabled, updatedAtMs = currentTimeMillis())
+            "hide_ip" -> cur.copy(hideIpEnabled = enabled, updatedAtMs = currentTimeMillis())
+            "show_quebec_filter" -> cur.copy(showQuebecFilmsFilter = enabled, updatedAtMs = currentTimeMillis())
+            "reduce_animations" -> cur.copy(reduceAnimations = enabled, updatedAtMs = currentTimeMillis())
+            else -> return
+        }
+        scope.launch {
+            store.updateUserPreferences(updatedPrefs)
+            val existing = store.getUpdateCheckPersistence()
+            store.saveUpdateCheckPersistence(
+                existing.copy(
+                    promptedOptInKeys = existing.promptedOptInKeys + key,
+                    lastSeenVersionCode = maxOf(existing.lastSeenVersionCode, platformUpdater.installedVersionCode),
+                ),
+            )
+            scheduleCloudBackup()
+        }
     }
 
     fun startUpdateInstall() {

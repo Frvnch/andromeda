@@ -1,5 +1,6 @@
 package dev.couchplay.shared.data.sources
 
+import dev.couchplay.shared.data.cloud.IpRelayConfig
 import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.MediaDetail
@@ -35,6 +36,7 @@ class SourceManager(
     private fun buildProviders(
         configs: List<MediaSourceConfig>,
         langTag: String = "en-US",
+        relayConfig: IpRelayConfig? = null,
     ): List<MediaSourceProvider> {
         return configs
             .filter { it.enabled }
@@ -46,6 +48,7 @@ class SourceManager(
                         name = cfg.name,
                         rawBaseUrl = LocalProfileStore.localizedTmdbAddonUrl(cfg.baseUrl, langTag),
                         http = http,
+                        relayConfig = relayConfig,
                     )
                     SourceType.JELLYFIN -> JellyfinProvider(
                         id = cfg.id,
@@ -60,6 +63,7 @@ class SourceManager(
                         name = cfg.name,
                         apiKey = secretStore.getSecret(cfg.torboxTokenKey),
                         http = http,
+                        relayConfig = relayConfig,
                     )
                     SourceType.DEMO -> null
                 }
@@ -209,6 +213,7 @@ class SourceManager(
         item: MediaItem,
         season: Int = 0,
         episode: Int = 0,
+        relayConfig: IpRelayConfig? = null,
     ): List<StreamSource> = coroutineScope {
         if (item.isHiddenCatalogPlaceholder()) return@coroutineScope emptyList()
         // Resolve IMDb tt-ID automatically for TMDB/Simkl items so Stremio stream addons always match
@@ -217,7 +222,7 @@ class SourceManager(
         } else {
             item
         }
-        val providers = buildProviders(configs)
+        val providers = buildProviders(configs, relayConfig = relayConfig)
         val combined = providers.map { p ->
             async { runCatching { p.getStreams(resolvedItem, season, episode) }.getOrDefault(emptyList()) }
         }.awaitAll().flatten()

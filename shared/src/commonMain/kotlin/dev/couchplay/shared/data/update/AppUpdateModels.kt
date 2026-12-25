@@ -127,6 +127,40 @@ data class ReleasePlatformsDto(
  * plus `platforms.mac`, `platforms.windows`, and `platforms.androidTv`).
  */
 @Serializable
+data class ReleaseFeatureSlide(
+    val id: String = "",
+    val icon: String = "sparkles",
+    val accentHex: String = "",
+    val imageUrl: String = "",
+    val badgeEn: String = "",
+    val badgeFr: String = "",
+    val titleEn: String = "",
+    val titleFr: String = "",
+    val captionEn: String = "",
+    val captionFr: String = "",
+    val optInFeatureKey: String = "",
+    val optInPromptEn: String = "",
+    val optInPromptFr: String = "",
+    val optInDefaultEnabled: Boolean = true,
+) {
+    val hasOptIn: Boolean get() = optInFeatureKey.isNotBlank()
+
+    fun localizedBadge(isFrench: Boolean): String =
+        (if (isFrench) badgeFr else badgeEn).trim().ifBlank { badgeEn.trim() }.ifBlank { badgeFr.trim() }
+
+    fun localizedTitle(isFrench: Boolean): String =
+        (if (isFrench) titleFr else titleEn).trim().ifBlank { titleEn.trim() }.ifBlank { titleFr.trim() }
+
+    fun localizedCaption(isFrench: Boolean): String =
+        (if (isFrench) captionFr else captionEn).trim().ifBlank { captionEn.trim() }.ifBlank { captionFr.trim() }
+
+    fun localizedOptInPrompt(isFrench: Boolean): String =
+        (if (isFrench) optInPromptFr else optInPromptEn).trim()
+            .ifBlank { optInPromptEn.trim() }
+            .ifBlank { optInPromptFr.trim() }
+}
+
+@Serializable
 data class ReleaseManifest(
     val version: String = "",
     val versionCode: Int = 0,
@@ -134,6 +168,7 @@ data class ReleaseManifest(
     val silent: Boolean = false,
     val notes: String = "",
     val changes: List<ReleaseChangeItem> = emptyList(),
+    val slides: List<ReleaseFeatureSlide> = emptyList(),
     val platforms: ReleasePlatformsDto = ReleasePlatformsDto(),
 ) {
     fun resolvedChanges(): List<ReleaseChangeItem> {
@@ -141,6 +176,113 @@ data class ReleaseManifest(
         if (structured.isNotEmpty()) return structured
         return parseTaggedNotes(notes)
     }
+
+    /**
+     * Resolves visual showcase slides for the redesigned Update Available modal.
+     * Uses structured [slides] from `latest.json` when provided; otherwise synthesizes
+     * clean visual category highlight slides (never a raw bulleted text changelog dump).
+     */
+    fun resolvedFeatureSlides(isFrench: Boolean): List<ReleaseFeatureSlide> {
+        val explicit = slides.filter {
+            it.localizedTitle(isFrench).isNotBlank() || it.localizedCaption(isFrench).isNotBlank()
+        }
+        if (explicit.isNotEmpty()) return explicit
+
+        val parsed = resolvedChanges()
+        if (parsed.isEmpty()) {
+            return listOf(
+                ReleaseFeatureSlide(
+                    id = "default_update",
+                    icon = "sparkles",
+                    badgeEn = "Update",
+                    badgeFr = "Mise à jour",
+                    titleEn = "Andromeda v${version.ifBlank { "Next" }}",
+                    titleFr = "Andromeda v${version.ifBlank { "Next" }}",
+                    captionEn = "Refinements, visual polish, and stability improvements for your library and playback.",
+                    captionFr = "Améliorations visuelles, performances accrues et stabilité renforcée.",
+                ),
+            )
+        }
+
+        val grouped = parsed.groupBy { it.resolvedCategory() }
+        val order = listOf(
+            ReleaseChangeCategory.FEATURE,
+            ReleaseChangeCategory.OPTION,
+            ReleaseChangeCategory.UI,
+            ReleaseChangeCategory.PERFORMANCE,
+            ReleaseChangeCategory.FIX,
+        )
+        val generated = mutableListOf<ReleaseFeatureSlide>()
+        val allTextLower = parsed.joinToString(" ") { it.localizedDescription(false) }.lowercase()
+
+        for (cat in order) {
+            val items = grouped[cat].orEmpty()
+            if (items.isEmpty()) continue
+            val lead = items.first()
+            val (icon, accentHex, badgeEn, badgeFr, titleEn, titleFr) = when (cat) {
+                ReleaseChangeCategory.FEATURE -> SlideTemplate(
+                    "sparkles", "#8B5CF6", "New Feature", "Nouveauté",
+                    "New Ways to Watch", "Nouvelles façons de regarder",
+                )
+                ReleaseChangeCategory.OPTION -> SlideTemplate(
+                    "tune", "#06B6D4", "Customize", "Personnaliser",
+                    "New Controls & Options", "Nouveaux réglages",
+                )
+                ReleaseChangeCategory.UI -> SlideTemplate(
+                    "palette", "#F59E0B", "Design", "Design",
+                    "Refined Interface", "Interface repensée",
+                )
+                ReleaseChangeCategory.PERFORMANCE -> SlideTemplate(
+                    "speed", "#10B981", "Performance", "Performance",
+                    "Faster & Smoother", "Plus rapide et fluide",
+                )
+                ReleaseChangeCategory.FIX -> SlideTemplate(
+                    "shield", "#FB7185", "Stability", "Stabilité",
+                    "Fixes & Reliability", "Correctifs et fiabilité",
+                )
+            }
+            val mentionsLive = cat == ReleaseChangeCategory.FEATURE &&
+                ("twitch" in allTextLower || "kick" in allTextLower || "live tab" in allTextLower || "live now" in allTextLower)
+            generated += ReleaseFeatureSlide(
+                id = "auto_${cat.key}",
+                icon = if (mentionsLive) "live" else icon,
+                accentHex = if (mentionsLive) "#FF2E55" else accentHex,
+                badgeEn = badgeEn,
+                badgeFr = badgeFr,
+                titleEn = if (mentionsLive) "LIVE Streaming Hub" else titleEn,
+                titleFr = if (mentionsLive) "Espace LIVE" else titleFr,
+                captionEn = lead.localizedDescription(isFrench = false),
+                captionFr = lead.localizedDescription(isFrench = true),
+                optInFeatureKey = if (mentionsLive) "show_live_tab" else "",
+                optInPromptEn = if (mentionsLive) "Show the new LIVE tab in your navigation?" else "",
+                optInPromptFr = if (mentionsLive) "Afficher le nouvel onglet LIVE dans votre navigation ?" else "",
+            )
+            if (generated.size >= 4) break
+        }
+        return generated.ifEmpty {
+            listOf(
+                ReleaseFeatureSlide(
+                    id = "fallback",
+                    icon = "sparkles",
+                    badgeEn = "Update",
+                    badgeFr = "Mise à jour",
+                    titleEn = "Andromeda v${version.ifBlank { "Next" }}",
+                    titleFr = "Andromeda v${version.ifBlank { "Next" }}",
+                    captionEn = parsed.first().localizedDescription(isFrench = false),
+                    captionFr = parsed.first().localizedDescription(isFrench = true),
+                ),
+            )
+        }
+    }
+
+    private data class SlideTemplate(
+        val icon: String,
+        val accentHex: String,
+        val badgeEn: String,
+        val badgeFr: String,
+        val titleEn: String,
+        val titleFr: String,
+    )
 
     fun artifactFor(platform: UpdatePlatform): PlatformReleaseArtifact? = when (platform) {
         UpdatePlatform.MAC -> {
@@ -241,6 +383,8 @@ data class UpdateCheckPersistence(
     val lastAutoCheckMs: Long = 0L,
     val snoozedVersionCode: Int = 0,
     val snoozedUntilMs: Long = 0L,
+    val promptedOptInKeys: Set<String> = emptySet(),
+    val lastSeenVersionCode: Int = 0,
 )
 
 enum class UpdateInstallPhase {
@@ -261,6 +405,7 @@ data class AppUpdateUiState(
     val lastCheckMessage: String? = null,
     val lastCheckIsError: Boolean = false,
     val modalVisible: Boolean = false,
+    val isPreviewOnly: Boolean = false,
     val availableManifest: ReleaseManifest? = null,
     val targetArtifact: PlatformReleaseArtifact? = null,
     val fallbackDownloadUrl: String? = null,

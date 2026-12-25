@@ -70,6 +70,9 @@ import dev.couchplay.shared.data.sources.EspnSportsDirectory
 import dev.couchplay.shared.data.sources.EspnTeam
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.platform.rememberPlatformImeController
+import dev.couchplay.shared.ui.components.AndromedaTag
+import dev.couchplay.shared.ui.components.AndromedaTagMark
+import dev.couchplay.shared.ui.components.AndromedaTagTone
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.RegisterTvTextEditBackHandler
@@ -263,19 +266,13 @@ internal fun LazyListScope.liveSportsSettingsItems(
                             color = Color.White,
                         )
                         if (favoriteTeamIds.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color(0x2630D158))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "${favoriteTeamIds.size}",
-                                    color = CouchColors.WatchedEmerald,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
+                            AndromedaTag(
+                                text = "${favoriteTeamIds.size}",
+                                tone = AndromedaTagTone.MAGENTA,
+                                mark = AndromedaTagMark.HEART,
+                                compact = true,
+                                tilted = false,
+                            )
                         }
                     }
                     Text(

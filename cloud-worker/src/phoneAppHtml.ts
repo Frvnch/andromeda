@@ -145,13 +145,40 @@ export function renderAdminPhoneAppHtml(): string {
   }
   .card h2 { margin: 0 0 6px; font-size: 17px; font-weight: 700; }
   .card p { margin: 0 0 14px; font-size: 13.5px; color: #a7b0c4; line-height: 1.48; }
-  .eyebrow { font-size: 11px; text-transform: uppercase; letter-spacing: 1.3px; color: #8ab4f8; font-weight: 700; margin-bottom: 6px; }
+  .eyebrow { font-size: 11px; text-transform: uppercase; letter-spacing: 1.3px; color: #f59e0b; font-weight: 700; margin-bottom: 6px; }
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 700;
   }
   .pill-ok { background: rgba(48,209,88,0.16); color: #30d158; border: 1px solid rgba(48,209,88,0.32); }
   .pill-warn { background: rgba(245,197,24,0.14); color: #f5c518; border: 1px solid rgba(245,197,24,0.3); }
+  .pill-crit { background: rgba(255,91,110,0.16); color: #ff7b8a; border: 1px solid rgba(255,91,110,0.35); }
+  .usage-bar-track {
+    width: 100%; height: 10px; border-radius: 999px;
+    background: rgba(255,255,255,0.08); overflow: hidden; margin: 10px 0 8px;
+    border: 1px solid rgba(255,255,255,0.08);
+  }
+  .usage-bar-fill {
+    height: 100%; width: 0%; border-radius: 999px;
+    transition: width 260ms ease, background-color 260ms ease;
+  }
+  .usage-ok { background: #30d158; }
+  .usage-warn { background: #f59e0b; }
+  .usage-crit { background: #ff5b6e; }
+  .usage-metrics {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+    font-size: 13px; color: #dbe1f0; font-variant-numeric: tabular-nums;
+  }
+  .usage-sub { font-size: 11.5px; color: #8c95aa; margin-top: 5px; }
+  .usage-alert {
+    border-radius: 12px; padding: 10px 12px; font-size: 12.5px; line-height: 1.42; margin-top: 10px;
+  }
+  .usage-alert-warn {
+    background: rgba(245,158,11,0.14); border: 1px solid rgba(245,158,11,0.38); color: #fcd34d;
+  }
+  .usage-alert-crit {
+    background: rgba(255,91,110,0.15); border: 1px solid rgba(255,91,110,0.42); color: #fda4af;
+  }
   .steps { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 6px; }
   .step {
     display: flex; gap: 11px; align-items: flex-start;
@@ -160,7 +187,7 @@ export function renderAdminPhoneAppHtml(): string {
   }
   .step-num {
     flex: 0 0 24px; height: 24px; border-radius: 999px;
-    background: rgba(138,180,248,0.2); color: #8ab4f8;
+    background: rgba(245,158,11,0.2); color: #f59e0b;
     display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 12px;
   }
   input {
@@ -168,7 +195,7 @@ export function renderAdminPhoneAppHtml(): string {
     background: rgba(8,10,16,0.9); color: #fff; font-size: 15px;
     padding: 13px 14px; outline: none; margin-bottom: 12px;
   }
-  input:focus { border-color: #8ab4f8; }
+  input:focus { border-color: #f59e0b; }
   .btn-row { display: flex; flex-direction: column; gap: 9px; margin-top: 8px; }
   .btn-pair { display: flex; gap: 8px; }
   button, a.btn {
@@ -179,7 +206,7 @@ export function renderAdminPhoneAppHtml(): string {
   button:disabled { opacity: 0.55; cursor: not-allowed; }
   .btn-green { background: #30d158; color: #051309; }
   .btn-white { background: #f5f7fc; color: #06070b; }
-  .btn-blue { background: #8ab4f8; color: #061020; }
+  .btn-blue { background: #f59e0b; color: #1a1000; }
   .btn-ghost { background: rgba(255,255,255,0.08); color: #e8ecf5; border: 1px solid rgba(255,255,255,0.12); }
   .btn-danger { background: rgba(255,107,107,0.16); color: #ff7b7b; border: 1px solid rgba(255,107,107,0.3); }
   .btn-sm { padding: 9px 13px; font-size: 13px; border-radius: 11px; width: auto; }
@@ -200,7 +227,7 @@ export function renderAdminPhoneAppHtml(): string {
   .fb-chip.active { background: #f5f7fc; color: #06070b; border-color: #f5f7fc; }
   .fb-dot { width: 8px; height: 8px; border-radius: 999px; background: #ff5b6e; display: inline-block; flex: 0 0 8px; }
   .fb-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
-  .fb-badge { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgba(138,180,248,0.15); color: #9fc2ff; border: 1px solid rgba(138,180,248,0.28); }
+  .fb-badge { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgba(245,158,11,0.15); color: #fbbf24; border: 1px solid rgba(245,158,11,0.28); }
   .fb-msg { font-size: 13.5px; color: #eceff8; line-height: 1.45; white-space: pre-wrap; margin: 8px 0 10px; }
   .fb-note-input { margin-bottom: 8px; padding: 9px 11px; font-size: 13px; border-radius: 10px; }
   .code-box {
@@ -268,12 +295,32 @@ export function renderAdminPhoneAppHtml(): string {
       <div id="pushFeedback" class="hidden"></div>
     </div>
 
+    <!-- Daily Cloudflare Worker Usage Monitor (Free Plan: 100,000 req/day) -->
+    <div id="workerUsageCard" class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h2 id="usageTitle" style="margin:0;">Cloudflare Worker Usage</h2>
+          <span id="usageStatusPill" class="pill pill-ok">OK</span>
+        </div>
+        <button id="usageRefreshBtn" type="button" class="btn-ghost btn-sm">Refresh</button>
+      </div>
+      <div class="usage-metrics">
+        <span id="usageCountText" style="font-weight:700;">0 / 100,000</span>
+        <span id="usagePctText" style="font-weight:700;color:#fff;">0.0%</span>
+      </div>
+      <div class="usage-bar-track">
+        <div id="usageBarFill" class="usage-bar-fill usage-ok"></div>
+      </div>
+      <div id="usageDateText" class="usage-sub">UTC daily quota (free plan: 100,000/day)</div>
+      <div id="usageAlertBanner" class="usage-alert hidden"></div>
+    </div>
+
     <!-- Quick-Copy Admin Passcode Card (populated strictly from authenticated /v1/admin/overview) -->
     <div id="adminPasscodeCard" class="card hidden">
       <div class="eyebrow">Quick Access</div>
       <h2>Admin Passcode</h2>
       <p>Use this passcode to sign into Settings → Admin on Mac, TV, or another device.</p>
-      <div class="code-box" style="border-color:rgba(138,180,248,0.4);">
+      <div class="code-box" style="border-color:rgba(245,158,11,0.4);">
         <div id="adminPasscodeVal" class="code-val" style="font-size:20px;letter-spacing:1.8px;">••••••••••••••••</div>
       </div>
       <div class="btn-pair">
@@ -340,6 +387,7 @@ let swReg = null;
 let cachedAdminPasscode = "";
 let adminPassVisible = false;
 let activeFbFilter = "all";
+let usagePollTimer = null;
 const isFr = (navigator.language || "").toLowerCase().startsWith("fr");
 
 function copyTextFast(text) {
@@ -709,8 +757,119 @@ async function refreshFeedbackReports() {
   }
 }
 
+async function maybeTriggerUsageLocalNotification(dayUtc, threshold, title, body) {
+  const key = "andromeda_usage_alert_" + dayUtc + "_" + threshold;
+  try {
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, "1");
+  } catch {}
+  try {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const reg = await ensureServiceWorker().catch(() => null);
+    if (reg && reg.showNotification) {
+      await reg.showNotification(title, {
+        body,
+        icon: "/admin/icon-192.png",
+        badge: "/admin/icon-192.png",
+        tag: "andromeda-worker-usage-" + dayUtc + "-" + threshold,
+      });
+    } else {
+      new Notification(title, { body, icon: "/admin/icon-192.png" });
+    }
+  } catch {}
+}
+
+async function refreshWorkerUsage() {
+  const countEl = $("usageCountText");
+  const pctEl = $("usagePctText");
+  const barEl = $("usageBarFill");
+  const pillEl = $("usageStatusPill");
+  const dateEl = $("usageDateText");
+  const alertEl = $("usageAlertBanner");
+  try {
+    const data = await apiFetch("/admin/worker-usage");
+    const reqs = Math.max(0, Number(data.requestsToday || 0));
+    const limit = Math.max(1, Number(data.dailyLimit || 100000));
+    const pct = Number.isFinite(Number(data.percentUsed))
+      ? Number(data.percentUsed)
+      : Math.round((reqs / limit) * 1000) / 10;
+    const dayUtc = String(data.date || new Date().toISOString().slice(0, 10));
+    const status = String(data.status || "ok");
+
+    countEl.textContent = reqs.toLocaleString() + " / " + limit.toLocaleString();
+    pctEl.textContent = pct.toFixed(1) + "%";
+    barEl.style.width = Math.min(100, Math.max(0, pct)) + "%";
+    dateEl.textContent = isFr
+      ? "Quota quotidien UTC (" + dayUtc + ") · Plan gratuit : 100 000/jour"
+      : "UTC daily quota (" + dayUtc + ") · Free plan: 100,000/day";
+
+    if (pct >= 90 || status === "critical_90" || status === "limit_reached") {
+      barEl.className = "usage-bar-fill usage-crit";
+      pillEl.className = "pill pill-crit";
+      const isLimit = reqs >= limit || status === "limit_reached";
+      pillEl.textContent = isLimit
+        ? (isFr ? "Limite atteinte" : "Limit Reached")
+        : (isFr ? "Critique (90%+)" : "Critical (90%+)");
+      const msg = isFr
+        ? (isLimit
+            ? "Limite gratuite de 100 000 requêtes/jour atteinte — connexion directe automatique activée jusqu'à minuit UTC, sauf passage au forfait Workers Paid (5 $/mois)."
+            : "90 % de la limite gratuite quotidienne atteinte (" + reqs.toLocaleString() + " / 100 000). Au-delà de 100 000/jour, Andromeda passera en connexion directe sauf passage au forfait Workers Paid (5 $/mois).")
+        : (isLimit
+            ? "100,000/day free limit reached — direct fallback is active until midnight UTC unless upgraded to the $5/month Workers Paid plan."
+            : "90% of today's 100,000 free requests used (" + reqs.toLocaleString() + " / 100,000). Exceeding 100,000/day triggers direct fallback unless upgraded to the $5/month Workers Paid plan.");
+      alertEl.textContent = msg;
+      alertEl.className = "usage-alert usage-alert-crit";
+      maybeTriggerUsageLocalNotification(
+        dayUtc,
+        "90",
+        isFr ? "Andromeda : Utilisation Worker à 90%+" : "Andromeda: Worker Usage at 90%+",
+        msg
+      );
+    } else if (pct >= 70 || status === "warning_70") {
+      barEl.className = "usage-bar-fill usage-warn";
+      pillEl.className = "pill pill-warn";
+      pillEl.textContent = isFr ? "Alerte (70%+)" : "Warning (70%+)";
+      const msg = isFr
+        ? "70 % de la limite gratuite quotidienne atteinte (" + reqs.toLocaleString() + " / 100 000). Au-delà de 100 000/jour, Andromeda passera en connexion directe sauf passage au forfait Workers Paid (5 $/mois)."
+        : "70% of today's 100,000 free requests used (" + reqs.toLocaleString() + " / 100,000). Exceeding 100,000/day triggers direct fallback unless upgraded to the $5/month Workers Paid plan.";
+      alertEl.textContent = msg;
+      alertEl.className = "usage-alert usage-alert-warn";
+      maybeTriggerUsageLocalNotification(
+        dayUtc,
+        "70",
+        isFr ? "Andromeda : Utilisation Worker à 70%+" : "Andromeda: Worker Usage at 70%+",
+        msg
+      );
+    } else {
+      barEl.className = "usage-bar-fill usage-ok";
+      pillEl.className = "pill pill-ok";
+      pillEl.textContent = isFr ? "Normal" : "OK";
+      alertEl.className = "usage-alert hidden";
+    }
+  } catch (e) {
+    dateEl.textContent = e.message || (isFr ? "Impossible de charger l'utilisation." : "Could not load usage.");
+  }
+}
+
+function startUsagePolling() {
+  if (usagePollTimer) clearInterval(usagePollTimer);
+  usagePollTimer = setInterval(() => {
+    if (adminToken && !document.hidden) {
+      refreshWorkerUsage();
+    }
+  }, 60000);
+}
+
+function stopUsagePolling() {
+  if (usagePollTimer) {
+    clearInterval(usagePollTimer);
+    usagePollTimer = null;
+  }
+}
+
 function renderAuthState() {
   if (isIOS && !isStandalone) {
+    stopUsagePolling();
     $("iosInstallCard").classList.remove("hidden");
     $("loginCard").classList.add("hidden");
     $("dashWrap").classList.add("hidden");
@@ -720,6 +879,7 @@ function renderAuthState() {
   $("iosInstallCard").classList.add("hidden");
 
   if (!adminToken) {
+    stopUsagePolling();
     $("loginCard").classList.remove("hidden");
     $("dashWrap").classList.add("hidden");
     $("logoutBtn").classList.add("hidden");
@@ -728,8 +888,10 @@ function renderAuthState() {
     $("dashWrap").classList.remove("hidden");
     $("logoutBtn").classList.remove("hidden");
     refreshPushStatus();
+    refreshWorkerUsage();
     refreshRequests();
     refreshFeedbackReports();
+    startUsagePolling();
   }
 }
 
@@ -846,6 +1008,7 @@ $("toggleAdminPassBtn").addEventListener("click", () => {
   renderAdminPasscodeCard();
 });
 $("refreshBtn").addEventListener("click", () => refreshRequests());
+$("usageRefreshBtn").addEventListener("click", () => refreshWorkerUsage());
 $("fbRefreshBtn").addEventListener("click", () => refreshFeedbackReports());
 $("fbFilterBar").querySelectorAll("[data-fb-filter]").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -854,6 +1017,8 @@ $("fbFilterBar").querySelectorAll("[data-fb-filter]").forEach((btn) => {
   });
 });
 if (isFr) {
+  $("usageTitle").textContent = "Utilisation Cloudflare Worker";
+  $("usageRefreshBtn").textContent = "Actualiser";
   $("fbTitle").textContent = "Signalements et avis";
   $("fbRefreshBtn").textContent = "Actualiser";
 }

@@ -1,21 +1,25 @@
 package dev.couchplay.shared.data.simkl
 
 import dev.couchplay.shared.data.cloud.CloudSimklSecrets
+import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.data.storage.SyncRepository
 import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.ShowWatchedHistory
+import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
 import dev.couchplay.shared.platform.KeyValueSecretStore
 import dev.couchplay.shared.platform.TextFileStore
 import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.platform.isoUtcFromEpochMs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +27,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -39,6 +45,7 @@ private data class ProfileSimklCache(
     val favoriteMovies: List<MediaItem> = emptyList(),
     val favoriteShows: List<MediaItem> = emptyList(),
     val collection: List<MediaItem> = emptyList(),
+    val customLists: List<SimklCustomList> = emptyList(),
     val episodesCount: Int = 0,
     val stats: SimklUserStats = SimklUserStats(),
     val recMovies: List<MediaItem> = emptyList(),
@@ -111,7 +118,8 @@ class SimklManager(
     private val _syncErrorMessage = MutableStateFlow<String?>(null)
     val syncErrorMessage: StateFlow<String?> = _syncErrorMessage.asStateFlow()
 
-    private var recommendationShuffleNonce = 0
+    private var recommendationShuffleNonce = ((currentTimeMillis() / 1000L).toInt() and 0x7FFF)
+    private val recentlyShownRecommendationKeys = LinkedHashSet<String>()
     private var rateLimitUntilMs = 0L
     private var syncInFlight = false
 
@@ -160,6 +168,7 @@ class SimklManager(
             cached.watchingItems.isNotEmpty() ||
             cached.favoriteMovies.isNotEmpty() ||
             cached.favoriteShows.isNotEmpty() ||
+            cached.customLists.isNotEmpty() ||
             cached.shows.isNotEmpty()
         if (!hasAnyLibrary) return
         _watchingShows.value = cached.shows
@@ -172,6 +181,7 @@ class SimklManager(
             favoriteMovies = cached.favoriteMovies,
             favoriteShows = cached.favoriteShows,
             collection = cached.collection,
+            customLists = cached.customLists,
             episodesCount = cached.episodesCount,
         )
         _libraryBundle.value = bundle
@@ -190,6 +200,12 @@ class SimklManager(
                 movies = cached.recMovies,
                 shows = cached.recShows,
             )
+        }
+        // Auto-sync all account custom lists if an older cache didn't have them yet
+        if (cached.customLists.isEmpty()) {
+            scope.launch {
+                runCatching { refreshCustomLists() }
+            }
         }
     }
 
@@ -385,7 +401,9 @@ class SimklManager(
         secretStore.removeSecret(keyRefreshToken(pid))
         secretStore.removeSecret(keyExpiresAt(pid))
         val cur = syncRepository.activeProfileState.value.simkl
-        syncRepository.updateSimklConfig(cur.copy(connected = false, username = ""))
+        syncRepository.updateSimklConfig(
+            cur.copy(connected = false, username = "", localWatchedBackfilledAtMs = 0L),
+        )
         _watchingShows.value = emptyList()
         _planToWatch.value = SimklPlanToWatch()
         _releaseNotifications.value = emptyList()
@@ -397,6 +415,18 @@ class SimklManager(
         onStateChanged?.invoke()
     }
 
+    private fun recordShownRecommendations(recs: SimklRecommendations) {
+        for (item in recs.combined) {
+            val key = "${item.type}:${item.canonicalKey()}"
+            recentlyShownRecommendationKeys.remove(key)
+            recentlyShownRecommendationKeys.add(key)
+        }
+        while (recentlyShownRecommendationKeys.size > 120) {
+            val first = recentlyShownRecommendationKeys.firstOrNull() ?: break
+            recentlyShownRecommendationKeys.remove(first)
+        }
+    }
+
     fun reshuffleRecommendations() {
         val cfg = syncRepository.activeProfileState.value.simkl
         if (!cfg.connected) return
@@ -405,14 +435,17 @@ class SimklManager(
             val pid = activeProfileId()
             val cid = getClientId(pid)
             val at = ensureFreshToken(pid) ?: return@launch
-            _recommendations.value = client.fetchPersonalizedRecommendations(
+            val freshRecs = client.fetchPersonalizedRecommendations(
                 clientId = cid,
                 accessToken = at,
                 watchingShows = _watchingShows.value,
                 library = _libraryBundle.value,
                 watchedIndex = _completedWatchedIndex.value,
                 shuffleNonce = recommendationShuffleNonce,
+                recentlyShownKeys = recentlyShownRecommendationKeys.toSet(),
             )
+            recordShownRecommendations(freshRecs)
+            _recommendations.value = freshRecs
         }
     }
 
@@ -490,12 +523,12 @@ class SimklManager(
 
             rateLimitUntilMs = 0L
             val effectiveToken = at!!
-            val shows = unified.watchingShows
-            val ptw = unified.planToWatch
-            val completedIndex = unified.completedIndex
+            var shows = unified.watchingShows
+            var ptw = unified.planToWatch
+            var completedIndex = unified.completedIndex
             val needsEpisodeFallback = shows.any { it.watchedEpisodesCount > 0 } &&
                 unified.showWatchedHistories.all { it.watchedEpisodes.isEmpty() }
-            val showHistories = if (needsEpisodeFallback) {
+            var showHistories = if (needsEpisodeFallback) {
                 val fetched = runCatching {
                     client.fetchShowsEpisodeHistory(cid, effectiveToken)
                 }.getOrDefault(emptyList())
@@ -504,9 +537,53 @@ class SimklManager(
                 unified.showWatchedHistories
             }
 
-            // Fetch userId ONCE, then load stats + real Favorites playlists in parallel
+            // One-time backfill of any movies, whole TV shows, or episodes marked watched locally before connecting Simkl.
+            if (syncRepository.activeProfileState.value.simkl.localWatchedBackfilledAtMs <= 0L) {
+                val initialCaughtUpRecords = shows
+                    .filter { !it.hasUnwatchedEpisodes && it.watchedEpisodesCount > 0 }
+                    .map { s ->
+                        WatchedTitleRecord(
+                            type = MediaType.SERIES,
+                            title = s.title,
+                            year = s.year.takeIf { it > 1900 },
+                            imdbId = s.imdbId,
+                            tmdbId = s.tmdbId,
+                            simklId = s.simklId.takeIf { it > 0L },
+                            canonicalId = s.imdbId ?: "simkl_${s.simklId}",
+                        )
+                    }
+                val initialWatchedIndex = client.buildDefensiveWatchedIndex(
+                    base = completedIndex + WatchedIndex.fromRecords(initialCaughtUpRecords),
+                    library = unified.library,
+                    watchingShows = shows,
+                    showHistories = showHistories,
+                )
+                val pushedCount = backfillLocalWatchedToSimkl(cid, effectiveToken, initialWatchedIndex, shows)
+                if (pushedCount > 0) {
+                    val refreshed = client.fetchUnifiedAllItems(cid, effectiveToken, dateFromIso = null)
+                    if (refreshed.success) {
+                        unified = refreshed
+                        shows = unified.watchingShows
+                        ptw = unified.planToWatch
+                        completedIndex = unified.completedIndex
+                        val refreshedNeedsEpFallback = shows.any { it.watchedEpisodesCount > 0 } &&
+                            unified.showWatchedHistories.all { it.watchedEpisodes.isEmpty() }
+                        showHistories = if (refreshedNeedsEpFallback) {
+                            val fetched = runCatching {
+                                client.fetchShowsEpisodeHistory(cid, effectiveToken)
+                            }.getOrDefault(emptyList())
+                            WatchedIndex.mergeShowHistories(unified.showWatchedHistories, fetched)
+                        } else {
+                            unified.showWatchedHistories
+                        }
+                    }
+                }
+            }
+
+            // Fetch userId ONCE, then load stats + real Favorites playlists + Custom Lists in parallel
             val knownUserId = runCatching { client.fetchUserId(cid, effectiveToken) }.getOrNull()
-            val (stats, favPair) = coroutineScope {
+            val manualRefs = syncRepository.activeProfileState.value.preferences.addedSimklLists
+            val (stats, favPair, fetchedOwnedLists, fetchedManualLists) = coroutineScope {
                 val statsDef = async {
                     runCatching { client.fetchUserStats(cid, effectiveToken, knownUserId) }.getOrDefault(SimklUserStats())
                 }
@@ -514,7 +591,35 @@ class SimklManager(
                     runCatching { client.fetchRealFavoritesLists(cid, effectiveToken, knownUserId) }
                         .getOrDefault(emptyList<MediaItem>() to emptyList())
                 }
-                statsDef.await() to favDef.await()
+                val customDef = async {
+                    runCatching { client.fetchUserCustomLists(cid, effectiveToken, knownUserId) }
+                        .getOrDefault(emptyList())
+                }
+                val manualDef = async {
+                    if (manualRefs.isEmpty()) {
+                        emptyList()
+                    } else {
+                        val sem = Semaphore(4)
+                        manualRefs.map { ref ->
+                            async {
+                                sem.withPermit {
+                                    runCatching {
+                                        client.fetchCustomListById(
+                                            listId = ref.listId,
+                                            sourceUrl = ref.sourceUrl,
+                                            clientId = cid,
+                                            accessToken = effectiveToken,
+                                            fallbackName = ref.title,
+                                            isOwnedByUser = false,
+                                            isManuallyAdded = true,
+                                        ).list
+                                    }.getOrNull()
+                                }
+                            }
+                        }.awaitAll().filterNotNull()
+                    }
+                }
+                CustomSyncQuad(statsDef.await(), favDef.await(), customDef.await(), manualDef.await())
             }
             val prevLibrary = _libraryBundle.value
             val prevStats = _userStats.value
@@ -531,9 +636,16 @@ class SimklManager(
             }
             val favMovies = favPair.first.ifEmpty { prevLibrary.favoriteMovies }
             val favShows = favPair.second.ifEmpty { prevLibrary.favoriteShows }
+            val mergedCustomLists = mergeCustomLists(
+                owned = fetchedOwnedLists,
+                manual = fetchedManualLists,
+                previous = prevLibrary.customLists,
+                manualRefIds = manualRefs.map { it.listId }.toSet(),
+            )
             val library = unified.library.copy(
                 favoriteMovies = favMovies,
                 favoriteShows = favShows,
+                customLists = mergedCustomLists,
             )
             _userStats.value = effectiveStats
 
@@ -618,9 +730,9 @@ class SimklManager(
                 saveProfileCache(_watchingShows.value, nextUpcomingCache, updatedLib, _userStats.value, _recommendations.value)
             }
 
-            // Only re-fetch Simkl seed recommendations if cache is empty or stale (>6h) to avoid burning Simkl API quota
+            // Re-fetch Simkl seed recommendations hourly so Home rotates frequently across visits
             val recsStale = _recommendations.value.isEmpty ||
-                (currentTimeMillis() - savedCache.lastSyncedAtMs > 6L * 60L * 60L * 1000L) ||
+                (currentTimeMillis() - savedCache.lastSyncedAtMs > 1L * 60L * 60L * 1000L) ||
                 forceRefreshUpcoming
             if (recsStale) {
                 scope.launch {
@@ -632,9 +744,11 @@ class SimklManager(
                             library = calendarLibrary,
                             watchedIndex = fullWatchedIndex,
                             shuffleNonce = recommendationShuffleNonce,
+                            recentlyShownKeys = recentlyShownRecommendationKeys.toSet(),
                         )
                     }.getOrDefault(SimklRecommendations())
                     if (!fetchedRecs.isEmpty) {
+                        recordShownRecommendations(fetchedRecs)
                         _recommendations.value = fetchedRecs
                         saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, _libraryBundle.value, _userStats.value, fetchedRecs)
                     }
@@ -711,6 +825,7 @@ class SimklManager(
         season: Int,
         episode: Int,
         episodeTitle: String,
+        isRewatch: Boolean = false,
     ): SimklCandidate? {
         val cfg = syncRepository.activeProfileState.value.simkl
         if (!cfg.enabled || !cfg.connected) return null
@@ -718,7 +833,7 @@ class SimklManager(
         val cid = getClientId(pid)
         val at = ensureFreshToken(pid) ?: return null
         val cache = _watchingShows.value.ifEmpty { loadWatchingCache() }
-        val cand = client.resolveCandidate(cid, at, item, season, episode, episodeTitle, cache) ?: return null
+        val cand = client.resolveCandidate(cid, at, item, season, episode, episodeTitle, cache, isRewatch = isRewatch) ?: return null
         if (isRecentlyMarked(cand.dedupeKey())) return null
         return cand
     }
@@ -757,6 +872,18 @@ class SimklManager(
                         ),
                     ),
                 )
+            } else {
+                _completedWatchedIndex.value = _completedWatchedIndex.value + WatchedIndex.fromRecords(
+                    listOf(
+                        WatchedTitleRecord(
+                            type = MediaType.SERIES,
+                            title = candidate.title,
+                            year = candidate.year.takeIf { it > 1900 },
+                            simklId = candidate.simklId.takeIf { it > 0L },
+                            canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
+                        ),
+                    ),
+                )
             }
         } else if (result.status == SimklMarkStatus.OK) {
             markDedupe(candidate.dedupeKey())
@@ -785,11 +912,258 @@ class SimklManager(
                         ),
                     ),
                 )
+            } else {
+                _completedWatchedIndex.value = _completedWatchedIndex.value + WatchedIndex.fromRecords(
+                    listOf(
+                        WatchedTitleRecord(
+                            type = MediaType.SERIES,
+                            title = candidate.title,
+                            year = candidate.year.takeIf { it > 1900 },
+                            simklId = candidate.simklId.takeIf { it > 0L },
+                            canonicalId = if (candidate.simklId > 0L) "simkl_${candidate.simklId}" else null,
+                        ),
+                    ),
+                )
             }
             syncWatchingNow()
         }
         return result
     }
+
+    suspend fun addAndFetchCustomList(rawInput: String): SimklListFetchResult {
+        val parsed = SimklClient.parseSimklListInput(rawInput)
+            ?: return SimklListFetchResult(
+                errorMessage = "Enter a valid Simkl list URL or numeric list ID.",
+            )
+        val (listId, normalizedUrl) = parsed
+        val pid = activeProfileId()
+        val cid = getClientId(pid)
+        val at = if (syncRepository.activeProfileState.value.simkl.connected) {
+            ensureFreshToken(pid).orEmpty()
+        } else {
+            ""
+        }
+        val res = client.fetchCustomListById(
+            listId = listId,
+            sourceUrl = normalizedUrl,
+            clientId = cid,
+            accessToken = at,
+            isOwnedByUser = _libraryBundle.value.customLists.any { it.id == listId && it.isOwnedByUser },
+            isManuallyAdded = true,
+        )
+        val loaded = res.list ?: return res
+        val cur = _libraryBundle.value
+        val nextLists = (cur.customLists.filterNot { it.id == loaded.id } + loaded)
+            .sortedBy { it.name.lowercase() }
+        val nextLib = cur.copy(customLists = nextLists)
+        _libraryBundle.value = nextLib
+        saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, nextLib, _userStats.value, _recommendations.value)
+        return res
+    }
+
+    suspend fun refreshCustomLists() {
+        val pid = activeProfileId()
+        val cfg = syncRepository.activeProfileState.value.simkl
+        val cid = getClientId(pid)
+        val at = if (cfg.connected) ensureFreshToken(pid).orEmpty() else ""
+        val manualRefs = syncRepository.activeProfileState.value.preferences.addedSimklLists
+        val owned = if (cfg.connected && cid.isNotBlank() && at.isNotBlank()) {
+            runCatching { client.fetchUserCustomLists(cid, at) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val manual = if (manualRefs.isEmpty()) {
+            emptyList()
+        } else {
+            val sem = Semaphore(4)
+            coroutineScope {
+                manualRefs.map { ref ->
+                    async {
+                        sem.withPermit {
+                            runCatching {
+                                client.fetchCustomListById(
+                                    listId = ref.listId,
+                                    sourceUrl = ref.sourceUrl,
+                                    clientId = cid,
+                                    accessToken = at,
+                                    fallbackName = ref.title,
+                                    isOwnedByUser = false,
+                                    isManuallyAdded = true,
+                                ).list
+                            }.getOrNull()
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+        val cur = _libraryBundle.value
+        val merged = mergeCustomLists(
+            owned = owned,
+            manual = manual,
+            previous = cur.customLists,
+            manualRefIds = manualRefs.map { it.listId }.toSet(),
+        )
+        val nextLib = cur.copy(customLists = merged)
+        _libraryBundle.value = nextLib
+        saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, nextLib, _userStats.value, _recommendations.value)
+    }
+
+    fun removeCustomListFromCache(listId: Long) {
+        val cur = _libraryBundle.value
+        val nextLists = cur.customLists.mapNotNull { list ->
+            when {
+                list.id != listId -> list
+                list.isOwnedByUser -> list.copy(isManuallyAdded = false)
+                else -> null
+            }
+        }
+        val nextLib = cur.copy(customLists = nextLists)
+        _libraryBundle.value = nextLib
+        saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, nextLib, _userStats.value, _recommendations.value)
+    }
+
+    fun customListIdsContaining(item: MediaItem): Set<Long> =
+        _libraryBundle.value.customLists
+            .filter { list -> list.items.any { matchesMediaItem(it, item) } }
+            .mapTo(LinkedHashSet()) { it.id }
+
+    suspend fun createCustomList(
+        name: String,
+        description: String = "",
+        privacy: String = "public",
+    ): SimklListMutationResult {
+        val cfg = syncRepository.activeProfileState.value.simkl
+        if (!cfg.connected) {
+            return SimklListMutationResult(ok = false, errorMessage = "Connect Simkl first.")
+        }
+        val pid = activeProfileId()
+        val cid = getClientId(pid)
+        val at = ensureFreshToken(pid)
+            ?: return SimklListMutationResult(ok = false, errorMessage = "Simkl session expired. Please reconnect.")
+        val res = client.createCustomList(
+            clientId = cid,
+            accessToken = at,
+            name = name,
+            description = description,
+            privacy = privacy,
+        )
+        val created = res.list
+        if (res.ok && created != null) {
+            val cur = _libraryBundle.value
+            val nextLists = (cur.customLists.filterNot { it.id == created.id } + created)
+                .sortedBy { it.name.lowercase() }
+            val nextLib = cur.copy(customLists = nextLists)
+            _libraryBundle.value = nextLib
+            saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, nextLib, _userStats.value, _recommendations.value)
+        }
+        return res
+    }
+
+    suspend fun toggleItemInCustomList(
+        listId: Long,
+        item: MediaItem,
+        add: Boolean,
+    ): SimklListMutationResult {
+        val cfg = syncRepository.activeProfileState.value.simkl
+        if (!cfg.connected) {
+            return SimklListMutationResult(ok = false, errorMessage = "Connect Simkl first.")
+        }
+        val prevLib = _libraryBundle.value
+        val nextLists = prevLib.customLists.map { list ->
+            if (list.id != listId) {
+                list
+            } else {
+                val updatedItems = if (add) {
+                    if (list.items.any { matchesMediaItem(it, item) }) list.items
+                    else listOf(item.copy(playlistRank = 1)) + list.items.mapIndexed { idx, existing ->
+                        existing.copy(playlistRank = idx + 2)
+                    }
+                } else {
+                    list.items.filterNot { matchesMediaItem(it, item) }
+                        .mapIndexed { idx, existing -> existing.copy(playlistRank = idx + 1) }
+                }
+                val updatedCount = when {
+                    add && updatedItems.size > list.items.size -> maxOf(list.itemsCount + 1, updatedItems.size)
+                    !add && updatedItems.size < list.items.size -> maxOf(0, minOf(list.itemsCount - 1, updatedItems.size))
+                    else -> maxOf(list.itemsCount, updatedItems.size)
+                }
+                list.copy(
+                    items = updatedItems,
+                    itemsCount = updatedCount,
+                    previewPosters = updatedItems.mapNotNull { it.posterUrl?.takeIf { u -> u.isNotBlank() } }.distinct().take(4),
+                )
+            }
+        }
+        val optimisticLib = prevLib.copy(customLists = nextLists)
+        _libraryBundle.value = optimisticLib
+        saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, optimisticLib, _userStats.value, _recommendations.value)
+
+        val pid = activeProfileId()
+        val cid = getClientId(pid)
+        val at = ensureFreshToken(pid)
+        if (at == null) {
+            _libraryBundle.value = prevLib
+            saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, prevLib, _userStats.value, _recommendations.value)
+            return SimklListMutationResult(ok = false, errorMessage = "Simkl session expired. Please reconnect.")
+        }
+        val resolvedSimklId = item.simklId?.takeIf { it > 0L }
+            ?: runCatching {
+                client.resolveCandidate(cid, at, item, 0, 0, "", _watchingShows.value)?.simklId
+            }.getOrNull()
+        val res = client.setCustomListItem(
+            clientId = cid,
+            accessToken = at,
+            listId = listId,
+            item = item,
+            add = add,
+            resolvedSimklId = resolvedSimklId,
+        )
+        if (!res.ok) {
+            _libraryBundle.value = prevLib
+            saveProfileCache(_watchingShows.value, loadProfileCache().upcomingCache, prevLib, _userStats.value, _recommendations.value)
+        }
+        return res
+    }
+
+    private fun mergeCustomLists(
+        owned: List<SimklCustomList>,
+        manual: List<SimklCustomList>,
+        previous: List<SimklCustomList>,
+        manualRefIds: Set<Long>,
+    ): List<SimklCustomList> {
+        val byId = LinkedHashMap<Long, SimklCustomList>()
+        for (prev in previous) {
+            if (prev.isOwnedByUser || prev.id in manualRefIds) {
+                byId[prev.id] = prev.copy(isManuallyAdded = prev.isManuallyAdded || prev.id in manualRefIds)
+            }
+        }
+        for (m in manual) {
+            val existing = byId[m.id]
+            byId[m.id] = m.copy(
+                isOwnedByUser = existing?.isOwnedByUser == true || m.isOwnedByUser,
+                isManuallyAdded = true,
+                items = m.items.ifEmpty { existing?.items.orEmpty() },
+                previewPosters = m.previewPosters.ifEmpty { existing?.previewPosters.orEmpty() },
+            )
+        }
+        for (o in owned) {
+            val existing = byId[o.id]
+            byId[o.id] = o.copy(
+                isOwnedByUser = true,
+                isManuallyAdded = o.id in manualRefIds || existing?.isManuallyAdded == true,
+                items = o.items.ifEmpty { existing?.items.orEmpty() },
+                previewPosters = o.previewPosters.ifEmpty { existing?.previewPosters.orEmpty() },
+            )
+        }
+        return byId.values.sortedBy { it.name.lowercase() }
+    }
+
+    private data class CustomSyncQuad(
+        val stats: SimklUserStats,
+        val favorites: Pair<List<MediaItem>, List<MediaItem>>,
+        val ownedLists: List<SimklCustomList>,
+        val manualLists: List<SimklCustomList>,
+    )
 
     fun isInWatchlist(item: MediaItem): Boolean {
         val lib = _libraryBundle.value
@@ -990,6 +1364,28 @@ class SimklManager(
         retryQueue.addAll(remaining)
     }
 
+    suspend fun resolveMissingCastPortraits(
+        item: MediaItem,
+        missingMembers: List<dev.couchplay.shared.model.CastMember>,
+    ): Map<Int, String> {
+        if (missingMembers.isEmpty()) return emptyMap()
+        val pid = activeProfileId()
+        val cid = getClientId(pid)
+        if (cid.isBlank()) return emptyMap()
+        val at = runCatching { ensureFreshToken(pid) }.getOrNull()
+        return runCatching {
+            client.fetchFallbackCastPortraits(
+                mediaType = item.type,
+                imdbId = item.imdbId,
+                tmdbId = item.tmdbId,
+                title = item.title,
+                missingMembers = missingMembers,
+                clientId = cid,
+                accessToken = at,
+            )
+        }.getOrDefault(emptyMap())
+    }
+
     private fun saveWatchingCache(shows: List<SimklWatchingShow>) {
         val prev = loadProfileCache()
         saveProfileCache(shows, prev.upcomingCache, _libraryBundle.value, _userStats.value, _recommendations.value)
@@ -1018,6 +1414,7 @@ class SimklManager(
                         favoriteMovies = library.favoriteMovies,
                         favoriteShows = library.favoriteShows,
                         collection = library.collection,
+                        customLists = library.customLists,
                         episodesCount = library.episodesCount,
                         stats = stats,
                         recMovies = recs.movies,
@@ -1036,9 +1433,196 @@ class SimklManager(
         if (parsed.profileId == activeProfileId()) parsed else ProfileSimklCache()
     }.getOrDefault(ProfileSimklCache())
 
+    private suspend fun backfillLocalWatchedToSimkl(
+        cid: String,
+        accessToken: String,
+        simklWatchedIndex: WatchedIndex,
+        watchingCache: List<SimklWatchingShow>,
+    ): Int {
+        val progress = syncRepository.activeProfileState.value.progress
+        val (rawMovies, rawShows) = collectUnpushedLocalWatched(progress, simklWatchedIndex)
+        if (rawMovies.isEmpty() && rawShows.isEmpty()) {
+            val cur = syncRepository.activeProfileState.value.simkl
+            val now = currentTimeMillis()
+            syncRepository.updateSimklConfig(
+                cur.copy(localWatchedBackfilledAtMs = now, updatedAtMs = now),
+            )
+            onStateChanged?.invoke()
+            return 0
+        }
+
+        val sem = Semaphore(3)
+        val (resolvedMovies, resolvedShows) = coroutineScope {
+            val mDefs = rawMovies.map { mv ->
+                async {
+                    if (mv.simklId != null || !mv.imdbId.isNullOrBlank() || mv.tmdbId != null) {
+                        mv
+                    } else {
+                        sem.withPermit {
+                            val probe = MediaItem(
+                                id = mv.title,
+                                sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                                type = MediaType.MOVIE,
+                                title = mv.title,
+                            )
+                            val sid = runCatching {
+                                client.resolveCandidate(cid, accessToken, probe, 0, 0, "", watchingCache)?.simklId
+                            }.getOrNull()?.takeIf { it > 0L }
+                            if (sid != null) mv.copy(simklId = sid) else null
+                        }
+                    }
+                }
+            }
+            val sDefs = rawShows.map { sh ->
+                async {
+                    if (sh.simklId != null || !sh.imdbId.isNullOrBlank() || sh.tmdbId != null) {
+                        sh
+                    } else {
+                        sem.withPermit {
+                            val probe = MediaItem(
+                                id = sh.title,
+                                sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID,
+                                type = MediaType.SERIES,
+                                title = sh.title,
+                            )
+                            val sid = runCatching {
+                                client.resolveCandidate(cid, accessToken, probe, 0, 0, "", watchingCache)?.simklId
+                            }.getOrNull()?.takeIf { it > 0L }
+                            if (sid != null) sh.copy(simklId = sid) else null
+                        }
+                    }
+                }
+            }
+            mDefs.awaitAll().filterNotNull() to sDefs.awaitAll().filterNotNull()
+        }
+
+        val ok = client.pushBatchWatchedHistory(cid, accessToken, resolvedMovies, resolvedShows)
+        if (!ok) return 0
+
+        val cur = syncRepository.activeProfileState.value.simkl
+        val now = currentTimeMillis()
+        syncRepository.updateSimklConfig(
+            cur.copy(localWatchedBackfilledAtMs = now, updatedAtMs = now),
+        )
+        onStateChanged?.invoke()
+        return resolvedMovies.size + resolvedShows.size
+    }
+
     private fun loadWatchingCache(): List<SimklWatchingShow> = loadProfileCache().shows
 
     companion object {
         private const val DEDUPE_TTL_MS = 12L * 60L * 60L * 1000L
+
+        internal fun collectUnpushedLocalWatched(
+            progress: List<WatchProgress>,
+            simklWatchedIndex: WatchedIndex,
+        ): Pair<List<LocalWatchedMovieSync>, List<LocalWatchedShowSync>> {
+            fun extractImdb(wp: WatchProgress): String? =
+                wp.imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) }
+                    ?: wp.canonicalId.takeIf { it.startsWith("tt", ignoreCase = true) }
+
+            fun extractTmdb(wp: WatchProgress): Long? =
+                wp.tmdbId?.toLongOrNull()?.takeIf { it > 0L }
+                    ?: wp.canonicalId.takeIf { it.startsWith("tmdb:", ignoreCase = true) }
+                        ?.removePrefix("tmdb:")?.toLongOrNull()?.takeIf { it > 0L }
+
+            fun extractSimkl(wp: WatchProgress): Long? =
+                wp.canonicalId.takeIf { it.startsWith("simkl_", ignoreCase = true) }
+                    ?.removePrefix("simkl_")?.toLongOrNull()?.takeIf { it > 0L }
+
+            fun groupKey(wp: WatchProgress): String {
+                extractImdb(wp)?.let { return "imdb:${it.lowercase()}" }
+                extractTmdb(wp)?.let { return "tmdb:$it" }
+                extractSimkl(wp)?.let { return "simkl:$it" }
+                return wp.canonicalId
+            }
+
+            fun probeItem(wp: WatchProgress, imdb: String?, tmdb: Long?, simkl: Long?): MediaItem = MediaItem(
+                id = wp.canonicalId,
+                sourceId = wp.sourceId.ifBlank { LocalProfileStore.BUILTIN_TMDB_SOURCE_ID },
+                type = wp.mediaType,
+                title = wp.title,
+                imdbId = imdb,
+                tmdbId = tmdb?.toString(),
+                simklId = simkl,
+            )
+
+            val watchedRows = progress.filter { wp ->
+                !LocalProfileStore.isLiveSportsProgress(wp) &&
+                    (wp.completed || (wp.previouslyWatched && !wp.isRewatch))
+            }
+
+            val movies = watchedRows
+                .filter { it.mediaType == MediaType.MOVIE }
+                .groupBy(::groupKey)
+                .values
+                .mapNotNull { rows ->
+                    val rep = rows.maxByOrNull { it.updatedAtMs } ?: return@mapNotNull null
+                    val imdb = rows.firstNotNullOfOrNull(::extractImdb)
+                    val tmdb = rows.firstNotNullOfOrNull(::extractTmdb)
+                    val simkl = rows.firstNotNullOfOrNull(::extractSimkl)
+                    if (simklWatchedIndex.isWatched(probeItem(rep, imdb, tmdb, simkl))) return@mapNotNull null
+                    LocalWatchedMovieSync(
+                        title = rep.title,
+                        simklId = simkl,
+                        imdbId = imdb,
+                        tmdbId = tmdb,
+                        watchedAtIso = isoUtcFromEpochMs(rep.updatedAtMs),
+                    )
+                }
+
+            val shows = watchedRows
+                .filter { it.mediaType == MediaType.SERIES }
+                .groupBy(::groupKey)
+                .values
+                .mapNotNull { rows ->
+                    val rep = rows.maxByOrNull { it.updatedAtMs } ?: return@mapNotNull null
+                    val imdb = rows.firstNotNullOfOrNull(::extractImdb)
+                    val tmdb = rows.firstNotNullOfOrNull(::extractTmdb)
+                    val simkl = rows.firstNotNullOfOrNull(::extractSimkl)
+                    val probe = probeItem(rep, imdb, tmdb, simkl)
+                    if (simklWatchedIndex.isWatched(probe)) return@mapNotNull null
+
+                    val maxUpdatedAt = rows.maxOfOrNull { it.updatedAtMs } ?: 0L
+                    val hasWholeShowMark = rows.any { it.season <= 0 || it.episode <= 0 }
+                    if (hasWholeShowMark) {
+                        LocalWatchedShowSync(
+                            title = rep.title,
+                            simklId = simkl,
+                            imdbId = imdb,
+                            tmdbId = tmdb,
+                            markWholeShow = true,
+                            watchedAtIso = isoUtcFromEpochMs(maxUpdatedAt),
+                        )
+                    } else {
+                        val episodes = rows
+                            .filter { it.season > 0 && it.episode > 0 }
+                            .filterNot { simklWatchedIndex.isEpisodeWatched(probe, it.season, it.episode) }
+                            .groupBy { EpisodeKey(it.season, it.episode) }
+                            .values
+                            .mapNotNull { epRows ->
+                                val epRep = epRows.maxByOrNull { it.updatedAtMs } ?: return@mapNotNull null
+                                LocalWatchedEpisodeSync(
+                                    season = epRep.season,
+                                    episode = epRep.episode,
+                                    watchedAtIso = isoUtcFromEpochMs(epRep.updatedAtMs),
+                                )
+                            }
+                            .sortedWith(compareBy({ it.season }, { it.episode }))
+                        if (episodes.isEmpty()) return@mapNotNull null
+                        LocalWatchedShowSync(
+                            title = rep.title,
+                            simklId = simkl,
+                            imdbId = imdb,
+                            tmdbId = tmdb,
+                            markWholeShow = false,
+                            watchedAtIso = isoUtcFromEpochMs(maxUpdatedAt),
+                            episodes = episodes,
+                        )
+                    }
+                }
+
+            return movies to shows
+        }
     }
 }

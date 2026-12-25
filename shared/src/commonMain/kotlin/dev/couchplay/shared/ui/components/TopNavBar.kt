@@ -624,12 +624,13 @@ private fun ProfileAvatarButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
         modifier = modifier.size(38.dp),
         shape = RoundedCornerShape(10.dp),
         containerColor = Color(0x28FFFFFF),
-        focusedContainerColor = CouchColors.FocusWhite,
+        focusedContainerColor = accent.primary,
         scaleOnFocus = 1.07f,
         recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
@@ -638,7 +639,7 @@ private fun ProfileAvatarButton(
         if (unread) {
             Box(
                 Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp)
-                    .background(LocalAndromedaAccent.current.primary, CircleShape)
+                    .background(accent.primary, CircleShape)
                     .border(1.dp, Color.Black, CircleShape),
             )
         }
@@ -665,6 +666,7 @@ fun ReleaseNotificationsOverlay(
 ) {
     val isTv = LocalIsTvDevice.current
     val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
     val closeFocus = remember { FocusRequester() }
     val firstItemFocus = remember { FocusRequester() }
     var activeCategory by remember { mutableStateOf<AppNotificationCategory?>(null) }
@@ -786,14 +788,14 @@ fun ReleaseNotificationsOverlay(
                                     onClick = { activeCategory = cat },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
-                                    containerColor = if (selected) Color(0x30FFFFFF) else Color(0x10FFFFFF),
-                                    focusedContainerColor = CouchColors.FocusWhite,
+                                    containerColor = if (selected) accent.primary else Color(0x10FFFFFF),
+                                    focusedContainerColor = accent.primary,
                                     scaleOnFocus = 1.03f,
                                     contentAlignment = Alignment.Center,
                                 ) { focused ->
                                     Text(
                                         text = label,
-                                        color = if (focused) CouchColors.BgVoid else if (selected) Color.White else CouchColors.TextSecondary,
+                                        color = if (focused || selected) accent.onPrimary else CouchColors.TextSecondary,
                                         fontSize = 11.5.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 1,
@@ -861,7 +863,7 @@ fun ReleaseNotificationsOverlay(
                                     AppNotificationCategory.NEW_FILM_RELEASE -> Color(0xFF64D2FF)
                                     AppNotificationCategory.WATCH_PARTY -> Color(0xFFBF5AF2)
                                     AppNotificationCategory.FUN_RECOMMENDATION -> Color(0xFFFFD60A)
-                                    AppNotificationCategory.ADMIN_UPDATE -> Color(0xFFFF9F0A)
+                                    AppNotificationCategory.ADMIN_UPDATE -> accent.primary
                                 }
                                 FocusableSurface(
                                     onClick = { onSelectNotification(notif) },
@@ -870,12 +872,12 @@ fun ReleaseNotificationsOverlay(
                                         .then(if (isFirst) Modifier.focusRequester(firstItemFocus) else Modifier),
                                     shape = RoundedCornerShape(14.dp),
                                     containerColor = if (unread) Color(0x20FFFFFF) else Color(0x0DFFFFFF),
-                                    focusedContainerColor = CouchColors.FocusWhite,
+                                    focusedContainerColor = accent.primary,
                                     scaleOnFocus = 1.015f,
                                     contentAlignment = Alignment.CenterStart,
                                 ) { highlighted ->
-                                    val fg = if (highlighted) CouchColors.BgVoid else Color.White
-                                    val subFg = if (highlighted) CouchColors.BgVoid.copy(alpha = 0.72f) else CouchColors.TextSecondary
+                                    val fg = if (highlighted) accent.onPrimary else Color.White
+                                    val subFg = if (highlighted) accent.onPrimary.copy(alpha = 0.72f) else CouchColors.TextSecondary
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()

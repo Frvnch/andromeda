@@ -78,6 +78,15 @@ data class SignStreamResult(
     val proxiedUrl: String = "",
     val expiresInSec: Int = 0,
     val error: String = "",
+    val statusCode: Int = 0,
+)
+
+data class BatchSignStreamsResult(
+    val success: Boolean,
+    val proxiedUrls: List<String?> = emptyList(),
+    val expiresInSec: Int = 0,
+    val error: String = "",
+    val statusCode: Int = 0,
 )
 
 @Serializable

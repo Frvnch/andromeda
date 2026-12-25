@@ -24,6 +24,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,11 +53,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HighQuality
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -148,12 +149,14 @@ import dev.couchplay.shared.model.MediaSegment
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.PlayerSettings
 import dev.couchplay.shared.model.SimklProfileConfig
+import dev.couchplay.shared.model.StartupSubtitleMode
 import dev.couchplay.shared.model.StreamSource
 import dev.couchplay.shared.model.SubtitleLanguageFilter
 import dev.couchplay.shared.model.SubtitleStyleConfig
 import dev.couchplay.shared.model.SubtitleTrackOption
 import dev.couchplay.shared.platform.ResilientDohDns
 import dev.couchplay.shared.platform.formatTimeMs
+import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.AutoPlayNextOverlay
 import dev.couchplay.shared.ui.components.FocusTrappedOverlay
 import dev.couchplay.shared.ui.components.FocusableSurface
@@ -312,6 +315,7 @@ fun AndroidMedia3Player(
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
     onSwitchStream: (StreamSource, Long) -> Unit,
+    onIpRelayDirectFallback: () -> Unit = {},
     onPlayEpisode: (Episode) -> Unit,
     onResolveSimklCandidate: suspend (MediaItem, Int, Int, String) -> SimklCandidate?,
     onConfirmSimklMark: suspend (SimklCandidate) -> Pair<Boolean, String>,
@@ -330,7 +334,7 @@ fun AndroidMedia3Player(
     var liveWindowDurationMs by remember(stream.id, stream.url) { mutableLongStateOf(0L) }
     var liveWindowSeekable by remember(stream.id, stream.url) { mutableStateOf(false) }
     var behindLiveSec by remember(stream.id, stream.url) { mutableLongStateOf(0L) }
-    val hasSeekableTimeline = !isLiveStream || (liveWindowSeekable && liveWindowDurationMs > 15_000L)
+    val hasSeekableTimeline = !isLiveStream
     val isBehindLive = isLiveStream && behindLiveSec > LIVE_BEHIND_THRESHOLD_SEC
 
     var hudVisible by remember { mutableStateOf(true) }
@@ -355,15 +359,19 @@ fun AndroidMedia3Player(
     val loadedSaveProgressRef = remember { AtomicReference(onSaveProgress) }
 
     val initialSubsOff = remember(item.canonicalKey(), season, episode, playerSettings.preferredSubLang) {
-        val pref = playerSettings.preferredSubLang.trim()
-        pref.isBlank() || pref.equals("off", ignoreCase = true) || pref.equals("none", ignoreCase = true)
+        SubtitleLanguageFilter.resolveStartupSubtitleMode(playerSettings.preferredSubLang) != StartupSubtitleMode.EXPLICIT_LANGUAGE
     }
 
     var audioTracks by remember { mutableStateOf<List<TrackUiItem>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<TrackUiItem>>(emptyList()) }
     var subtitlesDisabled by remember(item.canonicalKey(), season, episode, initialSubsOff) { mutableStateOf(initialSubsOff) }
-    var userExplicitlyDisabledSubtitles by remember(item.canonicalKey(), season, episode, initialSubsOff) { mutableStateOf(initialSubsOff) }
+    var userExplicitlyDisabledSubtitles by remember(item.canonicalKey(), season, episode, initialSubsOff) {
+        mutableStateOf(
+            SubtitleLanguageFilter.resolveStartupSubtitleMode(playerSettings.preferredSubLang) == StartupSubtitleMode.EXPLICIT_OFF,
+        )
+    }
     val autoAudioAppliedStreamRef = remember { AtomicReference<String?>(null) }
+    val autoSubAppliedStreamRef = remember { AtomicReference<String?>(null) }
 
     // Automatically mark watched once playback reaches 90% of total duration (guarded per session).
     var autoWatchedTriggeredForSession by remember(item.canonicalKey(), season, episode) { mutableStateOf(false) }
@@ -417,6 +425,7 @@ fun AndroidMedia3Player(
     val latestStartPositionMs by rememberUpdatedState(startPositionMs)
     val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
     val latestOnSwitchStream by rememberUpdatedState(onSwitchStream)
+    val latestOnIpRelayDirectFallback by rememberUpdatedState(onIpRelayDirectFallback)
     val latestNextEpisode by rememberUpdatedState(nextEpisode)
     val latestPlayerSettings by rememberUpdatedState(playerSettings)
     val latestExpectedRuntimeSec by rememberUpdatedState(expectedRuntimeSec)
@@ -790,6 +799,7 @@ fun AndroidMedia3Player(
     LaunchedEffect(stream.id, stream.url, externalSubtitles, retryAttemptTick) {
         connectedStreamUrlRef.set(null)
         autoAudioAppliedStreamRef.set(null)
+        autoSubAppliedStreamRef.set(null)
         rejectedCurrentStreamRef.set(false)
         durationValidatedStreamRef.set(null)
         hasRenderedFirstFrame = false
@@ -1022,6 +1032,72 @@ fun AndroidMedia3Player(
                         }
                     }
                 }
+                // Auto-select matching Forced subtitle track on startup (keeping full subtitles OFF
+                // unless a per-show language is explicitly saved, and honoring EXPLICIT_OFF).
+                if (autoSubAppliedStreamRef.get() != curStreamKey &&
+                    !latestIsLive &&
+                    latestWatchPartySession?.isHost != false
+                ) {
+                    data class RawTextCandidate(
+                        val groupIndex: Int,
+                        val trackIndex: Int,
+                        val language: String?,
+                        val label: String?,
+                        val isForced: Boolean,
+                        val isSdh: Boolean,
+                        val isExternal: Boolean,
+                        val selected: Boolean,
+                    )
+                    val textCandidates = ArrayList<RawTextCandidate>()
+                    for ((gIdx, group) in tracks.groups.withIndex()) {
+                        if (group.type != C.TRACK_TYPE_TEXT) continue
+                        for (tIdx in 0 until group.length) {
+                            if (!group.isTrackSupported(tIdx)) continue
+                            val fmt = group.getTrackFormat(tIdx)
+                            textCandidates.add(
+                                RawTextCandidate(
+                                    groupIndex = gIdx,
+                                    trackIndex = tIdx,
+                                    language = fmt.language,
+                                    label = fmt.label,
+                                    isForced = (fmt.selectionFlags and C.SELECTION_FLAG_FORCED) != 0,
+                                    isSdh = (fmt.roleFlags and (C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND or C.ROLE_FLAG_CAPTION)) != 0,
+                                    isExternal = fmt.id?.startsWith("ext:") == true,
+                                    selected = group.isTrackSelected(tIdx),
+                                ),
+                            )
+                        }
+                    }
+                    if (textCandidates.isNotEmpty()) {
+                        autoSubAppliedStreamRef.set(curStreamKey)
+                        val pickedSub = SubtitleLanguageFilter.pickStartupSubtitleTrack(
+                            tracks = textCandidates,
+                            preferredSubLang = latestPlayerSettings.preferredSubLang,
+                            preferredAudioOrAppLang = effectivePrefLang,
+                            languageOf = { it.language },
+                            labelOf = { it.label },
+                            isForcedFlagOf = { it.isForced },
+                            isSdhFlagOf = { it.isSdh },
+                            isExternalOf = { it.isExternal },
+                        )
+                        if (pickedSub != null) {
+                            val group = tracks.groups.getOrNull(pickedSub.groupIndex)?.mediaTrackGroup
+                            if (group != null) {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(group, pickedSub.trackIndex))
+                                    .build()
+                                subtitlesDisabled = false
+                            }
+                        } else {
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .build()
+                            subtitlesDisabled = true
+                        }
+                    }
+                }
                 val hasDisallowedSelectedSubtitle = tracks.groups.any { group ->
                     group.type == C.TRACK_TYPE_TEXT && (0 until group.length).any { tIdx ->
                         if (!group.isTrackSelected(tIdx)) return@any false
@@ -1087,6 +1163,23 @@ fun AndroidMedia3Player(
                             return
                         }
                     }
+                }
+                val directFallbackUrl = latestStream.directFallbackUrl
+                    ?.takeIf { it.isNotBlank() && it != latestStream.url && it !in failedServerUrls }
+                val errorReason = "${error.errorCodeName} ${error.localizedMessage.orEmpty()}"
+                val canFallbackDirect = !latestIsLive &&
+                    directFallbackUrl != null &&
+                    !rejectedCurrentStreamRef.get() &&
+                    dev.couchplay.shared.data.cloud.IpRelayClient.isLikelyProxyFailureReason(errorReason)
+                if (canFallbackDirect && directFallbackUrl != null) {
+                    Log.w(PLAYER_LOG_TAG, "IP relay failed for ${latestStream.id}; retrying direct stream URL")
+                    failedServerUrls.add(latestStream.url)
+                    latestOnIpRelayDirectFallback()
+                    latestOnSwitchStream(
+                        latestStream.copy(url = directFallbackUrl, directFallbackUrl = null),
+                        validResumePositionMs,
+                    )
+                    return
                 }
                 failedServerIds.add(latestStream.id)
                 failedServerUrls.add(latestStream.url)
@@ -2177,8 +2270,23 @@ fun AndroidMedia3Player(
                     ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x99101116))
+                                .border(1.dp, Color(0x33FFFFFF), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = AndromedaIcons.BackArrow,
+                                contentDescription = strings.backBtn,
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
                         if (isLiveStream) {
                             Box(
                                 modifier = Modifier
@@ -2248,28 +2356,27 @@ fun AndroidMedia3Player(
                     }
                 }
 
-                // Bottom Floating Liquid Glass OSC Capsule
+                // Bottom Floating macOS-standard Control Bar (zero blur, crisp TV focus)
                 // Background layer is separated via matchParentSize() so the floating timestamp
-                // badge above the focused timeline bar never clips at the top capsule rim.
+                // badge above the focused timeline bar never clips at the top rim.
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 42.dp, vertical = 28.dp)
-                        .width(780.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp, vertical = 22.dp),
                 ) {
                     Box(
                         modifier = Modifier
                             .matchParentSize()
-                            .matteSurface(
-                                shape = RoundedCornerShape(24.dp),
-                                tint = Color(0xDC11131B),
-                            ),
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xE01B1B1F))
+                            .border(BorderStroke(0.75.dp, Color(0x33FFFFFF)), RoundedCornerShape(18.dp)),
                     )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 22.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                            .padding(horizontal = 18.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val accentColor = remember(playerSettings.accentColorHex) {
                             parseHexColor(playerSettings.accentColorHex)
@@ -2319,7 +2426,7 @@ fun AndroidMedia3Player(
                                     } else {
                                         null
                                     },
-                                    accentColor = if (isLiveStream) Color(0xFFE50914) else accentColor,
+                                    accentColor = if (isLiveStream) Color(0xFFE50914) else Color.White,
                                     onSeekBackward = { performAcceleratedSeek(-1) },
                                     onSeekForward = { performAcceleratedSeek(+1) },
                                     onTogglePlayPause = { userTogglePlayPauseTv() },
@@ -2402,44 +2509,46 @@ fun AndroidMedia3Player(
                         Spacer(Modifier.weight(1f))
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (!isLiveStream) {
+                                HudIconCircle(
+                                    icon = AndromedaIcons.PlayerSubtitles,
+                                    contentDescription = strings.playerSubtitles,
+                                    onClick = {
+                                        if (watchPartySession?.isHost == false) {
+                                            android.widget.Toast.makeText(context, strings.wpHostSubtitles, android.widget.Toast.LENGTH_SHORT).show()
+                                        } else openPlayerSheet(PlayerSheet.SUBTITLES)
+                                    },
+                                    modifier = hudControlModifier(PlayerHudControlId.SUBTITLES),
+                                )
+                            }
                             HudIconCircle(
-                                icon = Icons.Rounded.Subtitles,
-                                contentDescription = strings.playerSubtitles,
-                                onClick = {
-                                    if (watchPartySession?.isHost == false) {
-                                        android.widget.Toast.makeText(context, strings.wpHostSubtitles, android.widget.Toast.LENGTH_SHORT).show()
-                                    } else openPlayerSheet(PlayerSheet.SUBTITLES)
-                                },
-                                modifier = hudControlModifier(PlayerHudControlId.SUBTITLES),
-                            )
-                            HudIconCircle(
-                                icon = Icons.Rounded.GraphicEq,
+                                icon = AndromedaIcons.PlayerAudio,
                                 contentDescription = strings.playerAudio,
                                 onClick = { openPlayerSheet(PlayerSheet.AUDIO) },
                                 modifier = hudControlModifier(PlayerHudControlId.AUDIO),
                             )
                             if (allStreams.isNotEmpty() && !isLiveStream) {
                                 HudIconCircle(
-                                    icon = Icons.Rounded.HighQuality,
+                                    icon = AndromedaIcons.PlayerQuality,
                                     contentDescription = strings.playerQuality,
                                     onClick = { openPlayerSheet(PlayerSheet.QUALITY) },
                                     modifier = hudControlModifier(PlayerHudControlId.QUALITY),
                                 )
                             }
-                            if (allStreams.isNotEmpty()) {
+                            if (isLiveStream || allStreams.isNotEmpty()) {
                                 HudIconCircle(
-                                    icon = Icons.Rounded.Layers,
-                                    contentDescription = strings.playerServers,
+                                    icon = AndromedaIcons.PlayerServers,
+                                    contentDescription = if (isLiveStream) strings.playerSources else strings.playerServers,
                                     onClick = { openPlayerSheet(PlayerSheet.STREAMS) },
                                     modifier = hudControlModifier(PlayerHudControlId.SERVERS),
                                 )
                             }
                             if (detail != null && detail.seasons.isNotEmpty() && !isLiveStream) {
                                 HudIconCircle(
-                                    icon = Icons.Rounded.VideoLibrary,
+                                    icon = AndromedaIcons.PlayerEpisodes,
                                     contentDescription = strings.playerEpisodes,
                                     onClick = { openPlayerSheet(PlayerSheet.EPISODES) },
                                     modifier = hudControlModifier(PlayerHudControlId.EPISODES),
@@ -2447,14 +2556,14 @@ fun AndroidMedia3Player(
                             }
                             if (watchPartySession != null) {
                                 HudIconCircle(
-                                    icon = Icons.Rounded.Groups,
+                                    icon = AndromedaIcons.PlayerWatchParty,
                                     contentDescription = strings.wpDrawerTitle,
                                     onClick = { openPlayerSheet(PlayerSheet.WATCH_PARTY) },
                                     modifier = hudControlModifier(PlayerHudControlId.WATCH_PARTY),
                                 )
                             }
                             HudIconCircle(
-                                icon = Icons.Rounded.Close,
+                                icon = AndromedaIcons.PlayerClose,
                                 contentDescription = strings.playerExit,
                                 onClick = onExit,
                                 modifier = hudControlModifier(PlayerHudControlId.EXIT),
@@ -2471,6 +2580,7 @@ fun AndroidMedia3Player(
         if (activeSheet != PlayerSheet.NONE) {
             PlayerSideSheet(
                 sheet = activeSheet,
+                isLiveStream = isLiveStream,
                 audioTracks = audioTracks,
                 subtitleTracks = subtitleTracks,
                 subtitlesDisabled = subtitlesDisabled,
@@ -2780,25 +2890,27 @@ private fun DpadScrubBar(
 @Composable
 private fun HudPrimaryPlayButton(
     isPlaying: Boolean,
-    accentColor: Color = Color.White,
+    accentColor: Color = Color(0xFFF5C417),
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val _unusedAccent = accentColor
+    val macActiveYellow = Color(0xFFF5C417)
     FocusableSurface(
         onClick = onClick,
-        modifier = modifier.size(44.dp),
+        modifier = modifier.size(34.dp),
         shape = CircleShape,
-        containerColor = accentColor,
-        focusedContainerColor = Color.White,
+        containerColor = Color.White,
+        focusedContainerColor = macActiveYellow,
         scaleOnFocus = 1.08f,
-    ) { focused ->
+    ) { _ ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val playStrings = LocalAppStrings.current
             Icon(
-                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                imageVector = if (isPlaying) AndromedaIcons.PlayerPause else AndromedaIcons.PlayerPlay,
                 contentDescription = if (isPlaying) playStrings.playerPause else playStrings.playerPlay,
-                tint = if (focused || accentColor == Color.White) CouchColors.BgVoid else Color.White,
-                modifier = Modifier.size(22.dp),
+                tint = Color.Black,
+                modifier = Modifier.size(19.dp),
             )
         }
     }
@@ -2811,18 +2923,28 @@ private fun HudIconCircle(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    TvIconCircleButton(
-        icon = icon,
-        contentDescription = contentDescription,
+    FocusableSurface(
         onClick = onClick,
-        sizeDp = 38,
-        modifier = modifier,
-    )
+        modifier = modifier.size(34.dp),
+        shape = CircleShape,
+        containerColor = Color.Transparent,
+        focusedContainerColor = Color.White,
+        scaleOnFocus = 1.08f,
+        contentAlignment = Alignment.Center,
+    ) { focused ->
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (focused) CouchColors.BgVoid else Color(0xE6FFFFFF),
+            modifier = Modifier.size(19.dp),
+        )
+    }
 }
 
 @Composable
 private fun PlayerSideSheet(
     sheet: PlayerSheet,
+    isLiveStream: Boolean = false,
     audioTracks: List<TrackUiItem>,
     subtitleTracks: List<TrackUiItem>,
     subtitlesDisabled: Boolean,
@@ -2931,9 +3053,10 @@ private fun PlayerSideSheet(
                     .width(380.dp)
                     .fillMaxHeight()
                     .matteSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        tint = Color(0xEA12141C),
+                        shape = RoundedCornerShape(18.dp),
+                        tint = Color(0xF01B1B1F),
                     )
+                    .border(BorderStroke(0.75.dp, Color(0x33FFFFFF)), RoundedCornerShape(18.dp))
                     .padding(22.dp),
             ) {
                 Row(
@@ -2948,11 +3071,15 @@ private fun PlayerSideSheet(
                             PlayerSheet.SPEED -> strings.playerPlaybackSpeed
                             PlayerSheet.QUALITY -> strings.playerQuality
                             PlayerSheet.STREAMS -> {
-                                val q = selectedQualityFilter.trim()
-                                if (q.isNotBlank() && playableStreams.any { it.qualityTag.equals(q, ignoreCase = true) }) {
-                                    "${strings.playerServers} · $q"
+                                if (isLiveStream) {
+                                    strings.playerSources
                                 } else {
-                                    strings.playerServers
+                                    val q = selectedQualityFilter.trim()
+                                    if (q.isNotBlank() && playableStreams.any { it.qualityTag.equals(q, ignoreCase = true) }) {
+                                        "${strings.playerServers} · $q"
+                                    } else {
+                                        strings.playerServers
+                                    }
                                 }
                             }
                             PlayerSheet.EPISODES -> "${strings.seasonLabel} $currentSeason"
@@ -2962,7 +3089,7 @@ private fun PlayerSideSheet(
                         style = MaterialTheme.typography.titleLarge,
                     )
                     TvIconCircleButton(
-                        icon = Icons.Rounded.Close,
+                        icon = AndromedaIcons.PlayerClose,
                         contentDescription = strings.closeBtn,
                         sizeDp = 34,
                         onClick = onClose,

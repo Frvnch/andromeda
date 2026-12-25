@@ -27,6 +27,23 @@ export interface PlatformArtifact {
   dmgSizeBytes?: number;
 }
 
+export interface ReleaseFeatureSlide {
+  id: string;
+  icon: string;
+  accentHex?: string;
+  imageUrl?: string;
+  badgeEn: string;
+  badgeFr: string;
+  titleEn: string;
+  titleFr: string;
+  captionEn: string;
+  captionFr: string;
+  optInFeatureKey?: string;
+  optInPromptEn?: string;
+  optInPromptFr?: string;
+  optInDefaultEnabled?: boolean;
+}
+
 export interface ReleaseManifest {
   version: string;
   versionCode: number;
@@ -34,6 +51,7 @@ export interface ReleaseManifest {
   silent?: boolean;
   notes: string;
   changes: ReleaseChangeEntry[];
+  slides?: ReleaseFeatureSlide[];
   platforms: {
     mac?: PlatformArtifact;
     windows?: PlatformArtifact;
@@ -138,6 +156,82 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     {
       "category": "fix",
       "en": "Smoothed the fade below the top menu on Android TV and Chromecast."
+    }
+  ],
+  "slides": [
+    {
+      "id": "live_hub",
+      "icon": "live",
+      "accentHex": "#FF2E55",
+      "badgeEn": "Previous Update · LIVE",
+      "badgeFr": "Mise à jour · LIVE",
+      "titleEn": "LIVE Streaming Hub",
+      "titleFr": "Espace LIVE",
+      "captionEn": "Watch Twitch, Kick, and YouTube live with smooth unified chat, phone QR sign-in, and multi-stream switching.",
+      "captionFr": "Regardez Twitch, Kick et YouTube en direct avec chat unifié fluide, connexion QR et multi-flux.",
+      "optInFeatureKey": "show_live_tab",
+      "optInPromptEn": "Show the new LIVE tab in your navigation?",
+      "optInPromptFr": "Afficher le nouvel onglet LIVE dans votre navigation ?",
+      "optInDefaultEnabled": true
+    },
+    {
+      "id": "universal_player",
+      "icon": "movie",
+      "accentHex": "#8B5CF6",
+      "badgeEn": "Universal Player",
+      "badgeFr": "Lecteur universel",
+      "titleEn": "Unified Cinema Player",
+      "titleFr": "Lecteur cinéma unifié",
+      "captionEn": "Consistent sleek controls across macOS, Windows, and Android TV with scrub preview, forced subtitles, and TV trailers.",
+      "captionFr": "Contrôles unifiés sur macOS, Windows et Android TV avec aperçu de recherche, sous-titres forcés et bandes-annonces."
+    },
+    {
+      "id": "simkl_lists",
+      "icon": "sparkles",
+      "accentHex": "#38BDF8",
+      "badgeEn": "Library & Simkl",
+      "badgeFr": "Bibliothèque & Simkl",
+      "titleEn": "Simkl Lists & Library Settings",
+      "titleFr": "Listes Simkl et Bibliothèque",
+      "captionEn": "Browse owned and shared Simkl lists, fixed newest-first Watched sorting, safe Rewatch, and Watchlist toasts.",
+      "captionFr": "Parcourez vos listes Simkl, tri récent des vus corrigé, mode Revoir sécurisé et alertes de liste à voir."
+    },
+    {
+      "id": "accent_wheel",
+      "icon": "palette",
+      "accentHex": "#F59E0B",
+      "badgeEn": "Personalization",
+      "badgeFr": "Personnalisation",
+      "titleEn": "Custom Accent Color Wheel",
+      "titleFr": "Roue de couleur personnalisée",
+      "captionEn": "Pick any color from the interactive HSV wheel with automatic contrast-safe labels across every screen.",
+      "captionFr": "Choisissez n'importe quelle couleur depuis la roue HSV avec texte contrasté automatique partout."
+    },
+    {
+      "id": "privacy_relay",
+      "icon": "shield",
+      "accentHex": "#10B981",
+      "badgeEn": "Privacy",
+      "badgeFr": "Confidentialité",
+      "titleEn": "Built-In IP Privacy",
+      "titleFr": "Protection IP intégrée",
+      "captionEn": "Hide your IP during addon lookups and playback via Andromeda's Cloudflare relay with seamless fallback.",
+      "captionFr": "Masquez votre IP lors de la recherche et de la lecture via le relais Cloudflare avec bascule automatique.",
+      "optInFeatureKey": "hide_ip",
+      "optInPromptEn": "Enable Hide my IP protection?",
+      "optInPromptFr": "Activer la protection Masquer mon IP ?",
+      "optInDefaultEnabled": true
+    },
+    {
+      "id": "movie_previews",
+      "icon": "home",
+      "accentHex": "#06B6D4",
+      "badgeEn": "Discovery",
+      "badgeFr": "Découverte",
+      "titleEn": "Dynamic Backdrops & Fresh Picks",
+      "titleFr": "Décors dynamiques et sélections",
+      "captionEn": "Auto-rotating HD movie stills on Details, Simkl cast portrait fallback, and fresher Home recommendations.",
+      "captionFr": "Décors HD rotatifs sur les films, portraits Simkl manquants et recommandations renouvelées."
     }
   ],
   "platforms": {
@@ -302,6 +396,38 @@ export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseMani
   const darwinX86_64 = sanitizeArtifact(rawPlatforms["darwin-x86_64"], true);
   const windowsX86_64 = sanitizeArtifact(rawPlatforms["windows-x86_64"], true);
 
+  let slides: ReleaseFeatureSlide[] = [];
+  if (Array.isArray(obj.slides)) {
+    for (const item of obj.slides) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const str = (k: string, max = 240) => typeof rec[k] === "string" ? String(rec[k]).trim().slice(0, max) : "";
+      const titleEn = str("titleEn", 120);
+      const titleFr = str("titleFr", 120);
+      if (!titleEn && !titleFr) continue;
+      const optInKey = str("optInFeatureKey", 64);
+      const imageUrl = str("imageUrl", 512);
+      const safeImageUrl = imageUrl.startsWith("https://") ? imageUrl : "";
+      const accentHex = str("accentHex", 16);
+      slides.push({
+        id: str("id", 64) || `slide_${slides.length + 1}`,
+        icon: str("icon", 32) || "sparkles",
+        ...(accentHex ? { accentHex } : {}),
+        ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+        badgeEn: str("badgeEn", 64),
+        badgeFr: str("badgeFr", 64),
+        titleEn,
+        titleFr,
+        captionEn: str("captionEn", 280),
+        captionFr: str("captionFr", 280),
+        ...(optInKey ? { optInFeatureKey: optInKey } : {}),
+        ...(str("optInPromptEn", 180) ? { optInPromptEn: str("optInPromptEn", 180) } : {}),
+        ...(str("optInPromptFr", 180) ? { optInPromptFr: str("optInPromptFr", 180) } : {}),
+        ...(typeof rec.optInDefaultEnabled === "boolean" ? { optInDefaultEnabled: rec.optInDefaultEnabled } : {}),
+      });
+    }
+  }
+
   const silent = obj.silent === true;
 
   return {
@@ -311,6 +437,7 @@ export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseMani
     ...(silent ? { silent: true } : {}),
     notes,
     changes,
+    ...(slides.length > 0 ? { slides } : {}),
     platforms: {
       ...(mac ? { mac } : {}),
       ...(darwinAarch64 ? { "darwin-aarch64": darwinAarch64 } : {}),

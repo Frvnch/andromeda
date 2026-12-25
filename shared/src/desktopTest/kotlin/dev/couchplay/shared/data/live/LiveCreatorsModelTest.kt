@@ -167,5 +167,14 @@ class LiveCreatorsModelTest {
         assertEquals(42100, kick.viewers)
         assertEquals("KICK LIVE", kick.title)
         assertFalse(LiveCreatorsModel.formatViewerCount(kick.viewers).isEmpty())
+
+        val kickNoThumbJson = """
+            {"id":668,"slug":"xqc","user":{"username":"xQc","profile_pic":null},
+            "livestream":{"is_live":true,"session_title":"KICK LIVE","viewer_count":15000,"thumbnail":null}}
+        """.trimIndent()
+        val kickNoThumb = provider.parseKickApiJson(kickNoThumbJson, LiveSource("kick", channel = "xqc"))
+        assertNotNull(kickNoThumb)
+        assertEquals("https://web.kick.com/api/v1/channels/668/thumbnail.jpeg?height=360", kickNoThumb.thumbnail)
+        assertNull(kickNoThumb.avatar)
     }
 }

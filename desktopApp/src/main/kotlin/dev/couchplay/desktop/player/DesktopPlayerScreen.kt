@@ -88,6 +88,7 @@ fun DesktopPlayerScreen(
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
     onSwitchStream: (StreamSource, Long) -> Unit,
+    onIpRelayDirectFallback: () -> Unit = {},
     onPlayEpisode: (Episode) -> Unit,
     onResolveSimklCandidate: suspend (MediaItem, Int, Int, String) -> SimklCandidate?,
     onConfirmSimklMark: suspend (SimklCandidate) -> Pair<Boolean, String>,
@@ -129,6 +130,7 @@ fun DesktopPlayerScreen(
             onUpdateSettings = onUpdateSettings,
             onSaveProgress = onSaveProgress,
             onSwitchStream = onSwitchStream,
+            onIpRelayDirectFallback = onIpRelayDirectFallback,
             onPlayEpisode = onPlayEpisode,
             onResolveSimklCandidate = onResolveSimklCandidate,
             onConfirmSimklMark = onConfirmSimklMark,
@@ -163,6 +165,7 @@ fun DesktopPlayerScreen(
     var exitProgressSaved by remember(activeEpisodeKey, stream.id) { mutableStateOf(false) }
     var activeStreamUrl by remember(stream.id, stream.url) { mutableStateOf(stream.url) }
     var activeStream by remember(stream.id, stream.url) { mutableStateOf(stream) }
+    val triedDirectFallbackIds = remember(activeEpisodeKey) { mutableSetOf<String>() }
     var embedFailedMsg by remember { mutableStateOf<String?>(null) }
 
     fun isCurrentDurationValid(durMs: Long): Boolean {
@@ -329,6 +332,16 @@ fun DesktopPlayerScreen(
 
             override fun onInfoOrError(message: String, isError: Boolean) {
                 if (isError) {
+                    val directFallbackUrl = activeStream.directFallbackUrl
+                        ?.takeIf { it.isNotBlank() && it != activeStream.url }
+                    if (!isLiveStream && directFallbackUrl != null && triedDirectFallbackIds.add(activeStream.id)) {
+                        onIpRelayDirectFallback()
+                        onSwitchStream(
+                            activeStream.copy(url = directFallbackUrl, directFallbackUrl = null),
+                            currentPosMs,
+                        )
+                        return
+                    }
                     onFirstFrameRendered()
                     if (!MacEmbeddedNativeBridge.ensureLoaded()) {
                         embedFailedMsg = message

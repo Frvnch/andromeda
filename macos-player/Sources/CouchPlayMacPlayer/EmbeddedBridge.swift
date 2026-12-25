@@ -20,9 +20,16 @@ final class TrailerRootView: NSView, WKNavigationDelegate {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
+        layer?.cornerRadius = 12
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
 
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
+        webView.wantsLayer = true
+        webView.layer?.cornerRadius = 12
+        webView.layer?.cornerCurve = .continuous
+        webView.layer?.masksToBounds = true
         webView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(webView)
         NSLayoutConstraint.activate([
@@ -42,36 +49,26 @@ final class TrailerRootView: NSView, WKNavigationDelegate {
         ])
         cubeLoader.startAnimating()
 
-        // Floating glass Back + Title header clearing macOS traffic lights
-        let headerBar = makeGlassPanel(cornerRadius: 18)
-        headerBar.translatesAutoresizingMaskIntoConstraints = false
-        let backBtn = NSButton(frame: .zero)
+        // Standard circular Back button matching CinemaRootView (no title pill)
+        let backButtonPill = makeGlassPanel(cornerRadius: 17)
+        backButtonPill.translatesAutoresizingMaskIntoConstraints = false
+        let backBtn = HoverIconButton(frame: .zero)
         backBtn.isBordered = false
         backBtn.title = ""
         backBtn.target = self
         backBtn.action = #selector(onBack)
-        backBtn.image = makeAndromedaBackArrowImage(pointSize: 16)
-        backBtn.contentTintColor = .white
-
-        let titleLbl = NSTextField(labelWithString: title)
-        titleLbl.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-        titleLbl.textColor = .white
-        titleLbl.lineBreakMode = .byTruncatingTail
-
-        let row = NSStackView(views: [backBtn, titleLbl])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-        row.translatesAutoresizingMaskIntoConstraints = false
-        headerBar.addSubview(row)
-        addSubview(headerBar)
+        backBtn.image = makeAndromedaBackArrowImage(pointSize: 17)
+        backBtn.contentTintColor = .white.withAlphaComponent(0.92)
+        backBtn.translatesAutoresizingMaskIntoConstraints = false
+        backButtonPill.addSubview(backBtn)
+        addSubview(backButtonPill)
         NSLayoutConstraint.activate([
-            headerBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 82),
-            headerBar.topAnchor.constraint(equalTo: topAnchor, constant: 14),
-            row.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
-            row.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -16),
-            row.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 7),
-            row.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: -7),
+            backButtonPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 82),
+            backButtonPill.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            backButtonPill.widthAnchor.constraint(equalToConstant: 34),
+            backButtonPill.heightAnchor.constraint(equalToConstant: 34),
+            backBtn.centerXAnchor.constraint(equalTo: backButtonPill.centerXAnchor),
+            backBtn.centerYAnchor.constraint(equalTo: backButtonPill.centerYAnchor),
         ])
 
         let safeYt = youtubeId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
@@ -218,12 +215,14 @@ final class EmbeddedHostController {
                 nc.addObserver(forName: NSWindow.didResizeNotification, object: win, queue: .main) { _ in syncCinemaBounds() },
                 nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: win, queue: .main) { [weak self] _ in
                     self?.activeVm?.isFullscreen = true
+                    self?.activeCinemaView?.needsLayout = true
                     syncCinemaBounds()
                     self?.activeVm?.onStateChanged?()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { syncCinemaBounds() }
                 },
                 nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: win, queue: .main) { [weak self] _ in
                     self?.activeVm?.isFullscreen = false
+                    self?.activeCinemaView?.needsLayout = true
                     syncCinemaBounds()
                     self?.activeVm?.onStateChanged?()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { syncCinemaBounds() }
@@ -265,9 +264,21 @@ final class EmbeddedHostController {
             trailer.frame = contentView.bounds
             trailer.autoresizingMask = [.width, .height]
             trailer.layer?.zPosition = 1000
+            let isFs = win.styleMask.contains(.fullScreen)
+            trailer.layer?.cornerRadius = isFs ? 0 : 12
             contentView.addSubview(trailer, positioned: .above, relativeTo: nil)
             win.makeFirstResponder(trailer)
             self.activeTrailerView = trailer
+
+            let nc = NotificationCenter.default
+            self.windowResizeObservers = [
+                nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: win, queue: .main) { [weak self] _ in
+                    self?.activeTrailerView?.layer?.cornerRadius = 0
+                },
+                nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: win, queue: .main) { [weak self] _ in
+                    self?.activeTrailerView?.layer?.cornerRadius = 12
+                },
+            ]
 
             self.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] ev in
                 guard let self, self.activeTrailerView != nil else { return ev }

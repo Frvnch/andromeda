@@ -27,12 +27,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -165,12 +168,44 @@ data class SimklPollResult(
     val message: String = "",
 )
 
+data class LocalWatchedMovieSync(
+    val title: String,
+    val simklId: Long? = null,
+    val imdbId: String? = null,
+    val tmdbId: Long? = null,
+    val watchedAtIso: String,
+)
+
+data class LocalWatchedEpisodeSync(
+    val season: Int,
+    val episode: Int,
+    val watchedAtIso: String,
+)
+
+data class LocalWatchedShowSync(
+    val title: String,
+    val simklId: Long? = null,
+    val imdbId: String? = null,
+    val tmdbId: Long? = null,
+    val markWholeShow: Boolean = false,
+    val watchedAtIso: String,
+    val episodes: List<LocalWatchedEpisodeSync> = emptyList(),
+)
+
 enum class SimklMarkStatus {
     OK,
     QUEUED_OFFLINE,
     NOT_SIGNED_IN,
     ERROR,
 }
+
+data class SimklListMutationResult(
+    val ok: Boolean,
+    val list: SimklCustomList? = null,
+    val httpCode: Int = 0,
+    val errorMessage: String = "",
+    val requiresProOrV2: Boolean = false,
+)
 
 data class SimklMarkResult(
     val status: SimklMarkStatus,
@@ -225,6 +260,29 @@ data class SimklUpcomingCacheEntry(
     val genres: List<String> = emptyList(),
 )
 
+@Serializable
+data class SimklCustomList(
+    val id: Long,
+    val name: String,
+    val description: String = "",
+    val sourceUrl: String = "",
+    val coverUrl: String? = null,
+    val previewPosters: List<String> = emptyList(),
+    val itemsCount: Int = 0,
+    val items: List<MediaItem> = emptyList(),
+    val isOwnedByUser: Boolean = false,
+    val isManuallyAdded: Boolean = false,
+    val mediaTypeHint: String = "",
+    val authorName: String = "",
+    val updatedAt: String = "",
+)
+
+data class SimklListFetchResult(
+    val list: SimklCustomList? = null,
+    val errorMessage: String = "",
+    val requiresAuthOrPro: Boolean = false,
+)
+
 data class SimklLibraryBundle(
     val watched: List<MediaItem> = emptyList(),
     val watchlist: List<MediaItem> = emptyList(),
@@ -233,6 +291,7 @@ data class SimklLibraryBundle(
     val favoriteMovies: List<MediaItem> = emptyList(),
     val favoriteShows: List<MediaItem> = emptyList(),
     val collection: List<MediaItem> = emptyList(),
+    val customLists: List<SimklCustomList> = emptyList(),
     val episodesCount: Int = 0,
     val trackedUpcomingCandidates: List<SimklTrackedItem> = emptyList(),
 ) {
@@ -278,6 +337,17 @@ class SimklClient(
     private val http: HttpClient = createPlatformHttpClient(),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val personPortraitCacheMutex = kotlinx.coroutines.sync.Mutex()
+    private val personPortraitCache = HashMap<Int, String>()
+
+    internal fun hydratePersonPortraitCache(entries: Map<Int, String>) {
+        entries.forEach { (id, url) ->
+            if (id > 0) personPortraitCache[id] = url
+        }
+    }
+
+    internal suspend fun snapshotPersonPortraitCache(): Map<Int, String> =
+        personPortraitCacheMutex.withLock { HashMap(personPortraitCache) }
 
     private data class CachedItemMeta(
         val genres: List<String>,
@@ -1358,6 +1428,7 @@ class SimklClient(
         episode: Int,
         episodeTitle: String,
         watchingCache: List<SimklWatchingShow>,
+        isRewatch: Boolean = false,
     ): SimklCandidate? = withContext(Dispatchers.Default) {
         val isShow = item.type == MediaType.SERIES
         val normTitle = normalizeTitle(item.title)
@@ -1419,7 +1490,7 @@ class SimklClient(
             season = if (isShow) season else 0,
             episode = if (isShow) episode else 0,
             rewatchId = localMatch?.rewatchId ?: 0L,
-            isLikelyRewatch = likelyRewatch,
+            isLikelyRewatch = likelyRewatch || isRewatch,
         )
     }
 
@@ -1626,6 +1697,137 @@ class SimklClient(
         !resp.ioError && resp.code in 200..299
     }
 
+    internal fun parseCreateCustomListResponse(
+        body: String,
+        fallbackName: String,
+        fallbackDescription: String = "",
+    ): SimklCustomList? = runCatching {
+        val root = json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
+        val listObj = (root["list"] as? JsonObject) ?: root
+        val id = listObj["id"].asSafeLongOrNull()?.takeIf { it > 0L } ?: return@runCatching null
+        val name = listObj["name"].asSafeStringOrNull()?.takeIf { it.isNotBlank() } ?: fallbackName.trim()
+        val desc = extractListDescription(listObj["description"]).ifBlank { fallbackDescription.trim() }
+        val updatedAt = listObj["updated_at"].asSafeStringOrNull().orEmpty()
+        SimklCustomList(
+            id = id,
+            name = name,
+            description = desc,
+            sourceUrl = "https://simkl.com/list/$id",
+            updatedAt = updatedAt,
+            itemsCount = (listObj["counts"] as? JsonObject)?.get("items").asSafeIntOrNull() ?: 0,
+            isOwnedByUser = true,
+        )
+    }.getOrNull()
+
+    suspend fun createCustomList(
+        clientId: String,
+        accessToken: String,
+        name: String,
+        description: String = "",
+        privacy: String = "public",
+    ): SimklListMutationResult = withContext(Dispatchers.Default) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            return@withContext SimklListMutationResult(ok = false, errorMessage = "List name is required.")
+        }
+        if (clientId.isBlank() || accessToken.isBlank()) {
+            return@withContext SimklListMutationResult(ok = false, errorMessage = "Connect Simkl first.")
+        }
+        val normalizedPrivacy = when (privacy.trim().lowercase()) {
+            "private", "unlisted" -> privacy.trim().lowercase()
+            else -> "public"
+        }
+        val cidParam = urlEncode(sanitizeClientId(clientId))
+        val body = buildJsonObject {
+            put("name", cleanName)
+            if (description.trim().isNotEmpty()) put("description", description.trim())
+            put("privacy", normalizedPrivacy)
+        }.toString()
+        val resp = executeHttp(
+            "POST",
+            "$API_BASE/lists?client_id=$cidParam&app-name=Andromeda&app-version=1.5",
+            "application/json",
+            body,
+            clientId,
+            accessToken,
+        )
+        if (resp.ioError) {
+            return@withContext SimklListMutationResult(
+                ok = false,
+                errorMessage = resp.errMsg.ifBlank { "Could not reach Simkl." },
+            )
+        }
+        if (resp.code == 401 || resp.code == 403) {
+            return@withContext SimklListMutationResult(
+                ok = false,
+                httpCode = resp.code,
+                requiresProOrV2 = true,
+                errorMessage = "Simkl requires an Auth V2 token and Simkl PRO/VIP account to create custom lists via API (HTTP ${resp.code}).",
+            )
+        }
+        if (resp.code !in 200..299) {
+            return@withContext SimklListMutationResult(
+                ok = false,
+                httpCode = resp.code,
+                errorMessage = "Simkl returned HTTP ${resp.code} creating list.",
+            )
+        }
+        val created = parseCreateCustomListResponse(resp.body, cleanName, description)
+            ?: return@withContext SimklListMutationResult(
+                ok = false,
+                httpCode = resp.code,
+                errorMessage = "Simkl created list but response could not be parsed.",
+            )
+        SimklListMutationResult(ok = true, list = created, httpCode = resp.code)
+    }
+
+    suspend fun setCustomListItem(
+        clientId: String,
+        accessToken: String,
+        listId: Long,
+        item: MediaItem,
+        add: Boolean,
+        resolvedSimklId: Long? = null,
+    ): SimklListMutationResult = withContext(Dispatchers.Default) {
+        if (listId <= 0L) {
+            return@withContext SimklListMutationResult(ok = false, errorMessage = "Invalid list ID.")
+        }
+        if (clientId.isBlank() || accessToken.isBlank()) {
+            return@withContext SimklListMutationResult(ok = false, errorMessage = "Connect Simkl first.")
+        }
+        val cidParam = urlEncode(sanitizeClientId(clientId))
+        val appParams = "client_id=$cidParam&app-name=Andromeda&app-version=1.5"
+        val endpoint = if (add) {
+            "$API_BASE/lists/$listId/items?$appParams"
+        } else {
+            "$API_BASE/lists/$listId/items/remove?$appParams"
+        }
+        val payload = buildItemSyncPayloadJson(item = item, resolvedSimklId = resolvedSimklId)
+        val resp = executeHttp("POST", endpoint, "application/json", payload, clientId, accessToken)
+        if (resp.ioError) {
+            return@withContext SimklListMutationResult(
+                ok = false,
+                errorMessage = resp.errMsg.ifBlank { "Could not reach Simkl." },
+            )
+        }
+        if (resp.code == 401 || resp.code == 403) {
+            return@withContext SimklListMutationResult(
+                ok = false,
+                httpCode = resp.code,
+                requiresProOrV2 = true,
+                errorMessage = "Simkl requires an Auth V2 token and Simkl PRO/VIP account to edit custom lists via API (HTTP ${resp.code}).",
+            )
+        }
+        if (resp.code !in 200..299) {
+            return@withContext SimklListMutationResult(
+                ok = false,
+                httpCode = resp.code,
+                errorMessage = "Simkl returned HTTP ${resp.code} updating list.",
+            )
+        }
+        SimklListMutationResult(ok = true, httpCode = resp.code)
+    }
+
     suspend fun postQueuedPayload(clientId: String, accessToken: String, payload: String): Boolean =
         withContext(Dispatchers.Default) {
             val resp = executeHttp(
@@ -1638,6 +1840,131 @@ class SimklClient(
             )
             !resp.ioError && resp.code in 200..299
         }
+
+    internal fun buildBatchHistoryPayloadJson(
+        movies: List<LocalWatchedMovieSync>,
+        shows: List<LocalWatchedShowSync>,
+    ): String {
+        val root = buildJsonObject {
+            if (movies.isNotEmpty()) {
+                put(
+                    "movies",
+                    buildJsonArray {
+                        for (mv in movies) {
+                            add(
+                                buildJsonObject {
+                                    if (mv.title.isNotBlank()) put("title", mv.title)
+                                    put("watched_at", mv.watchedAtIso)
+                                    put(
+                                        "ids",
+                                        buildJsonObject {
+                                            mv.simklId?.takeIf { it > 0L }?.let { put("simkl", it) }
+                                            mv.imdbId?.takeIf { it.isNotBlank() }?.let { put("imdb", it) }
+                                            mv.tmdbId?.takeIf { it > 0L }?.let { put("tmdb", it) }
+                                        },
+                                    )
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+            if (shows.isNotEmpty()) {
+                put(
+                    "shows",
+                    buildJsonArray {
+                        for (sh in shows) {
+                            add(
+                                buildJsonObject {
+                                    if (sh.title.isNotBlank()) put("title", sh.title)
+                                    put(
+                                        "ids",
+                                        buildJsonObject {
+                                            sh.simklId?.takeIf { it > 0L }?.let { put("simkl", it) }
+                                            sh.imdbId?.takeIf { it.isNotBlank() }?.let { put("imdb", it) }
+                                            sh.tmdbId?.takeIf { it > 0L }?.let { put("tmdb", it) }
+                                        },
+                                    )
+                                    if (sh.markWholeShow || sh.episodes.isEmpty()) {
+                                        put("watched_at", sh.watchedAtIso)
+                                    } else {
+                                        val bySeason = sh.episodes
+                                            .groupBy { it.season }
+                                            .entries
+                                            .sortedBy { it.key }
+                                        put(
+                                            "seasons",
+                                            buildJsonArray {
+                                                for ((seasonNum, eps) in bySeason) {
+                                                    add(
+                                                        buildJsonObject {
+                                                            put("number", seasonNum)
+                                                            put(
+                                                                "episodes",
+                                                                buildJsonArray {
+                                                                    for (ep in eps.sortedBy { it.episode }) {
+                                                                        add(
+                                                                            buildJsonObject {
+                                                                                put("number", ep.episode)
+                                                                                put("watched_at", ep.watchedAtIso)
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                },
+                                                            )
+                                                        },
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+        return json.encodeToString(JsonObject.serializer(), root)
+    }
+
+    suspend fun pushBatchWatchedHistory(
+        clientId: String,
+        accessToken: String,
+        movies: List<LocalWatchedMovieSync>,
+        shows: List<LocalWatchedShowSync>,
+    ): Boolean = withContext(Dispatchers.Default) {
+        if (movies.isEmpty() && shows.isEmpty()) return@withContext true
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext false
+
+        val movieChunks = movies.chunked(50)
+        val showChunks = shows.chunked(50)
+        for (chunk in movieChunks) {
+            val payload = buildBatchHistoryPayloadJson(movies = chunk, shows = emptyList())
+            val resp = executeHttp(
+                "POST",
+                "$API_BASE/sync/history",
+                "application/json",
+                payload,
+                clientId,
+                accessToken,
+            )
+            if (resp.ioError || resp.code !in 200..299) return@withContext false
+        }
+        for (chunk in showChunks) {
+            val payload = buildBatchHistoryPayloadJson(movies = emptyList(), shows = chunk)
+            val resp = executeHttp(
+                "POST",
+                "$API_BASE/sync/history",
+                "application/json",
+                payload,
+                clientId,
+                accessToken,
+            )
+            if (resp.ioError || resp.code !in 200..299) return@withContext false
+        }
+        true
+    }
 
     internal fun buildHistoryPayloadJson(candidate: SimklCandidate, watchedAtIso: String): String {
         val root = buildJsonObject {
@@ -1671,6 +1998,19 @@ class SimklClient(
                                         )
                                     },
                                 )
+                            },
+                        )
+                    },
+                )
+            } else if (candidate.isShow) {
+                put(
+                    "shows",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("ids", ids)
+                                if (candidate.rewatchId > 0L) put("rewatch_id", candidate.rewatchId)
+                                put("watched_at", watchedAtIso)
                             },
                         )
                     },
@@ -1745,8 +2085,9 @@ class SimklClient(
         if (settingsResp.ioError || settingsResp.code !in 200..299) return null
         return runCatching {
             val root = json.parseToJsonElement(settingsResp.body).jsonObject
-            root["account"]?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull
-                ?: root["user"]?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull
+            root["account"]?.jsonObject?.get("id")?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+                ?: root["user"]?.jsonObject?.get("id")?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+                ?: root["user"]?.jsonObject?.get("ids")?.jsonObject?.get("simkl")?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
         }.getOrNull()
     }
 
@@ -1985,11 +2326,24 @@ class SimklClient(
             val parsedAnime = parseAllStatusItems(body, "anime", "show", MediaType.SERIES, isAnime = true)
 
             val allEntries = parsedMovies + parsedShows + parsedAnime
-            val watched = allEntries.filter { it.status == "completed" }.map { it.item }
+            val watched = allEntries
+                .filter { it.status == "completed" }
+                .map { it.item }
+                .sortedWith(
+                    compareBy<MediaItem> { if (it.lastWatchedAt.isNullOrBlank()) 1 else 0 }
+                        .thenByDescending { it.lastWatchedAt.orEmpty() }
+                        .thenBy { it.title.lowercase() },
+                )
+                .distinctBy { "${it.type}:${it.canonicalKey()}" }
             val watchlist = allEntries
                 .filter { it.status == "plantowatch" || it.status == "hold" }
                 .map { it.item }
                 .distinctBy { "${it.type}:${it.canonicalKey()}" }
+                .sortedWith(
+                    compareBy<MediaItem> { if (it.addedToListAt.isNullOrBlank()) 1 else 0 }
+                        .thenByDescending { it.addedToListAt.orEmpty() }
+                        .thenBy { it.title.lowercase() },
+                )
             val watchingItems = allEntries.filter { it.status == "watching" }.map { it.item }
             val collection = allEntries.filter { it.status in setOf("watching", "completed", "hold") }.map { it.item }
             val epCount = allEntries.sumOf { it.watchedEpisodes }
@@ -2086,9 +2440,10 @@ class SimklClient(
         knownUserId: Long? = null,
     ): Pair<List<MediaItem>, List<MediaItem>> = withContext(Dispatchers.Default) {
         val userId = knownUserId ?: fetchUserId(clientId, accessToken) ?: return@withContext emptyList<MediaItem>() to emptyList()
+        val cidParam = urlEncode(sanitizeClientId(clientId))
         val listsResp = executeHttp(
             "GET",
-            "$API_BASE/lists/user/$userId?limit=50",
+            "$API_BASE/lists/user/$userId?limit=50&client_id=$cidParam&app-name=Andromeda&app-version=1.5",
             null,
             null,
             clientId,
@@ -2243,6 +2598,496 @@ class SimklClient(
         }
     }
 
+    internal data class ParsedCustomListPage(
+        val items: List<Pair<Int, MediaItem>>,
+        val name: String = "",
+        val description: String = "",
+        val coverUrl: String? = null,
+        val itemsCount: Int = 0,
+        val mediaTypeHint: String = "",
+        val authorName: String = "",
+        val updatedAt: String = "",
+        val totalPages: Int = 1,
+        val isPremiumBlocked: Boolean = false,
+    )
+
+    private fun resolveSimklImageUrl(raw: String?): String? {
+        val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            clean
+        } else {
+            "https://simkl.in/posters/${clean.removePrefix("/")}_m.jpg"
+        }
+    }
+
+    private fun JsonElement?.asSafeStringOrNull(): String? =
+        (this as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
+    private fun JsonElement?.asSafeLongOrNull(): Long? =
+        (this as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.trim()?.toLongOrNull() }
+
+    private fun JsonElement?.asSafeIntOrNull(): Int? =
+        (this as? JsonPrimitive)?.let { it.intOrNull ?: it.contentOrNull?.trim()?.toIntOrNull() }
+
+    /**
+     * Simkl's official `/lists/user/{userId}` and `/lists/{id}` return `description` as
+     * `{ "short": string|null, "full": string|null }`, while older/custom payloads may use a plain string.
+     */
+    private fun extractListDescription(el: JsonElement?): String = when (el) {
+        is JsonPrimitive -> el.asSafeStringOrNull().orEmpty()
+        is JsonObject -> el["short"].asSafeStringOrNull()
+            ?: el["full"].asSafeStringOrNull()
+            ?: ""
+        else -> ""
+    }
+
+    internal fun parseUserCustomListDescriptors(body: String): List<SimklCustomList> {
+        if (body.isBlank()) return emptyList()
+        return try {
+            val parsedEl = json.parseToJsonElement(body)
+            val arr = when (parsedEl) {
+                is JsonArray -> parsedEl
+                is JsonObject -> {
+                    if (parsedEl["error"] != null) return emptyList()
+                    (parsedEl["lists"] as? JsonArray) ?: (parsedEl["data"] as? JsonArray) ?: return emptyList()
+                }
+                else -> return emptyList()
+            }
+            arr.mapNotNull { el ->
+                runCatching {
+                    val obj = el as? JsonObject ?: return@runCatching null
+                    val listType = obj["type"].asSafeStringOrNull()?.lowercase().orEmpty()
+                    if (listType == "favorite" || listType == "favorites") return@runCatching null
+                    val id = obj["id"].asSafeLongOrNull()
+                        ?: (obj["ids"] as? JsonObject)?.get("simkl").asSafeLongOrNull()
+                        ?: return@runCatching null
+                    val role = obj["role"].asSafeStringOrNull()?.lowercase().orEmpty()
+                    val name = obj["name"].asSafeStringOrNull()
+                        ?: obj["title"].asSafeStringOrNull()
+                        ?: "Simkl List #$id"
+                    val description = extractListDescription(obj["description"])
+                    val countsObj = obj["counts"] as? JsonObject
+                    val itemsCount = countsObj?.get("items").asSafeIntOrNull()
+                        ?: obj["items_count"].asSafeIntOrNull()
+                        ?: obj["count"].asSafeIntOrNull()
+                        ?: 0
+                    val mediaTypeHint = obj["media_type"].asSafeStringOrNull().orEmpty()
+                    val datesObj = obj["dates"] as? JsonObject
+                    val updatedAt = obj["updated_at"].asSafeStringOrNull()
+                        ?: datesObj?.get("updated").asSafeStringOrNull()
+                        ?: ""
+                    val authorName = (obj["user"] as? JsonObject)?.get("name").asSafeStringOrNull()
+                        ?: obj["author"].asSafeStringOrNull()
+                        ?: ""
+                    val slug = obj["slug"].asSafeStringOrNull().orEmpty()
+                    val rawUrl = obj["url"].asSafeStringOrNull().orEmpty()
+                    val sourceUrl = when {
+                        rawUrl.startsWith("http") -> rawUrl
+                        slug.isNotBlank() -> "https://simkl.com/list/$id/$slug"
+                        else -> "https://simkl.com/list/$id"
+                    }
+                    val coverUrl = resolveSimklImageUrl(
+                        obj["poster"].asSafeStringOrNull()
+                            ?: obj["cover"].asSafeStringOrNull()
+                            ?: obj["image"].asSafeStringOrNull(),
+                    )
+                    val previewPosters = (obj["top_items"] as? JsonArray)
+                        ?.mapNotNull { topEl ->
+                            runCatching {
+                                val topObj = topEl as? JsonObject ?: return@runCatching null
+                                val inner = (topObj["movie"] as? JsonObject)
+                                    ?: (topObj["show"] as? JsonObject)
+                                    ?: (topObj["anime"] as? JsonObject)
+                                    ?: topObj
+                                resolveSimklImageUrl(inner["poster"].asSafeStringOrNull())
+                                    ?: (inner["ids"] as? JsonObject)
+                                        ?.get("imdb").asSafeStringOrNull()
+                                        ?.takeIf { it.startsWith("tt") }
+                                        ?.let { "https://images.metahub.space/poster/medium/$it/img" }
+                            }.getOrNull()
+                        }
+                        ?.distinct()
+                        ?.take(4)
+                        .orEmpty()
+                    SimklCustomList(
+                        id = id,
+                        name = name,
+                        description = description,
+                        sourceUrl = sourceUrl,
+                        coverUrl = coverUrl,
+                        previewPosters = previewPosters,
+                        itemsCount = itemsCount,
+                        isOwnedByUser = role.isBlank() || role == "owner",
+                        mediaTypeHint = mediaTypeHint,
+                        authorName = authorName,
+                        updatedAt = updatedAt,
+                    )
+                }.getOrNull()
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    internal fun parseCustomListPageJson(
+        body: String,
+        listId: Long,
+        fallbackName: String = "",
+        sourceUrl: String = "",
+        startOffset: Int = 0,
+    ): ParsedCustomListPage {
+        if (body.isBlank()) return ParsedCustomListPage(emptyList(), name = fallbackName)
+        return try {
+            val root = json.parseToJsonElement(body).jsonObject
+            val errStr = root["error"].asSafeStringOrNull()?.lowercase().orEmpty()
+            if (root["error"] != null || errStr.contains("premium_only")) {
+                return ParsedCustomListPage(
+                    items = emptyList(),
+                    name = fallbackName,
+                    isPremiumBlocked = true,
+                )
+            }
+            val meta = (root["list"] as? JsonObject) ?: root
+            val name = meta["name"].asSafeStringOrNull()
+                ?: meta["title"].asSafeStringOrNull()
+                ?: fallbackName.ifBlank { "Simkl List #$listId" }
+            val description = extractListDescription(meta["description"])
+            val coverUrl = resolveSimklImageUrl(
+                meta["poster"].asSafeStringOrNull()
+                    ?: meta["cover"].asSafeStringOrNull()
+                    ?: meta["image"].asSafeStringOrNull(),
+            )
+            val mediaTypeHint = meta["media_type"].asSafeStringOrNull().orEmpty()
+            val authorName = (meta["user"] as? JsonObject)?.get("name").asSafeStringOrNull()
+                ?: (root["user"] as? JsonObject)?.get("name").asSafeStringOrNull()
+                ?: meta["author"].asSafeStringOrNull()
+                ?: ""
+            val metaDates = meta["dates"] as? JsonObject
+            val updatedAt = meta["updated_at"].asSafeStringOrNull()
+                ?: metaDates?.get("updated").asSafeStringOrNull()
+                ?: ""
+            val defaultType = when {
+                mediaTypeHint.startsWith("movie", ignoreCase = true) -> MediaType.MOVIE
+                else -> MediaType.SERIES
+            }
+            val defaultIsAnime = mediaTypeHint.equals("anime", ignoreCase = true)
+            val pagination = root["pagination"] as? JsonObject
+            val totalPages = pagination?.get("total_pages").asSafeIntOrNull()
+                ?: pagination?.get("pages_count").asSafeIntOrNull()
+                ?: 1
+            val arr = (root["items"] as? JsonArray) ?: (meta["items"] as? JsonArray)
+            val parsedItems = ArrayList<Pair<Int, MediaItem>>(arr?.size ?: 0)
+            arr?.forEachIndexed { idx, el ->
+                runCatching {
+                    val obj = el as? JsonObject ?: return@runCatching
+                    val nestedMovie = obj["movie"] as? JsonObject
+                    val nestedShow = obj["show"] as? JsonObject
+                    val nestedAnime = obj["anime"] as? JsonObject
+                    val mediaObj = nestedMovie ?: nestedShow ?: nestedAnime ?: obj
+                    val rawType = (obj["type"] ?: mediaObj["type"]).asSafeStringOrNull()?.lowercase().orEmpty()
+                    val itemMediaType = when {
+                        nestedMovie != null || rawType == "movie" || rawType == "movies" -> MediaType.MOVIE
+                        nestedShow != null || nestedAnime != null || rawType == "tv" || rawType == "show" || rawType == "shows" || rawType == "anime" -> MediaType.SERIES
+                        else -> defaultType
+                    }
+                    val itemIsAnime = defaultIsAnime || nestedAnime != null || rawType == "anime"
+                    val position = obj["user_position"].asSafeIntOrNull()
+                        ?: obj["position"].asSafeIntOrNull()
+                        ?: (startOffset + idx + 1)
+                    val item = parseSimklMediaObj(mediaObj, itemMediaType, itemIsAnime) ?: return@runCatching
+                    parsedItems.add(position to item.copy(playlistRank = position))
+                }
+            }
+            val countsObj = meta["counts"] as? JsonObject
+            val itemsCount = countsObj?.get("items").asSafeIntOrNull()
+                ?: meta["items_count"].asSafeIntOrNull()
+                ?: pagination?.get("total_items").asSafeIntOrNull()
+                ?: pagination?.get("total").asSafeIntOrNull()
+                ?: parsedItems.size
+            ParsedCustomListPage(
+                items = parsedItems,
+                name = name,
+                description = description,
+                coverUrl = coverUrl,
+                itemsCount = itemsCount,
+                mediaTypeHint = mediaTypeHint,
+                authorName = authorName,
+                updatedAt = updatedAt,
+                totalPages = totalPages,
+                isPremiumBlocked = false,
+            )
+        } catch (_: Throwable) {
+            ParsedCustomListPage(emptyList(), name = fallbackName)
+        }
+    }
+
+    suspend fun fetchUserCustomLists(
+        clientId: String,
+        accessToken: String,
+        knownUserId: Long? = null,
+    ): List<SimklCustomList> = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext emptyList()
+        val userId = knownUserId ?: fetchUserId(clientId, accessToken) ?: return@withContext emptyList()
+        val cidParam = urlEncode(sanitizeClientId(clientId))
+        val appParams = "client_id=$cidParam&app-name=Andromeda&app-version=1.5"
+        val descriptorMap = LinkedHashMap<Long, SimklCustomList>()
+        var page = 1
+        var totalPages = 1
+        while (page <= totalPages && page <= 3) {
+            // Pull owned, followed/saved, and collaborative lists on the user's Simkl account
+            var listsResp = executeHttp(
+                "GET",
+                "$API_BASE/lists/user/$userId?limit=50&page=$page&followed=true&collaborants=true&$appParams",
+                null,
+                null,
+                clientId,
+                accessToken,
+            )
+            if (listsResp.ioError || listsResp.code !in 200..299) {
+                listsResp = executeHttp(
+                    "GET",
+                    "$API_BASE/lists/user/$userId?limit=50&page=$page&$appParams",
+                    null,
+                    null,
+                    clientId,
+                    accessToken,
+                )
+            }
+            if (listsResp.ioError || listsResp.code !in 200..299) break
+            var pageDescs = parseUserCustomListDescriptors(listsResp.body)
+            if (pageDescs.isEmpty() && page == 1) {
+                val fallbackResp = executeHttp(
+                    "GET",
+                    "$API_BASE/lists/user/$userId?limit=50&$appParams",
+                    null,
+                    null,
+                    clientId,
+                    accessToken,
+                )
+                if (!fallbackResp.ioError && fallbackResp.code in 200..299) {
+                    pageDescs = parseUserCustomListDescriptors(fallbackResp.body)
+                }
+            }
+            pageDescs.forEach { d -> descriptorMap.putIfAbsent(d.id, d) }
+            val nextTotal = runCatching {
+                val root = json.parseToJsonElement(listsResp.body) as? JsonObject
+                val pag = root?.get("pagination") as? JsonObject
+                pag?.get("total_pages").asSafeIntOrNull()
+                    ?: pag?.get("pages_count").asSafeIntOrNull()
+                    ?: 1
+            }.getOrDefault(1)
+            totalPages = nextTotal.coerceAtLeast(1)
+            if (pageDescs.isEmpty()) break
+            page++
+        }
+        val descriptors = descriptorMap.values.toList()
+        if (descriptors.isEmpty()) return@withContext emptyList()
+        val sem = Semaphore(4)
+        coroutineScope {
+            descriptors.map { desc ->
+                async {
+                    sem.withPermit {
+                        val res = fetchCustomListById(
+                            listId = desc.id,
+                            sourceUrl = desc.sourceUrl,
+                            clientId = clientId,
+                            accessToken = accessToken,
+                            fallbackName = desc.name,
+                            isOwnedByUser = desc.isOwnedByUser,
+                            isManuallyAdded = false,
+                        )
+                        val loaded = res.list
+                        if (loaded != null && loaded.items.isNotEmpty()) {
+                            loaded.copy(
+                                description = loaded.description.ifBlank { desc.description },
+                                coverUrl = loaded.coverUrl ?: desc.coverUrl,
+                                previewPosters = loaded.previewPosters.ifEmpty { desc.previewPosters },
+                                itemsCount = maxOf(loaded.itemsCount, desc.itemsCount, loaded.items.size),
+                                mediaTypeHint = loaded.mediaTypeHint.ifBlank { desc.mediaTypeHint },
+                                authorName = loaded.authorName.ifBlank { desc.authorName },
+                                updatedAt = loaded.updatedAt.ifBlank { desc.updatedAt },
+                                isOwnedByUser = desc.isOwnedByUser,
+                            )
+                        } else {
+                            // Keep full descriptor metadata even when /lists/{id} requires PRO/VIP
+                            desc
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    suspend fun fetchCustomListById(
+        listId: Long,
+        sourceUrl: String = "",
+        clientId: String,
+        accessToken: String,
+        fallbackName: String = "",
+        isOwnedByUser: Boolean = false,
+        isManuallyAdded: Boolean = false,
+    ): SimklListFetchResult = withContext(Dispatchers.Default) {
+        val normalizedUrl = sourceUrl.trim().ifBlank { "https://simkl.com/list/$listId" }
+        var premiumBlocked = false
+        var authIssue = false
+        var lastError = ""
+        val all = ArrayList<Pair<Int, MediaItem>>()
+        var metaName = fallbackName
+        var metaDesc = ""
+        var metaCover: String? = null
+        var metaCount = 0
+        var metaMediaHint = ""
+        var metaAuthor = ""
+        var metaUpdated = ""
+
+        if (clientId.isNotBlank() && accessToken.isNotBlank()) {
+            val cidParam = urlEncode(sanitizeClientId(clientId))
+            var page = 1
+            var totalPages = 1
+            while (page <= totalPages && page <= 5) {
+                val resp = executeHttp(
+                    "GET",
+                    "$API_BASE/lists/$listId?page=$page&limit=50&client_id=$cidParam&app-name=Andromeda&app-version=1.5",
+                    null,
+                    null,
+                    clientId,
+                    accessToken,
+                )
+                if (resp.ioError) {
+                    lastError = resp.errMsg.ifBlank { "Network error contacting Simkl" }
+                    break
+                }
+                if (resp.code == 401 || resp.code == 403) {
+                    authIssue = true
+                    lastError = "Simkl requires an Auth V2 / Pro account to read this list API (HTTP ${resp.code})."
+                    break
+                }
+                if (resp.code !in 200..299) {
+                    lastError = "Simkl returned HTTP ${resp.code} for list #$listId."
+                    break
+                }
+                val parsed = parseCustomListPageJson(
+                    body = resp.body,
+                    listId = listId,
+                    fallbackName = metaName,
+                    sourceUrl = normalizedUrl,
+                    startOffset = all.size,
+                )
+                if (parsed.isPremiumBlocked) {
+                    premiumBlocked = true
+                    lastError = "Simkl requires a Pro/VIP token to read custom list items via the API."
+                    break
+                }
+                if (page == 1) {
+                    metaName = parsed.name.ifBlank { metaName }
+                    metaDesc = parsed.description
+                    metaCover = parsed.coverUrl
+                    metaCount = parsed.itemsCount
+                    metaMediaHint = parsed.mediaTypeHint
+                    metaAuthor = parsed.authorName
+                    metaUpdated = parsed.updatedAt
+                }
+                all.addAll(parsed.items)
+                totalPages = parsed.totalPages.coerceAtLeast(1)
+                page++
+            }
+        } else {
+            authIssue = true
+            lastError = "Connect Simkl in Settings → Library to fetch Simkl list items."
+        }
+
+        val items = all
+            .sortedBy { it.first }
+            .map { it.second }
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            .mapIndexed { idx, item -> item.copy(playlistRank = idx + 1) }
+
+        if (items.isNotEmpty() || (!premiumBlocked && !authIssue && lastError.isBlank())) {
+            val previews = items.mapNotNull { it.posterUrl?.takeIf { u -> u.isNotBlank() } }.distinct().take(4)
+            return@withContext SimklListFetchResult(
+                list = SimklCustomList(
+                    id = listId,
+                    name = metaName.ifBlank { "Simkl List #$listId" },
+                    description = metaDesc,
+                    sourceUrl = normalizedUrl,
+                    coverUrl = metaCover,
+                    previewPosters = previews,
+                    itemsCount = maxOf(metaCount, items.size),
+                    items = items,
+                    isOwnedByUser = isOwnedByUser,
+                    isManuallyAdded = isManuallyAdded,
+                    mediaTypeHint = metaMediaHint,
+                    authorName = metaAuthor,
+                    updatedAt = metaUpdated,
+                ),
+            )
+        }
+
+        // Lightweight public HTML fallback when API requires Auth V2 / Pro or user isn't connected.
+        val htmlFallback = if (normalizedUrl.startsWith("https://simkl.com/") || normalizedUrl.startsWith("http://simkl.com/")) {
+            runCatching { fetchPublicSimklListHtmlMetadata(listId, normalizedUrl, fallbackName, isManuallyAdded) }.getOrNull()
+        } else {
+            null
+        }
+        if (htmlFallback != null) {
+            return@withContext SimklListFetchResult(list = htmlFallback)
+        }
+
+        SimklListFetchResult(
+            list = null,
+            errorMessage = lastError.ifBlank { "Could not load Simkl list #$listId." },
+            requiresAuthOrPro = premiumBlocked || authIssue,
+        )
+    }
+
+    private suspend fun fetchPublicSimklListHtmlMetadata(
+        listId: Long,
+        url: String,
+        fallbackName: String,
+        isManuallyAdded: Boolean,
+    ): SimklCustomList? {
+        val resp = http.get(url) {
+            header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+            header("Accept", "text/html,application/xhtml+xml")
+        }
+        if (resp.status.value !in 200..299) return null
+        val html = resp.bodyAsText()
+        if (html.isBlank()) return null
+        val ogTitle = Regex("""<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)
+            ?.replace("&amp;", "&")?.replace("&#039;", "'")?.replace("&quot;", "\"")
+            ?.trim()
+        val tagTitle = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)
+            ?.substringBefore(" - Simkl")
+            ?.substringBefore(" | Simkl")
+            ?.replace("&amp;", "&")?.replace("&#039;", "'")?.replace("&quot;", "\"")
+            ?.trim()
+        val ogImage = Regex("""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.startsWith("http") }
+        val posterMatches = Regex("""https://simkl\.in/posters/[A-Za-z0-9/_-]+_m\.jpg""", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .map { it.value }
+            .distinct()
+            .take(4)
+            .toList()
+        val resolvedName = ogTitle?.takeIf { it.isNotBlank() && !it.equals("SIMKL", ignoreCase = true) }
+            ?: tagTitle?.takeIf { it.isNotBlank() && !it.equals("SIMKL", ignoreCase = true) }
+            ?: fallbackName.ifBlank { return null }
+        if (ogImage == null && posterMatches.isEmpty()) return null
+        return SimklCustomList(
+            id = listId,
+            name = resolvedName,
+            sourceUrl = url,
+            coverUrl = ogImage,
+            previewPosters = posterMatches,
+            itemsCount = 0,
+            items = emptyList(),
+            isOwnedByUser = false,
+            isManuallyAdded = isManuallyAdded,
+        )
+    }
+
     private data class SimklStatusEntry(
         val status: String,
         val userRating: Int,
@@ -2281,6 +3126,11 @@ class SimklClient(
                     ?: (entry["movie"] as? JsonObject)
                     ?: (entry["show"] as? JsonObject)
                     ?: return@mapNotNull null
+                val rawLastWatchedAt = entry["last_watched_at"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                    ?: if (mediaType == MediaType.SERIES) findMaxEpisodeWatchedAt(entry["seasons"] as? JsonArray) else null
+                val rawAddedToListAt = entry["added_to_watchlist_at"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                    ?: entry["added_at"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                    ?: rawLastWatchedAt
                 val baseItem = parseSimklMediaObj(media, mediaType, isAnime) ?: return@mapNotNull null
                 val releasedIso = (media["released"]?.jsonPrimitive?.contentOrNull
                     ?: media["release_date"]?.jsonPrimitive?.contentOrNull
@@ -2302,6 +3152,8 @@ class SimklClient(
                     isUnreleased = isUnreleased,
                     isNewSeason = false,
                     rating = if (isUnreleased) null else baseItem.rating,
+                    lastWatchedAt = rawLastWatchedAt,
+                    addedToListAt = rawAddedToListAt,
                 )
                 val tracked = SimklTrackedItem(
                     listStatus = status,
@@ -2996,57 +3848,110 @@ class SimklClient(
         library: SimklLibraryBundle,
         watchedIndex: WatchedIndex = WatchedIndex.EMPTY,
         shuffleNonce: Int = 0,
+        recentlyShownKeys: Set<String> = emptySet(),
     ): SimklRecommendations = withContext(Dispatchers.Default) {
         if (clientId.isBlank() || accessToken.isBlank()) return@withContext SimklRecommendations()
-        val bucket12h = (currentTimeMillis() / (12L * 60L * 60L * 1000L)).toInt()
-        val seedOffset = kotlin.math.abs((bucket12h * 17) xor (shuffleNonce * 31))
+        // Rotate hourly (not every 12h) and seed-shuffle across the full user history pool.
+        val bucket1h = currentTimeMillis() / (60L * 60L * 1000L)
+        val rng = kotlin.random.Random((bucket1h * 37L) xor (shuffleNonce * 997L))
 
         val effectiveWatched = buildDefensiveWatchedIndex(watchedIndex, library, watchingShows)
 
-        val movieSeeds = (library.favoriteMovies + library.watched.filter { it.type == MediaType.MOVIE })
-            .distinctBy { it.canonicalKey() }
-        val showSeeds = (library.favoriteShows + watchingShows.map { it.toMediaItem() } + library.watched.filter { it.type == MediaType.SERIES })
-            .distinctBy { it.canonicalKey() }
+        val movieSeeds = run {
+            val prioritized = (library.favoriteMovies + library.watched.filter { it.type == MediaType.MOVIE })
+                .distinctBy { it.canonicalKey() }
+            val topRecent = prioritized.take(10).shuffled(rng)
+            val broader = prioritized.drop(10).take(20).shuffled(rng)
+            (topRecent.take(3) + broader.take(3) + topRecent.drop(3)).distinctBy { it.canonicalKey() }
+        }
+        val showSeeds = run {
+            val prioritized = (library.favoriteShows + watchingShows.map { it.toMediaItem() } + library.watched.filter { it.type == MediaType.SERIES })
+                .distinctBy { it.canonicalKey() }
+            val topRecent = prioritized.take(10).shuffled(rng)
+            val broader = prioritized.drop(10).take(20).shuffled(rng)
+            (topRecent.take(3) + broader.take(3) + topRecent.drop(3)).distinctBy { it.canonicalKey() }
+        }
 
-        // Over-sample from up to 6 movie seeds and 6 show seeds so filtering watched titles keeps the row full
-        val chosenMovies = rotateSublist(movieSeeds, seedOffset, 6)
-        val chosenShows = rotateSublist(showSeeds, seedOffset + 1, 6)
+        // Over-sample from up to 6 weighted movie seeds and 6 weighted show seeds
+        val chosenMovies = movieSeeds.take(6)
+        val chosenShows = showSeeds.take(6)
 
-        val (rawRecMovies, rawRecShows) = coroutineScope {
+        val (rawMovieBatches, rawShowBatches) = coroutineScope {
             val movDefs = chosenMovies.map { seed ->
                 async { fetchSimklRelated(clientId, accessToken, seed, isShow = false) }
             }
             val showDefs = chosenShows.map { seed ->
                 async { fetchSimklRelated(clientId, accessToken, seed, isShow = true) }
             }
-            val mList = movDefs.map { it.await() }.flatten().distinctBy { it.canonicalKey() }
-            val sList = showDefs.map { it.await() }.flatten().distinctBy { it.canonicalKey() }
-            mList to sList
+            val mLists = movDefs.map { it.await() }
+            val sLists = showDefs.map { it.await() }
+            mLists to sLists
         }
 
         val todayIso = localDateIsoToday()
-        fun filterRecommendationPool(raw: List<MediaItem>): List<MediaItem> {
+        fun rankByConsensusAndQuality(
+            batches: List<List<MediaItem>>,
+            limit: Int = 24,
+        ): List<MediaItem> {
+            val counts = LinkedHashMap<String, Int>()
+            val firstRank = LinkedHashMap<String, Int>()
+            val byKey = LinkedHashMap<String, MediaItem>()
+            for (batch in batches) {
+                val filtered = filterOutWatched(batch, effectiveWatched)
+                    .filterNot { it.isHiddenCatalogPlaceholder() || it.isFutureUnreleased(todayIso) }
+                val withLandscape = filtered.filter { !it.backdropUrl.isNullOrBlank() }
+                val usable = if (withLandscape.size >= 4) withLandscape else filtered
+                usable.forEachIndexed { idx, item ->
+                    val k = item.canonicalKey()
+                    counts[k] = (counts[k] ?: 0) + 1
+                    firstRank.putIfAbsent(k, idx)
+                    byKey.putIfAbsent(k, item)
+                }
+            }
+            val ranked = byKey.values.sortedWith(
+                compareByDescending<MediaItem> { counts[it.canonicalKey()] ?: 0 }
+                    .thenByDescending { (it.rating ?: 0.0) >= 6.3 }
+                    .thenBy { firstRank[it.canonicalKey()] ?: Int.MAX_VALUE }
+                    .thenByDescending { it.rating ?: 0.0 },
+            )
+            val strong = ranked.filter { (it.rating ?: 7.0) >= 6.3 }
+            val pool = if (strong.size >= 8) strong else ranked
+            // Tiered soft rotation: keep top-consensus picks at the front with gentle reordering
+            val unseen = pool.filterNot { "${it.type}:${it.canonicalKey()}" in recentlyShownKeys }
+            val seen = pool.filter { "${it.type}:${it.canonicalKey()}" in recentlyShownKeys }
+            val tier1 = unseen.take(8).shuffled(rng)
+            val tier2 = unseen.drop(8).take(16).shuffled(rng)
+            val tier3 = unseen.drop(24)
+            return (tier1 + tier2 + tier3 + seen.shuffled(rng))
+                .distinctBy { it.canonicalKey() }
+                .take(limit)
+        }
+
+        fun filterTrendingFallback(raw: List<MediaItem>): List<MediaItem> {
             val released = filterOutWatched(raw, effectiveWatched)
                 .filterNot { it.isHiddenCatalogPlaceholder() || it.isFutureUnreleased(todayIso) }
             val withLandscape = released.filter { !it.backdropUrl.isNullOrBlank() }
-            return if (withLandscape.size >= 6) withLandscape else released
+            val base = if (withLandscape.size >= 6) withLandscape else released
+            return base.filter { (it.rating ?: 7.0) >= 6.6 }.ifEmpty { base }
         }
 
-        val unwatchedMovies = filterRecommendationPool(rawRecMovies)
-        val unwatchedShows = filterRecommendationPool(rawRecShows)
+        val rankedMovies = rankByConsensusAndQuality(rawMovieBatches, 24)
+        val rankedShows = rankByConsensusAndQuality(rawShowBatches, 24)
 
-        // Supplement with Simkl trending (also strictly filtered against watched/unreleased/hidden titles) if under 20 candidates
-        val finalMovies = if (unwatchedMovies.size >= 20) {
-            rotateSublist(unwatchedMovies, seedOffset, 24)
+        // Only backfill with Simkl trending when fewer than 10 personalized matches exist (capped so trending never dominates)
+        val finalMovies = if (rankedMovies.size >= 10) {
+            rankedMovies
         } else {
-            val trendingM = filterRecommendationPool(fetchSimklTrending(clientId, isShow = false))
-            (unwatchedMovies + trendingM).distinctBy { it.canonicalKey() }.take(24)
+            val trendingM = filterTrendingFallback(fetchSimklTrending(clientId, isShow = false))
+                .take((16 - rankedMovies.size).coerceIn(0, 6))
+            (rankedMovies + trendingM).distinctBy { it.canonicalKey() }.take(24)
         }
-        val finalShows = if (unwatchedShows.size >= 20) {
-            rotateSublist(unwatchedShows, seedOffset + 3, 24)
+        val finalShows = if (rankedShows.size >= 10) {
+            rankedShows
         } else {
-            val trendingS = filterRecommendationPool(fetchSimklTrending(clientId, isShow = true))
-            (unwatchedShows + trendingS).distinctBy { it.canonicalKey() }.take(24)
+            val trendingS = filterTrendingFallback(fetchSimklTrending(clientId, isShow = true))
+                .take((16 - rankedShows.size).coerceIn(0, 6))
+            (rankedShows + trendingS).distinctBy { it.canonicalKey() }.take(24)
         }
 
         SimklRecommendations(movies = finalMovies, shows = finalShows)
@@ -3113,6 +4018,136 @@ class SimklClient(
         } catch (_: Throwable) {
             emptyList()
         }
+    }
+
+    /**
+     * Fetches fallback portrait URLs from Simkl for cast/director members whose TMDB
+     * `profile_path` was null. Results (and confirmed misses as `""`) are cached in memory
+     * per TMDB person ID so repeat visits never re-hit the API. Fails silently on errors.
+     */
+    suspend fun fetchFallbackCastPortraits(
+        mediaType: MediaType,
+        imdbId: String?,
+        tmdbId: String?,
+        title: String,
+        missingMembers: List<dev.couchplay.shared.model.CastMember>,
+        clientId: String,
+        accessToken: String? = null,
+    ): Map<Int, String> = withContext(Dispatchers.Default) {
+        if (missingMembers.isEmpty() || clientId.isBlank()) return@withContext emptyMap()
+        val resolved = LinkedHashMap<Int, String>()
+        val toLookup = ArrayList<dev.couchplay.shared.model.CastMember>()
+        personPortraitCacheMutex.withLock {
+            for (member in missingMembers) {
+                if (member.id <= 0 || member.name.isBlank()) continue
+                val cached = personPortraitCache[member.id]
+                if (cached != null) {
+                    if (cached.isNotBlank()) resolved[member.id] = cached
+                } else {
+                    toLookup.add(member)
+                }
+            }
+        }
+        if (toLookup.isEmpty()) return@withContext resolved
+
+        val segment = if (mediaType == MediaType.SERIES) "tv" else "movies"
+        val cleanImdb = imdbId?.trim()?.takeIf { it.startsWith("tt") }
+        val cleanTmdb = tmdbId?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotBlank() }
+
+        val titlePortraitMap = LinkedHashMap<String, String>()
+        val idParam = cleanImdb ?: run {
+            if (cleanTmdb != null) {
+                val searchResp = executeHttp(
+                    "GET",
+                    "$API_BASE/search/id?tmdb=$cleanTmdb&client_id=${urlEncode(clientId)}",
+                    null,
+                    null,
+                    clientId,
+                    accessToken,
+                )
+                if (!searchResp.ioError && searchResp.code in 200..299) {
+                    runCatching {
+                        val arr = json.parseToJsonElement(searchResp.body).jsonArray
+                        val first = arr.firstOrNull()?.jsonObject
+                        val node = first?.get("movie")?.jsonObject ?: first?.get("show")?.jsonObject ?: first
+                        node?.get("ids")?.jsonObject?.get("simkl")?.jsonPrimitive?.contentOrNull
+                            ?.takeIf { it.all(Char::isDigit) && it.isNotBlank() }
+                    }.getOrNull()
+                } else null
+            } else null
+        }
+
+        if (idParam != null) {
+            val resp = executeHttp(
+                "GET",
+                "$API_BASE/$segment/$idParam?extended=full",
+                null,
+                null,
+                clientId,
+                accessToken,
+            )
+            if (!resp.ioError && resp.code in 200..299) {
+                titlePortraitMap.putAll(parseSimklCastPortraitMap(resp.body))
+            }
+        }
+
+        val stillMissing = ArrayList<dev.couchplay.shared.model.CastMember>()
+        for (member in toLookup) {
+            val matched = titlePortraitMap[normalizeTitle(member.name)]
+            if (!matched.isNullOrBlank()) {
+                resolved[member.id] = matched
+            } else {
+                stillMissing.add(member)
+            }
+        }
+
+        // Targeted fallback for directors / top cast members not in title cast payload (capped at 4 requests)
+        val personSearchTargets = stillMissing
+            .sortedByDescending { it.isDirectorOrCreator }
+            .take(4)
+        val personHits = coroutineScope {
+            personSearchTargets.map { member ->
+                async {
+                    val q = urlEncode(member.name.trim())
+                    val resp = executeHttp(
+                        "GET",
+                        "$API_BASE/search/person?q=$q&limit=3&client_id=${urlEncode(clientId)}",
+                        null,
+                        null,
+                        clientId,
+                        accessToken,
+                    )
+                    if (!resp.ioError && resp.code in 200..299) {
+                        val map = parseSimklCastPortraitMap(resp.body)
+                        val url = map[normalizeTitle(member.name)]
+                        member.id to url
+                    } else {
+                        member.id to null
+                    }
+                }
+            }.awaitAll()
+        }
+
+        val newlyCached = HashMap<Int, String>()
+        for (member in toLookup) {
+            resolved[member.id]?.let { newlyCached[member.id] = it }
+        }
+        for ((pid, url) in personHits) {
+            if (!url.isNullOrBlank()) {
+                resolved[pid] = url
+                newlyCached[pid] = url
+            } else if (pid !in newlyCached) {
+                newlyCached[pid] = ""
+            }
+        }
+        // Cache remaining misses from title lookup so we don't re-hit Simkl on repeat opens
+        for (member in stillMissing) {
+            if (member.id !in newlyCached) newlyCached[member.id] = ""
+        }
+        personPortraitCacheMutex.withLock {
+            personPortraitCache.putAll(newlyCached)
+        }
+        resolved
     }
 
     private suspend fun fetchSimklTrending(clientId: String, isShow: Boolean): List<MediaItem> {
@@ -3242,6 +4277,49 @@ class SimklClient(
 
         fun sanitizeClientId(raw: String): String =
             raw.filterNot { it.isWhitespace() || it.isISOControl() || it == '\u200B' || it == '\uFEFF' }
+
+        fun parseSimklListInput(raw: String): Pair<Long, String>? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.all(Char::isDigit)) {
+                val id = trimmed.toLongOrNull()?.takeIf { it > 0L } ?: return null
+                return id to "https://simkl.com/list/$id"
+            }
+            val cleanUrl = trimmed.substringBefore("?").substringBefore("#").trimEnd('/')
+            val userListMatch = Regex("""(?i)simkl\.com/[^/]+/list/(\d+)(?:/.*)?$""").find(cleanUrl)
+            if (userListMatch != null) {
+                val id = userListMatch.groupValues[1].toLongOrNull()?.takeIf { it > 0L } ?: return null
+                val normalized = if (cleanUrl.startsWith("http")) cleanUrl else "https://$cleanUrl"
+                return id to normalized
+            }
+            val apiListMatch = Regex("""(?i)api\.simkl\.com/lists/(\d+)$""").find(cleanUrl)
+            if (apiListMatch != null) {
+                val id = apiListMatch.groupValues[1].toLongOrNull()?.takeIf { it > 0L } ?: return null
+                return id to "https://simkl.com/list/$id"
+            }
+            val shortListMatch = Regex("""(?i)simkl\.com/lists?/(\d+)(?:/.*)?$""").find(cleanUrl)
+            if (shortListMatch != null) {
+                val id = shortListMatch.groupValues[1].toLongOrNull()?.takeIf { it > 0L } ?: return null
+                val normalized = if (cleanUrl.startsWith("http")) cleanUrl else "https://$cleanUrl"
+                return id to normalized
+            }
+            return null
+        }
+
+        private fun findMaxEpisodeWatchedAt(seasons: JsonArray?): String? {
+            if (seasons == null) return null
+            var latest: String? = null
+            for (sEl in seasons) {
+                val sObj = sEl as? JsonObject ?: continue
+                val eps = sObj["episodes"] as? JsonArray ?: continue
+                for (eEl in eps) {
+                    val eObj = eEl as? JsonObject ?: continue
+                    val ts = eObj["watched_at"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() } ?: continue
+                    if (latest == null || ts > latest) latest = ts
+                }
+            }
+            return latest
+        }
         private const val UPCOMING_CACHE_TTL_MS = 18L * 60L * 60L * 1000L
         private val PAT_SE = Regex("(?i)S(\\d{1,2})E(\\d{1,3})")
         private val PAT_ISO_DATE = Regex("^\\d{4}-\\d{2}-\\d{2}$")
@@ -3272,6 +4350,68 @@ class SimklClient(
                     .thenBy { it.year ?: Int.MAX_VALUE }
                     .thenBy { it.title.lowercase() },
             )
+        }
+
+        internal fun normalizeSimklPortraitUrl(raw: String?): String? {
+            val clean = raw?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: return null
+            return when {
+                clean.startsWith("https://") || clean.startsWith("http://") -> clean
+                clean.startsWith("//") -> "https:$clean"
+                clean.startsWith("/avatars/") || clean.startsWith("/posters/") || clean.startsWith("/people/") ->
+                    "https://simkl.in$clean"
+                clean.startsWith("/") && (clean.endsWith(".jpg", true) || clean.endsWith(".png", true) || clean.endsWith(".webp", true)) ->
+                    "https://image.tmdb.org/t/p/w185$clean"
+                else -> "https://simkl.in/avatars/${clean.removePrefix("/")}_512.jpg"
+            }
+        }
+
+        private val portraitJson = Json { ignoreUnknownKeys = true }
+
+        /**
+         * Extracts normalized-name -> full portrait URL mappings from Simkl movie/show extended
+         * JSON payloads or `/search/person` responses.
+         */
+        internal fun parseSimklCastPortraitMap(body: String): Map<String, String> {
+            val out = LinkedHashMap<String, String>()
+            val root = runCatching { portraitJson.parseToJsonElement(body) }.getOrNull()
+                ?: return out
+
+            fun inspectPersonObject(obj: JsonObject) {
+                val nested = (obj["person"] as? JsonObject) ?: obj
+                val name = nested["name"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: obj["name"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: return
+                val norm = normalizeTitle(name)
+                if (norm.isBlank() || norm in out) return
+                val rawImg = listOf("image", "photo", "avatar", "portrait", "thumb", "picture", "profile_path", "poster")
+                    .firstNotNullOfOrNull { key ->
+                        nested[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: obj[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    }
+                val url = normalizeSimklPortraitUrl(rawImg)
+                if (!url.isNullOrBlank()) out[norm] = url
+            }
+
+            fun walk(el: JsonElement, depth: Int) {
+                if (depth > 4) return
+                when (el) {
+                    is JsonArray -> el.forEach { child ->
+                        if (child is JsonObject) {
+                            inspectPersonObject(child)
+                            walk(child, depth + 1)
+                        }
+                    }
+                    is JsonObject -> {
+                        listOf("cast", "actors", "directors", "crew", "people", "results").forEach { key ->
+                            el[key]?.let { walk(it, depth + 1) }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            walk(root, 0)
+            return out
         }
 
         fun normalizeTitle(s: String?): String =

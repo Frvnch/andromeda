@@ -994,7 +994,11 @@ private fun HomeHeroShowcase(
                                 .background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(2.dp)),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            Box(Modifier.fillMaxWidth(fraction).height(if (highlighted) 5.dp else 3.dp).background(Color.White, RoundedCornerShape(2.dp)))
+                            Box(
+                                Modifier.fillMaxWidth(fraction)
+                                    .height(if (highlighted) 5.dp else 3.dp)
+                                    .background(dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.primary, RoundedCornerShape(2.dp)),
+                            )
                         }
                     }
                 }
@@ -1413,23 +1417,11 @@ fun InlineHeroMetadata(
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         }
         if (!availableLanguagesBadge.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(0x28FFFFFF))
-                    .border(0.75.dp, Color(0x40FFFFFF), RoundedCornerShape(5.dp))
-                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (hasVfq && availableLanguagesBadge.contains("FR")) "$availableLanguagesBadge · VFQ" else availableLanguagesBadge,
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.4.sp,
-                    lineHeight = 12.sp,
-                )
-            }
+            Text(
+                text = if (hasVfq && availableLanguagesBadge.contains("FR")) "$availableLanguagesBadge · VFQ" else availableLanguagesBadge,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+            )
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         }
         Text(

@@ -91,6 +91,21 @@ data class AppNotificationItem(
 )
 
 @Serializable
+data class SavedAccentSwatchOverride(
+    val slotIndex: Int,
+    val name: String,
+    val hex: String,
+)
+
+@Serializable
+data class SavedSimklListRef(
+    val listId: Long,
+    val sourceUrl: String = "",
+    val title: String = "",
+    val addedAtMs: Long = currentTimeMillis(),
+)
+
+@Serializable
 data class UserPreferences(
     val contentLanguage: String = "en", // "en" | "fr"
     val uiLanguage: String = "en",      // "en" | "fr"
@@ -101,6 +116,8 @@ data class UserPreferences(
     val homeRowOrder: List<String> = DEFAULT_HOME_ROW_ORDER,
     val hiddenHomeRowIds: Set<String> = emptySet(),
     val customHomeRows: List<CustomHomeRow> = emptyList(),
+    val addedSimklLists: List<SavedSimklListRef> = emptyList(),
+    val hiddenSimklListIds: Set<Long> = emptySet(),
     val notificationPreferences: NotificationPreferences = NotificationPreferences(),
     val readAppNotificationIds: Set<String> = emptySet(),
     val clearedAppNotificationIds: Set<String> = emptySet(),
@@ -109,11 +126,17 @@ data class UserPreferences(
     val reduceAnimations: Boolean? = null,
     /** Optional Discover filter chip for Quebec French cinema (OFF by default). */
     val showQuebecFilmsFilter: Boolean = false,
+    /** Hides movies and TV shows released before 1995 across Home, Discover, Brands, and recommendations (Search unaffected). */
+    val hideMoviesBefore1995: Boolean = false,
+    /** Routes TorBox API, Torrentio/Comet lookups, and TorBox video streams via Andromeda's Cloudflare Worker. */
+    val hideIpEnabled: Boolean = true,
     val enabledLiveSports: Set<String> = DEFAULT_ENABLED_LIVE_SPORTS,
     val favoriteSportsCountry: String? = null,
     val favoriteSportsTeamIds: Set<String> = emptySet(),
     /** Selected vibrant UI accent hex (Solar Amber default; Crimson, Violet, Emerald, Amber, Cyan, White). */
     val accentColorHex: String = "#F59E0B",
+    /** User-saved named accent swatches replacing quick-swatch slots (revertable per slot or all). */
+    val customAccentSwatches: List<SavedAccentSwatchOverride> = emptyList(),
     /** Cloud-synced tombstones for titles explicitly removed from Continue Watching (key -> dismissedAtMs). */
     val dismissedContinueWatching: Map<String, Long> = emptyMap(),
     val updatedAtMs: Long = currentTimeMillis(),
@@ -318,6 +341,7 @@ data class SimklProfileConfig(
     val username: String = "",
     val clientIdStored: Boolean = false,
     val connected: Boolean = false,
+    val localWatchedBackfilledAtMs: Long = 0L,
     val updatedAtMs: Long = currentTimeMillis(),
 )
 

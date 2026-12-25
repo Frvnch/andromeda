@@ -34,7 +34,12 @@ const ALLOWED_FORWARDED_REQUEST_HEADERS = new Set([
 
 const TORBOX_ALLOWED_HOST_SUFFIXES = [
   "torbox.app",
+  "torbox.cloud",
+  "torbox.stream",
+  "torbox.io",
+  "torbox-cdn.com",
   "tb-cdn.io",
+  "tb-cdn.com",
   "tbcdn.io",
   "torrentio.strem.fun",
   "comet.elfhosted.com",
@@ -192,6 +197,10 @@ export async function verifyStreamToken(token: string, secret: string): Promise<
 
 export function buildProxiedStreamUrl(origin: string, token: string): string {
   return `${origin}/v1/stream/proxy?token=${encodeURIComponent(token)}`;
+}
+
+export function buildTorBoxRelayStreamUrl(origin: string, rawUrl: string, token: string): string {
+  return `${origin}/proxy/torbox/stream?url=${encodeURIComponent(rawUrl)}&token=${encodeURIComponent(token)}`;
 }
 
 function isHlsPlaylist(url: string, contentType: string): boolean {
@@ -380,6 +389,38 @@ export function isTorBoxPlaceholderStream(
   return false;
 }
 
+export async function handleTorBoxDirectStreamProxy(
+  request: Request,
+  origin: string,
+  secret: string,
+  targetUrl: string,
+  customHeaders?: Record<string, string>,
+  forwardUpstreamAuth = false
+): Promise<Response> {
+  const ssrf = isSsrfSafeHttpUrl(targetUrl);
+  if (!ssrf.ok) {
+    return new Response(JSON.stringify({ ok: false, error: ssrf.reason }), {
+      status: 403,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+  if (!isAllowedTorBoxHost(ssrf.parsed.hostname)) {
+    return new Response(
+      JSON.stringify({ ok: false, error: "host_not_allowed", message: "Stream host is not on the validated TorBox allowlist." }),
+      {
+        status: 403,
+        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+      }
+    );
+  }
+  return proxyValidatedStreamRequest(request, origin, secret, {
+    targetUrl,
+    headers: customHeaders,
+    kind: "torbox",
+    forwardUpstreamAuth,
+  });
+}
+
 export async function handleProxiedStreamRequest(
   request: Request,
   origin: string,
@@ -398,7 +439,26 @@ export async function handleProxiedStreamRequest(
     });
   }
 
-  const ssrf = isSsrfSafeHttpUrl(verified.u);
+  return proxyValidatedStreamRequest(request, origin, secret, {
+    targetUrl: verified.u,
+    headers: verified.h,
+    kind: verified.k,
+    forwardUpstreamAuth: false,
+  });
+}
+
+async function proxyValidatedStreamRequest(
+  request: Request,
+  origin: string,
+  secret: string,
+  opts: {
+    targetUrl: string;
+    headers?: Record<string, string>;
+    kind: ProxyStreamKind;
+    forwardUpstreamAuth: boolean;
+  }
+): Promise<Response> {
+  const ssrf = isSsrfSafeHttpUrl(opts.targetUrl);
   if (!ssrf.ok) {
     return new Response(JSON.stringify({ ok: false, error: ssrf.reason }), {
       status: 403,
@@ -406,23 +466,44 @@ export async function handleProxiedStreamRequest(
     });
   }
 
-  // Privacy-stripped outbound headers: zero client IP headers (X-Forwarded-For, Forwarded, CF-Connecting-IP)
+  // Privacy-stripped outbound headers: brand new Headers() ensures zero client IP headers
+  // (CF-Connecting-IP, X-Forwarded-For, True-Client-IP, X-Real-IP, Forwarded, Via, X-Client-IP)
   const outboundHeaders = new Headers();
   const range = request.headers.get("Range");
   if (range) {
     outboundHeaders.set("Range", range);
   }
-  if (verified.h) {
-    for (const [k, v] of Object.entries(verified.h)) {
+  const ifRange = request.headers.get("If-Range");
+  if (ifRange) {
+    outboundHeaders.set("If-Range", ifRange);
+  }
+  if (opts.headers) {
+    for (const [k, v] of Object.entries(opts.headers)) {
       outboundHeaders.set(k, v);
     }
   }
   if (!outboundHeaders.has("User-Agent")) {
-    outboundHeaders.set("User-Agent", "Andromeda/2.0");
+    const clientUa = (request.headers.get("User-Agent") ?? "").replace(/[\r\n]/g, "").trim().slice(0, 256);
+    outboundHeaders.set("User-Agent", clientUa || "Andromeda/2.0");
+  }
+  if (opts.forwardUpstreamAuth) {
+    const explicitUpstreamAuth = (request.headers.get("X-Upstream-Authorization") ?? "").replace(/[\r\n]/g, "").trim();
+    const fallbackAuth = (request.headers.get("Authorization") ?? "").replace(/[\r\n]/g, "").trim();
+    const hasSeparateSession = Boolean((request.headers.get("X-Andromeda-Session") ?? "").trim());
+    if (explicitUpstreamAuth) {
+      outboundHeaders.set("Authorization", explicitUpstreamAuth);
+    } else if (hasSeparateSession && fallbackAuth) {
+      outboundHeaders.set("Authorization", fallbackAuth);
+    }
+  } else {
+    const explicitUpstreamAuth = (request.headers.get("X-Upstream-Authorization") ?? "").replace(/[\r\n]/g, "").trim();
+    if (explicitUpstreamAuth) {
+      outboundHeaders.set("Authorization", explicitUpstreamAuth);
+    }
   }
 
-  const looksLikePlaylistRequest = isHlsPlaylist(verified.u, "");
-  if (looksLikePlaylistRequest || verified.k === "sports") {
+  const looksLikePlaylistRequest = isHlsPlaylist(opts.targetUrl, "");
+  if (looksLikePlaylistRequest || opts.kind === "sports") {
     // Prevent upstream CDNs & Cloudflare edge cache from serving stale live manifests
     outboundHeaders.set("Cache-Control", "no-cache, no-store");
     outboundHeaders.set("Pragma", "no-cache");
@@ -433,7 +514,7 @@ export async function handleProxiedStreamRequest(
     headers: outboundHeaders,
     redirect: "follow",
   };
-  if (looksLikePlaylistRequest || verified.k === "sports") {
+  if (looksLikePlaylistRequest || opts.kind === "sports") {
     fetchInit.cf = { cacheTtl: 0, cacheEverything: false };
   }
 
@@ -441,7 +522,7 @@ export async function handleProxiedStreamRequest(
   let lastFetchErr: unknown = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const resp = await fetch(verified.u, fetchInit);
+      const resp = await fetch(opts.targetUrl, fetchInit);
       if (attempt === 0 && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
         try {
           await resp.body?.cancel();
@@ -473,7 +554,7 @@ export async function handleProxiedStreamRequest(
     );
   }
 
-  const finalUpstreamUrl = upstream.url || verified.u;
+  const finalUpstreamUrl = upstream.url || opts.targetUrl;
   const upstreamDisposition = upstream.headers.get("Content-Disposition");
   const contentType = inferMediaContentType(
     finalUpstreamUrl,
@@ -482,7 +563,7 @@ export async function handleProxiedStreamRequest(
   );
 
   // Never stream Torrentio/TorBox "downloading to debrid" green-screen placeholder clips
-  if (verified.k === "torbox" && upstream.ok) {
+  if (opts.kind === "torbox" && upstream.ok) {
     const totalBytes = parseTotalMediaBytes(
       upstream.status,
       upstream.headers.get("Content-Range"),
@@ -518,8 +599,8 @@ export async function handleProxiedStreamRequest(
           playlistText,
           finalUpstreamUrl,
           origin,
-          verified.h,
-          verified.k,
+          opts.headers,
+          opts.kind,
           secret
         );
         const livePlaylist = isLiveHlsManifestText(playlistText);
@@ -532,7 +613,7 @@ export async function handleProxiedStreamRequest(
           "Vary": "Origin",
           "Access-Control-Allow-Origin": "*",
           "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-          "Access-Control-Allow-Headers": "Range, Origin, Accept, Content-Type",
+          "Access-Control-Allow-Headers": "Range, If-Range, Origin, Accept, Content-Type, X-Andromeda-Session, X-Upstream-Authorization",
           "Access-Control-Expose-Headers":
             "Content-Length,Content-Range,Accept-Ranges,Content-Type,Content-Disposition,X-Andromeda-Live-Playlist",
         };
@@ -554,7 +635,7 @@ export async function handleProxiedStreamRequest(
           "Expires": "0",
           "Access-Control-Allow-Origin": "*",
           "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-          "Access-Control-Allow-Headers": "Range, Origin, Accept, Content-Type",
+          "Access-Control-Allow-Headers": "Range, If-Range, Origin, Accept, Content-Type, X-Andromeda-Session, X-Upstream-Authorization",
         },
       });
     }
@@ -585,7 +666,7 @@ export async function handleProxiedStreamRequest(
   responseHeaders.set("Cache-Control", "no-store");
   responseHeaders.set("Access-Control-Allow-Origin", "*");
   responseHeaders.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-  responseHeaders.set("Access-Control-Allow-Headers", "Range, Origin, Accept, Content-Type");
+  responseHeaders.set("Access-Control-Allow-Headers", "Range, If-Range, Origin, Accept, Content-Type, X-Andromeda-Session, X-Upstream-Authorization");
   responseHeaders.set(
     "Access-Control-Expose-Headers",
     "Content-Length,Content-Range,Accept-Ranges,Content-Type,Content-Disposition"

@@ -237,4 +237,130 @@ class SubtitleLanguageFilterTest {
             labels,
         )
     }
+
+    @Test
+    fun resolveStartupSubtitleModeDistinguishesExplicitOffFromAutoForced() {
+        assertEquals(StartupSubtitleMode.EXPLICIT_OFF, SubtitleLanguageFilter.resolveStartupSubtitleMode("explicit_off"))
+        assertEquals(StartupSubtitleMode.AUTO_FORCED_ONLY, SubtitleLanguageFilter.resolveStartupSubtitleMode("off"))
+        assertEquals(StartupSubtitleMode.AUTO_FORCED_ONLY, SubtitleLanguageFilter.resolveStartupSubtitleMode("none"))
+        assertEquals(StartupSubtitleMode.AUTO_FORCED_ONLY, SubtitleLanguageFilter.resolveStartupSubtitleMode(""))
+        assertEquals(StartupSubtitleMode.AUTO_FORCED_ONLY, SubtitleLanguageFilter.resolveStartupSubtitleMode(null))
+        assertEquals(StartupSubtitleMode.AUTO_FORCED_ONLY, SubtitleLanguageFilter.resolveStartupSubtitleMode("auto_forced"))
+        assertEquals(StartupSubtitleMode.EXPLICIT_LANGUAGE, SubtitleLanguageFilter.resolveStartupSubtitleMode("en"))
+        assertEquals(StartupSubtitleMode.EXPLICIT_LANGUAGE, SubtitleLanguageFilter.resolveStartupSubtitleMode("fr-CA"))
+    }
+
+    @Test
+    fun pickStartupSubtitleTrackAutoSelectsMatchingForcedAndRespectsExplicitOff() {
+        data class Track(
+            val id: String,
+            val lang: String?,
+            val label: String?,
+            val forced: Boolean = false,
+            val sdh: Boolean = false,
+            val external: Boolean = false,
+        )
+
+        val tracksWithForced = listOf(
+            Track("en_full", "eng", "English"),
+            Track("en_forced_ext", "eng", "English (Forced)", forced = true, external = true),
+            Track("en_forced_emb", "eng", "English (Forced)", forced = true, external = false),
+            Track("fr_full", "fra", "Français"),
+            Track("fr_forced", "fre", "Français Forcé"),
+            Track("fr_ca_forced", "fr-CA", "Québécois (Forced)", forced = true),
+        )
+
+        // Default ("off"): auto-selects embedded EN forced over external EN forced
+        assertEquals(
+            "en_forced_emb",
+            SubtitleLanguageFilter.pickStartupSubtitleTrack(
+                tracks = tracksWithForced,
+                preferredSubLang = "off",
+                preferredAudioOrAppLang = "en",
+                languageOf = { it.lang },
+                labelOf = { it.label },
+                isForcedFlagOf = { it.forced },
+                isSdhFlagOf = { it.sdh },
+                isExternalOf = { it.external },
+            )?.id,
+        )
+
+        // French ("fr") picks French forced detected from label text
+        assertEquals(
+            "fr_forced",
+            SubtitleLanguageFilter.pickStartupSubtitleTrack(
+                tracks = tracksWithForced,
+                preferredSubLang = "off",
+                preferredAudioOrAppLang = "fr",
+                languageOf = { it.lang },
+                labelOf = { it.label },
+                isForcedFlagOf = { it.forced },
+                isSdhFlagOf = { it.sdh },
+                isExternalOf = { it.external },
+            )?.id,
+        )
+
+        // Canadian French prefers fr-CA forced track
+        assertEquals(
+            "fr_ca_forced",
+            SubtitleLanguageFilter.pickStartupSubtitleTrack(
+                tracks = tracksWithForced,
+                preferredSubLang = "off",
+                preferredAudioOrAppLang = "fr-CA",
+                languageOf = { it.lang },
+                labelOf = { it.label },
+                isForcedFlagOf = { it.forced },
+                isSdhFlagOf = { it.sdh },
+                isExternalOf = { it.external },
+            )?.id,
+        )
+
+        // Explicit manual Off never auto-enables forced subtitles
+        assertNull(
+            SubtitleLanguageFilter.pickStartupSubtitleTrack(
+                tracks = tracksWithForced,
+                preferredSubLang = "explicit_off",
+                preferredAudioOrAppLang = "en",
+                languageOf = { it.lang },
+                labelOf = { it.label },
+                isForcedFlagOf = { it.forced },
+                isSdhFlagOf = { it.sdh },
+                isExternalOf = { it.external },
+            ),
+        )
+
+        // Explicit language ("en") selects full dialogue track over forced track
+        assertEquals(
+            "en_full",
+            SubtitleLanguageFilter.pickStartupSubtitleTrack(
+                tracks = tracksWithForced,
+                preferredSubLang = "en",
+                preferredAudioOrAppLang = "en",
+                languageOf = { it.lang },
+                labelOf = { it.label },
+                isForcedFlagOf = { it.forced },
+                isSdhFlagOf = { it.sdh },
+                isExternalOf = { it.external },
+            )?.id,
+        )
+
+        // Without any forced track, AUTO_FORCED_ONLY keeps subtitles OFF
+        val fullOnly = listOf(
+            Track("en_full", "eng", "English"),
+            Track("en_sdh", "eng", "English (SDH)", sdh = true),
+            Track("fr_full", "fra", "Français"),
+        )
+        assertNull(
+            SubtitleLanguageFilter.pickStartupSubtitleTrack(
+                tracks = fullOnly,
+                preferredSubLang = "off",
+                preferredAudioOrAppLang = "en",
+                languageOf = { it.lang },
+                labelOf = { it.label },
+                isForcedFlagOf = { it.forced },
+                isSdhFlagOf = { it.sdh },
+                isExternalOf = { it.external },
+            ),
+        )
+    }
 }

@@ -1,5 +1,12 @@
 package dev.couchplay.shared.data.simkl
 
+import dev.couchplay.shared.model.EpisodeKey
+import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.MediaType
+import dev.couchplay.shared.model.ShowWatchedHistory
+import dev.couchplay.shared.model.WatchProgress
+import dev.couchplay.shared.model.WatchedIndex
+import dev.couchplay.shared.model.WatchedTitleRecord
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -7,6 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class SimklClientTest {
@@ -705,5 +713,373 @@ class SimklClientTest {
         } finally {
             dev.couchplay.shared.model.HiddenCatalogRegistry.updateDynamicRules(emptyList())
         }
+    }
+
+    @Test
+    fun parsesSimklListUrlsAndCustomListPayloads() {
+        assertEquals(
+            10647L to "https://simkl.com/list/10647",
+            SimklClient.parseSimklListInput("10647"),
+        )
+        assertEquals(
+            98765L to "https://simkl.com/555/list/98765/best-sci-fi",
+            SimklClient.parseSimklListInput("https://simkl.com/555/list/98765/best-sci-fi?sort=rank"),
+        )
+        assertEquals(
+            4321L to "https://simkl.com/lists/4321",
+            SimklClient.parseSimklListInput("https://simkl.com/lists/4321/"),
+        )
+        assertEquals(
+            777L to "https://simkl.com/list/777",
+            SimklClient.parseSimklListInput("https://api.simkl.com/lists/777"),
+        )
+        assertEquals(null, SimklClient.parseSimklListInput("not-a-list"))
+
+        val userListsJson = """
+            {
+              "lists": [
+                {
+                  "id": 100,
+                  "name": "Favorite Movies",
+                  "type": "favorite",
+                  "media_type": "movies",
+                  "items_count": 5
+                },
+                {
+                  "id": 200,
+                  "name": "Cyberpunk Classics",
+                  "type": "custom",
+                  "description": "Neon futures",
+                  "media_type": "movies",
+                  "items_count": 12,
+                  "slug": "cyberpunk-classics",
+                  "top_items": [
+                    {"type": "movie", "poster": "11/blade", "ids": {"simkl": 1}}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedDescriptors = client.parseUserCustomListDescriptors(userListsJson)
+        assertEquals(1, parsedDescriptors.size)
+        assertEquals(200L, parsedDescriptors[0].id)
+        assertEquals("Cyberpunk Classics", parsedDescriptors[0].name)
+        assertEquals(12, parsedDescriptors[0].itemsCount)
+        assertEquals(listOf("https://simkl.in/posters/11/blade_m.jpg"), parsedDescriptors[0].previewPosters)
+
+        val pageJson = """
+            {
+              "list": {
+                "id": 200,
+                "name": "Cyberpunk Classics",
+                "items_count": 2,
+                "user": {"name": "Didier"}
+              },
+              "items": [
+                {"position": 2, "type": "movie", "title": "Akira", "year": 1988, "ids": {"simkl": 10, "imdb": "tt0094625"}},
+                {"position": 1, "type": "movie", "title": "Blade Runner", "year": 1982, "ids": {"simkl": 11, "imdb": "tt0083658"}}
+              ]
+            }
+        """.trimIndent()
+        val parsedPage = client.parseCustomListPageJson(pageJson, listId = 200L)
+        assertFalse(parsedPage.isPremiumBlocked)
+        assertEquals("Didier", parsedPage.authorName)
+        assertEquals(2, parsedPage.items.size)
+        assertEquals("Blade Runner", parsedPage.items.sortedBy { it.first }[0].second.title)
+
+        val blockedPage = client.parseCustomListPageJson("""{"error":"premium_only"}""", listId = 200L)
+        assertTrue(blockedPage.isPremiumBlocked)
+    }
+
+    @Test
+    fun parsesAndSortsWatchedItemsByLastWatchedAtDescending() {
+        val unifiedJson = """
+            {
+              "movies": [
+                {
+                  "status": "completed",
+                  "last_watched_at": "2026-10-05T20:00:00Z",
+                  "movie": {"title": "Older Movie", "year": 2020, "ids": {"simkl": 1, "imdb": "tt0000001"}}
+                },
+                {
+                  "status": "completed",
+                  "last_watched_at": "2026-12-20T22:30:00Z",
+                  "movie": {"title": "Newest Movie", "year": 2024, "ids": {"simkl": 2, "imdb": "tt0000002"}}
+                },
+                {
+                  "status": "completed",
+                  "movie": {"title": "Missing Timestamp", "year": 2025, "ids": {"simkl": 3, "imdb": "tt0000003"}}
+                }
+              ],
+              "shows": [
+                {
+                  "status": "completed",
+                  "seasons": [
+                    {"number": 1, "episodes": [{"number": 1, "watched_at": "2026-12-18T18:00:00Z"}]}
+                  ],
+                  "show": {"title": "Middle Show", "year": 2022, "ids": {"simkl": 4, "imdb": "tt0000004"}}
+                }
+              ]
+            }
+        """.trimIndent()
+        val result = client.parseUnifiedAllItemsJson(unifiedJson)
+        assertTrue(result.success)
+        assertEquals(
+            listOf("Newest Movie", "Middle Show", "Older Movie", "Missing Timestamp"),
+            result.library.watched.map { it.title },
+        )
+        assertEquals("2026-12-20T22:30:00Z", result.library.watched[0].lastWatchedAt)
+        assertEquals("2026-12-18T18:00:00Z", result.library.watched[1].lastWatchedAt)
+    }
+
+    @Test
+    fun parsesOfficialSimklV2CustomListObjectDescriptionAndCounts() {
+        val officialUserListsJson = """
+            {
+              "pagination": { "page": 1, "limit": 50, "total_items": 4, "total_pages": 1 },
+              "lists": [
+                {
+                  "id": 216322,
+                  "name": "TV Show Private list",
+                  "slug": "tv-show-private-list",
+                  "description": { "short": null, "full": null },
+                  "media_type": "tv",
+                  "type": "regular",
+                  "role": "owner",
+                  "user": { "id": 8199460, "name": "testweek" },
+                  "counts": { "items": 8, "likes": 0, "followers": 0, "comments": 0 },
+                  "top_items": [
+                    { "title": "Severance", "poster": "12/34abc", "ids": { "imdb": "tt11280740" } }
+                  ]
+                },
+                {
+                  "id": 216323,
+                  "name": "Followed Sci-Fi",
+                  "slug": "followed-sci-fi",
+                  "description": { "short": "Best sci-fi picks", "full": "Longer text" },
+                  "media_type": "movies",
+                  "type": "regular",
+                  "role": "follower",
+                  "user": { "id": 999, "name": "Curator" },
+                  "counts": { "items": 24 }
+                },
+                {
+                  "id": 216324,
+                  "name": "Shared Watchlist",
+                  "description": "Legacy plain description",
+                  "media_type": "movies",
+                  "type": "regular",
+                  "role": "collaborator",
+                  "counts": { "items": 5 }
+                },
+                {
+                  "id": 216325,
+                  "name": "My Favorites",
+                  "description": { "short": null, "full": null },
+                  "type": "favorite",
+                  "counts": { "items": 10 }
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = client.parseUserCustomListDescriptors(officialUserListsJson)
+        assertEquals(3, parsed.size)
+        assertEquals("TV Show Private list", parsed[0].name)
+        assertEquals("", parsed[0].description)
+        assertEquals(8, parsed[0].itemsCount)
+        assertTrue(parsed[0].isOwnedByUser)
+        assertEquals(listOf("https://simkl.in/posters/12/34abc_m.jpg"), parsed[0].previewPosters)
+
+        assertEquals("Followed Sci-Fi", parsed[1].name)
+        assertEquals("Best sci-fi picks", parsed[1].description)
+        assertEquals(24, parsed[1].itemsCount)
+        assertFalse(parsed[1].isOwnedByUser)
+        assertEquals("Curator", parsed[1].authorName)
+
+        assertEquals("Shared Watchlist", parsed[2].name)
+        assertEquals("Legacy plain description", parsed[2].description)
+        assertEquals(5, parsed[2].itemsCount)
+
+        val officialListPage = """
+            {
+              "id": 216322,
+              "name": "TV Show Private list",
+              "description": { "short": "Short desc", "full": null },
+              "media_type": "tv",
+              "counts": { "items": 1 },
+              "pagination": { "page": 1, "limit": 50, "total_items": 1, "total_pages": 1 },
+              "items": [
+                { "title": "Severance", "year": 2022, "type": "tv", "user_position": 1, "ids": { "simkl_id": 123, "imdb": "tt11280740" } }
+              ]
+            }
+        """.trimIndent()
+        val page = client.parseCustomListPageJson(officialListPage, listId = 216322L)
+        assertFalse(page.isPremiumBlocked)
+        assertEquals("Short desc", page.description)
+        assertEquals(1, page.itemsCount)
+        assertEquals(1, page.items.size)
+        assertEquals("Severance", page.items[0].second.title)
+    }
+
+    @Test
+    fun parsesCreateCustomListResponseAndBuildsCustomListItemPayload() {
+        val wrapped = """
+            {
+              "list": {
+                "id": 239040,
+                "name": "Sci-Fi Classics",
+                "description": { "short": "Best picks", "full": null },
+                "counts": { "items": 0 },
+                "updated_at": "2026-12-25T02:00:00Z"
+              }
+            }
+        """.trimIndent()
+        val parsedWrapped = client.parseCreateCustomListResponse(wrapped, fallbackName = "Fallback")
+        assertNotNull(parsedWrapped)
+        assertEquals(239040L, parsedWrapped.id)
+        assertEquals("Sci-Fi Classics", parsedWrapped.name)
+        assertEquals("Best picks", parsedWrapped.description)
+        assertTrue(parsedWrapped.isOwnedByUser)
+
+        val flat = """{"id": 99123, "name": "Weekend Watch"}"""
+        val parsedFlat = client.parseCreateCustomListResponse(flat, fallbackName = "Fallback", fallbackDescription = "Desc")
+        assertNotNull(parsedFlat)
+        assertEquals(99123L, parsedFlat.id)
+        assertEquals("Weekend Watch", parsedFlat.name)
+        assertEquals("Desc", parsedFlat.description)
+
+        val moviePayload = client.buildItemSyncPayloadJson(
+            item = MediaItem(
+                id = "tt0133093",
+                sourceId = "tmdb",
+                type = MediaType.MOVIE,
+                title = "The Matrix",
+                year = 1999,
+                imdbId = "tt0133093",
+                tmdbId = "603",
+            ),
+            resolvedSimklId = 472214L,
+        )
+        assertTrue(moviePayload.contains("\"movies\""))
+        assertTrue(moviePayload.contains("\"simkl\":472214"))
+        assertTrue(moviePayload.contains("\"imdb\":\"tt0133093\""))
+        assertTrue(moviePayload.contains("\"tmdb\":603"))
+    }
+
+    @Test
+    fun buildsWholeShowHistoryPayloadWithoutSeasons() {
+        val wholeShow = SimklCandidate(
+            simklId = 8888L,
+            isShow = true,
+            title = "Breaking Bad",
+            season = 0,
+            episode = 0,
+        )
+        val parsed = Json.parseToJsonElement(
+            client.buildHistoryPayloadJson(wholeShow, "2026-12-25T10:00:00Z"),
+        ).jsonObject
+        assertFalse(parsed.containsKey("movies"))
+        val show = parsed["shows"]!!.jsonArray[0].jsonObject
+        assertEquals("8888", show["ids"]!!.jsonObject["simkl"]!!.jsonPrimitive.content)
+        assertEquals("2026-12-25T10:00:00Z", show["watched_at"]!!.jsonPrimitive.content)
+        assertFalse(show.containsKey("seasons"))
+    }
+
+    @Test
+    fun buildsBatchHistoryPayloadWithMoviesWholeShowsAndEpisodes() {
+        val payload = client.buildBatchHistoryPayloadJson(
+            movies = listOf(
+                LocalWatchedMovieSync(
+                    title = "Inception",
+                    imdbId = "tt1375666",
+                    tmdbId = 27205L,
+                    watchedAtIso = "2026-12-20T20:00:00Z",
+                ),
+            ),
+            shows = listOf(
+                LocalWatchedShowSync(
+                    title = "Dark",
+                    imdbId = "tt5753856",
+                    markWholeShow = true,
+                    watchedAtIso = "2026-12-21T20:00:00Z",
+                ),
+                LocalWatchedShowSync(
+                    title = "Severance",
+                    simklId = 4242L,
+                    tmdbId = 95396L,
+                    markWholeShow = false,
+                    watchedAtIso = "2026-12-22T20:00:00Z",
+                    episodes = listOf(
+                        LocalWatchedEpisodeSync(season = 2, episode = 2, watchedAtIso = "2026-12-22T19:00:00Z"),
+                        LocalWatchedEpisodeSync(season = 1, episode = 3, watchedAtIso = "2026-12-22T18:00:00Z"),
+                        LocalWatchedEpisodeSync(season = 1, episode = 1, watchedAtIso = "2026-12-22T17:00:00Z"),
+                    ),
+                ),
+            ),
+        )
+        val root = Json.parseToJsonElement(payload).jsonObject
+        val mv = root["movies"]!!.jsonArray[0].jsonObject
+        assertEquals("tt1375666", mv["ids"]!!.jsonObject["imdb"]!!.jsonPrimitive.content)
+        assertEquals("27205", mv["ids"]!!.jsonObject["tmdb"]!!.jsonPrimitive.content)
+        assertEquals("2026-12-20T20:00:00Z", mv["watched_at"]!!.jsonPrimitive.content)
+
+        val shows = root["shows"]!!.jsonArray
+        val dark = shows[0].jsonObject
+        assertEquals("tt5753856", dark["ids"]!!.jsonObject["imdb"]!!.jsonPrimitive.content)
+        assertEquals("2026-12-21T20:00:00Z", dark["watched_at"]!!.jsonPrimitive.content)
+        assertFalse(dark.containsKey("seasons"))
+
+        val sev = shows[1].jsonObject
+        assertEquals("4242", sev["ids"]!!.jsonObject["simkl"]!!.jsonPrimitive.content)
+        assertEquals("95396", sev["ids"]!!.jsonObject["tmdb"]!!.jsonPrimitive.content)
+        val seasons = sev["seasons"]!!.jsonArray
+        assertEquals("1", seasons[0].jsonObject["number"]!!.jsonPrimitive.content)
+        val s1Eps = seasons[0].jsonObject["episodes"]!!.jsonArray
+        assertEquals("1", s1Eps[0].jsonObject["number"]!!.jsonPrimitive.content)
+        assertEquals("3", s1Eps[1].jsonObject["number"]!!.jsonPrimitive.content)
+        assertEquals("2", seasons[1].jsonObject["number"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun collectUnpushedLocalWatchedFiltersSimklAndActiveRewatches() {
+        val simklIndex = WatchedIndex.fromRecords(
+            records = listOf(
+                WatchedTitleRecord(type = MediaType.MOVIE, title = "Already Watched Movie", imdbId = "tt1111111"),
+                WatchedTitleRecord(type = MediaType.SERIES, title = "Already Watched Show", imdbId = "tt2222222"),
+            ),
+            showHistories = listOf(
+                ShowWatchedHistory(
+                    imdbId = "tt3333333",
+                    title = "Partial Show",
+                    watchedEpisodes = setOf(EpisodeKey(1, 1)),
+                ),
+            ),
+        )
+        val progress = listOf(
+            // Already watched on Simkl -> skip
+            WatchProgress(canonicalId = "tt1111111", mediaType = MediaType.MOVIE, title = "Already Watched Movie", completed = true),
+            WatchProgress(canonicalId = "tt2222222", mediaType = MediaType.SERIES, title = "Already Watched Show", season = 0, episode = 0, completed = true),
+            // New movie -> include
+            WatchProgress(canonicalId = "tt4444444", mediaType = MediaType.MOVIE, title = "Pre-Simkl Movie", completed = true, imdbId = "tt4444444", updatedAtMs = 1_700_000_000_000L),
+            // Whole show + episode rows -> collapse to markWholeShow = true
+            WatchProgress(canonicalId = "tt5555555", mediaType = MediaType.SERIES, title = "Whole Show", season = 0, episode = 0, completed = true, imdbId = "tt5555555", updatedAtMs = 1_700_000_001_000L),
+            WatchProgress(canonicalId = "tt5555555", mediaType = MediaType.SERIES, title = "Whole Show", season = 1, episode = 1, completed = true, imdbId = "tt5555555", updatedAtMs = 1_700_000_000_500L),
+            // Partial show: S1E1 already on Simkl, S1E2 unwatched -> include only S1E2
+            WatchProgress(canonicalId = "tt3333333", mediaType = MediaType.SERIES, title = "Partial Show", season = 1, episode = 1, completed = true, imdbId = "tt3333333"),
+            WatchProgress(canonicalId = "tt3333333", mediaType = MediaType.SERIES, title = "Partial Show", season = 1, episode = 2, completed = true, imdbId = "tt3333333", updatedAtMs = 1_700_000_002_000L),
+            // Active uncompleted rewatch -> exclude
+            WatchProgress(canonicalId = "tt6666666", mediaType = MediaType.MOVIE, title = "Rewatching", completed = false, previouslyWatched = true, isRewatch = true),
+            // Live sports -> exclude
+            WatchProgress(canonicalId = "live_sports_nhl_123", mediaType = MediaType.MOVIE, title = "NHL Game", completed = true),
+        )
+
+        val (movies, shows) = SimklManager.collectUnpushedLocalWatched(progress, simklIndex)
+        assertEquals(listOf("Pre-Simkl Movie"), movies.map { it.title })
+        assertEquals(2, shows.size)
+        val whole = shows.first { it.title == "Whole Show" }
+        assertTrue(whole.markWholeShow)
+        val partial = shows.first { it.title == "Partial Show" }
+        assertFalse(partial.markWholeShow)
+        assertEquals(listOf(1 to 2), partial.episodes.map { it.season to it.episode })
     }
 }

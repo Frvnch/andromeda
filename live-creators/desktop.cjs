@@ -29,8 +29,44 @@ const providerPrefs = {partition, sandbox:true, contextIsolation:true, nodeInteg
 let host, pane, server, model, kickPlayer;
 let bounds = null, toolbar = null, blockMouse = true;
 
+const live = require('./native-live.cjs');
+let liveId = 0;
+function startNative(view, master) {
+  if (pane !== view || view.nativeLive || view.webOnly) return;
+  const state = view.nativeLive = {
+    id:++liveId, paused:false, muted:outputMuted, volume:100, choices:[], selected:'auto', master
+  };
+  clearInterval(frameTimer);
+  view.webContents.setAudioMuted(true);
+  view.webContents.stopPainting();
+  // Unload the embed and its decoder once the provider has supplied the URL.
+  void view.webContents.loadURL('about:blank').catch(()=>{});
+  surface.clear();
+  applyBounds();
+  surface.nativeLive(state.id,state,master);
+  fetch(master,{signal:AbortSignal.timeout(6500)}).then(async response=>{
+    if (response.ok) state.choices = live.variants(await response.text(),master);
+  }).catch(()=>{});
+}
+function fallback(id) {
+  if (!pane?.nativeLive || pane.nativeLive.id!==id) return;
+  const view=pane;
+  view.webOnly=true;
+  view.nativeLive=null;
+  surface.nativeLive(0);
+  view.webContents.setAudioMuted(outputMuted);
+  view.webContents.startPainting();
+  applyBounds();
+  void view.webContents.loadURL(view.watchUrl).catch(()=>{});
+}
+
 function applyBounds() {
   if (!pane) return;
+  if (pane.nativeLive) {
+    surface.viewport(bounds);
+    surface.overlay(toolbar,blockMouse);
+    return;
+  }
   if (managed) {
     surface.clear();
     if (bounds) {
@@ -47,6 +83,7 @@ function applyBounds() {
 function closePlayer() {
   clearInterval(frameTimer);
   if (!pane) return;
+  if (pane.nativeLive) surface.nativeLive(0);
   if (managed) surface.clear();
   else host.contentView.removeChildView(pane);
   pane.webContents.close();
@@ -128,7 +165,7 @@ function videoFrame(view) {
 }
 
 function fitPlayer(view) {
-  if (view.provider !== 'kick') return;
+  if (view.nativeLive || view.provider !== 'kick') return;
   clearInterval(frameTimer);
   let attempts = 0;
   let pending = false;
@@ -174,6 +211,7 @@ handle('watch', async raw => {
   const view = managed ? new BrowserWindow({...surface.options,width:bounds?.width||960,height:bounds?.height||540,webPreferences:{...providerPrefs,...surface.options.webPreferences}})
     : new WebContentsView({webPreferences:providerPrefs});
   view.provider = source.platform;
+  view.channel = source.channel;
   pane = view;
   view.webContents.setAudioMuted(outputMuted);
   secureProvider(view.webContents);
@@ -228,6 +266,27 @@ handle('watch', async raw => {
   }
   const url = source.platform === 'kick' ? model.sourceUrl(source) + '#andromeda-watch'
     : origin + '/player.html?source=' + encodeURIComponent(model.sourceUrl(source));
+  view.watchUrl = url;
+  // Remember a first-frame screenshot so live cards without a provider thumbnail still show the stream.
+  const watchedUrl = model.sourceUrl(source);
+  (async () => {
+    for (const wait of [3500, 5500, 10000]) {
+      await new Promise(resolve => setTimeout(resolve, wait));
+      if (pane !== view || view.webContents.isDestroyed() || view.nativeLive) return;
+      try {
+        const image = await view.webContents.capturePage();
+        const size = image.getSize();
+        if (size.width < 160 || size.height < 90) continue;
+        const small = image.resize({width:480});
+        const bitmap = small.toBitmap();
+        let sum = 0, count = 0;
+        for (let i = 0; i < bitmap.length; i += 4 * 97) { sum += bitmap[i] + bitmap[i+1] + bitmap[i+2]; count += 3; }
+        if (count && sum / count < 10) continue; // still black / loading
+        host.webContents.send('frame-thumb', {url:watchedUrl, data:'data:image/jpeg;base64,' + small.toJPEG(72).toString('base64')});
+        return;
+      } catch {}
+    }
+  })();
   return view.webContents.loadURL(url).catch(error => {
     if (pane === view && error.code !== 'ERR_ABORTED') throw error;
   });
@@ -246,6 +305,15 @@ handle('media', async name => {
     outputMuted = name === 'mute';
     view.webContents.setAudioMuted(outputMuted);
   }
+  if (view.nativeLive) {
+    const state=view.nativeLive;
+    if (changing) view.webContents.setAudioMuted(true);
+    state.muted=outputMuted;
+    if (name==='toggle') state.paused=!state.paused;
+    if (name==='up' || name==='down') state.volume=Math.min(100,Math.max(0,state.volume+(name==='up'?10:-10)));
+    if (name!=='state') surface.nativeLive(state.id,state);
+    return {paused:state.paused,muted:state.muted};
+  }
   const frame = videoFrame(view);
   if (!frame) return changing ? {muted:outputMuted} : null;
   const result = await frame.executeJavaScript('(async()=>{const v=document.querySelector("video");if(!v)return null;' +
@@ -255,6 +323,17 @@ handle('media', async name => {
   return {paused:result.paused, muted:outputMuted || result.muted};
 });
 handle('quality', async choice => {
+  if (pane?.nativeLive) {
+    const state=pane.nativeLive;
+    const index=state.choices.findIndex((_,i)=>String(i)===choice);
+    if ((choice==='auto' || index>=0) && choice!==state.selected) {
+      state.selected=choice;
+      state.id=++liveId;
+      surface.nativeLive(state.id,state,choice==='auto'?state.master:state.choices[index].url);
+    }
+    return [{label:'Auto',value:'auto',selected:state.selected==='auto'},
+      ...state.choices.map(({label},i)=>({label,value:String(i),selected:state.selected===String(i)}))];
+  }
   const contents = pane?.webContents;
   if (!contents) return false;
   const frame = videoFrame(pane);
@@ -337,6 +416,13 @@ async function start() {
     }
   }
   const providers = session.fromPartition(partition);
+  if (managed) providers.webRequest.onBeforeRequest({urls:['https://usher.ttvnw.net/*']},(details,done)=>{
+    const view=pane;
+    const handoff=view?.provider==='twitch' && !view.webOnly && !view.nativeLive &&
+      details.webContentsId===view.webContents.id && live.twitchPlaylist(details.url,view.channel);
+    done({cancel:!!handoff});
+    if (handoff) setImmediate(()=>startNative(view,details.url));
+  });
   providers.setPermissionRequestHandler((contents, permission, respond, details) => {
     const allowed = permission === 'fullscreen' && contents && contents === pane?.webContents &&
       details.isMainFrame !== false && playerOrigins.has(new URL(contents.getURL()).origin);
@@ -365,7 +451,7 @@ async function start() {
       document.head.append(style);
     })()`).catch(()=>{});
   });
-  if (managed) surface.attach(host,()=>({pane,bounds,frame:()=>videoFrame(pane),stop:closePlayer}));
+  if (managed) surface.attach(host,()=>({pane,bounds,fallback,frame:()=>videoFrame(pane),stop:closePlayer}));
   host.webContents.setWindowOpenHandler(({url})=>{
     const address = new URL(url);
     if (address.protocol !== 'https:' || !['kick.com','dev.twitch.tv','www.twitch.tv','twitch.tv'].includes(address.hostname)) return {action:'deny'};

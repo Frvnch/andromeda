@@ -526,3 +526,101 @@ func audioTrackSortRank(_ classified: ClassifiedAudioTrack, preferFrench: Bool) 
         return 2
     }
 }
+
+// MARK: - Forced-Subtitle Startup Selection (1:1 mirror of SubtitleLanguageFilter.kt)
+
+enum StartupSubtitleMode: Equatable {
+    case explicitLanguage
+    case autoForcedOnly
+    case explicitOff
+}
+
+func resolveStartupSubtitleMode(_ preferredSubLang: String?) -> StartupSubtitleMode {
+    let norm = (preferredSubLang ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    switch norm {
+    case "explicit_off":
+        return .explicitOff
+    case "", "off", "none", "auto_forced":
+        return .autoForcedOnly
+    default:
+        return .explicitLanguage
+    }
+}
+
+private struct StartupSubtitleCandidate<T> {
+    let index: Int
+    let track: T
+    let classified: ClassifiedSubtitle
+    let isExternal: Bool
+}
+
+func pickStartupSubtitleTrack<T>(
+    tracks: [T],
+    preferredSubLang: String?,
+    preferredAudioOrAppLang: String?,
+    languageOf: (T) -> String?,
+    labelOf: (T) -> String? = { _ in nil },
+    titleOf: (T) -> String? = { _ in nil },
+    isForcedFlagOf: (T) -> Bool = { _ in false },
+    isSdhFlagOf: (T) -> Bool = { _ in false },
+    isExternalOf: (T) -> Bool = { _ in false }
+) -> T? {
+    guard !tracks.isEmpty else { return nil }
+    let mode = resolveStartupSubtitleMode(preferredSubLang)
+    if mode == .explicitOff { return nil }
+
+    var classifiedTracks: [StartupSubtitleCandidate<T>] = []
+    for (idx, tr) in tracks.enumerated() {
+        guard let cls = classifySubtitleTrack(
+            language: languageOf(tr),
+            label: labelOf(tr),
+            title: titleOf(tr),
+            isForcedFlag: isForcedFlagOf(tr),
+            isSdhFlag: isSdhFlagOf(tr)
+        ) else { continue }
+        classifiedTracks.append(
+            StartupSubtitleCandidate(index: idx, track: tr, classified: cls, isExternal: isExternalOf(tr))
+        )
+    }
+    guard !classifiedTracks.isEmpty else { return nil }
+
+    switch mode {
+    case .explicitOff:
+        return nil
+    case .explicitLanguage:
+        let rawPref = (preferredSubLang ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let folded = foldSubtitleAsciiLower(rawPref)
+        let desiredLang: AllowedSubtitleLanguage = classifySubtitleTrack(language: rawPref, label: rawPref)?.language
+            ?? ((folded.hasPrefix("fr") || folded.contains("french") || folded.contains("francais")) ? .french : .english)
+        return classifiedTracks
+            .filter { $0.classified.language == desiredLang }
+            .sorted { a, b in
+                if a.classified.isForced != b.classified.isForced { return !a.classified.isForced }
+                if a.classified.isSdh != b.classified.isSdh { return !a.classified.isSdh }
+                if a.isExternal != b.isExternal { return !a.isExternal }
+                return a.index < b.index
+            }
+            .first?.track
+    case .autoForcedOnly:
+        let rawAudio = (preferredAudioOrAppLang ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let normAudio = normalizeSubtitleCode(rawAudio)
+        let audioFolded = foldSubtitleAsciiLower(rawAudio)
+        let desiredLang: AllowedSubtitleLanguage = (isFrenchCode(normAudio) || regexMatches(frenchLabelRegex, in: audioFolded))
+            ? .french
+            : .english
+        let preferCanadian = desiredLang == .french && (
+            isCanadianFrenchCode(normAudio) || regexMatches(canadianFrenchLabelRegex, in: audioFolded)
+        )
+        return classifiedTracks
+            .filter { $0.classified.language == desiredLang && $0.classified.isForced }
+            .sorted { a, b in
+                if a.isExternal != b.isExternal { return !a.isExternal }
+                if a.classified.isSdh != b.classified.isSdh { return !a.classified.isSdh }
+                if preferCanadian && a.classified.isCanadian != b.classified.isCanadian {
+                    return a.classified.isCanadian
+                }
+                return a.index < b.index
+            }
+            .first?.track
+    }
+}

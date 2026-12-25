@@ -71,6 +71,9 @@ import dev.couchplay.shared.data.cloud.WatchPartySession
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.ui.components.AndromedaEmblem
+import dev.couchplay.shared.ui.components.AndromedaTag
+import dev.couchplay.shared.ui.components.AndromedaTagMark
+import dev.couchplay.shared.ui.components.AndromedaTagTone
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.TvActionButton
@@ -476,37 +479,21 @@ fun WatchPartyLobbyScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         if (person.isHost) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .background(accent.soft)
-                                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = strings.wpLobbyHostTag,
-                                                    color = accent.primary,
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    lineHeight = 11.sp,
-                                                )
-                                            }
+                                            AndromedaTag(
+                                                text = strings.wpLobbyHostTag,
+                                                tone = AndromedaTagTone.AMBER,
+                                                mark = AndromedaTagMark.CROWN,
+                                                compact = true,
+                                                tilted = false,
+                                            )
                                         } else if (person.isGuest) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .background(Color(0x1EFFFFFF))
-                                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = strings.wpLobbyGuestTag,
-                                                    color = CouchColors.TextSecondary,
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    lineHeight = 11.sp,
-                                                )
-                                            }
+                                            AndromedaTag(
+                                                text = strings.wpLobbyGuestTag,
+                                                tone = AndromedaTagTone.SLATE,
+                                                mark = AndromedaTagMark.USER,
+                                                compact = true,
+                                                tilted = false,
+                                            )
                                         }
                                     }
                                 }
@@ -860,21 +847,13 @@ private fun WatchPartyChatBubble(
                     fontWeight = FontWeight.Bold,
                 )
                 if (message.isHost) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(accent.soft)
-                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = hostTag,
-                            color = accent.primary,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 10.sp,
-                        )
-                    }
+                    AndromedaTag(
+                        text = hostTag,
+                        tone = AndromedaTagTone.AMBER,
+                        mark = AndromedaTagMark.CROWN,
+                        compact = true,
+                        tilted = false,
+                    )
                 }
                 if (timeLabel.isNotBlank()) {
                     Text(

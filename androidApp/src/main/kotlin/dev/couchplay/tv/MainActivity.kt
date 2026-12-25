@@ -172,6 +172,7 @@ class MainActivity : ComponentActivity() {
 
             CompositionLocalProvider(LocalDensity provides tvDensity) {
                 val profileState by controller.activeProfileState.collectAsState()
+                val currentDestination by controller.destination.collectAsState()
                 val focusTrapRegistry = remember { FocusTrapRegistry() }
                 var companionUrl by remember { mutableStateOf<String?>(null) }
                 val liveMetadataProvider = remember { LiveCreatorsMetadataProvider() }
@@ -179,9 +180,11 @@ class MainActivity : ComponentActivity() {
                 val liveDeviceAuthClient = remember(liveAuthStore) { TvProviderDeviceAuthClient(liveAuthStore) }
                 val liveFollowingProvider = remember(liveAuthStore) { TvFollowingFeedProvider(applicationContext, liveAuthStore) }
                 var creatorsFullscreen by remember { mutableStateOf(false) }
+                val needsTranslucentVideoWindow = creatorsFullscreen ||
+                    currentDestination is dev.couchplay.shared.ui.AppDestination.Trailer
 
-                DisposableEffect(creatorsFullscreen) {
-                    if (creatorsFullscreen) {
+                DisposableEffect(needsTranslucentVideoWindow) {
+                    if (needsTranslucentVideoWindow) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         // Allow Android 14 Chromium WebView SurfaceControl video underlays to show through
                         window.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
@@ -264,7 +267,7 @@ class MainActivity : ComponentActivity() {
                             episodeTitle = dest.episodeTitle,
                             startPositionMs = dest.startPositionMs,
                             expectedRuntimeSec = dest.expectedRuntimeSec,
-                            playerSettings = if (watchPartySession?.isHost == false) effectivePlayerSettings.copy(preferredSubLang = "off") else effectivePlayerSettings,
+                            playerSettings = if (watchPartySession?.isHost == false) effectivePlayerSettings.copy(preferredSubLang = "explicit_off") else effectivePlayerSettings,
                             preferredLanguage = profileState.preferences.contentLanguage,
                             simklConfig = profileState.simkl,
                             segments = playerSegments,
@@ -316,6 +319,7 @@ class MainActivity : ComponentActivity() {
                                     rememberStream = false,
                                 )
                             },
+                            onIpRelayDirectFallback = { controller.notifyIpRelayFallback() },
                             onPlayEpisode = { ep ->
                                 dest.detail?.let { controller.playEpisode(it, ep) }
                             },

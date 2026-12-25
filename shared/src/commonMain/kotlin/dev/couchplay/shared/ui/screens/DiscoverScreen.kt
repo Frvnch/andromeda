@@ -102,6 +102,9 @@ import dev.couchplay.shared.platform.formatOneDecimal
 import dev.couchplay.shared.ui.DiscoverUiState
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
+import dev.couchplay.shared.ui.components.AndromedaTag
+import dev.couchplay.shared.ui.components.AndromedaTagMark
+import dev.couchplay.shared.ui.components.AndromedaTagTone
 import dev.couchplay.shared.ui.components.BrandLogoAssets
 import dev.couchplay.shared.ui.components.BrandLogoImage
 import dev.couchplay.shared.ui.components.PixelStarsBackground
@@ -488,7 +491,13 @@ fun DiscoverScreen(
                         },
                         onSelectQuebec = { targetFilter ->
                             openDropdown = null
-                            triggerReload(nextFilter = targetFilter, nextGenre = null, nextQuebec = true)
+                            triggerReload(
+                                nextFilter = targetFilter,
+                                nextGenre = null,
+                                nextQuebec = true,
+                                nextCountry = null,
+                                nextLanguage = null,
+                            )
                         },
                         onSelectGenre = { gid ->
                             openDropdown = null
@@ -1314,6 +1323,7 @@ fun VerticalDiscoverPosterCard(
     onClick: () -> Unit,
     focusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
+    showRankBadge: Boolean = true,
 ) {
     val isTv = LocalIsTvDevice.current
     val strings = LocalAppStrings.current
@@ -1407,45 +1417,37 @@ fun VerticalDiscoverPosterCard(
                             )
                         }
                     }
-                    // Top-left badge: #1..#N playlist rank for Favorites, or unified dark/gold NEW SEASON / UNRELEASED pill
+                    // Top-left badge: #1..#N playlist rank for Favorites (hidden in Custom Lists), or deep matte NEW SEASON / UNRELEASED tag
                     when {
-                        item.playlistRank != null -> {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(8.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xE6F5C518))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                            ) {
-                                Text(
-                                    text = "#${item.playlistRank}",
-                                    color = Color(0xFF0A0B0F),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                )
-                            }
+                        showRankBadge && item.playlistRank != null -> {
+                            AndromedaTag(
+                                text = "#${item.playlistRank}",
+                                tone = AndromedaTagTone.MAGENTA,
+                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                                mark = AndromedaTagMark.CROWN,
+                                compact = true,
+                                tilted = true,
+                            )
                         }
-                        item.isNewSeason || item.isUnreleased -> {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(8.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xD90A0B0F))
-                                    .border(0.75.dp, Color(0x99F5C518), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (item.isNewSeason) strings.badgeNewSeason else strings.badgeUnreleased,
-                                    color = CouchColors.AccentStarlight,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.4.sp,
-                                    lineHeight = 11.sp,
-                                )
-                            }
+                        item.isNewSeason -> {
+                            AndromedaTag(
+                                text = strings.badgeNewSeason,
+                                tone = AndromedaTagTone.AMBER,
+                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                                mark = AndromedaTagMark.CLAPPER,
+                                compact = true,
+                                tilted = true,
+                            )
+                        }
+                        item.isUnreleased -> {
+                            AndromedaTag(
+                                text = strings.badgeUnreleased,
+                                tone = AndromedaTagTone.INDIGO,
+                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                                mark = AndromedaTagMark.HOURGLASS,
+                                compact = true,
+                                tilted = true,
+                            )
                         }
                     }
                     if (isWatched && !item.isUnreleased) {

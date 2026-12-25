@@ -51,6 +51,8 @@ data class MediaItem(
     val startTimeLabel: String? = null,
     val playlistRank: Int? = null,
     val originalLanguage: String? = null,
+    val lastWatchedAt: String? = null,
+    val addedToListAt: String? = null,
 ) {
     fun canonicalKey(): String = when {
         !imdbId.isNullOrBlank() -> imdbId
@@ -307,6 +309,7 @@ data class StreamSource(
     val torboxContainerId: Long = 0L,
     val torboxFileId: Long = 0L,
     val isTorBox: Boolean = false,
+    val directFallbackUrl: String? = null,
 )
 
 @Serializable

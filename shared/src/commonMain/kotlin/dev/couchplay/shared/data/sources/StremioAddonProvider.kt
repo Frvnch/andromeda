@@ -1,5 +1,7 @@
 package dev.couchplay.shared.data.sources
 
+import dev.couchplay.shared.data.cloud.IpRelayClient
+import dev.couchplay.shared.data.cloud.IpRelayConfig
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.MediaDetail
@@ -39,6 +41,7 @@ class StremioAddonProvider(
     rawBaseUrl: String,
     private val http: HttpClient = createPlatformHttpClient(),
     private val skipManifestCheck: Boolean = false,
+    private val relayConfig: IpRelayConfig? = null,
 ) : MediaSourceProvider {
 
     override val type: SourceType = SourceType.STREMIO_ADDON
@@ -538,14 +541,24 @@ class StremioAddonProvider(
         return out
     }
 
-    private suspend fun getText(url: String): String? = try {
-        val resp = http.get(url) {
-            header("Accept", "application/json")
-            header("User-Agent", "Andromeda/1.0.0")
+    private suspend fun getText(url: String): String? {
+        if (relayConfig?.isActive == true && IpRelayClient.rewriteAddonUrl(url, relayConfig.workerBaseUrl) != null) {
+            val res = IpRelayClient.getWithFallback(
+                http = http,
+                directUrl = url,
+                relayConfig = relayConfig,
+            )
+            return if (res != null && res.statusCode in 200..299) res.body else null
         }
-        if (resp.status.isSuccess()) resp.bodyAsText() else null
-    } catch (_: Throwable) {
-        null
+        return try {
+            val resp = http.get(url) {
+                header("Accept", "application/json")
+                header("User-Agent", "Andromeda/1.0.0")
+            }
+            if (resp.status.isSuccess()) resp.bodyAsText() else null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     companion object {

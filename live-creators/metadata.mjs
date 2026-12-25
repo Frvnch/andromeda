@@ -6,11 +6,20 @@ const hosts = {
   twitch: ['static-cdn.jtvnw.net', 'static-cdn.jtvnw.net.'],
   kick: ['files.kick.com', 'static.kick.com', 'images.kick.com', 'web.kick.com', 'kick.com'],
   youtube: [
-    'yt3.googleusercontent.com', 'yt3.ggpht.com', 'yt4.ggpht.com',
+    'yt3.googleusercontent.com', 'yt3.ggpht.com', 'yt4.ggpht.com', 'lh3.googleusercontent.com',
     'i.ytimg.com', 'i1.ytimg.com', 'i2.ytimg.com', 'i3.ytimg.com', 'i4.ytimg.com',
     'i5.ytimg.com', 'i6.ytimg.com', 'i7.ytimg.com', 'i8.ytimg.com', 'i9.ytimg.com',
   ],
 };
+
+function isYouTubeAvatarHost(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && ['yt3.googleusercontent.com', 'yt3.ggpht.com', 'yt4.ggpht.com', 'lh3.googleusercontent.com'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
 
 export function trustedImage(value, platform) {
   try {
@@ -70,8 +79,9 @@ export function parseMetadata(html, platform) {
   const title = meta(html, 'og:title');
   const name = person?.name ?? title?.replace(/\s+(?:- (?:Live on )?Twitch|Live Stream - Watch Live on KICK|- YouTube)$/i, '');
   const image = typeof person?.image === 'object' ? person.image?.url : person?.image;
+  const ogImage = meta(html, 'og:image');
   const avatar = trustedImage(image, platform)
-    ?? (platform !== 'youtube' || profile ? trustedImage(meta(html, 'og:image'), platform) : null);
+    ?? (platform !== 'youtube' || profile || isYouTubeAvatarHost(ogImage) ? trustedImage(ogImage, platform) : null);
   const thumbnail = trustedImage([].concat(video?.thumbnailUrl ?? []).at(-1) ?? (platform === 'youtube' && live ? meta(html, 'og:image') : null), platform);
   let streamTitle = null;
   if (live && platform === 'twitch') streamTitle = meta(html, 'og:description')?.split(' | Streaming ')[0];
@@ -194,19 +204,31 @@ async function fetchKickApiMetadata(channel) {
   try {
     const response = await fetch('https://kick.com/api/v2/channels/' + encodeURIComponent(channel), {
       signal: AbortSignal.timeout(4500),
-      headers: {'Accept': 'application/json', 'Accept-Language': 'en-US,en;q=0.9'},
+      headers: {
+        'Accept': 'application/json',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      },
     });
     if (!response.ok) return null;
     const raw = await response.json();
     if (!raw || typeof raw !== 'object') return null;
     const name = raw.user?.username ?? raw.slug ?? null;
-    const avatar = trustedImage(raw.user?.profile_pic, 'kick');
+    const avatar = trustedImage(raw.user?.profile_pic ?? raw.user?.profilepic ?? raw.profile_pic, 'kick');
     const livestream = raw.livestream && typeof raw.livestream === 'object' ? raw.livestream : null;
     const live = Boolean(livestream && livestream.is_live !== false);
     const title = live ? (livestream.session_title ?? null) : null;
     const viewers = live && Number.isSafeInteger(livestream.viewer_count) ? livestream.viewer_count : null;
-    const thumbRaw = typeof livestream?.thumbnail === 'object' ? livestream?.thumbnail?.url : livestream?.thumbnail;
-    const thumbnail = live ? trustedImage(thumbRaw, 'kick') : null;
+    const rawThumb = livestream?.thumbnail;
+    const thumbRaw = rawThumb && typeof rawThumb === 'object'
+      ? (rawThumb.url ?? rawThumb.src ?? /(https:\/\/\S+?)\s+\d+w/.exec(rawThumb.srcset ?? '')?.[1])
+      : rawThumb;
+    // Kick's channel API often returns no thumbnail; its public thumbnail endpoint is keyed by channel id.
+    const channelId = raw.id ?? livestream?.channel_id;
+    const thumbnail = live
+      ? (trustedImage(thumbRaw, 'kick')
+        ?? (Number.isSafeInteger(channelId) ? trustedImage(`https://web.kick.com/api/v1/channels/${channelId}/thumbnail.jpeg?height=360&t=${Math.floor(Date.now()/60000)}`, 'kick') : null))
+      : null;
     const category = live ? (livestream?.categories?.[0]?.name ?? null) : null;
     const startedAt = live ? (livestream?.created_at ?? livestream?.start_time ?? null) : null;
     return {name, avatar, live, thumbnail, category, title, startedAt, viewers, profileName: name, linkedProfiles: []};
@@ -226,7 +248,10 @@ function twitchNodeToMetadata(node) {
     name,
     avatar: trustedImage(node.profileImageURL, 'twitch'),
     live,
-    thumbnail: live ? trustedImage(stream.previewImageURL, 'twitch') : null,
+    thumbnail: live
+      ? (trustedImage(stream.previewImageURL, 'twitch')
+        ?? (node.login ? trustedImage(`https://static-cdn.jtvnw.net/previews-ttv/live_user_${node.login.toLowerCase()}-640x360.jpg`, 'twitch') : null))
+      : null,
     category: live ? (stream.game?.displayName ?? null) : null,
     title: live ? (stream.title ?? null) : null,
     startedAt: live ? (stream.createdAt ?? null) : null,

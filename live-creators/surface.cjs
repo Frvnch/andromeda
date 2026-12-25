@@ -53,7 +53,7 @@ function paint(win,layer) {
     pending=null;
     if (contents.isDestroyed() || page==='hidden') return;
     const rect=layer ? current().bounds : {x:width,y:height,width:Math.round(width*scale),height:Math.round(height*scale)};
-    if (!rect || (layer && current().pane!==win)) return;
+    if (!rect || (layer && (current().pane!==win || win.nativeLive))) return;
     const size=image.getSize();
     if (size.width<=0 || size.height<=0) return;
     const exactMatch = size.width===rect.width && size.height===rect.height;
@@ -141,6 +141,7 @@ function input(line) {
   }
   if (!host || page==='hidden') return;
   const wc=host.webContents;
+  if (type==='native-failed') return current().fallback(+a);
   if (type==='back') return wc.send('back-to-live');
   if (type==='paste') return wc.paste();
   if (type==='key' || type==='char') {
@@ -198,7 +199,7 @@ function waitForParent(setPrefs) {
     lines.on('close',()=>app.quit());
     lines.on('line',line=>{
       const clean=line.trimEnd();
-      if (/^prefs (amber|crimson|violet|white|emerald|cyan) (en|fr)( [A-Za-z0-9+/=]+)?$/.test(clean)) {
+      if (/^prefs (amber|crimson|violet|white|emerald|cyan|#[0-9a-fA-F]{6}) (en|fr)( [A-Za-z0-9+/=]+)?$/.test(clean)) {
         clearTimeout(timeout);
         const [,accent,language,encoded]=clean.split(' ');
         const liveLibrary=encoded ? JSON.parse(Buffer.from(encoded,'base64').toString('utf8')) : null;
@@ -209,6 +210,15 @@ function waitForParent(setPrefs) {
   });
 }
 module.exports={managed,waitForParent,paint,overlay,
+  // Layer 7 starts or controls a native stream. Layer 8 sets its viewport.
+  nativeLive(id, state, url='') {
+    const bytes=Buffer.from(url);
+    packet(7,bytes.length,id,(state?.paused?1:0)|(state?.muted?2:0),state?.volume??0,bytes);
+  },
+  viewport(rect) {
+    if (!rect) return packet(8);
+    packet(8,rect.x,rect.y,rect.width,rect.height);
+  },
   library(value) {
     const bytes=Buffer.from(JSON.stringify(value));
     if (bytes.length>512*1024) throw new Error('LIVE library too large');

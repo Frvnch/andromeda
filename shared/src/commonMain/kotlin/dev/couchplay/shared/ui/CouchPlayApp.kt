@@ -172,6 +172,7 @@ fun CouchPlayApp(
         val readNotificationIds by controller.readNotificationIds.collectAsState()
         val simklCompletedIndex by controller.simklCompletedIndex.collectAsState()
         val statusBanner by controller.statusBanner.collectAsState()
+        val ipFallbackNotice by controller.ipFallbackNotice.collectAsState()
         val adminFeedbackToast by controller.adminFeedbackToast.collectAsState()
         val onboardingUi by controller.onboardingUi.collectAsState()
         val cloudBaseUrl by controller.cloudBaseUrl.collectAsState()
@@ -257,6 +258,7 @@ fun CouchPlayApp(
         }
         var activeQuickActions by remember { mutableStateOf<CardQuickActionsRequest?>(null) }
         var pendingQuickActionDetail by remember { mutableStateOf<MediaItem?>(null) }
+        var addToListTargetItem by remember { mutableStateOf<MediaItem?>(null) }
 
         LaunchedEffect(destination, selectedTab) {
             if (activeQuickActions != null) {
@@ -278,6 +280,13 @@ fun CouchPlayApp(
         val profileBtnFocus = remember { FocusRequester() }
         val cardQuickActionsController = remember {
             CardQuickActionsController { req -> activeQuickActions = req }
+        }
+
+        LaunchedEffect(controller) {
+            controller.uiToastEvents.collect { ev ->
+                toasts.add(0, InsetToast(++toastId, ev.message, ev.category, ev.durationMs))
+                while (toasts.size > 3) toasts.removeAt(toasts.lastIndex)
+            }
         }
 
         LaunchedEffect(statusBanner) {
@@ -424,6 +433,7 @@ fun CouchPlayApp(
                                     preferredQuality = profileState.playerSettings.preferredQuality,
                                     preferredLanguage = profileState.preferences.contentLanguage,
                                     allProgress = profileState.progress,
+                                    onOpenAddToList = { addToListTargetItem = it },
                                     topStartInset = topStartInset,
                                 )
                             }
@@ -807,6 +817,10 @@ fun CouchPlayApp(
                 if (updateUi.modalVisible && updateUi.availableManifest != null) {
                     UpdatePromptModal(
                         uiState = updateUi,
+                        preferences = profileState.preferences,
+                        onToggleFeatureOptIn = { featureKey, enabled ->
+                            controller.applyUpdateFeatureOptIn(featureKey, enabled)
+                        },
                         onUpdateNow = { controller.startUpdateInstall() },
                         onLater = { controller.snoozeAvailableUpdate() },
                         onCancelDownload = { controller.cancelUpdateDownload() },
@@ -853,6 +867,9 @@ fun CouchPlayApp(
                             onToggleFavorite = {
                                 controller.toggleItemFavorite(req.item)
                             },
+                            onAddToList = {
+                                addToListTargetItem = req.item
+                            },
                             onOpenDetails = {
                                 activeQuickActions = null
                                 controller.openDetail(req.item)
@@ -880,6 +897,9 @@ fun CouchPlayApp(
                             onToggleFavorite = {
                                 controller.toggleItemFavorite(req.item)
                             },
+                            onAddToList = {
+                                addToListTargetItem = req.item
+                            },
                             onOpenDetails = {
                                 pendingQuickActionDetail = req.item
                                 activeQuickActions = null
@@ -889,6 +909,32 @@ fun CouchPlayApp(
                             },
                         )
                     }
+                }
+
+                addToListTargetItem?.let { targetItem ->
+                    val modalBundle by controller.simklLibraryBundle.collectAsState()
+                    val containingIds = remember(modalBundle, targetItem) {
+                        controller.customListIdsContaining(targetItem)
+                    }
+                    dev.couchplay.shared.ui.components.AddToSimklListModal(
+                        item = targetItem,
+                        lists = modalBundle.customLists,
+                        containingListIds = containingIds,
+                        simklConnected = profileState.simkl.connected,
+                        onToggleList = { listId, listName ->
+                            controller.toggleItemInCustomList(listId, listName, targetItem)
+                        },
+                        onCreateListAndAdd = { name, desc, privacy, onDone ->
+                            controller.createSimklCustomList(
+                                name = name,
+                                description = desc,
+                                privacy = privacy,
+                                initialItem = targetItem,
+                                onResult = { created -> onDone(created != null) },
+                            )
+                        },
+                        onDismiss = { addToListTargetItem = null },
+                    )
                 }
 
                 // Admin-only non-blocking floating notification for incoming feedback/problem reports
@@ -916,6 +962,38 @@ fun CouchPlayApp(
                         onDismiss = { id -> toasts.removeAll { it.id == id } },
                         modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 26.dp),
                     )
+                }
+
+                // Non-blocking IP relay fallback notice (visible even over playback launch / active player)
+                ipFallbackNotice?.let { notice ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 24.dp, start = 24.dp, end = 24.dp)
+                            .focusProperties { canFocus = false }
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xEB0A0A0C))
+                            .border(1.dp, Color(0x99F59E0B), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(Color(0xFFF59E0B)),
+                            )
+                            Text(
+                                text = notice,
+                                color = Color(0xFFFDE68A),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
 
                 // Subtle non-focusable indicator when simulating TV mode on Mac Desktop (`--mode=tv` / `?mode=tv` / Cmd+Shift+T)
@@ -987,6 +1065,7 @@ private fun DetailDestinationHost(
     preferredQuality: String,
     preferredLanguage: String,
     allProgress: List<dev.couchplay.shared.model.WatchProgress>,
+    onOpenAddToList: (MediaItem) -> Unit = {},
     topStartInset: androidx.compose.ui.unit.Dp,
 ) {
     val detailState by controller.detailState.collectAsState()
@@ -997,8 +1076,16 @@ private fun DetailDestinationHost(
     val detailAvailableLanguages by controller.detailAvailableLanguages.collectAsState()
     val loadedStreams by controller.loadedStreams.collectAsState()
     val streamsLoading by controller.streamsLoading.collectAsState()
+    val detailLibraryBundle by controller.simklLibraryBundle.collectAsState()
+    val detailPlanToWatch by controller.simklPlanToWatch.collectAsState()
 
     val activeDetail = detailState ?: MediaDetail(dest.item)
+    val isInWatchlist = remember(detailLibraryBundle, detailPlanToWatch, activeDetail.item) {
+        controller.isItemInWatchlist(activeDetail.item)
+    }
+    val isInAnyCustomList = remember(detailLibraryBundle, activeDetail.item) {
+        controller.customListIdsContaining(activeDetail.item).isNotEmpty()
+    }
     key(dest.item.canonicalKey()) {
         Box(
             modifier = Modifier
@@ -1116,6 +1203,14 @@ private fun DetailDestinationHost(
                 onStartRewatch = {
                     controller.startRewatch(activeDetail.item, activeDetail)
                 },
+                isInWatchlist = isInWatchlist,
+                onToggleWatchlist = {
+                    controller.toggleItemWatchlist(activeDetail.item)
+                },
+                isInAnyCustomList = isInAnyCustomList,
+                onOpenAddToList = {
+                    onOpenAddToList(activeDetail.item)
+                },
                 onOpenEpisodeRatings = {
                     controller.openEpisodeRatings(activeDetail)
                 },
@@ -1136,6 +1231,7 @@ private fun DetailDestinationHost(
                 },
                 returnFocusTarget = detailReturnFocusTarget,
                 onConsumeReturnFocusTarget = { controller.consumeDetailReturnFocusTarget() },
+                loadMovieBackdrops = { controller.tmdbCatalog.loadMovieDetailBackdrops(it, controller.cloudBaseUrl.value) },
                 onBack = { controller.navigateBack() },
                 topStartInset = topStartInset,
                 modifier = Modifier.fillMaxSize(),
@@ -1242,18 +1338,27 @@ private fun BrowseTabHost(
                     profileState.preferences,
                 )
             }
-            val visibleHomeRows = remember(homeRows, hiddenCatalogRules) {
+            val visibleHomeRows = remember(homeRows, hiddenCatalogRules, profileState.preferences) {
                 homeRows.mapNotNull { row ->
-                    val kept = row.items.filterNot { it.isHiddenCatalogPlaceholder() }
+                    val kept = dev.couchplay.shared.data.sources.TmdbCatalogProvider.filterByPreferences(
+                        row.items.filterNot { it.isHiddenCatalogPlaceholder() },
+                        profileState.preferences,
+                    )
                     if (kept.isEmpty()) null else row.copy(items = kept)
                 }
             }
-            val visibleHeroSlides = remember(heroSlides, hiddenCatalogRules) {
-                heroSlides.filterNot { it.isHiddenCatalogPlaceholder() }
+            val visibleHeroSlides = remember(heroSlides, hiddenCatalogRules, profileState.preferences) {
+                dev.couchplay.shared.data.sources.TmdbCatalogProvider.filterByPreferences(
+                    heroSlides.filterNot { it.isHiddenCatalogPlaceholder() },
+                    profileState.preferences,
+                )
             }
-            val visibleBywRows = remember(becauseYouWatchedRows, hiddenCatalogRules, todayIso) {
+            val visibleBywRows = remember(becauseYouWatchedRows, hiddenCatalogRules, todayIso, profileState.preferences) {
                 becauseYouWatchedRows.mapNotNull { row ->
-                    val kept = row.items.filterNot { it.isHiddenCatalogPlaceholder() || it.isFutureUnreleased(todayIso) }
+                    val kept = dev.couchplay.shared.data.sources.TmdbCatalogProvider.filterByPreferences(
+                        row.items.filterNot { it.isHiddenCatalogPlaceholder() || it.isFutureUnreleased(todayIso) },
+                        profileState.preferences,
+                    )
                     if (kept.isEmpty()) null else row.copy(items = kept)
                 }
             }
@@ -1304,7 +1409,7 @@ private fun BrowseTabHost(
                 onUpdatePreferences = { controller.updateUserPreferences(it) },
                 onOpenCategoryMore = { controller.openCategoryGrid(it) },
                 onOpenLiveSportsTab = { controller.selectTab(NavTab.LIVE_SPORTS) },
-                onOpenSimklSettings = { controller.openSettingsSection("CONNECTIONS") },
+                onOpenSimklSettings = { controller.openSettingsSection("LIBRARY") },
             )
         }
 
@@ -1424,7 +1529,14 @@ private fun BrowseTabHost(
                 isDesktop = isDesktopMode,
                 onOpenDetail = { controller.openDetail(it) },
                 onSyncNow = { controller.syncSimklWatching() },
-                onOpenSimklSettings = { controller.openSettingsSection("CONNECTIONS") },
+                onOpenSimklSettings = { controller.openSettingsSection("LIBRARY") },
+                onAddSimklList = { input -> controller.addSimklList(input) },
+                onCreateSimklList = { name, desc, privacy ->
+                    controller.createSimklCustomList(name = name, description = desc, privacy = privacy)
+                },
+                onSetSimklListHidden = { listId, hidden -> controller.setSimklListHidden(listId, hidden) },
+                onRemoveAddedSimklList = { listId -> controller.removeAddedSimklList(listId) },
+                onRefreshCustomLists = { controller.refreshSimklCustomLists() },
             )
         }
 
@@ -1459,6 +1571,7 @@ private fun BrowseTabHost(
 
         NavTab.SETTINGS -> {
             val simklAuthUi by controller.simklAuthUi.collectAsState()
+            val simklLibraryBundle by controller.simklLibraryBundle.collectAsState()
             val adminUi by controller.adminUi.collectAsState()
             val updateUi by controller.updateUi.collectAsState()
             val feedbackSubmitting by controller.feedbackSubmitting.collectAsState()
@@ -1483,6 +1596,7 @@ private fun BrowseTabHost(
                 onCloseSettings = { controller.closeSettingsToPreviousTab() },
                 onCheckForUpdates = { controller.checkForUpdates(manual = true) },
                 onOpenUpdateModal = { controller.openAvailableUpdateModal() },
+                onOpenWhatsNew = { controller.openWhatsNewCarousel() },
                 onUpdatePreferences = { controller.updateUserPreferences(it) },
                 onResetAllSettings = { controller.resetAllSettings() },
                 onLogOut = { controller.logOut() },
@@ -1493,6 +1607,9 @@ private fun BrowseTabHost(
                 onUpdateProfileColor = { pid, hex -> controller.updateProfileAvatarColor(pid, hex) },
                 onChangeMyUsername = { newName, cb -> controller.changeMyUsername(newName, cb) },
                 onSetAccentColorHex = { hex -> controller.setAccentColorHex(hex) },
+                onSaveCustomAccentSwatch = { slot, name, hex -> controller.saveCustomAccentSwatch(slot, name, hex) },
+                onRevertCustomAccentSwatch = { slot -> controller.revertCustomAccentSwatch(slot) },
+                onRevertAllCustomAccentSwatches = { controller.revertAllCustomAccentSwatches() },
                 onOpenNotifications = onOpenNotifications,
                 onOpenOnboarding = { mode -> controller.openInviteOnboarding(mode) },
                 onAdminLogin = { url, pass -> controller.adminLogin(url, pass, fromOnboarding = false) },
@@ -1536,6 +1653,11 @@ private fun BrowseTabHost(
                 onCancelSimklSignIn = { controller.cancelSimklSignIn() },
                 onDisconnectSimkl = { controller.disconnectSimkl() },
                 onSyncSimklNow = { controller.syncSimklWatching() },
+                simklCustomLists = simklLibraryBundle.customLists,
+                onAddSimklList = { input -> controller.addSimklList(input) },
+                onSetSimklListHidden = { listId, hidden -> controller.setSimklListHidden(listId, hidden) },
+                onRemoveAddedSimklList = { listId -> controller.removeAddedSimklList(listId) },
+                onRefreshSimklLists = { controller.refreshSimklCustomLists() },
                 feedbackDiagnosticsLabel = controller.currentDiagnosticsLabel(),
                 feedbackSubmitting = feedbackSubmitting,
                 onSubmitFeedback = { cat, subj, msg -> controller.submitFeedbackReport(cat, subj, msg) },
@@ -1700,7 +1822,7 @@ private fun ProfileSwitcherModal(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                         containerColor = if (isSel) Color(0xFF3A373C) else Color(0xFF28262A),
-                        focusedContainerColor = CouchColors.FocusWhite,
+                        focusedContainerColor = accent.primary,
                         scaleOnFocus = 1.02f,
                         contentAlignment = Alignment.CenterStart,
                     ) { highlighted ->
@@ -1716,14 +1838,14 @@ private fun ProfileSwitcherModal(
                             Text(
                                 prof.name,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = if (highlighted) CouchColors.BgVoid else Color.White,
+                                color = if (highlighted) accent.onPrimary else Color.White,
                                 modifier = Modifier.weight(1f),
                             )
                             if (isSel) {
                                 Icon(
                                     Icons.Rounded.Check,
                                     contentDescription = null,
-                                    tint = if (highlighted) CouchColors.BgVoid else Color.White,
+                                    tint = if (highlighted) accent.onPrimary else Color.White,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }

@@ -153,3 +153,10 @@ CREATE TABLE IF NOT EXISTS hidden_catalog_titles (
 
 CREATE INDEX IF NOT EXISTS idx_hidden_catalog_titles_created
     ON hidden_catalog_titles(created_at DESC);
+
+-- Daily Cloudflare Worker request counter (batched atomic upserts for free-tier safety)
+CREATE TABLE IF NOT EXISTS worker_daily_usage (
+    day_utc TEXT PRIMARY KEY,
+    request_count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);

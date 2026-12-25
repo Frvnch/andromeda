@@ -52,6 +52,9 @@ import dev.couchplay.shared.data.cloud.AdminUiState
 import dev.couchplay.shared.data.cloud.FeedbackReportDto
 import dev.couchplay.shared.data.cloud.SubmitFeedbackResult
 import dev.couchplay.shared.platform.formatEpochDateTime
+import dev.couchplay.shared.ui.components.AndromedaTag
+import dev.couchplay.shared.ui.components.AndromedaTagMark
+import dev.couchplay.shared.ui.components.AndromedaTagTone
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.TvActionButton
@@ -609,21 +612,18 @@ private fun AdminFeedbackReportCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(statusBg)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = feedbackStatusDisplayName(report.status, strings),
-                    color = statusColor,
-                    fontSize = 11.5.sp,
-                    lineHeight = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+            val (statusTone, statusMark) = when (report.status.lowercase()) {
+                "resolved" -> AndromedaTagTone.EMERALD to AndromedaTagMark.DOUBLE_CHECK
+                "in_progress" -> AndromedaTagTone.TANGERINE to AndromedaTagMark.CLOCK
+                else -> AndromedaTagTone.AMBER to AndromedaTagMark.FLAG
             }
+            AndromedaTag(
+                text = feedbackStatusDisplayName(report.status, strings),
+                tone = statusTone,
+                mark = statusMark,
+                compact = true,
+                tilted = false,
+            )
         }
 
         // Metadata Pills: Category · Platform · Version · Timestamp
@@ -631,20 +631,37 @@ private fun AdminFeedbackReportCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            FeedbackMetaBadge(feedbackCategoryDisplayName(report.category, strings), accent.soft, accent.primary)
-            FeedbackMetaBadge(
-                buildString {
+            val (catTone, catMark) = when (report.category.lowercase()) {
+                "bug" -> AndromedaTagTone.RUBY to AndromedaTagMark.BUG
+                "playback" -> AndromedaTagTone.VIOLET to AndromedaTagMark.PLAY_CIRCLE
+                "live_sports" -> AndromedaTagTone.CRIMSON to AndromedaTagMark.TROPHY
+                "feature" -> AndromedaTagTone.MAGENTA to AndromedaTagMark.LIGHTBULB
+                else -> AndromedaTagTone.SLATE to AndromedaTagMark.CHAT_BUBBLE
+            }
+            AndromedaTag(
+                text = feedbackCategoryDisplayName(report.category, strings),
+                tone = catTone,
+                mark = catMark,
+                compact = true,
+                tilted = false,
+            )
+            AndromedaTag(
+                text = buildString {
                     append(feedbackPlatformDisplayName(report.platform))
                     if (report.appVersion.isNotBlank()) append(" · v${report.appVersion}")
                 },
-                Color(0x1CFFFFFF),
-                CouchColors.TextSecondary,
+                tone = AndromedaTagTone.TEAL,
+                mark = AndromedaTagMark.DEVICE,
+                compact = true,
+                tilted = false,
             )
             if (report.createdAt > 0L) {
-                FeedbackMetaBadge(
-                    formatEpochDateTime(report.createdAt, strings.isFrench),
-                    Color(0x14FFFFFF),
-                    CouchColors.TextMuted,
+                AndromedaTag(
+                    text = formatEpochDateTime(report.createdAt, strings.isFrench),
+                    tone = AndromedaTagTone.CHARCOAL,
+                    mark = AndromedaTagMark.CLOCK,
+                    compact = true,
+                    tilted = false,
                 )
             }
         }

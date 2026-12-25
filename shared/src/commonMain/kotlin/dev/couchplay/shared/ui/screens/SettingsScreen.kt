@@ -37,11 +37,13 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.SportsHockey
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -78,7 +81,9 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,9 +110,12 @@ import dev.couchplay.shared.data.cloud.AdminUiState
 import dev.couchplay.shared.data.cloud.SubmitFeedbackResult
 import dev.couchplay.shared.data.cloud.UpdateUsernameResult
 import dev.couchplay.shared.platform.currentTimeMillis
+import dev.couchplay.shared.ui.theme.AndromedaAccentPalette
 import dev.couchplay.shared.ui.theme.AndromedaAccentPreset
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import dev.couchplay.shared.data.simkl.SimklAuthUiState
+import dev.couchplay.shared.data.simkl.SimklCustomList
+import dev.couchplay.shared.data.simkl.SimklListFetchResult
 import dev.couchplay.shared.data.sources.EspnTeam
 import dev.couchplay.shared.data.update.AppUpdateUiState
 import dev.couchplay.shared.model.ContentCategory
@@ -118,6 +126,10 @@ import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.platform.formatEpochDateTime
 import dev.couchplay.shared.ui.OnboardingMode
+import dev.couchplay.shared.ui.components.AccentColorWheelPicker
+import dev.couchplay.shared.ui.components.AndromedaTag
+import dev.couchplay.shared.ui.components.AndromedaTagMark
+import dev.couchplay.shared.ui.components.AndromedaTagTone
 import dev.couchplay.shared.ui.components.CategoryThumbnailPicker
 import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.CharacterAvatarPickerModal
@@ -160,7 +172,7 @@ private enum class SettingsTab(val icon: ImageVector) {
     PLAYER(Icons.Rounded.PlayCircleOutline),
     LIVE_SPORTS(Icons.Rounded.SportsHockey),
     LIVE_CREATORS(Icons.Rounded.LiveTv),
-    CONNECTIONS(Icons.Rounded.Sync),
+    LIBRARY(Icons.Rounded.CollectionsBookmark),
     FEEDBACK(Icons.Rounded.Feedback),
     ADMIN(Icons.Rounded.AdminPanelSettings),
 }
@@ -195,6 +207,7 @@ fun SettingsScreen(
     onCloseSettings: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onOpenUpdateModal: () -> Unit = {},
+    onOpenWhatsNew: () -> Unit = {},
     onUpdatePreferences: (UserPreferences) -> Unit = {},
     onResetAllSettings: () -> Unit = {},
     onLogOut: () -> Unit = {},
@@ -205,6 +218,9 @@ fun SettingsScreen(
     onUpdateProfileColor: (String, String) -> Unit = { _, _ -> },
     onChangeMyUsername: (String, (UpdateUsernameResult) -> Unit) -> Unit = { _, _ -> },
     onSetAccentColorHex: (String) -> Unit = {},
+    onSaveCustomAccentSwatch: (slotIndex: Int, name: String, hex: String) -> Unit = { _, _, _ -> },
+    onRevertCustomAccentSwatch: (slotIndex: Int) -> Unit = {},
+    onRevertAllCustomAccentSwatches: () -> Unit = {},
     onOpenNotifications: () -> Unit = {},
     onOpenOnboarding: (OnboardingMode) -> Unit = {},
     onAdminLogin: (serverUrl: String, passcode: String) -> Unit = { _, _ -> },
@@ -248,6 +264,11 @@ fun SettingsScreen(
     onCancelSimklSignIn: () -> Unit,
     onDisconnectSimkl: () -> Unit,
     onSyncSimklNow: () -> Unit,
+    simklCustomLists: List<SimklCustomList> = emptyList(),
+    onAddSimklList: suspend (String) -> SimklListFetchResult = { SimklListFetchResult(errorMessage = "Unavailable") },
+    onSetSimklListHidden: (Long, Boolean) -> Unit = { _, _ -> },
+    onRemoveAddedSimklList: (Long) -> Unit = {},
+    onRefreshSimklLists: () -> Unit = {},
     feedbackDiagnosticsLabel: String = "",
     feedbackSubmitting: Boolean = false,
     onSubmitFeedback: suspend (category: String, subject: String, message: String) -> SubmitFeedbackResult = { _, _, _ ->
@@ -264,6 +285,7 @@ fun SettingsScreen(
     val accent = LocalAndromedaAccent.current
     val clipboardManager = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
 
     val showCreators = creatorsContent != null
     val visibleTabs = remember(canAccessAdmin, showCreators) {
@@ -282,7 +304,7 @@ fun SettingsScreen(
             "APPEARANCE", "THEME", "HOME", "HOME_PAGE", "HOMEPAGE" -> SettingsTab.APPEARANCE
             "LIVE_CREATORS" -> if (showCreators) SettingsTab.LIVE_CREATORS else SettingsTab.PROFILE
             "LIVE_SPORTS", "SPORTS", "LIVESPORTS" -> SettingsTab.LIVE_SPORTS
-            "SIMKL", "CONNECTIONS", "TRACKERS" -> SettingsTab.CONNECTIONS
+            "LIBRARY", "SIMKL", "CONNECTIONS", "TRACKERS" -> SettingsTab.LIBRARY
             "PLAYER", "PLAYBACK" -> SettingsTab.PLAYER
             "FEEDBACK", "REPORT" -> SettingsTab.FEEDBACK
             "ADMIN", "ADMIN_FEEDBACK" -> if (canAccessAdmin) SettingsTab.ADMIN else SettingsTab.GENERAL
@@ -363,6 +385,9 @@ fun SettingsScreen(
         mutableStateOf(initialSimklClientId)
     }
     var showSimklGuide by remember { mutableStateOf(initialSimklClientId.isBlank()) }
+    var simklListDraft by remember { mutableStateOf("") }
+    var simklListAdding by remember { mutableStateOf(false) }
+    var simklListError by remember { mutableStateOf("") }
 
     // Admin form drafts
     var adminServerUrlDraft by remember(adminUi.cloudBaseUrl) { mutableStateOf(adminUi.cloudBaseUrl) }
@@ -514,7 +539,7 @@ fun SettingsScreen(
                                 SettingsTab.PLAYER -> strings.settingsPlayer
                                 SettingsTab.LIVE_CREATORS -> strings.navLiveCreators
                                 SettingsTab.LIVE_SPORTS -> strings.settingsLiveSports
-                                SettingsTab.CONNECTIONS -> strings.settingsConnections
+                                SettingsTab.LIBRARY -> strings.settingsLibrary
                                 SettingsTab.FEEDBACK -> strings.settingsFeedback
                                 SettingsTab.ADMIN -> strings.settingsAdmin
                             }
@@ -702,26 +727,17 @@ fun SettingsScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .background(accent.soft)
-                                                    .border(1.dp, accent.border, RoundedCornerShape(999.dp))
-                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = if (profileState.profile.isAdmin) {
-                                                        strings.settingsRoleAdmin
-                                                    } else {
-                                                        strings.settingsRoleMember
-                                                    },
-                                                    fontSize = 11.sp,
-                                                    lineHeight = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = accent.primary,
-                                                )
-                                            }
+                                            AndromedaTag(
+                                                text = if (profileState.profile.isAdmin) {
+                                                    strings.settingsRoleAdmin
+                                                } else {
+                                                    strings.settingsRoleMember
+                                                },
+                                                tone = if (profileState.profile.isAdmin) AndromedaTagTone.AMBER else AndromedaTagTone.SLATE,
+                                                mark = if (profileState.profile.isAdmin) AndromedaTagMark.CROWN else AndromedaTagMark.USER,
+                                                compact = false,
+                                                tilted = false,
+                                            )
                                         }
                                         Text(
                                             text = "${avatarSpec.localizedLabel(strings.isFrench)} · ${avatarSpec.category.localizedLabel(strings.isFrench)}",
@@ -852,91 +868,16 @@ fun SettingsScreen(
                             }
                             item { HorizontalDivider(color = Color(0x14FFFFFF)) }
 
-                            // Vibrant Accent Color Presets on Pure Black
+                            // Custom Accent Color Wheel + Quick Swatches on Pure Black
                             item {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(CouchColors.SurfaceDark)
-                                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Text(
-                                        text = strings.appearanceAccentTitle,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color.White,
-                                    )
-                                    Text(
-                                        text = strings.appearanceAccentDesc,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = CouchColors.TextSecondary,
-                                    )
-                                    val presets = AndromedaAccentPreset.entries
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        presets.chunked(3).forEach { rowPresets ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            ) {
-                                                rowPresets.forEach { preset ->
-                                                    val isSelected = accent.preset == preset
-                                                    FocusableSurface(
-                                                        onClick = { onSetAccentColorHex(preset.hex) },
-                                                        modifier = Modifier.weight(1f),
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        containerColor = if (isSelected) preset.color.copy(alpha = 0.16f) else CouchColors.BgDeep,
-                                                        focusedContainerColor = CouchColors.SurfaceElevated,
-                                                        scaleOnFocus = 1.02f,
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .padding(horizontal = 12.dp, vertical = 11.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                        ) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .size(20.dp)
-                                                                    .clip(CircleShape)
-                                                                    .background(preset.color)
-                                                                    .border(1.dp, Color(0x40FFFFFF), CircleShape),
-                                                                contentAlignment = Alignment.Center,
-                                                            ) {
-                                                                if (isSelected) {
-                                                                    Icon(
-                                                                        imageVector = Icons.Rounded.Check,
-                                                                        contentDescription = null,
-                                                                        tint = preset.onColor,
-                                                                        modifier = Modifier.size(13.dp),
-                                                                    )
-                                                                }
-                                                            }
-                                                            Column(modifier = Modifier.weight(1f)) {
-                                                                Text(
-                                                                    text = if (strings.isFrench) preset.labelFr else preset.labelEn,
-                                                                    color = Color.White,
-                                                                    fontSize = 13.sp,
-                                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis,
-                                                                )
-                                                                Text(
-                                                                    text = preset.hex,
-                                                                    color = CouchColors.TextMuted,
-                                                                    fontSize = 10.5.sp,
-                                                                    fontFamily = FontFamily.Monospace,
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                AccentColorWheelPicker(
+                                    selectedHex = prefs.accentColorHex,
+                                    onSelectHex = onSetAccentColorHex,
+                                    customSwatches = prefs.customAccentSwatches,
+                                    onSaveCustomSwatch = onSaveCustomAccentSwatch,
+                                    onRevertCustomSwatch = onRevertCustomAccentSwatch,
+                                    onRevertAllCustomSwatches = onRevertAllCustomAccentSwatches,
+                                )
                             }
 
                             item { HorizontalDivider(color = Color(0x14FFFFFF)) }
@@ -966,7 +907,7 @@ fun SettingsScreen(
                                         onCheckedChange = { checked ->
                                             onUpdatePreferences(prefs.copy(reduceAnimations = checked))
                                         },
-                                        accentHex = playerSettings.accentColorHex,
+                                        accentHex = prefs.accentColorHex,
                                     )
                                 }
                             }
@@ -1102,22 +1043,13 @@ fun SettingsScreen(
                                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                                     color = Color.White,
                                                 )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .background(Color(0x18FFFFFF))
-                                                        .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(999.dp))
-                                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        text = "v${updateUi.installedVersionName} (Build ${updateUi.installedVersionCode})",
-                                                        fontSize = 11.5.sp,
-                                                        lineHeight = 12.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = Color(0xFFE5E9F2),
-                                                    )
-                                                }
+                                                AndromedaTag(
+                                                    text = "v${updateUi.installedVersionName} (Build ${updateUi.installedVersionCode})",
+                                                    tone = AndromedaTagTone.COBALT,
+                                                    mark = AndromedaTagMark.PACKAGE_BOX,
+                                                    compact = true,
+                                                    tilted = false,
+                                                )
                                             }
                                             Text(
                                                 text = statusLine,
@@ -1142,6 +1074,13 @@ fun SettingsScreen(
                                                 )
                                             }
                                             TvActionButton(
+                                                label = if (strings.isFrench) "Nouveautés" else "What's New",
+                                                leadingIcon = Icons.Rounded.AutoAwesome,
+                                                primary = false,
+                                                compact = true,
+                                                onClick = onOpenWhatsNew,
+                                            )
+                                            TvActionButton(
                                                 label = if (updateUi.checking) strings.checkingUpdatesBtn else strings.checkForUpdatesBtn,
                                                 leadingIcon = Icons.Rounded.Sync,
                                                 primary = !hasUpdate,
@@ -1160,6 +1099,22 @@ fun SettingsScreen(
 
                             item {
                                 CineLiteSettingRow(
+                                    title = strings.settingsHideIpLabel,
+                                    subtitle = strings.settingsHideIpDesc,
+                                ) {
+                                    TvToggleSwitch(
+                                        checked = prefs.hideIpEnabled,
+                                        onCheckedChange = { checked ->
+                                            onUpdatePreferences(prefs.copy(hideIpEnabled = checked))
+                                        },
+                                        accentHex = prefs.accentColorHex,
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                CineLiteSettingRow(
                                     title = strings.settingsShowQuebecFilterLabel,
                                     subtitle = strings.settingsShowQuebecFilterDesc,
                                 ) {
@@ -1168,7 +1123,23 @@ fun SettingsScreen(
                                         onCheckedChange = { checked ->
                                             onUpdatePreferences(prefs.copy(showQuebecFilmsFilter = checked))
                                         },
-                                        accentHex = playerSettings.accentColorHex,
+                                        accentHex = prefs.accentColorHex,
+                                    )
+                                }
+                            }
+                            item { HorizontalDivider(color = Color(0x12FFFFFF)) }
+
+                            item {
+                                CineLiteSettingRow(
+                                    title = strings.settingsHidePre1995Label,
+                                    subtitle = strings.settingsHidePre1995Desc,
+                                ) {
+                                    TvToggleSwitch(
+                                        checked = prefs.hideMoviesBefore1995,
+                                        onCheckedChange = { checked ->
+                                            onUpdatePreferences(prefs.copy(hideMoviesBefore1995 = checked))
+                                        },
+                                        accentHex = prefs.accentColorHex,
                                     )
                                 }
                             }
@@ -1249,16 +1220,16 @@ fun SettingsScreen(
                             )
                         }
 
-                        SettingsTab.CONNECTIONS -> {
+                        SettingsTab.LIBRARY -> {
                             item {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = strings.settingsConnections,
+                                        text = strings.settingsLibrary,
                                         style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp),
                                         color = Color.White,
                                     )
                                     Text(
-                                        text = strings.connectionsSubtitle,
+                                        text = strings.settingsLibrarySubtitle,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = CouchColors.TextSecondary,
                                     )
@@ -1287,25 +1258,17 @@ fun SettingsScreen(
                                                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
                                                     color = Color.White,
                                                 )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .background(
-                                                            if (simkl.connected) Color(0x2630D158) else Color(0x1CFFFFFF),
-                                                        )
-                                                        .padding(horizontal = 10.dp, vertical = 3.dp),
-                                                ) {
-                                                    Text(
-                                                        text = if (simkl.connected) {
-                                                            if (simkl.username.isNotBlank()) "${strings.statusConnected} · ${simkl.username}" else strings.statusConnected
-                                                        } else {
-                                                            strings.statusNotConnected
-                                                        },
-                                                        color = if (simkl.connected) CouchColors.WatchedEmerald else CouchColors.TextSecondary,
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                }
+                                                AndromedaTag(
+                                                    text = if (simkl.connected) {
+                                                        if (simkl.username.isNotBlank()) "${strings.statusConnected} · ${simkl.username}" else strings.statusConnected
+                                                    } else {
+                                                        strings.statusNotConnected
+                                                    },
+                                                    tone = if (simkl.connected) AndromedaTagTone.EMERALD else AndromedaTagTone.CHARCOAL,
+                                                    mark = if (simkl.connected) AndromedaTagMark.LINK else AndromedaTagMark.UNLINK,
+                                                    compact = true,
+                                                    tilted = false,
+                                                )
                                             }
                                             Text(
                                                 text = strings.simklDesc,
@@ -1439,7 +1402,7 @@ fun SettingsScreen(
                                             TvToggleSwitch(
                                                 checked = simkl.enabled,
                                                 onCheckedChange = onSetSimklEnabled,
-                                                accentHex = playerSettings.accentColorHex,
+                                                accentHex = prefs.accentColorHex,
                                             )
                                         }
                                         CineLiteSettingRow(
@@ -1451,6 +1414,168 @@ fun SettingsScreen(
                                                 selected = simkl.thresholdPct,
                                                 onSelect = { onUpdateSimklPrefs(simkl.autoMark, it, simkl.autoDismissSec) },
                                             )
+                                        }
+                                    }
+
+                                    // Simkl Lists / Hidden Lists management section
+                                    HorizontalDivider(color = Color(0x14FFFFFF))
+                                    val combinedLists = remember(simklCustomLists, prefs.addedSimklLists) {
+                                        val byId = LinkedHashMap<Long, SimklCustomList>()
+                                        for (l in simklCustomLists) byId[l.id] = l
+                                        for (ref in prefs.addedSimklLists) {
+                                            if (!byId.containsKey(ref.listId)) {
+                                                byId[ref.listId] = SimklCustomList(
+                                                    id = ref.listId,
+                                                    name = ref.title.ifBlank { "Simkl List #${ref.listId}" },
+                                                    sourceUrl = ref.sourceUrl,
+                                                    isManuallyAdded = true,
+                                                )
+                                            }
+                                        }
+                                        byId.values.sortedBy { it.name.lowercase() }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .groupedSurface(RoundedCornerShape(14.dp), Color(0xFF242224))
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Text(
+                                                    text = strings.settingsSimklListsTitle,
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = Color.White,
+                                                )
+                                                Text(
+                                                    text = strings.settingsSimklListsDesc,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = CouchColors.TextSecondary,
+                                                )
+                                            }
+                                            TvActionButton(
+                                                label = strings.librarySyncBtn,
+                                                leadingIcon = Icons.Rounded.Refresh,
+                                                compact = true,
+                                                onClick = onRefreshSimklLists,
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            TvTextField(
+                                                value = simklListDraft,
+                                                onValueChange = {
+                                                    simklListDraft = it
+                                                    simklListError = ""
+                                                },
+                                                placeholder = strings.addSimklListPlaceholder,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TvActionButton(
+                                                label = if (simklListAdding) strings.addingSimklListBtn else strings.addSimklListBtn,
+                                                primary = true,
+                                                compact = true,
+                                                onClick = {
+                                                    if (simklListAdding || simklListDraft.isBlank()) return@TvActionButton
+                                                    simklListAdding = true
+                                                    simklListError = ""
+                                                    scope.launch {
+                                                        val res = onAddSimklList(simklListDraft)
+                                                        simklListAdding = false
+                                                        if (res.list != null) {
+                                                            simklListDraft = ""
+                                                        } else {
+                                                            simklListError = res.errorMessage.ifBlank { "Could not load Simkl list." }
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        if (simklListError.isNotBlank()) {
+                                            Text(
+                                                text = simklListError,
+                                                color = CouchColors.DangerCoral,
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                        if (combinedLists.isEmpty()) {
+                                            Text(
+                                                text = strings.settingsSimklListsEmpty,
+                                                color = CouchColors.TextMuted,
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        } else {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                combinedLists.forEach { list ->
+                                                    val isHidden = list.id in prefs.hiddenSimklListIds
+                                                    val count = maxOf(list.itemsCount, list.items.size)
+                                                    val countUnit = if (count == 1) strings.listTitlesCountSingular else strings.listTitlesCountPlural
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(Color(0xFF18171B))
+                                                            .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(10.dp))
+                                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = list.name,
+                                                                    color = if (isHidden) CouchColors.TextMuted else Color.White,
+                                                                    fontSize = 13.5.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    maxLines = 1,
+                                                                )
+                                                                if (isHidden) {
+                                                                    AndromedaTag(
+                                                                        text = strings.listHiddenBadge,
+                                                                        tone = AndromedaTagTone.CHARCOAL,
+                                                                        mark = AndromedaTagMark.EYE_OFF,
+                                                                        compact = true,
+                                                                        tilted = false,
+                                                                    )
+                                                                }
+                                                            }
+                                                            Text(
+                                                                text = "$count $countUnit" + if (list.authorName.isNotBlank()) " · ${list.authorName}" else "",
+                                                                color = CouchColors.TextSecondary,
+                                                                fontSize = 11.5.sp,
+                                                            )
+                                                        }
+                                                        TvActionButton(
+                                                            label = if (isHidden) strings.unhideListAction else strings.hideListAction,
+                                                            leadingIcon = if (isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                                            compact = true,
+                                                            onClick = { onSetSimklListHidden(list.id, !isHidden) },
+                                                        )
+                                                        if (list.isManuallyAdded) {
+                                                            TvActionButton(
+                                                                label = strings.adminRemoveBtn,
+                                                                leadingIcon = Icons.Rounded.DeleteOutline,
+                                                                compact = true,
+                                                                onClick = { onRemoveAddedSimklList(list.id) },
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1477,7 +1602,7 @@ fun SettingsScreen(
                                         onCheckedChange = {
                                             onUpdatePlayerSettings(playerSettings.copy(suggestionsWhenPaused = it))
                                         },
-                                        accentHex = playerSettings.accentColorHex,
+                                        accentHex = prefs.accentColorHex,
                                     )
                                 }
                             }
@@ -1497,7 +1622,7 @@ fun SettingsScreen(
                                                 ),
                                             )
                                         },
-                                        accentHex = playerSettings.accentColorHex,
+                                        accentHex = prefs.accentColorHex,
                                     )
                                 }
                             }
@@ -1513,7 +1638,7 @@ fun SettingsScreen(
                                         onCheckedChange = { enabled ->
                                             onUpdatePlayerSettings(playerSettings.copy(showPauseCastStripOnTv = enabled))
                                         },
-                                        accentHex = playerSettings.accentColorHex,
+                                        accentHex = prefs.accentColorHex,
                                     )
                                 }
                             }
@@ -1632,7 +1757,7 @@ fun SettingsScreen(
                                         onCheckedChange = {
                                             onUpdatePlayerSettings(playerSettings.copy(autoPlayNext = it))
                                         },
-                                        accentHex = playerSettings.accentColorHex,
+                                        accentHex = prefs.accentColorHex,
                                     )
                                 }
                             }
@@ -2466,7 +2591,7 @@ fun SettingsScreen(
                                                     TvToggleSwitch(
                                                         checked = addon.enabled,
                                                         onCheckedChange = { onAdminToggleSportsAddon(addon.id, it) },
-                                                        accentHex = playerSettings.accentColorHex,
+                                                        accentHex = prefs.accentColorHex,
                                                     )
                                                     TvActionButton(
                                                         label = strings.adminRefreshBtn,
@@ -2686,21 +2811,13 @@ private fun ReorderArrowButton(
 
 @Composable
 private fun StatusPill(label: String, positive: Boolean) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (positive) Color(0x2630D158) else Color(0x1CFFFFFF))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (positive) CouchColors.WatchedEmerald else CouchColors.TextSecondary,
-            fontSize = 11.5.sp,
-            lineHeight = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
+    AndromedaTag(
+        text = label,
+        tone = if (positive) AndromedaTagTone.EMERALD else AndromedaTagTone.CHARCOAL,
+        mark = if (positive) AndromedaTagMark.CHECK else AndromedaTagMark.UNLINK,
+        compact = true,
+        tilted = false,
+    )
 }
 
 @Composable
@@ -2777,10 +2894,17 @@ private fun AdminManagedUserRow(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(user.username, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    StatusPill(
-                        label = if (isActive) strings.adminStatusActive else strings.adminStatusRevoked,
-                        positive = isActive,
-                    )
+                    if (isActive) {
+                        StatusPill(label = strings.adminStatusActive, positive = true)
+                    } else {
+                        AndromedaTag(
+                            text = strings.adminStatusRevoked,
+                            tone = AndromedaTagTone.RUBY,
+                            mark = AndromedaTagMark.BAN,
+                            compact = true,
+                            tilted = false,
+                        )
+                    }
                     if (user.hasSimklConnected) {
                         StatusPill(label = "Simkl: ${user.simklUsername.ifBlank { "OK" }}", positive = true)
                     }
@@ -2878,8 +3002,8 @@ private fun TvToggleSwitch(
     accentHex: String,
     modifier: Modifier = Modifier,
 ) {
-    val accent = remember(accentHex) { AndromedaAccentPreset.fromHexOrId(accentHex) }
+    val accent = remember(accentHex) { AndromedaAccentPalette.fromHexOrId(accentHex) }
     dev.couchplay.shared.ui.components.InsetSwitch(
-        checked, onCheckedChange, modifier, accent.color, accent.onColor,
+        checked, onCheckedChange, modifier, accent.primary, accent.onPrimary,
     )
 }

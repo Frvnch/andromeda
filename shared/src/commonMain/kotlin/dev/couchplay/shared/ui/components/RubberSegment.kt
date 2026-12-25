@@ -154,8 +154,8 @@ fun <T> RubberSegmentControl(
     height: Dp = 38.dp,
     cornerRadius: Dp = 19.dp,
     trackTint: Color = Color(0xCC11131B),
-    thumbColor: Color = Color(0xFFFFFFFF),
-    activeContentColor: Color = CouchColors.BgVoid,
+    thumbColor: Color = dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.primary,
+    activeContentColor: Color = dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.onPrimary,
     inactiveContentColor: Color = CouchColors.TextSecondary,
     horizontalItemPadding: Dp = 14.dp,
     fontSize: TextUnit = 13.sp,
@@ -305,8 +305,13 @@ fun <T> RubberSegmentControl(
     Box(
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(trackTint)
+            .then(
+                if (trackTint.alpha > 0f) {
+                    Modifier.clip(RoundedCornerShape(cornerRadius)).background(trackTint)
+                } else {
+                    Modifier
+                },
+            )
             .padding(if (trackTint.alpha > 0f) inset else 2.dp)
             .onPlaced { coords ->
                 if (coords.size.width != containerWidthPx) {
@@ -343,7 +348,7 @@ fun <T> RubberSegmentControl(
                 .drawBehind {
                     val width = pillWidth.value
                     if (initialized && width > 1f) {
-                        val r = minOf(thumbRadiusPx, size.height / 2f)
+                        val r = if (trackTint.alpha > 0f) minOf(thumbRadiusPx, size.height / 2f) else size.height / 2f
                         drawRoundRect(
                             color = thumbColor,
                             topLeft = Offset.Zero,
@@ -475,7 +480,24 @@ fun <T> RubberSegmentControl(
                                     else -> false
                                 }
                             }
-                            .clip(RoundedCornerShape(thumbRadius))
+                            .drawBehind {
+                                if (isTv && focused) {
+                                    val pillR = if (trackTint.alpha > 0f) minOf(thumbRadiusPx, size.height / 2f) else size.height / 2f
+                                    val strokePx = 2.dp.toPx()
+                                    // When trackTint is transparent (TopNavBar), draw a clean 2dp gap outside the pill;
+                                    // when inside a 4dp-inset track (SegmentedPillRow), use 2dp outset so outer edge (3dp) stays inside the 4dp track clip.
+                                    val outsetPx = if (trackTint.alpha > 0f) 2.dp.toPx() else 3.dp.toPx()
+                                    val haloR = pillR + outsetPx
+                                    drawRoundRect(
+                                        color = thumbColor,
+                                        topLeft = Offset(-outsetPx, -outsetPx),
+                                        size = Size(size.width + outsetPx * 2f, size.height + outsetPx * 2f),
+                                        cornerRadius = CornerRadius(haloR, haloR),
+                                        style = Stroke(width = strokePx),
+                                    )
+                                }
+                            }
+                            .clip(if (trackTint.alpha > 0f) RoundedCornerShape(thumbRadius) else RoundedCornerShape(percent = 50))
                             .then(if (isTv) Modifier else Modifier.hoverable(interaction))
                             .clickable(
                                 interactionSource = interaction,
@@ -486,7 +508,7 @@ fun <T> RubberSegmentControl(
                                 currentOnItemActivated?.invoke(item.value)
                             }
                             .drawWithContent {
-                                val r = minOf(thumbRadiusPx, size.height / 2f)
+                                val r = if (trackTint.alpha > 0f) minOf(thumbRadiusPx, size.height / 2f) else size.height / 2f
                                 val cr = CornerRadius(r, r)
                                 // Never wash out the active accent thumb on focus/hover — keep pure accent color.
                                 if (!isSelected && (focused || hovered)) {
@@ -494,19 +516,6 @@ fun <T> RubberSegmentControl(
                                     drawRoundRect(color = fill, cornerRadius = cr)
                                 }
                                 drawContent()
-                                if (isTv && focused) {
-                                    val strokePx = 2.5.dp.toPx()
-                                    drawRoundRect(
-                                        color = Color.White,
-                                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
-                                        size = Size(
-                                            (size.width - strokePx).coerceAtLeast(0f),
-                                            (size.height - strokePx).coerceAtLeast(0f),
-                                        ),
-                                        cornerRadius = cr,
-                                        style = Stroke(width = strokePx),
-                                    )
-                                }
                             }
                             .padding(horizontal = horizontalItemPadding),
                     ) {

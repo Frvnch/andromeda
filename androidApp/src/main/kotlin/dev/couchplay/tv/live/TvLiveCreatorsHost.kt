@@ -79,6 +79,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -146,9 +147,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+
+private const val CAPTURED_THUMB_TTL_MS = 6L * 3600_000L
+
+internal fun liveCapturedThumbFile(context: Context, channelId: String): File =
+    File(File(context.cacheDir, "live_thumbs"), "${channelId.hashCode().toUInt().toString(16)}.jpg")
+
+internal fun freshCapturedThumbFile(context: Context, channelId: String): File? {
+    val f = liveCapturedThumbFile(context, channelId)
+    return if (f.isFile && f.length() > 0L && (System.currentTimeMillis() - f.lastModified()) < CAPTURED_THUMB_TTL_MS) f else null
+}
 
 /**
  * Coordinates Android TV LIVE browsing, Settings → LIVE management,
@@ -289,6 +301,7 @@ fun TvLiveCreatorsHost(
     var pendingBroadcastPicker by remember(profileState.profile.id) { mutableStateOf<Pair<LiveChannel, LiveChannelStatus>?>(null) }
     var showAddChannelModal by remember { mutableStateOf(false) }
     var signInPlatform by remember { mutableStateOf<String?>(null) }
+    var capturedThumbRevision by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(activeSession != null) {
         // Release background provider WebViews and metadata requests before playback.
@@ -413,6 +426,7 @@ fun TvLiveCreatorsHost(
                     youtubeVideoId = stream.videoId,
                 )
             },
+            onFirstFrameCaptured = { capturedThumbRevision++ },
             onExit = { activeSession = null },
         )
         return
@@ -454,6 +468,7 @@ fun TvLiveCreatorsHost(
             visibleChannels = visibleChannels,
             statuses = statuses,
             refreshing = refreshing,
+            capturedThumbRevision = capturedThumbRevision,
             onRefresh = { triggerRefresh(force = true) },
             onSelectChannel = { ch -> launchChannel(ch) },
             onAddChannelClick = { showAddChannelModal = true },
@@ -576,11 +591,13 @@ private fun TvLiveLibraryScreen(
     visibleChannels: List<LiveChannel>,
     statuses: Map<String, LiveChannelStatus>,
     refreshing: Boolean,
+    capturedThumbRevision: Int,
     onRefresh: () -> Unit,
     onSelectChannel: (LiveChannel) -> Unit,
     onAddChannelClick: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val context = LocalContext.current
     val strings = LocalAppStrings.current
     val fr = strings.isFrench
     val accent = LocalAndromedaAccent.current
@@ -758,10 +775,14 @@ private fun TvLiveLibraryScreen(
             } else {
                 if (liveChannels.isNotEmpty()) {
                     items(liveChannels, key = { "live_${it.id}" }) { channel ->
+                        val capturedThumb = remember(channel.id, capturedThumbRevision) {
+                            freshCapturedThumbFile(context, channel.id)
+                        }
                         LiveChannelCard(
                             channel = channel,
                             status = statuses[channel.id],
                             isLive = true,
+                            capturedThumbFile = capturedThumb,
                             onClick = { onSelectChannel(channel) },
                         )
                     }
@@ -825,12 +846,19 @@ private fun LiveChannelCard(
     channel: LiveChannel,
     status: LiveChannelStatus?,
     isLive: Boolean,
+    capturedThumbFile: File? = null,
     onClick: () -> Unit,
 ) {
     val fr = LocalAppStrings.current.isFrench
     val displayName = status?.bestDisplayName ?: channel.name
     val thumbnail = status?.bestThumbnail
     val avatar = status?.bestAvatar
+    var providerThumbError by remember(thumbnail) { mutableStateOf(false) }
+    val effectiveThumbModel: Any? = when {
+        !thumbnail.isNullOrBlank() && !providerThumbError -> thumbnail
+        isLive && capturedThumbFile != null -> capturedThumbFile
+        else -> null
+    }
     val primaryLive = status?.primaryLiveStatus
     val streamTitle = primaryLive?.title?.takeIf { it.isNotBlank() }
     val viewersText = LiveCreatorsModel.formatViewerCount(status?.combinedViewers)
@@ -865,7 +893,7 @@ private fun LiveChannelCard(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (thumbnail.isNullOrBlank() && !avatar.isNullOrBlank()) {
+                    if (effectiveThumbModel == null && !avatar.isNullOrBlank()) {
                         AsyncImage(
                             model = avatar,
                             contentDescription = displayName,
@@ -881,11 +909,12 @@ private fun LiveChannelCard(
                         )
                     }
                 }
-                if (!thumbnail.isNullOrBlank()) {
+                if (effectiveThumbModel != null) {
                     AsyncImage(
-                        model = thumbnail,
+                        model = effectiveThumbModel,
                         contentDescription = displayName,
                         contentScale = ContentScale.Crop,
+                        onError = { if (effectiveThumbModel == thumbnail) providerThumbError = true },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -1457,9 +1486,34 @@ private fun TvLiveSettingsSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val rowDisplayName = status?.bestDisplayName ?: channel.name
+                    val rowAvatar = status?.bestAvatar
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1A1A1E))
+                            .border(1.dp, Color(0x24FFFFFF), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = rowDisplayName.take(2).uppercase(),
+                            color = CouchColors.TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (!rowAvatar.isNullOrBlank()) {
+                            AsyncImage(
+                                model = rowAvatar,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = status?.bestDisplayName ?: channel.name,
+                            text = rowDisplayName,
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,

@@ -1,5 +1,7 @@
 package dev.couchplay.shared.data.sources
 
+import dev.couchplay.shared.data.cloud.IpRelayClient
+import dev.couchplay.shared.data.cloud.IpRelayConfig
 import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.model.CatalogRow
 import dev.couchplay.shared.model.Episode
@@ -53,6 +55,7 @@ class TorBoxProvider(
     override val name: String,
     private val apiKey: String,
     private val http: HttpClient = createPlatformHttpClient(),
+    private val relayConfig: IpRelayConfig? = null,
 ) : MediaSourceProvider {
 
     override val type: SourceType = SourceType.TORBOX
@@ -170,6 +173,7 @@ class TorBoxProvider(
                                 rawBaseUrl = buildTorrentioTorBoxUrl(cleanKey, cachedOnly = true),
                                 http = http,
                                 skipManifestCheck = true,
+                                relayConfig = relayConfig,
                             ).getStreams(item, season, episode)
                                 .map { it.copy(isTorBox = true) }
                                 .filterNot { isErrorPlaceholderStream(it) || isUncachedOrDownloadingTorBoxStream(it) }
@@ -187,6 +191,7 @@ class TorBoxProvider(
                                 rawBaseUrl = buildCometTorBoxUrl(cleanKey, cachedOnly = true),
                                 http = http,
                                 skipManifestCheck = true,
+                                relayConfig = relayConfig,
                             ).getStreams(item, season, episode)
                                 .map { it.copy(isTorBox = true) }
                                 .filterNot { isErrorPlaceholderStream(it) || isUncachedOrDownloadingTorBoxStream(it) }
@@ -199,7 +204,7 @@ class TorBoxProvider(
             val addonStreams = (cometStreams + torrentioStreams).distinctBy { it.url }
             val addonHashes = addonStreams.mapNotNull { extractTorrentHash(it) }
             val cachedHashes = if (addonHashes.isNotEmpty()) {
-                checkHashesCached(cleanKey, addonHashes, http)
+                checkHashesCached(cleanKey, addonHashes, http, relayConfig = relayConfig)
             } else {
                 null
             }
@@ -224,13 +229,14 @@ class TorBoxProvider(
                         rawBaseUrl = buildTorrentioTorBoxUrl(cleanKey, cachedOnly = false),
                         http = http,
                         skipManifestCheck = true,
+                        relayConfig = relayConfig,
                     ).getStreams(item, season, episode)
                         .map { it.copy(isTorBox = true) }
                         .filterNot { isErrorPlaceholderStream(it) || isUncachedOrDownloadingTorBoxStream(it) }
                 }.getOrDefault(emptyList())
                 val fallbackHashes = rawFallback.mapNotNull { extractTorrentHash(it) }
                 val fallbackCached = if (fallbackHashes.isNotEmpty()) {
-                    checkHashesCached(cleanKey, fallbackHashes, http)
+                    checkHashesCached(cleanKey, fallbackHashes, http, relayConfig = relayConfig)
                 } else {
                     null
                 }
@@ -437,16 +443,15 @@ class TorBoxProvider(
         return item
     }
 
-    private suspend fun requestDownloadUrl(kind: CloudKind, containerId: Long, fileId: Long): String? = try {
+    private suspend fun requestDownloadUrl(kind: CloudKind, containerId: Long, fileId: Long): String? {
         val url = "$API_BASE/${kind.apiSegment}/requestdl?token=${urlEncode(apiKey)}" +
             "&${kind.idParam}=$containerId&file_id=$fileId&zip_link=false"
-        val resp = http.get(url) {
-            header("Accept", "application/json")
-            header("User-Agent", "Andromeda/1.0.0")
-        }
-        if (!resp.status.isSuccess()) null else parseRequestDlJson(resp.bodyAsText())
-    } catch (_: Throwable) {
-        null
+        val res = IpRelayClient.getWithFallback(
+            http = http,
+            directUrl = url,
+            relayConfig = relayConfig,
+        )
+        return if (res != null && res.statusCode in 200..299) parseRequestDlJson(res.body) else null
     }
 
     internal fun parseRequestDlJson(body: String): String? {
@@ -461,15 +466,14 @@ class TorBoxProvider(
         }
     }
 
-    private suspend fun authedGet(url: String): String? = try {
-        val resp = http.get(url) {
-            header("Accept", "application/json")
-            header("Authorization", "Bearer $apiKey")
-            header("User-Agent", "Andromeda/1.0.0")
-        }
-        if (resp.status.isSuccess()) resp.bodyAsText() else null
-    } catch (_: Throwable) {
-        null
+    private suspend fun authedGet(url: String): String? {
+        val res = IpRelayClient.getWithFallback(
+            http = http,
+            directUrl = url,
+            relayConfig = relayConfig,
+            upstreamBearerToken = apiKey,
+        )
+        return if (res != null && res.statusCode in 200..299) res.body else null
     }
 
     companion object {
@@ -624,6 +628,7 @@ class TorBoxProvider(
             apiKey: String,
             hashes: Collection<String>,
             http: HttpClient = createPlatformHttpClient(),
+            relayConfig: IpRelayConfig? = null,
         ): Set<String>? = withContext(Dispatchers.Default) {
             val cleanKey = apiKey.trim()
             if (cleanKey.isBlank()) return@withContext null
@@ -635,14 +640,13 @@ class TorBoxProvider(
             if (normalized.isEmpty()) return@withContext null
             val url = "$API_BASE/torrents/checkcached?hash=${urlEncode(normalized.joinToString(","))}&format=object&list_files=false"
             withTimeoutOrNull(3_000L) {
-                runCatching {
-                    val resp = http.get(url) {
-                        header("Accept", "application/json")
-                        header("Authorization", "Bearer $cleanKey")
-                        header("User-Agent", "Andromeda/1.0.0")
-                    }
-                    if (!resp.status.isSuccess()) null else parseCheckCachedJson(resp.bodyAsText())
-                }.getOrNull()
+                val res = IpRelayClient.getWithFallback(
+                    http = http,
+                    directUrl = url,
+                    relayConfig = relayConfig,
+                    upstreamBearerToken = cleanKey,
+                )
+                if (res != null && res.statusCode in 200..299) parseCheckCachedJson(res.body) else null
             }
         }
 
@@ -686,6 +690,7 @@ class TorBoxProvider(
             fileId: Long,
             targetQuality: String,
             http: HttpClient = createPlatformHttpClient(),
+            relayConfig: IpRelayConfig? = null,
         ): TranscodeStreamResult = withContext(Dispatchers.Default) {
             val cleanKey = apiKey.trim()
             if (cleanKey.isBlank() || containerId <= 0L || fileId <= 0L) {
@@ -705,20 +710,21 @@ class TorBoxProvider(
                 "?token=${urlEncode(cleanKey)}" +
                 "&id=$containerId&file_id=$fileId&type=$typeParam&chosen_resolution_index=$resolutionIndex"
             try {
-                val resp = http.get(url) {
-                    header("Accept", "application/json")
-                    header("Authorization", "Bearer $cleanKey")
-                    header("User-Agent", "Andromeda/1.0.0")
-                }
-                val body = resp.bodyAsText()
+                val res = IpRelayClient.getWithFallback(
+                    http = http,
+                    directUrl = url,
+                    relayConfig = relayConfig,
+                    upstreamBearerToken = cleanKey,
+                ) ?: return@withContext TranscodeStreamResult(error = "TorBox transcode request failed")
+                val body = res.body
                 val obj = sharedJson.parseToJsonElement(body).jsonObject
-                val ok = resp.status.isSuccess() && (obj["success"]?.jsonPrimitive?.booleanOrNull == true)
+                val ok = (res.statusCode in 200..299) && (obj["success"]?.jsonPrimitive?.booleanOrNull == true)
                 if (!ok) {
                     val detail = obj["detail"]?.jsonPrimitive?.contentOrNull
                         ?: obj["error"]?.jsonPrimitive?.contentOrNull
-                        ?: "HTTP ${resp.status.value}"
+                        ?: "HTTP ${res.statusCode}"
                     val low = detail.lowercase()
-                    val planOrLimit = resp.status.value in setOf(402, 403, 429) ||
+                    val planOrLimit = res.statusCode in setOf(402, 403, 429) ||
                         low.contains("pro") || low.contains("plan") || low.contains("concurrent") || low.contains("limit")
                     return@withContext TranscodeStreamResult(error = detail, isPlanOrLimitError = planOrLimit)
                 }
@@ -864,22 +870,24 @@ class TorBoxProvider(
         suspend fun verifyApiKey(
             apiKey: String,
             http: HttpClient = createPlatformHttpClient(),
+            relayConfig: IpRelayConfig? = null,
         ): UserInfo = withContext(Dispatchers.Default) {
             val clean = apiKey.trim()
             if (clean.isEmpty()) return@withContext UserInfo(false, error = "Enter your TorBox API key")
             try {
-                val resp = http.get("$API_BASE/user/me?settings=false") {
-                    header("Accept", "application/json")
-                    header("Authorization", "Bearer $clean")
-                    header("User-Agent", "Andromeda/1.0.0")
-                }
-                val body = resp.bodyAsText()
+                val res = IpRelayClient.getWithFallback(
+                    http = http,
+                    directUrl = "$API_BASE/user/me?settings=false",
+                    relayConfig = relayConfig,
+                    upstreamBearerToken = clean,
+                ) ?: return@withContext UserInfo(false, error = "Connection failed")
+                val body = res.body
                 val obj = sharedJson.parseToJsonElement(body).jsonObject
-                val ok = resp.status.isSuccess() && (obj["success"]?.jsonPrimitive?.booleanOrNull == true)
+                val ok = (res.statusCode in 200..299) && (obj["success"]?.jsonPrimitive?.booleanOrNull == true)
                 if (!ok) {
                     val err = obj["detail"]?.jsonPrimitive?.contentOrNull
                         ?: obj["error"]?.jsonPrimitive?.contentOrNull
-                        ?: "HTTP ${resp.status.value}"
+                        ?: "HTTP ${res.statusCode}"
                     return@withContext UserInfo(false, error = err, rejectedByServer = true)
                 }
                 val data = obj["data"]?.jsonObject

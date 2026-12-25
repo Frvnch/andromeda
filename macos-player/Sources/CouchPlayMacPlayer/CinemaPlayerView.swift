@@ -221,6 +221,10 @@ final class ScrubTrackView: NSView {
         dragging = false
         onDragStateChanged?(false)
         onSeekFraction?(frac)
+        if !hovered {
+            hoverFraction = nil
+            onHoverFractionChanged?(nil, 0)
+        }
         needsDisplay = true
     }
 
@@ -453,10 +457,56 @@ func makeGlassPanel(cornerRadius: CGFloat) -> NSVisualEffectView {
     v.appearance = NSAppearance(named: .darkAqua)
     v.wantsLayer = true
     v.layer?.cornerRadius = cornerRadius
+    v.layer?.cornerCurve = .continuous
     v.layer?.masksToBounds = true
     v.layer?.borderWidth = 0.75
     v.layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
     return v
+}
+
+final class ScrubTooltipBubbleView: NSView {
+    let label = NSTextField(labelWithString: "0:00")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        label.font = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold)
+        label.textColor = .white
+        label.alignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let caretH: CGFloat = 6.0
+        let caretHalfW: CGFloat = 5.5
+        let bubbleRect = NSRect(x: 0.75, y: caretH + 0.75, width: max(1, bounds.width - 1.5), height: max(1, bounds.height - caretH - 1.5))
+        let bubblePath = NSBezierPath(roundedRect: bubbleRect, xRadius: 10, yRadius: 10)
+        NSColor(calibratedRed: 0.043, green: 0.051, blue: 0.078, alpha: 0.96).setFill()
+        bubblePath.fill()
+        NSColor.white.setStroke()
+        bubblePath.lineWidth = 1.5
+        bubblePath.stroke()
+
+        // Downward pointer caret matching Chromecast scrub preview bubble
+        let cx = bounds.midX
+        let caretPath = NSBezierPath()
+        caretPath.move(to: NSPoint(x: cx - caretHalfW, y: caretH + 1.0))
+        caretPath.line(to: NSPoint(x: cx + caretHalfW, y: caretH + 1.0))
+        caretPath.line(to: NSPoint(x: cx, y: 0.5))
+        caretPath.close()
+        NSColor.white.setFill()
+        caretPath.fill()
+    }
 }
 
 internal func makeAndromedaBackArrowImage(pointSize: CGFloat = 17) -> NSImage {
@@ -488,6 +538,24 @@ internal func makeAndromedaBackArrowImage(pointSize: CGFloat = 17) -> NSImage {
     img.isTemplate = true
     img.accessibilityDescription = "Back"
     return img
+}
+
+private func makeCenteredButtonTitle(
+    _ text: String,
+    color: NSColor,
+    font: NSFont
+) -> NSAttributedString {
+    let para = NSMutableParagraphStyle()
+    para.alignment = .center
+    para.lineBreakMode = .byClipping
+    return NSAttributedString(
+        string: text,
+        attributes: [
+            .foregroundColor: color,
+            .font: font,
+            .paragraphStyle: para,
+        ]
+    )
 }
 
 private func makeSymbolButton(
@@ -539,9 +607,8 @@ final class CinemaRootView: NSView {
     // Video.js Style Full-Width Bottom Liquid Glass Control Bar
     private let oscContainer = makeGlassPanel(cornerRadius: 18)
     private let scrubTrack = ScrubTrackView()
-    private let timeTooltip = makeGlassPanel(cornerRadius: 8)
-    private let timeTooltipLabel = NSTextField(labelWithString: "0:00")
-    private var timeTooltipLeading: NSLayoutConstraint!
+    private let timeTooltip = ScrubTooltipBubbleView()
+    private var timeTooltipCenterX: NSLayoutConstraint!
     private var isDraggingScrub = false
 
     private let playPauseBtn = NSButton()
@@ -634,11 +701,35 @@ final class CinemaRootView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private func applyFrameCornerMask() {
+        let radius: CGFloat = vm.isFullscreen ? 0 : 12
+        layer?.cornerRadius = radius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        videoHost.layer?.cornerRadius = radius
+        videoHost.layer?.cornerCurve = .continuous
+        videoHost.layer?.masksToBounds = true
+        videoHost.mpvLayer?.cornerRadius = radius
+        videoHost.mpvLayer?.cornerCurve = .continuous
+        videoHost.mpvLayer?.masksToBounds = true
+        videoHost.playerLayer?.cornerRadius = radius
+        videoHost.playerLayer?.cornerCurve = .continuous
+        videoHost.playerLayer?.masksToBounds = true
+        topGradientView.layer?.cornerRadius = radius
+        topGradientView.layer?.cornerCurve = .continuous
+        topGradientView.layer?.masksToBounds = true
+        topGradientView.layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        oscContainer.layer?.cornerRadius = 18
+        oscContainer.layer?.cornerCurve = .continuous
+        oscContainer.layer?.masksToBounds = true
+    }
+
     private func setupViews() {
         // 1. Video Layer Host (native libmpv CAOpenGLLayer with VideoToolbox HW decode, or AVPlayerLayer fallback)
         videoHost.translatesAutoresizingMaskIntoConstraints = false
         videoHost.layer?.zPosition = 0
         addSubview(videoHost)
+        applyFrameCornerMask()
         NSLayoutConstraint.activate([
             videoHost.leadingAnchor.constraint(equalTo: leadingAnchor),
             videoHost.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -730,6 +821,7 @@ final class CinemaRootView: NSView {
         wpRoomBtn.toolTip = isFrWp ? "Soirée cinéma" : "Watch Party"
 
         wpCopyBtn.isBordered = false
+        wpCopyBtn.alignment = .center
         wpCopyBtn.wantsLayer = true
         wpCopyBtn.layer?.cornerRadius = 11
         wpCopyBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
@@ -738,6 +830,7 @@ final class CinemaRootView: NSView {
         wpCopyBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
         wpLeaveBtn.isBordered = false
+        wpLeaveBtn.alignment = .center
         wpLeaveBtn.wantsLayer = true
         wpLeaveBtn.layer?.cornerRadius = 11
         wpLeaveBtn.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.24).cgColor
@@ -842,17 +935,17 @@ final class CinemaRootView: NSView {
 
         // 8. In-Window Simkl Pill & Auto-Play Next Card
         setupCompanionOverlays()
+
+        // Ensure scrub timestamp preview bubble stays cleanly above oscContainer and companion overlays
+        addSubview(timeTooltip, positioned: .above, relativeTo: nil)
+        timeTooltip.layer?.zPosition = 2100
     }
 
     private func setupVideoJsControlBar() {
         oscContainer.translatesAutoresizingMaskIntoConstraints = false
-        oscContainer.shadow = {
-            let s = NSShadow()
-            s.shadowColor = NSColor.black.withAlphaComponent(0.55)
-            s.shadowBlurRadius = 22
-            s.shadowOffset = NSSize(width: 0, height: -8)
-            return s
-        }()
+        oscContainer.layer?.cornerRadius = 18
+        oscContainer.layer?.cornerCurve = .continuous
+        oscContainer.layer?.masksToBounds = true
         addSubview(oscContainer)
 
         NSLayoutConstraint.activate([
@@ -861,23 +954,10 @@ final class CinemaRootView: NSView {
             oscContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18),
         ])
 
-        // Floating Video.js Hover Time Tooltip right above scrub track
+        // Floating Chromecast-parity Scrub Timestamp Preview Bubble (constraints activated after scrubTrack is mounted below)
         timeTooltip.isHidden = true
         timeTooltip.translatesAutoresizingMaskIntoConstraints = false
-        timeTooltipLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-        timeTooltipLabel.textColor = .white
-        timeTooltipLabel.translatesAutoresizingMaskIntoConstraints = false
-        timeTooltip.addSubview(timeTooltipLabel)
         addSubview(timeTooltip)
-        timeTooltipLeading = timeTooltip.leadingAnchor.constraint(equalTo: oscContainer.leadingAnchor, constant: 18)
-        NSLayoutConstraint.activate([
-            timeTooltipLeading,
-            timeTooltip.bottomAnchor.constraint(equalTo: oscContainer.topAnchor, constant: -6),
-            timeTooltipLabel.leadingAnchor.constraint(equalTo: timeTooltip.leadingAnchor, constant: 8),
-            timeTooltipLabel.trailingAnchor.constraint(equalTo: timeTooltip.trailingAnchor, constant: -8),
-            timeTooltipLabel.topAnchor.constraint(equalTo: timeTooltip.topAnchor, constant: 3),
-            timeTooltipLabel.bottomAnchor.constraint(equalTo: timeTooltip.bottomAnchor, constant: -3),
-        ])
 
         // Row 1: Full-width precision scrub rail
         scrubTrack.translatesAutoresizingMaskIntoConstraints = false
@@ -887,38 +967,18 @@ final class CinemaRootView: NSView {
         }
         scrubTrack.onSeekFraction = { [weak self] frac in
             guard let self else { return }
-            if self.vm.isLiveStream {
-                if frac >= 0.97 {
-                    self.vm.jumpToLive()
-                } else if self.vm.safeLiveEdgeSec > 5.0 {
-                    self.vm.seekTo(seconds: frac * self.vm.safeLiveEdgeSec)
-                }
-                return
-            }
-            guard self.vm.durationSec > 0 else { return }
+            guard !self.vm.isLiveStream, self.vm.durationSec > 0 else { return }
             self.vm.seekTo(seconds: frac * self.vm.durationSec)
         }
         scrubTrack.onHoverFractionChanged = { [weak self] fracOpt, localX in
             guard let self else { return }
-            if let f = fracOpt {
-                if self.vm.isLiveStream {
-                    if f >= 0.97 || self.vm.safeLiveEdgeSec <= 5.0 {
-                        self.timeTooltipLabel.stringValue = self.vm.liveBadgeText
-                    } else {
-                        let lag = max(0.0, self.vm.liveEdgeSec - f * self.vm.safeLiveEdgeSec)
-                        self.timeTooltipLabel.stringValue = "-\(formatTimecode(lag))"
-                    }
-                    let clampedX = max(16, min(self.oscContainer.bounds.width - 70, localX - 10))
-                    self.timeTooltipLeading.constant = clampedX
-                    self.timeTooltip.isHidden = false
-                } else if self.vm.durationSec > 0 {
-                    self.timeTooltipLabel.stringValue = formatTimecode(f * self.vm.durationSec)
-                    let clampedX = max(16, min(self.oscContainer.bounds.width - 70, localX - 10))
-                    self.timeTooltipLeading.constant = clampedX
-                    self.timeTooltip.isHidden = false
-                } else {
-                    self.timeTooltip.isHidden = true
-                }
+            if let f = fracOpt, !self.vm.isLiveStream, self.vm.durationSec > 0 {
+                self.timeTooltip.label.stringValue = formatTimecode(f * self.vm.durationSec)
+                self.timeTooltip.needsDisplay = true
+                let halfW = max(24, self.timeTooltip.fittingSize.width * 0.5)
+                let maxW = max(halfW, self.scrubTrack.bounds.width - halfW)
+                self.timeTooltipCenterX.constant = max(halfW, min(maxW, localX))
+                self.timeTooltip.isHidden = false
             } else {
                 self.timeTooltip.isHidden = true
             }
@@ -957,6 +1017,7 @@ final class CinemaRootView: NSView {
         timeDisplayLabel.textColor = NSColor.white.withAlphaComponent(0.86)
 
         livePillBtn.isBordered = false
+        livePillBtn.alignment = .center
         livePillBtn.wantsLayer = true
         livePillBtn.layer?.cornerRadius = 12
         livePillBtn.target = self
@@ -993,7 +1054,7 @@ final class CinemaRootView: NSView {
         configureSymbolButton(fsBtn, symbol: "arrow.up.left.and.arrow.down.right", size: 14, action: #selector(onToggleFs), toolTip: isFr ? "Plein écran" : "Fullscreen")
 
         oscContainer.layer?.zPosition = 1500
-        timeTooltip.layer?.zPosition = 1600
+        timeTooltip.layer?.zPosition = 2100
 
         let rightGroup = NSStackView(views: [
             ccBtn, audioBtn, qualityBtn, streamsBtn, episodesBtn, watchPartyBtn, routePicker, pipBtn, fsBtn
@@ -1028,6 +1089,15 @@ final class CinemaRootView: NSView {
             mainStack.trailingAnchor.constraint(equalTo: oscContainer.trailingAnchor, constant: -18),
             mainStack.topAnchor.constraint(equalTo: oscContainer.topAnchor, constant: 10),
             mainStack.bottomAnchor.constraint(equalTo: oscContainer.bottomAnchor, constant: -11),
+        ])
+
+        // Activate scrub preview bubble constraints now that both timeTooltip and scrubTrack share self as ancestor
+        timeTooltipCenterX = timeTooltip.centerXAnchor.constraint(equalTo: scrubTrack.leadingAnchor, constant: 24)
+        NSLayoutConstraint.activate([
+            timeTooltipCenterX,
+            timeTooltip.leadingAnchor.constraint(greaterThanOrEqualTo: oscContainer.leadingAnchor, constant: 12),
+            timeTooltip.trailingAnchor.constraint(lessThanOrEqualTo: oscContainer.trailingAnchor, constant: -12),
+            timeTooltip.bottomAnchor.constraint(equalTo: oscContainer.topAnchor, constant: -8),
         ])
     }
 
@@ -1248,36 +1318,42 @@ final class CinemaRootView: NSView {
         ])
 
         errorAutoTestBtn.wantsLayer = true
+        errorAutoTestBtn.alignment = .center
         errorAutoTestBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.77, blue: 0.09, alpha: 1.0).cgColor
         errorAutoTestBtn.layer?.cornerRadius = 14
         errorAutoTestBtn.target = self
         errorAutoTestBtn.action = #selector(onAutoTestServers)
-        errorAutoTestBtn.attributedTitle = NSAttributedString(
-            string: isFr ? "   Tester les serveurs   " : "   Auto-Test Servers   ",
-            attributes: [.foregroundColor: NSColor.black, .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)]
+        errorAutoTestBtn.attributedTitle = makeCenteredButtonTitle(
+            isFr ? "   Tester les serveurs   " : "   Auto-Test Servers   ",
+            color: .black,
+            font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         )
         errorAutoTestBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
         errorSwitchServerBtn.isBordered = false
+        errorSwitchServerBtn.alignment = .center
         errorSwitchServerBtn.wantsLayer = true
         errorSwitchServerBtn.layer?.backgroundColor = NSColor.white.cgColor
         errorSwitchServerBtn.layer?.cornerRadius = 14
         errorSwitchServerBtn.target = self
         errorSwitchServerBtn.action = #selector(onToggleStreams)
-        errorSwitchServerBtn.attributedTitle = NSAttributedString(
-            string: isFr ? "   Choisir un serveur   " : "   Choose Server   ",
-            attributes: [.foregroundColor: NSColor.black, .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)]
+        errorSwitchServerBtn.attributedTitle = makeCenteredButtonTitle(
+            isFr ? "   Choisir un serveur   " : "   Choose Server   ",
+            color: .black,
+            font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         )
         errorSwitchServerBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
         let errBackBtn = NSButton(title: isFr ? "Retour" : "Back", target: self, action: #selector(onBackClicked))
         errBackBtn.isBordered = false
+        errBackBtn.alignment = .center
         errBackBtn.wantsLayer = true
         errBackBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
         errBackBtn.layer?.cornerRadius = 14
-        errBackBtn.attributedTitle = NSAttributedString(
-            string: isFr ? "   Retour   " : "   Back   ",
-            attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)]
+        errBackBtn.attributedTitle = makeCenteredButtonTitle(
+            isFr ? "   Retour   " : "   Back   ",
+            color: .white,
+            font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         )
         errBackBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
@@ -1389,25 +1465,29 @@ final class CinemaRootView: NSView {
         let isFr = vm.config.isFrench
         let playNextBtn = NSButton(title: isFr ? "Épisode suivant" : "Play Next", target: self, action: #selector(onAutoPlayNext))
         playNextBtn.isBordered = false
+        playNextBtn.alignment = .center
         playNextBtn.wantsLayer = true
         playNextBtn.layer?.backgroundColor = amberAccent.cgColor
         playNextBtn.layer?.cornerRadius = 15
-        playNextBtn.attributedTitle = NSAttributedString(
-            string: isFr ? "   ▶  Épisode suivant   " : "   ▶  Play Next   ",
-            attributes: [.foregroundColor: NSColor.black, .font: NSFont.systemFont(ofSize: 12.5, weight: .bold)]
+        playNextBtn.attributedTitle = makeCenteredButtonTitle(
+            isFr ? "   ▶  Épisode suivant   " : "   ▶  Play Next   ",
+            color: .black,
+            font: NSFont.systemFont(ofSize: 12.5, weight: .bold)
         )
         playNextBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
         let cancelNextBtn = NSButton(title: isFr ? "Annuler" : "Cancel", target: self, action: #selector(onAutoPlayCancel))
         cancelNextBtn.isBordered = false
+        cancelNextBtn.alignment = .center
         cancelNextBtn.wantsLayer = true
         cancelNextBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
         cancelNextBtn.layer?.cornerRadius = 15
         cancelNextBtn.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
         cancelNextBtn.layer?.borderWidth = 0.75
-        cancelNextBtn.attributedTitle = NSAttributedString(
-            string: isFr ? "   Annuler   " : "   Cancel   ",
-            attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
+        cancelNextBtn.attributedTitle = makeCenteredButtonTitle(
+            isFr ? "   Annuler   " : "   Cancel   ",
+            color: .white,
+            font: NSFont.systemFont(ofSize: 12, weight: .semibold)
         )
         cancelNextBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
@@ -1449,6 +1529,7 @@ final class CinemaRootView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         topGradLayer.frame = topGradientView.bounds
+        applyFrameCornerMask()
         CATransaction.commit()
     }
 
@@ -1473,6 +1554,7 @@ final class CinemaRootView: NSView {
     }
 
     private func refreshUI() {
+        applyFrameCornerMask()
         titleLabel.stringValue = vm.title
         subtitleLabel.stringValue = vm.subtitle
         subtitleLabel.isHidden = vm.subtitle.isEmpty
@@ -1487,13 +1569,13 @@ final class CinemaRootView: NSView {
         // Video.js Big Play button when paused (and no error/buffering/popover)
         bigPlayPill.isHidden = vm.isPlaying || vm.isBuffering || vm.errorMessage != nil || vm.activePopover != nil
 
-        // Scrub & Video.js elapsed / duration display (or Live DVR + LIVE/DIRECT pill)
-        let showLiveDvr = vm.isLiveStream && vm.liveSeekable && vm.liveEdgeSec > 15.0
-        scrubTrack.isHidden = vm.isLiveStream && !showLiveDvr
-        back10Btn?.isHidden = vm.isLiveStream && !showLiveDvr
-        fwd10Btn?.isHidden = vm.isLiveStream && !showLiveDvr
+        // Hide time/seek bar completely on LIVE & Live Sports
+        scrubTrack.isHidden = vm.isLiveStream
+        back10Btn?.isHidden = vm.isLiveStream
+        fwd10Btn?.isHidden = vm.isLiveStream
         timeDisplayLabel.isHidden = vm.isLiveStream
         livePillBtn.isHidden = !vm.isLiveStream
+        if vm.isLiveStream { timeTooltip.isHidden = true }
 
         if vm.isLiveStream {
             if vm.isBehindLive {
@@ -1502,24 +1584,20 @@ final class CinemaRootView: NSView {
                 livePillBtn.layer?.borderWidth = 1.0
                 livePillBtn.layer?.borderColor = NSColor.white.withAlphaComponent(0.38).cgColor
                 livePillBtn.toolTip = vm.backToLiveText
-                livePillBtn.attributedTitle = NSAttributedString(
-                    string: "   ● \(vm.liveBadgeText) • -\(lagStr)   ",
-                    attributes: [
-                        .foregroundColor: NSColor.white.withAlphaComponent(0.86),
-                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .bold),
-                    ]
+                livePillBtn.attributedTitle = makeCenteredButtonTitle(
+                    "   ● \(vm.liveBadgeText) • -\(lagStr)   ",
+                    color: NSColor.white.withAlphaComponent(0.86),
+                    font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .bold)
                 )
             } else {
                 livePillBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.90, green: 0.04, blue: 0.08, alpha: 1.0).cgColor
                 livePillBtn.layer?.borderWidth = 0.0
                 livePillBtn.layer?.borderColor = nil
                 livePillBtn.toolTip = vm.liveBadgeText
-                livePillBtn.attributedTitle = NSAttributedString(
-                    string: "   ● \(vm.liveBadgeText)   ",
-                    attributes: [
-                        .foregroundColor: NSColor.white,
-                        .font: NSFont.systemFont(ofSize: 11.5, weight: .heavy),
-                    ]
+                livePillBtn.attributedTitle = makeCenteredButtonTitle(
+                    "   ● \(vm.liveBadgeText)   ",
+                    color: .white,
+                    font: NSFont.systemFont(ofSize: 11.5, weight: .heavy)
                 )
             }
             scrubTrack.durationSec = vm.safeLiveEdgeSec
@@ -1562,6 +1640,7 @@ final class CinemaRootView: NSView {
         qualityBtn.isHidden = vm.streams.isEmpty || vm.isLiveStream
         qualityBtn.contentTintColor = (vm.activePopover == .quality) ? activeYellow : normalTint
         streamsBtn.isHidden = vm.streams.isEmpty
+        streamsBtn.toolTip = vm.isLiveStream ? "Sources" : (vm.config.isFrench ? "Serveurs" : "Servers")
         streamsBtn.contentTintColor = (vm.activePopover == .streams) ? activeYellow : normalTint
         episodesBtn.isHidden = vm.episodes.isEmpty || vm.isLiveStream
         episodesBtn.contentTintColor = (vm.activePopover == .episodes) ? activeYellow : normalTint
@@ -1582,23 +1661,19 @@ final class CinemaRootView: NSView {
                 ]
             )
             if wpCopyResetWork == nil {
-                wpCopyBtn.attributedTitle = NSAttributedString(
-                    string: isFrWp ? "  Copier le code  " : "  Copy Code  ",
-                    attributes: [
-                        .foregroundColor: NSColor.white,
-                        .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                    ]
+                wpCopyBtn.attributedTitle = makeCenteredButtonTitle(
+                    isFrWp ? "  Copier le code  " : "  Copy Code  ",
+                    color: .white,
+                    font: NSFont.systemFont(ofSize: 11, weight: .semibold)
                 )
             }
             let endLabel = vm.wpIsHost
                 ? (isFrWp ? "  Terminer  " : "  End  ")
                 : (isFrWp ? "  Quitter  " : "  Leave  ")
-            wpLeaveBtn.attributedTitle = NSAttributedString(
-                string: endLabel,
-                attributes: [
-                    .foregroundColor: NSColor(calibratedRed: 1.0, green: 0.36, blue: 0.34, alpha: 1.0),
-                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                ]
+            wpLeaveBtn.attributedTitle = makeCenteredButtonTitle(
+                endLabel,
+                color: NSColor(calibratedRed: 1.0, green: 0.36, blue: 0.34, alpha: 1.0),
+                font: NSFont.systemFont(ofSize: 11, weight: .semibold)
             )
         }
         if vm.wpActive && !vm.wpBufferingBy.isEmpty {
@@ -1957,9 +2032,11 @@ final class CinemaRootView: NSView {
             } else {
                 filteredStreams = vm.streams
             }
-            popoverTitleLabel.stringValue = (!activeFilter.isEmpty && filteredStreams.count != vm.streams.count)
-                ? (isFr ? "Serveurs · \(activeFilter)" : "Servers · \(activeFilter)")
-                : (isFr ? "Serveurs" : "Servers")
+            popoverTitleLabel.stringValue = vm.isLiveStream
+                ? "Sources"
+                : ((!activeFilter.isEmpty && filteredStreams.count != vm.streams.count)
+                    ? (isFr ? "Serveurs · \(activeFilter)" : "Servers · \(activeFilter)")
+                    : (isFr ? "Serveurs" : "Servers"))
             if filteredStreams.isEmpty {
                 addPopoverInfoNote(isFr ? "Aucun autre serveur disponible." : "No alternate servers available.")
                 bump(24)
@@ -2177,15 +2254,14 @@ final class CinemaRootView: NSView {
             popoverClickHandlers.append { onSelect(val) }
             let btn = NSButton(frame: .zero)
             btn.isBordered = false
+            btn.alignment = .center
             btn.wantsLayer = true
             btn.layer?.cornerRadius = 11
             btn.layer?.backgroundColor = (sel ? NSColor.white : NSColor.white.withAlphaComponent(0.14)).cgColor
-            btn.attributedTitle = NSAttributedString(
-                string: "  \(title)  ",
-                attributes: [
-                    .foregroundColor: sel ? NSColor.black : NSColor.white.withAlphaComponent(0.88),
-                    .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
-                ]
+            btn.attributedTitle = makeCenteredButtonTitle(
+                "  \(title)  ",
+                color: sel ? NSColor.black : NSColor.white.withAlphaComponent(0.88),
+                font: NSFont.systemFont(ofSize: 11.5, weight: .semibold)
             )
             btn.tag = idx
             btn.target = self
@@ -2251,22 +2327,18 @@ final class CinemaRootView: NSView {
         NSPasteboard.general.setString(vm.wpRoomCode, forType: .string)
         let isFr = vm.config.isFrench
         wpCopyResetWork?.cancel()
-        wpCopyBtn.attributedTitle = NSAttributedString(
-            string: isFr ? "  Copié !  " : "  Copied!  ",
-            attributes: [
-                .foregroundColor: NSColor.systemGreen,
-                .font: NSFont.systemFont(ofSize: 11, weight: .bold),
-            ]
+        wpCopyBtn.attributedTitle = makeCenteredButtonTitle(
+            isFr ? "  Copié !  " : "  Copied!  ",
+            color: NSColor.systemGreen,
+            font: NSFont.systemFont(ofSize: 11, weight: .bold)
         )
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.wpCopyResetWork = nil
-            self.wpCopyBtn.attributedTitle = NSAttributedString(
-                string: isFr ? "  Copier le code  " : "  Copy Code  ",
-                attributes: [
-                    .foregroundColor: NSColor.white,
-                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                ]
+            self.wpCopyBtn.attributedTitle = makeCenteredButtonTitle(
+                isFr ? "  Copier le code  " : "  Copy Code  ",
+                color: .white,
+                font: NSFont.systemFont(ofSize: 11, weight: .semibold)
             )
         }
         wpCopyResetWork = work

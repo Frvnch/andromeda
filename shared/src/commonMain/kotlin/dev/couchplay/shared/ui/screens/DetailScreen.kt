@@ -1,7 +1,16 @@
 package dev.couchplay.shared.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import coil3.compose.LocalPlatformContext
+import dev.couchplay.shared.ui.components.LocalReduceAnimations
+import dev.couchplay.shared.ui.components.preloadOptimizedImage
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,11 +33,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,7 +93,11 @@ import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaDetail
 import androidx.compose.material.icons.rounded.Groups
 import dev.couchplay.shared.data.cloud.WatchPartyCreateResult
+import dev.couchplay.shared.ui.components.AndromedaTag
+import dev.couchplay.shared.ui.components.AndromedaTagMark
+import dev.couchplay.shared.ui.components.AndromedaTagTone
 import dev.couchplay.shared.ui.components.WatchPartyCreateModal
+import dev.couchplay.shared.ui.components.inferStreamTagStyle
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.MovieCollectionInfo
@@ -136,6 +153,10 @@ fun DetailScreen(
     onPickStream: (stream: StreamSource, season: Int, episode: Int, episodeTitle: String) -> Unit,
     onToggleWatched: (markWatched: Boolean, season: Int, episode: Int, episodeTitle: String) -> Unit = { _, _, _, _ -> },
     onStartRewatch: () -> Unit = {},
+    isInWatchlist: Boolean = false,
+    onToggleWatchlist: () -> Unit = {},
+    isInAnyCustomList: Boolean = false,
+    onOpenAddToList: () -> Unit = {},
     onOpenEpisodeRatings: () -> Unit = {},
     onSelectItem: (MediaItem) -> Unit = {},
     onSelectPerson: (CastMember) -> Unit = {},
@@ -150,6 +171,7 @@ fun DetailScreen(
     ) -> Unit = { _, _, _, _, _, _ -> },
     returnFocusTarget: String? = null,
     onConsumeReturnFocusTarget: () -> Unit = {},
+    loadMovieBackdrops: suspend (MediaItem) -> List<String> = { emptyList() },
     onBack: () -> Unit,
     topStartInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -311,19 +333,20 @@ fun DetailScreen(
         }
 
         // Global Full-Screen Fixed Backdrop (applies identically to BOTH macOS Desktop and Android TV):
-        // Fills 100vw x 100vh with ContentScale.Crop anchored at center 20% (BiasAlignment(0f, -0.6f))
-        // and the same full-screen artwork used by the loading preview.
+        // Fills 100vw x 100vh with ContentScale.Crop anchored at center 20% (BiasAlignment(0f, -0.6f)).
+        // Movies auto-rotate through up to 8 TMDB textless backdrops using the Home hero carousel's
+        // exact 7.5s cadence & zero-blink top-layer crossfade; single-backdrop movies stay static.
         val art = item.backdropUrl ?: item.posterUrl
-        val heroModel = rememberOptimizedImageModel(art, tvWidthPx = 1920, tvHeightPx = 1080)
-        if (heroModel != null) {
-            AsyncImage(
-                model = heroModel,
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                alignment = BiasAlignment(horizontalBias = 0f, verticalBias = -0.6f),
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        val pauseBackdropRotation = showStreamPicker || showWatchPartyModal || isOverlayBlocking || !windowFocused
+        DetailRotatingHeroBackdrop(
+            movieKey = "${item.type}:${item.canonicalKey()}",
+            isMovie = item.type == MediaType.MOVIE,
+            primaryArtUrl = art,
+            loadBackdrops = { loadMovieBackdrops(item) },
+            isPaused = pauseBackdropRotation,
+            contentDescription = item.title,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // Balanced cinematic scrim: light global tint + left readability gradient + soft edge vignette
         // Drawn in a single drawBehind pass to minimize full-screen alpha overdraw on Android TV GPUs.
@@ -538,6 +561,76 @@ fun DetailScreen(
                                             onClick = {
                                                 onToggleWatched(!fullyWatched, 0, 0, "")
                                             },
+                                        )
+                                    }
+                                }
+                                // Compact Watchlist toggle button right beside action buttons (always crisp green when added)
+                                val watchlistGreen = Color(0xFF22C55E)
+                                val watchlistGreenInk = Color(0xFF051A0C)
+                                FocusableSurface(
+                                    onClick = onToggleWatchlist,
+                                    modifier = Modifier.size(width = 44.dp, height = 42.dp),
+                                    shape = RoundedCornerShape(999.dp),
+                                    containerColor = if (isInWatchlist) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
+                                    focusedContainerColor = if (isInWatchlist) watchlistGreen else accent.primary,
+                                    scaleOnFocus = 1.06f,
+                                ) { focused ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(
+                                                if (isInWatchlist && !focused) {
+                                                    Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isInWatchlist) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                                            contentDescription = if (isInWatchlist) strings.detailInWatchlistBtn else strings.detailWatchlistBtn,
+                                            tint = when {
+                                                focused && isInWatchlist -> watchlistGreenInk
+                                                focused -> accent.onPrimary
+                                                isInWatchlist -> watchlistGreen
+                                                else -> Color.White
+                                            },
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                }
+                                // Compact Add-to-Custom-List button (synced to Simkl)
+                                FocusableSurface(
+                                    onClick = onOpenAddToList,
+                                    modifier = Modifier.size(width = 44.dp, height = 42.dp),
+                                    shape = RoundedCornerShape(999.dp),
+                                    containerColor = if (isInAnyCustomList) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
+                                    focusedContainerColor = if (isInAnyCustomList) watchlistGreen else accent.primary,
+                                    scaleOnFocus = 1.06f,
+                                ) { focused ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(
+                                                if (isInAnyCustomList && !focused) {
+                                                    Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isInAnyCustomList) Icons.Rounded.PlaylistAddCheck else Icons.Rounded.PlaylistAdd,
+                                            contentDescription = strings.addToListBtn,
+                                            tint = when {
+                                                focused && isInAnyCustomList -> watchlistGreenInk
+                                                focused -> accent.onPrimary
+                                                isInAnyCustomList -> watchlistGreen
+                                                else -> Color.White
+                                            },
+                                            modifier = Modifier.size(20.dp),
                                         )
                                     }
                                 }
@@ -896,26 +989,16 @@ fun DetailScreen(
 private fun DetailWatchedStatusPill(isFrench: Boolean) {
     val strings = LocalAppStrings.current
     val _unused = isFrench
-    Row(
-        modifier = Modifier
-            .height(44.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(Color(0x2430D158))
-            .border(1.dp, Color(0x7030D158), RoundedCornerShape(22.dp))
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    Box(
+        modifier = Modifier.height(44.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.CheckCircle,
-            contentDescription = null,
-            tint = CouchColors.WatchedEmerald,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
+        AndromedaTag(
             text = strings.badgeWatched,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = CouchColors.WatchedEmerald,
+            tone = AndromedaTagTone.EMERALD,
+            mark = AndromedaTagMark.EYE,
+            compact = false,
+            tilted = false,
         )
     }
 }
@@ -1032,7 +1115,7 @@ private fun EpisodeRow(
                                 modifier = Modifier
                                     .fillMaxWidth(progress.progressFraction())
                                     .height(3.dp)
-                                    .background(Color.White),
+                                    .background(LocalAndromedaAccent.current.primary),
                             )
                         }
                     }
@@ -1309,22 +1392,15 @@ fun StreamPickerModal(
 
 @Composable
 private fun TagChip(text: String, highlighted: Boolean) {
-    val accent = LocalAndromedaAccent.current
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (highlighted) accent.onPrimary.copy(alpha = 0.16f) else Color(0x1FFFFFFF))
-            .padding(horizontal = 7.dp, vertical = 3.dp),
-    ) {
-        Text(
-            text = text,
-            color = if (highlighted) accent.onPrimary else CouchColors.TextPrimary,
-            fontSize = 10.5.sp,
-            lineHeight = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
+    val _unused = highlighted
+    val (tone, mark) = inferStreamTagStyle(text)
+    AndromedaTag(
+        text = text,
+        tone = tone,
+        mark = mark,
+        compact = true,
+        tilted = false,
+    )
 }
 
 @Composable
@@ -1475,7 +1551,7 @@ private fun DetailTabButton(
                 modifier = Modifier
                     .width(if (selected) 36.dp else 0.dp)
                     .height(2.dp)
-                    .background(if (selected) CouchColors.FocusWhite else Color.Transparent),
+                    .background(if (selected) LocalAndromedaAccent.current.primary else Color.Transparent),
             )
         }
     }
@@ -1565,7 +1641,7 @@ private fun MovieCollectionSection(
                             modifier = Modifier
                                 .width(58.dp)
                                 .height(2.dp)
-                                .background(Color.White.copy(alpha = 0.85f)),
+                                .background(LocalAndromedaAccent.current.primary),
                         )
                     }
                 }
@@ -1674,13 +1750,14 @@ private fun CastCircleCard(
                 contentAlignment = Alignment.Center,
             ) {
                 val url = member.profileUrl
-                if (!url.isNullOrBlank()) {
-                    ResilientCardImage(
-                        url = url,
+                var imageFailed by remember(url) { mutableStateOf(false) }
+                if (!url.isNullOrBlank() && !imageFailed) {
+                    val model = rememberOptimizedImageModel(url, tvWidthPx = 185, tvHeightPx = 185)
+                    AsyncImage(
+                        model = model,
                         contentDescription = member.name,
-                        tvWidthPx = 185,
-                        tvHeightPx = 185,
                         contentScale = ContentScale.Crop,
+                        onError = { imageFailed = true },
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -1711,6 +1788,171 @@ private fun CastCircleCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+    }
+}
+
+/**
+ * Zero-blink dual-layer auto-rotating Movie Details hero backdrop matching the Home main
+ * carousel's 7.5s cadence and 280ms opacity crossfade:
+ * - Always starts immediately on [primaryArtUrl] (zero delay initial paint).
+ * - Fetches movie-only stills in the background and ignores stale callbacks after `movieKey` changes.
+ * - Preloads incoming still before crossfading so transitions never flash black or flicker.
+ * - Keeps foreground UI stationary and NEVER starts a timer when only 1 backdrop is available,
+ *   when [isMovie] is false, or while [isPaused] is true.
+ */
+@Composable
+private fun DetailRotatingHeroBackdrop(
+    movieKey: String,
+    isMovie: Boolean,
+    primaryArtUrl: String?,
+    loadBackdrops: suspend () -> List<String>,
+    isPaused: Boolean,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    val platformContext = LocalPlatformContext.current
+    val isTv = LocalIsTvDevice.current
+    val reduceAnimations = LocalReduceAnimations.current
+
+    var backdropPool by remember(movieKey, primaryArtUrl) {
+        mutableStateOf(listOfNotNull(primaryArtUrl?.takeIf { it.isNotBlank() }))
+    }
+    var currentIndex by remember(movieKey, primaryArtUrl) { mutableIntStateOf(0) }
+    var activeSlot by remember(movieKey, primaryArtUrl) { mutableIntStateOf(0) }
+    var slot0Url by remember(movieKey, primaryArtUrl) { mutableStateOf(primaryArtUrl) }
+    var slot1Url by remember(movieKey, primaryArtUrl) { mutableStateOf<String?>(null) }
+    var transitioning by remember(movieKey, primaryArtUrl) { mutableStateOf(false) }
+    val incomingAlpha = remember(movieKey, primaryArtUrl) { Animatable(0f) }
+
+    var pendingSlot by remember(movieKey) { mutableIntStateOf(-1) }
+    var pendingUrl by remember(movieKey) { mutableStateOf<String?>(null) }
+    var pendingReadyGate by remember(movieKey) { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+
+    LaunchedEffect(movieKey, isMovie, primaryArtUrl) {
+        if (!isMovie) return@LaunchedEffect
+        val fetched = runCatching { loadBackdrops() }.getOrDefault(emptyList())
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (fetched.size > 1) {
+            backdropPool = fetched
+        }
+    }
+
+    LaunchedEffect(movieKey, isMovie, backdropPool, isPaused, reduceAnimations, isTv, platformContext) {
+        if (!isMovie || backdropPool.size <= 1 || isPaused) return@LaunchedEffect
+        while (true) {
+            delay(7_500L)
+            val nextIdx = (currentIndex + 1) % backdropPool.size
+            val nextUrl = backdropPool[nextIdx]
+            val currentUrl = if (activeSlot == 0) slot0Url else slot1Url
+            if (nextUrl == currentUrl) {
+                currentIndex = nextIdx
+                continue
+            }
+
+            // Preload next still off-main-thread before revealing top layer
+            val preloaded = preloadOptimizedImage(
+                platformContext,
+                nextUrl,
+                tvWidthPx = 1920,
+                tvHeightPx = 1080,
+                isTv = isTv,
+            )
+            if (!preloaded) {
+                currentIndex = nextIdx
+                continue
+            }
+
+            val incomingSlot = 1 - activeSlot
+            val readyGate = CompletableDeferred<Boolean>()
+            val alreadyLoadedInSlot = (if (incomingSlot == 0) slot0Url else slot1Url) == nextUrl
+            if (!alreadyLoadedInSlot) {
+                pendingSlot = incomingSlot
+                pendingUrl = nextUrl
+                pendingReadyGate = readyGate
+                incomingAlpha.snapTo(0f)
+                transitioning = true
+                if (incomingSlot == 0) slot0Url = nextUrl else slot1Url = nextUrl
+                val ready = withTimeoutOrNull(600L) { readyGate.await() } ?: false
+                if (!ready) {
+                    transitioning = false
+                    incomingAlpha.snapTo(0f)
+                    currentIndex = nextIdx
+                    continue
+                }
+            } else {
+                incomingAlpha.snapTo(0f)
+                transitioning = true
+            }
+
+            if (reduceAnimations) {
+                incomingAlpha.snapTo(1f)
+            } else {
+                incomingAlpha.animateTo(1f, animationSpec = tween(durationMillis = 280))
+            }
+
+            activeSlot = incomingSlot
+            transitioning = false
+            incomingAlpha.snapTo(0f)
+            currentIndex = nextIdx
+        }
+    }
+
+    val model0 = rememberOptimizedImageModel(slot0Url, tvWidthPx = 1920, tvHeightPx = 1080)
+    val model1 = rememberOptimizedImageModel(slot1Url, tvWidthPx = 1920, tvHeightPx = 1080)
+    val cropAlignment = remember { BiasAlignment(horizontalBias = 0f, verticalBias = -0.6f) }
+
+    Box(modifier = modifier) {
+        val slot0IsTop = if (transitioning) activeSlot != 0 else activeSlot == 0
+        if (model0 != null) {
+            AsyncImage(
+                model = model0,
+                contentDescription = if (activeSlot == 0) contentDescription else null,
+                contentScale = ContentScale.Crop,
+                alignment = cropAlignment,
+                onSuccess = {
+                    if (pendingSlot == 0 && pendingUrl == slot0Url) pendingReadyGate?.complete(true)
+                },
+                onError = {
+                    if (pendingSlot == 0 && pendingUrl == slot0Url) pendingReadyGate?.complete(false)
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (slot0IsTop) 1f else 0f)
+                    .graphicsLayer {
+                        alpha = when {
+                            activeSlot == 0 -> 1f
+                            transitioning -> incomingAlpha.value
+                            else -> 0f
+                        }
+                    },
+            )
+        }
+        val slot1IsTop = if (transitioning) activeSlot != 1 else activeSlot == 1
+        if (model1 != null) {
+            AsyncImage(
+                model = model1,
+                contentDescription = if (activeSlot == 1) contentDescription else null,
+                contentScale = ContentScale.Crop,
+                alignment = cropAlignment,
+                onSuccess = {
+                    if (pendingSlot == 1 && pendingUrl == slot1Url) pendingReadyGate?.complete(true)
+                },
+                onError = {
+                    if (pendingSlot == 1 && pendingUrl == slot1Url) pendingReadyGate?.complete(false)
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (slot1IsTop) 1f else 0f)
+                    .graphicsLayer {
+                        alpha = when {
+                            activeSlot == 1 -> 1f
+                            transitioning -> incomingAlpha.value
+                            else -> 0f
+                        }
+                    },
+            )
         }
     }
 }

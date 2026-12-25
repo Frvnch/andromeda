@@ -1,5 +1,6 @@
 package dev.couchplay.desktop
 
+import dev.couchplay.desktop.player.LiveMpvPlayer
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.model.LiveLibrary
 import dev.couchplay.shared.model.UserProfile
@@ -44,6 +45,43 @@ internal class LiveCreatorsPane private constructor(private val executable: File
     private var backgroundWidth = 0
     private var backgroundHeight = 0
     private var video: BufferedImage? = null
+    private var nativePlayer: LiveMpvPlayer? = null
+    private var viewport = Rectangle()
+
+    private fun stopNative() = synchronized(frames) {
+        nativePlayer?.stop()
+        nativePlayer = null
+        viewport = Rectangle()
+    }
+
+    private fun showNative(player: LiveMpvPlayer, image: BufferedImage, box: Rectangle) {
+        synchronized(frames) {
+            if (!active || nativePlayer !== player || viewport != box) return
+            left = box.x
+            top = box.y
+            video = image
+        }
+        repaint(box.x,box.y,box.width,box.height)
+    }
+
+    private fun nativeCommand(id: Int, flags: Int, volume: Int, url: String) = synchronized(frames) {
+        if (id == 0) {
+            stopNative()
+        } else if (url.isNotEmpty()) {
+            nativePlayer?.stop()
+            nativePlayer = LiveMpvPlayer(id,url,flags,volume,viewport,::showNative) { failedPlayer ->
+                if (synchronized(frames) { active && nativePlayer === failedPlayer }) {
+                    send("native-failed ${failedPlayer.id}")
+                }
+            }
+            nativePlayer?.start()
+        } else {
+            nativePlayer?.takeIf { it.id == id }?.let {
+                it.flags = flags
+                it.volume = volume
+            }
+        }
+    }
     private var left = 0
     private var top = 0
     private var fullscreen: (Boolean) -> Unit = {}
@@ -269,6 +307,7 @@ internal class LiveCreatorsPane private constructor(private val executable: File
             }
             val child = try {
                 ProcessBuilder(executable.absolutePath).apply {
+                    if (System.getenv("ANDROMEDA_TEST_LIVE") != null) command().add("--mute-audio")
                     profileKey?.let { environment()["ANDROMEDA_LIVE_PROFILE"] = it }
                     environment()["ANDROMEDA_LIVE_LEGACY"] = legacyEligible.toString()
                     if (winServer != null && winToken != null) {
@@ -352,7 +391,7 @@ internal class LiveCreatorsPane private constructor(private val executable: File
         val french = prefs.uiLanguage == "fr"
         backButton.text = if (french) "Retour" else "Back"
         backButton.setBounds(82, 14, 34, 34)
-        val accent = AndromedaAccentPreset.fromHexOrId(prefs.accentColorHex).id
+        val accent = dev.couchplay.shared.ui.theme.AndromedaAccentPalette.fromHexOrId(prefs.accentColorHex).hex
         val encoded = prefs.liveLibrary?.let {
             val json = kotlinx.serialization.json.Json.encodeToString(LiveLibrary.serializer(), it)
             " " + java.util.Base64.getEncoder().encodeToString(json.toByteArray())
@@ -364,6 +403,7 @@ internal class LiveCreatorsPane private constructor(private val executable: File
 
     fun leave() {
         active = false
+        stopNative()
         inCinema = false
         controls(0,0,0,0)
         send("page hidden")
@@ -372,6 +412,7 @@ internal class LiveCreatorsPane private constructor(private val executable: File
     }
 
     fun close() {
+        stopNative()
         val child = process ?: return
         process = null
         synchronized(sendLock) {
@@ -400,6 +441,24 @@ internal class LiveCreatorsPane private constructor(private val executable: File
                     val y = input.readInt()
                     val w = input.readInt()
                     val h = input.readInt()
+                    if (layer == 7) {
+                        if (x !in 0..65536 || w !in 0..3 || h !in 0..100) break
+                        val url = ByteArray(x).also { input.readFully(it) }.decodeToString()
+                        if (process == child && active) nativeCommand(y,w,h,url)
+                        continue
+                    }
+                    if (layer == 8) {
+                        if (w !in 0..8192 || h !in 0..8192 || w*h > 20_000_000) break
+                        synchronized(frames) {
+                            if (process == child && active) {
+                                viewport = Rectangle(x,y,w,h)
+                                nativePlayer?.bounds = viewport
+                                video = null
+                            }
+                        }
+                        repaint()
+                        continue
+                    }
                     if (layer == 6) {
                         if (x !in 1..524288) break
                         val payload = ByteArray(x).also { input.readFully(it) }

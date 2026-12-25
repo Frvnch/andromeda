@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -80,6 +81,7 @@ enum class CardQuickActionId {
     REWATCH,
     TOGGLE_WATCHLIST,
     TOGGLE_FAVORITE,
+    ADD_TO_LIST,
     REMOVE_FROM_CURRENTLY_WATCHING,
     OPEN_DETAILS,
 }
@@ -224,6 +226,12 @@ internal fun buildCardQuickActions(
             active = isInFavorites,
         ),
     )
+    add(
+        CardQuickActionSpec(
+            id = CardQuickActionId.ADD_TO_LIST,
+            label = strings.addToListBtn,
+        ),
+    )
     if (canRemoveFromCurrentlyWatching) {
         add(
             CardQuickActionSpec(
@@ -287,6 +295,7 @@ fun CardQuickActionsModal(
     onRewatch: () -> Unit = {},
     onToggleWatchlist: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onAddToList: () -> Unit = {},
     onOpenDetails: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -390,6 +399,8 @@ fun CardQuickActionsModal(
                         CardQuickActionId.TOGGLE_FAVORITE ->
                             (if (action.active) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) to
                                 (if (action.active) Color(0xFFFF4D6D) else Color.White)
+                        CardQuickActionId.ADD_TO_LIST ->
+                            Icons.Rounded.PlaylistAdd to Color.White
                         CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING ->
                             Icons.Rounded.DeleteOutline to Color(0xFFFF6B6B)
                         CardQuickActionId.OPEN_DETAILS ->
@@ -426,6 +437,11 @@ fun CardQuickActionsModal(
                                 }
                                 CardQuickActionId.TOGGLE_FAVORITE -> {
                                     onToggleFavorite()
+                                    onDismiss()
+                                }
+                                CardQuickActionId.ADD_TO_LIST -> {
+                                    suppressReturnFocus = true
+                                    onAddToList()
                                     onDismiss()
                                 }
                                 CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING -> {
@@ -481,6 +497,7 @@ fun DesktopCardContextMenu(
     onRewatch: () -> Unit,
     onToggleWatchlist: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onAddToList: () -> Unit = {},
     onOpenDetails: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -637,6 +654,8 @@ fun DesktopCardContextMenu(
                     CardQuickActionId.TOGGLE_FAVORITE ->
                         (if (action.active) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) to
                             (if (action.active) Color(0xFFFF4D6D) else Color.White)
+                    CardQuickActionId.ADD_TO_LIST ->
+                        Icons.Rounded.PlaylistAdd to Color.White
                     CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING ->
                         Icons.Rounded.DeleteOutline to Color(0xFFFF6B6B)
                     CardQuickActionId.OPEN_DETAILS ->
@@ -663,6 +682,10 @@ fun DesktopCardContextMenu(
                             }
                             CardQuickActionId.TOGGLE_FAVORITE -> {
                                 onToggleFavorite()
+                                onDismiss()
+                            }
+                            CardQuickActionId.ADD_TO_LIST -> {
+                                onAddToList()
                                 onDismiss()
                             }
                             CardQuickActionId.REMOVE_FROM_CURRENTLY_WATCHING -> {

@@ -27,7 +27,7 @@ const strings = {
   emptyFeed: ['No live links found','Aucun lien en direct trouvé'],
   feedError: ['Feed unavailable','Abonnements indisponibles'],
   liveNow: ['Live now', 'En direct'], offline: ['Offline', 'Hors ligne'], unknown: ['Status unavailable', 'État indisponible'],
-  statusLive: ['LIVE', 'EN DIRECT'], allCreators: ['All channels', 'Toutes les chaînes'], moreCreators: ['More channels', 'Autres chaînes'],
+  statusLive: ['LIVE', 'DIRECT'], allCreators: ['All channels', 'Toutes les chaînes'], moreCreators: ['More channels', 'Autres chaînes'],
   watch: ['Watch', 'Regarder'],
   quality: ['Quality', 'Qualité'],
   mute: ['Mute', 'Couper le son'],
@@ -47,7 +47,7 @@ const strings = {
   defaultVideo: ['Default video', 'Vidéo par défaut'],
   defaultChat: ['Default chat', 'Clavardage par défaut'],
   showChatDefault: ['Show chat when playback starts', 'Afficher le clavardage au démarrage'],
-  videoSource: ['Video source', 'Source vidéo'], playback: ['Playback', 'Lecture'],
+  videoSource: ['Video source', 'Source vidéo'], sourcesBtn: ['Sources', 'Sources'], playback: ['Playback', 'Lecture'],
   kickView: ['Kick view', 'Vue Kick'],
   kickEmbed: ['Video embed', 'Lecteur intégré'],
   kickWatchPage: ['Watch page in Andromeda', 'Page de diffusion dans Andromeda'],
@@ -179,8 +179,29 @@ function notify(message) {
   noticeTimer = setTimeout(() => { node.hidden = true; }, 2300);
 }
 
+function wcagOnAccent(hex) {
+  const clean = String(hex ?? '').replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '#000000';
+  const lin = idx => {
+    const c = parseInt(clean.slice(idx, idx + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const lum = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  return (lum + 0.05) / 0.05 >= 1.05 / (lum + 0.05) ? '#000000' : '#ffffff';
+}
+
 function applyPreferences() {
-  const [accent, onAccent] = accents[state.accent] ?? accents.amber;
+  const raw = String(state.accent ?? '').trim();
+  const preset = accents[raw];
+  let accent, onAccent;
+  if (preset) {
+    [accent, onAccent] = preset;
+  } else if (/^#[0-9a-fA-F]{6}$/.test(raw)) {
+    accent = raw;
+    onAccent = wcagOnAccent(raw);
+  } else {
+    [accent, onAccent] = accents.amber;
+  }
   document.documentElement.style.setProperty('--accent', accent);
   document.documentElement.style.setProperty('--on-accent', onAccent);
   document.documentElement.lang = state.language;
@@ -192,6 +213,22 @@ function stopNativeChat() {
   stopChat = null;
 }
 
+const frameThumbs = (() => {
+  try { return new Map(Object.entries(JSON.parse(localStorage.getItem('andromeda.frameThumbs') || '{}'))); } catch { return new Map(); }
+})();
+function frameThumbFor(creator) {
+  for (const source of Object.values(creator.sources ?? {})) {
+    const hit = frameThumbs.get(sourceUrl(source));
+    if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.data;
+  }
+  return null;
+}
+function saveFrameThumb(url, data) {
+  frameThumbs.set(url, {data, at:Date.now()});
+  for (const [key, value] of [...frameThumbs]) if (Date.now() - value.at > 6 * 3600_000) frameThumbs.delete(key);
+  while (frameThumbs.size > 24) frameThumbs.delete(frameThumbs.keys().next().value);
+  try { localStorage.setItem('andromeda.frameThumbs', JSON.stringify(Object.fromEntries(frameThumbs))); } catch {}
+}
 function profileFor(source) {
   return profiles.get(sourceUrl(source)) ?? {};
 }
@@ -217,9 +254,17 @@ function creatorDisplay(creator, platform) {
 }
 
 function avatarMarkup(creator, platform, className = 'avatar') {
-  const metadata = profileFor(creator.sources[platform]);
   const title = creatorDisplay(creator, platform);
-  return `<span class="${className}" aria-hidden="true"><span>${text(title.slice(0, 2).toUpperCase())}</span>${metadata.avatar ? `<img src="${text(metadata.avatar)}" alt="" decoding="async">` : ''}</span>`;
+  // Collect unique avatar URLs in priority order so broken images can fall back cleanly.
+  const avatars = [...new Set(
+    [creator.sources?.[platform], ...Object.values(creator.sources ?? {})]
+      .filter(Boolean)
+      .map(source => profileFor(source).avatar)
+      .filter(Boolean)
+  )];
+  const primary = avatars[0];
+  const fallbackAttr = avatars[1] ? ` data-fallback-src="${text(avatars[1])}"` : '';
+  return `<span class="${className}" data-creator-id="${text(creator.id)}" aria-hidden="true"><span>${text(title.slice(0, 2).toUpperCase())}</span>${primary ? `<img src="${text(primary)}"${fallbackAttr} alt="" decoding="async">` : ''}</span>`;
 }
 
 function platformNames(creator) {
@@ -247,23 +292,34 @@ function creatorCard(creator) {
   const live = available.some(key => profileFor(creator.sources[key]).live === true);
   const viewersTotal = combinedViewerTotal(creator);
   const count = viewersTotal !== null ? new Intl.NumberFormat(state.language, {notation:'compact'}).format(viewersTotal) : '';
-  const picture = live && metadata.thumbnail;
+  const frameThumb = frameThumbFor(creator);
+  const picture = live && (metadata.thumbnail || frameThumb);
+  const thumbFallbackAttr = live && metadata.thumbnail && frameThumb ? ` data-fallback-src="${text(frameThumb)}"` : '';
   const ytStreams = creator.sources.youtube ? (profileFor(creator.sources.youtube).streams?.length ?? 0) : 0;
   const subtitle = (live && metadata.title) ? metadata.title : platformNames(creator);
+  const tagMarks = {
+    live: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><circle cx="16" cy="16" r="3.4"/><path d="M10.1 10.1a8.3 8.3 0 0 0 0 11.8l2-2a5.5 5.5 0 0 1 0-7.8l-2-2Zm11.8 0-2 2a5.5 5.5 0 0 1 0 7.8l2 2a8.3 8.3 0 0 0 0-11.8ZM6.1 6.1a14 14 0 0 0 0 19.8l2-2a11.1 11.1 0 0 1 0-15.8l-2-2Zm19.8 0-2 2a11.1 11.1 0 0 1 0 15.8l2 2a14 14 0 0 0 0-19.8Z"/></svg>',
+    offline: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M21.5 21.8A10.5 10.5 0 0 1 10.8 6.3 11.5 11.5 0 1 0 25.7 21a10.4 10.4 0 0 1-4.2.8Z"/></svg>',
+    streams: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M5 6h17a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm5.6 4.2v6.6l6-3.3-6-3.3ZM9 24.5h15.2a2.8 2.8 0 0 0 2.8-2.8V10.5h-2.8v11.2H9v2.8Z" fill-rule="evenodd"/></svg>',
+    kick: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M7 5h6.5v7.2L20.2 5H26l-7.8 8.3L26.4 27h-6l-6.9-9.1V27H7V5Z"/></svg>',
+    twitch: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M6.5 4H26v13.2l-5.2 5.2h-4.6l-3.7 3.7V22.4H6.5V4Zm4 3.5v11.4h4.5v2.6l2.6-2.6h4.9V7.5h-12Zm8 2.7h2.7v5.2h-2.7v-5.2Zm-4.8 0h2.7v5.2h-2.7v-5.2Z" fill-rule="evenodd"/></svg>',
+    youtube: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M11 7.5 26 16 11 24.5v-17Z"/></svg>',
+  };
+  const tagMark = kind => tagMarks[kind] ?? '';
   const platformBadges = available.map(key => {
     const isPlatLive = profileFor(creator.sources[key]).live === true;
-    return `<span class="plat-badge plat-${key}${isPlatLive ? ' is-live' : ''}">${text(names[key])}</span>`;
+    return `<span class="plat-badge plat-${key}${isPlatLive ? ' is-live' : ''}"><span>${text(names[key])}</span>${tagMark(key)}</span>`;
   }).join('');
   const streamsBadge = live && ytStreams > 1
-    ? `<span class="streams-pill">${ytStreams} ${state.language === 'fr' ? 'FLUX' : 'STREAMS'}</span>`
+    ? `<span class="streams-pill"><span>${ytStreams} ${state.language === 'fr' ? 'FLUX' : 'STREAMS'}</span>${tagMark('streams')}</span>`
     : '';
   const statusPill = live
-    ? `<span class="status-pill is-live">LIVE${count ? ` · ${text(count)}` : ''}</span>${streamsBadge}`
-    : `<span class="status-pill is-offline">${state.language === 'fr' ? 'HORS LIGNE' : 'OFFLINE'}</span>`;
+    ? `<span class="status-pill is-live"><span>LIVE${count ? ` · ${text(count)}` : ''}</span>${tagMark('live')}</span>${streamsBadge}`
+    : `<span class="status-pill is-offline"><span>${state.language === 'fr' ? 'HORS LIGNE' : 'OFFLINE'}</span>${tagMark('offline')}</span>`;
   return `<article class="creator-card${live ? ' is-live' : ' is-offline'}">
     <button class="creator-open" data-action="watch" data-id="${text(creator.id)}">
       <div class="creator-art">
-        ${picture ? `<img alt="" loading="lazy" decoding="async" src="${text(picture)}">` : avatarMarkup(creator, platform)}
+        ${picture ? `<img alt="" loading="lazy" decoding="async" src="${text(picture)}"${thumbFallbackAttr}>` : avatarMarkup(creator, platform)}
         <div class="art-scrim" aria-hidden="true"></div>
         <div class="art-top-left">${statusPill}</div>
         <div class="art-bottom-right">${platformBadges}</div>
@@ -491,7 +547,15 @@ async function syncFeeds() {
       }
       if (result.metadata && typeof result.metadata === 'object') {
         for (const [url, meta] of Object.entries(result.metadata)) {
-          if (meta && typeof meta === 'object') profiles.set(url, meta);
+          if (meta && typeof meta === 'object') {
+            const prev = profiles.get(url);
+            profiles.set(url, {
+              ...prev,
+              ...meta,
+              avatar: meta.avatar || prev?.avatar || null,
+              thumbnail: meta.live ? (meta.thumbnail || prev?.thumbnail || null) : meta.thumbnail,
+            });
+          }
         }
       }
       for (const source of channels) {
@@ -502,7 +566,10 @@ async function syncFeeds() {
       renderSyncState();
       if (!selected && !document.querySelector('#creator-list :focus, #channel-menu:popover-open')) renderLibraryContent();
       // If fast API already hydrated metadata for every channel on this platform, skip redundant network round-trip.
-      const needsMeta = channels.some(source => !profiles.has(sourceUrl(source)));
+      const needsMeta = channels.some(source => {
+        const p = profiles.get(sourceUrl(source));
+        return !p || !p.avatar || (p.live && !p.thumbnail);
+      });
       if (!selected && needsMeta) await refreshProfiles(false);
     }));
   } finally {
@@ -707,9 +774,37 @@ async function refreshProfiles(force = false) {
         const before = profiles.get(url);
         const after = result[index];
         if (before?.live === false && after?.live === true && !state.hiddenChannels?.[visibilityKey(source)]) notify((after.name ?? source.channel) + ' · ' + t('liveNow') + ' · ' + names[source.platform]);
-        if (after?.name || after?.avatar || typeof after?.live === 'boolean') profiles.set(url, after);
+        if (after?.name || after?.avatar || typeof after?.live === 'boolean') {
+          profiles.set(url, {
+            ...before,
+            ...after,
+            avatar: after.avatar || before?.avatar || null,
+            thumbnail: after.live ? (after.thumbnail || before?.thumbnail || null) : after.thumbnail,
+          });
+        }
       }
-      if (!selected && !document.querySelector('#creator-list :focus, #channel-menu:popover-open')) renderLibraryContent();
+      if (!selected && !document.querySelector('#creator-list :focus, #channel-menu:popover-open')) {
+        renderLibraryContent();
+      } else if (!selected) {
+        for (const el of document.querySelectorAll('#creator-list .avatar[data-creator-id]')) {
+          if (el.querySelector('img')) continue;
+          const creator = libraryCreators().find(c => c.id === el.dataset.creatorId);
+          if (!creator) continue;
+          const avatars = [...new Set(
+            [creator.sources?.[highlightSource(creator)], ...Object.values(creator.sources ?? {})]
+              .filter(Boolean)
+              .map(source => profileFor(source).avatar)
+              .filter(Boolean)
+          )];
+          if (!avatars.length) continue;
+          const img = document.createElement('img');
+          img.src = avatars[0];
+          img.alt = '';
+          img.decoding = 'async';
+          if (avatars[1]) img.dataset.fallbackSrc = avatars[1];
+          el.append(img);
+        }
+      }
     }
     if (selected) {
       syncStageIdentity();
@@ -739,10 +834,11 @@ const icons = {
   user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2q0-5 8-5t8 5v2"/>',
   more:'<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.2"/>',
   eyeOff:'<path d="m3 3 18 18M9 5.5Q16 4 22 12l-3 4M6 7Q4 8 2 12q5 8 14 6M10 10a3 3 0 0 0 4 4"/>',
-  back: '<path d="m15 18-6-6 6-6"/>',
+  back: '<path d="M20 12H4M11 5l-7 7 7 7" stroke-width="2.2"/>',
   play: '<path d="M8 5v14l12-7z" fill="currentColor" stroke="none"/>',
   pause: '<path d="M8 5v14m8-14v14" stroke-width="3.5"/>',
   streams: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  source: '<rect x="3" y="4" width="18" height="6.5" rx="1.8"/><rect x="3" y="13.5" width="18" height="6.5" rx="1.8"/><circle cx="7" cy="7.25" r="0.9" fill="currentColor" stroke="none"/><circle cx="7" cy="16.75" r="0.9" fill="currentColor" stroke="none"/>',
   quality: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10v4m3-4v4m-3-2h3m4-2h1.5a2 2 0 0 1 0 4H14z"/>',
   viewers: '<path d="M2 12s3.6-5 10-5 10 5 10 5-3.6 5-10 5-10-5-10-5Z"/><circle cx="12" cy="12" r="2"/>',
   chat: '<path d="M21 12a8 8 0 0 1-8 8H5l1.5-3A8 8 0 1 1 21 12zM9 12h.01m4 0h.01m4 0h.01"/>',
@@ -866,10 +962,10 @@ function renderStage(creator) {
       <section class="video">
         <div id="video-surface" class="surface"></div>
         <div class="cinema-hud" role="toolbar" tabindex="-1" aria-label="${t('playback')}">
-          <div class="cinema-hud-left"><div id="player-control-set"></div><span id="hud-live" class="hud-live" hidden><span class="live-dot"></span>${t('statusLive')}</span><span id="player-time" class="player-time" hidden></span></div>
+          <div class="cinema-hud-left"><div id="player-control-set"></div><button type="button" id="hud-live" class="hud-live" data-action="reload" title="${t('reload')}" aria-label="${t('statusLive')}" hidden><span class="live-dot"></span>${t('statusLive')}</button><div id="player-audio" hidden>${hudButton('toggle-audio', t('unmute'), 'muted')}</div><span id="player-time" class="player-time" hidden></span></div>
           <div class="cinema-hud-right">
-            <div id="player-audio" hidden>${hudButton('toggle-audio', t('unmute'), 'muted')}</div>
             <div id="player-streams" hidden>${hudButton('switch-stream', t('switchStream'), 'streams')}</div>
+            ${hudButton('live-sources', t('sourcesBtn'), 'source')}
             <div id="player-quality" hidden>${hudButton('quality', t('quality'), 'quality')}</div>
             ${hostPreferences ? '' : hudButton('hide-pointer', t('hidePointer'), 'pointer')}
             <div id="kick-keyboard" hidden>${hudButton('kick-keyboard', t('kickKeyboard'), 'keyboard')}</div>
@@ -956,10 +1052,7 @@ function syncPlayerTime() {
   if (!node || !selected) return;
   const data = profileFor(selected.sources[watching]);
   let value = '';
-  if (data.live === true) {
-    const start = Date.parse(data.startedAt);
-    if (Number.isFinite(start) && start <= Date.now()) value = timecode((Date.now() - start) / 1000);
-  } else if (data.live === false) {
+  if (data.live === false) {
     const timing = videoControl?.timing?.();
     if (timing && Number.isFinite(timing.position) && Number.isFinite(timing.duration) && timing.duration > 0) {
       value = `${timecode(timing.position)} / ${timecode(timing.duration)}`;
@@ -967,7 +1060,7 @@ function syncPlayerTime() {
   }
   node.hidden = !value;
   if (node.textContent !== value) node.textContent = value;
-  node.setAttribute('aria-label', t(data.live ? 'elapsed' : 'videoTime') + ' ' + value);
+  node.setAttribute('aria-label', t('videoTime') + ' ' + value);
 }
 
 function syncViewerCount() {
@@ -1002,13 +1095,46 @@ function syncStageIdentity() {
     <h1 title="${text(title)}">${text(title)}</h1>${title !== name ? `<span class="stage-creator">${text(name)}</span>` : ''}</div>`;
   document.querySelector('#player-streams').hidden = playerStreams().length < 2;
   document.querySelector('#hud-live').hidden = identity.live !== true;
-  if (node.dataset.label !== markup) {
+  if (node.dataset.label !== markup || node.dataset.platform !== watching) {
+    node.dataset.platform = watching;
     node.innerHTML = markup;
     node.dataset.label = markup;
     if (hostPreferences) desktop.header({title, detail: title === name ? names[watching] : name + ' · ' + names[watching]});
   }
   syncPlayerTime();
   syncViewerCount();
+}
+
+// In-player choices last for this viewing session. Saved channel defaults
+// remain under Settings. Video and chat can come from different providers.
+function liveSources(kind = 'video') {
+  const chat = kind === 'chat';
+  const available = availablePlatforms(selected);
+  const listening = chatOverride ?? defaultChat(selected, watching);
+  const current = chat ? listening : watching;
+  const options = available.map(platform => {
+    const live = profileFor(selected.sources[platform]).live === true;
+    return `<button type="button" class="quality-option" data-action="live-choice"
+      data-kind="${kind}" data-value="${platform}" aria-pressed="${current === platform}">
+      <span>${names[platform]}${live ? ' · ' + t('statusLive') : ''}</span>
+      <span class="quality-indicator" aria-hidden="true"></span></button>`;
+  });
+  const extraBroadcasts = !chat && watching === 'youtube' && playerStreams().length >= 2
+    ? `<button type="button" class="quiet" data-action="switch-stream">${t('switchStream')} (${playerStreams().length})</button>`
+    : '';
+  const chatToggle = showChat && available.length > 1
+    ? `<button type="button" class="quiet" data-action="live-sources" data-kind="${chat ? 'video' : 'chat'}">
+      ${t(chat ? 'videoSource' : 'chatSource')} · ${names[chat ? watching : listening]}</button>`
+    : '';
+  const reloadFallback = available.length <= 1
+    ? `<button type="button" class="quiet" data-action="reload">${t('reload')}</button>`
+    : '';
+  showDialog(t(chat ? 'chatSource' : 'sourcesBtn'), `<div class="quality-options">${options.join('')}
+    ${extraBroadcasts}
+    ${chatToggle}
+    ${reloadFallback}
+  </div>`);
+  dialog.querySelector('[aria-pressed=true]')?.focus();
 }
 
 function qualityMenu(choices = videoControl?.qualities?.() ?? [], current = videoControl?.quality?.()) {
@@ -2077,6 +2203,27 @@ document.addEventListener('click', async event => {
         document.querySelector('#video-surface iframe')?.focus({preventScroll:true});
       }
       break;
+    case 'live-sources':
+      liveSources(button.dataset.kind);
+      break;
+    case 'live-choice': {
+      const platform = button.dataset.value;
+      if (!selected || !availablePlatforms(selected).includes(platform)) break;
+      dialog.close();
+      if (button.dataset.kind==='chat') {
+        chatOverride=platform;
+        syncChat();
+      } else if (platform!==watching) {
+        chatOverride ??= defaultChat(selected,watching);
+        watching=platform;
+        hideVideoPointer=false;
+        positionPlayer();
+        syncVideo();
+        syncChat();
+      }
+      document.querySelector('.cinema-hud [data-action="live-sources"]')?.focus({preventScroll:true});
+      break;
+    }
     case 'switch-stream': {
       const streams = playerStreams();
       if (streams.length < 2) break;
@@ -2271,6 +2418,12 @@ async function startLibrary() {
       renderLibrary();
       if (!inactive()) { void refreshProfiles(); if (!feedStatus.size) void syncFeeds(); }
     });
+    desktop.onFrameThumb?.(({url, data}) => {
+      if (typeof url === 'string' && typeof data === 'string' && data.startsWith('data:image/jpeg;base64,')) {
+        saveFrameThumb(url, data);
+        if (!selected) renderLibraryContent();
+      }
+    });
     desktop.onPreferences(useHostPreferences);
     const preferences=await desktop.preferences();
     useHostPreferences(preferences,true);
@@ -2311,5 +2464,12 @@ setInterval(refreshProfiles, 90_000);
 setInterval(() => { syncPlayerTime(); if (!inactive() && !dialog.open) videoControl?.refresh?.(); }, 1000);
 document.addEventListener('visibilitychange', refreshProfiles);
 document.addEventListener('error', event => {
-  if (event.target.matches?.('.avatar img, .stage-avatar img, .creator-art > img, .platform-pill img')) event.target.remove();
+  if (!event.target.matches?.('.avatar img, .stage-avatar img, .creator-art > img, .platform-pill img')) return;
+  const fallback = event.target.dataset?.fallbackSrc;
+  if (fallback) {
+    delete event.target.dataset.fallbackSrc;
+    event.target.src = fallback;
+    return;
+  }
+  event.target.remove();
 }, true);

@@ -59,6 +59,8 @@ data class WindowsMpvSubTrack(
     val displayLabel: String,
     val selected: Boolean,
     val external: Boolean,
+    val isForced: Boolean = false,
+    val isSdh: Boolean = false,
 )
 
 /**
@@ -513,6 +515,7 @@ internal class WindowsMpvEngine(
             firstFrameNotified = false
             eofNotified = false
             autoSelectedAudioForCurrentFile = false
+            autoSelectedSubForCurrentFile = false
             isLiveProfile = isLive
             detectedLiveStream = false
             currentUrl = url
@@ -602,6 +605,7 @@ internal class WindowsMpvEngine(
                 firstFrameNotified = false
                 eofNotified = false
                 autoSelectedAudioForCurrentFile = false
+                autoSelectedSubForCurrentFile = false
                 isLiveProfile = isLive
                 detectedLiveStream = false
                 currentUrl = url
@@ -1304,34 +1308,33 @@ internal class WindowsMpvEngine(
                             }
                         }
 
-                        // Automatically apply remembered subtitle language or explicitly keep subtitles OFF by default
+                        // Automatically apply explicit language preference or matching Forced subtitle track only.
                         if (!autoSelectedSubForCurrentFile && subTracks.isNotEmpty()) {
                             autoSelectedSubForCurrentFile = true
-                            val prefSub = preferredSubLang.trim().lowercase()
-                            if (prefSub.isNotEmpty() && prefSub != "off" && prefSub != "none") {
-                                val wantFr = prefSub.startsWith("fr") || prefSub.contains("french") || prefSub.contains("français")
-                                val desiredSub = subTracks.firstOrNull { tr ->
-                                    val l = (tr.lang + " " + tr.displayLabel).lowercase()
-                                    if (wantFr) {
-                                        l.contains("fr") || l.contains("french") || l.contains("français")
-                                    } else {
-                                        l.contains("en") || l.contains("english") || l.contains("anglais")
-                                    }
-                                }
-                                if (desiredSub != null) {
-                                    if (!desiredSub.selected) {
-                                        mpv.mpv_set_property_string(ctx, "sid", desiredSub.id.toString())
-                                        lastTrackListJson = ""
-                                        tracksDirty = true
-                                    }
-                                } else if (subTracks.any { it.selected }) {
-                                    // Next episode lacks a track in the remembered language -> leave subtitles safely OFF
-                                    mpv.mpv_set_property_string(ctx, "sid", "no")
+                            val desiredSub = if (isLiveProfile) {
+                                null
+                            } else {
+                                SubtitleLanguageFilter.pickStartupSubtitleTrack(
+                                    tracks = subTracks,
+                                    preferredSubLang = preferredSubLang,
+                                    preferredAudioOrAppLang = preferredAudioLang,
+                                    languageOf = { it.lang },
+                                    labelOf = { it.displayLabel },
+                                    titleOf = { it.title },
+                                    isForcedFlagOf = { it.isForced },
+                                    isSdhFlagOf = { it.isSdh },
+                                    isExternalOf = { it.external },
+                                )
+                            }
+                            if (desiredSub != null) {
+                                if (!desiredSub.selected) {
+                                    mpv.mpv_set_property_string(ctx, "sid", desiredSub.id.toString())
+                                    mpv.mpv_set_property_string(ctx, "sub-visibility", "yes")
                                     lastTrackListJson = ""
                                     tracksDirty = true
                                 }
                             } else if (subTracks.any { it.selected }) {
-                                // Default OFF: disable any MKV default/forced subtitle track automatically enabled by mpv
+                                // No matching forced track or explicit manual Off -> disable any MKV default track
                                 mpv.mpv_set_property_string(ctx, "sid", "no")
                                 lastTrackListJson = ""
                                 tracksDirty = true
@@ -1460,6 +1463,8 @@ internal class WindowsMpvEngine(
                             displayLabel = display,
                             selected = selected,
                             external = external,
+                            isForced = classified?.isForced == true || forced,
+                            isSdh = classified?.isSdh == true || sdh,
                         )
                     }
                 }

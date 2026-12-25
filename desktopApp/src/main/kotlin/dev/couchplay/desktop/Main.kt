@@ -19,6 +19,15 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -149,7 +158,11 @@ fun main(args: Array<String>) {
             }.getOrNull()
         }
 
-        val mainState = rememberWindowState(width = 1360.dp, height = 820.dp)
+        val mainState = rememberWindowState(
+            placement = if (isWindows) WindowPlacement.Fullscreen else WindowPlacement.Floating,
+            width = 1360.dp,
+            height = 820.dp,
+        )
         var creatorsFullscreen by remember { mutableStateOf(false) }
         var previousPlacement by remember { mutableStateOf(WindowPlacement.Floating) }
         Window(
@@ -200,6 +213,12 @@ fun main(args: Array<String>) {
                 }
             }
 
+            LaunchedEffect(Unit) {
+                if (System.getenv("ANDROMEDA_PREVIEW_UPDATE") != null) {
+                    kotlinx.coroutines.delay(4000)
+                    controller.previewUpdateAvailableModal()
+                }
+            }
             val profileState by controller.activeProfileState.collectAsState()
 
             val profile = profileState.profile
@@ -214,6 +233,7 @@ fun main(args: Array<String>) {
             LaunchedEffect(creators, profileState.preferences.accentColorHex, profileState.preferences.uiLanguage, profileState.preferences.liveLibrary) {
                 creators?.update(profileState.preferences)
             }
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
             CouchPlayApp(
                 creatorsFullscreen = creatorsFullscreen,
                 liveCreatorsContent = if (creators != null) { settings ->
@@ -273,7 +293,7 @@ fun main(args: Array<String>) {
                         episodeTitle = dest.episodeTitle,
                         startPositionMs = dest.startPositionMs,
                         expectedRuntimeSec = dest.expectedRuntimeSec,
-                        playerSettings = if (watchPartySession?.isHost == false) effectivePlayerSettings.copy(preferredSubLang = "off") else effectivePlayerSettings,
+                        playerSettings = if (watchPartySession?.isHost == false) effectivePlayerSettings.copy(preferredSubLang = "explicit_off") else effectivePlayerSettings,
                         preferredLanguage = profileState.preferences.contentLanguage,
                         simklConfig = profileState.simkl,
                         segments = playerSegments,
@@ -325,6 +345,7 @@ fun main(args: Array<String>) {
                                 rememberStream = false,
                             )
                         },
+                        onIpRelayDirectFallback = { controller.notifyIpRelayFallback() },
                         onPlayEpisode = { ep ->
                             dest.detail?.let { controller.playEpisode(it, ep) }
                         },
@@ -341,6 +362,17 @@ fun main(args: Array<String>) {
                     )
                 },
             )
+            if (isWindows) {
+                WindowsTopControls(
+                    onMinimize = { window.isMinimized = true },
+                    onToggleFullscreen = {
+                        mainState.placement = if (mainState.placement == WindowPlacement.Fullscreen) WindowPlacement.Floating else WindowPlacement.Fullscreen
+                    },
+                    onClose = { window.dispatchEvent(java.awt.event.WindowEvent(window, java.awt.event.WindowEvent.WINDOW_CLOSING)) },
+                    isFullscreen = mainState.placement == WindowPlacement.Fullscreen,
+                )
+            }
+            }
         }
     }
 }
@@ -380,5 +412,56 @@ private class WindowsLiveCinema(private val owner: AwtWindow, private val pane: 
             embedded.repaint()
         }
         pane.requestFocusInWindow()
+    }
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@androidx.compose.runtime.Composable
+private fun BoxScope.WindowsTopControls(
+    onMinimize: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onClose: () -> Unit,
+    isFullscreen: Boolean,
+) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(shown) {
+        if (shown) { kotlinx.coroutines.delay(3500); shown = false }
+    }
+    val ptr = androidx.compose.ui.input.pointer.PointerEventType
+    androidx.compose.foundation.layout.Box(
+        androidx.compose.ui.Modifier
+            .align(androidx.compose.ui.Alignment.TopCenter)
+            .fillMaxWidth()
+            .height(if (shown) 56.dp else 6.dp)
+            .onPointerEvent(ptr.Move) { shown = true }
+            .onPointerEvent(ptr.Enter) { shown = true },
+    ) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = shown,
+            modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopEnd),
+        ) {
+            androidx.compose.foundation.layout.Row(
+                androidx.compose.ui.Modifier
+                    .padding(10.dp)
+                    .background(androidx.compose.ui.graphics.Color(0xD41B1B1F), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp),
+            ) {
+                listOf(
+                    "\u2013" to onMinimize,
+                    (if (isFullscreen) "\u2750" else "\u26F6") to onToggleFullscreen,
+                    "\u2715" to onClose,
+                ).forEach { (glyph, action) ->
+                    androidx.compose.foundation.layout.Box(
+                        androidx.compose.ui.Modifier
+                            .size(40.dp, 32.dp)
+                            .clickable(onClick = action),
+                        contentAlignment = androidx.compose.ui.Alignment.Center,
+                    ) {
+                        androidx.compose.material3.Text(glyph, color = androidx.compose.ui.graphics.Color.White, fontSize = 15.sp)
+                    }
+                }
+            }
+        }
     }
 }

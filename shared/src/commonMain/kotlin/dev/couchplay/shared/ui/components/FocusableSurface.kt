@@ -257,6 +257,7 @@ fun FocusableSurface(
                 .tvFocusOutline(
                     shape = shape,
                     strokeWidth = if (!recomposeContentOnFocus) 3.dp else 2.5.dp,
+                    outlineColor = dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.primary,
                 ) { isFocusedState.value },
         ) {
             content(if (recomposeContentOnFocus) isFocusedState.value else false)
@@ -337,6 +338,7 @@ fun FocusableSurface(
                 .tvFocusOutline(
                     shape = shape,
                     strokeWidth = if (!recomposeContentOnFocus) 3.dp else 2.5.dp,
+                    outlineColor = dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.primary,
                 ) { isFocusedState.value },
         ) {
             content(if (recomposeContentOnFocus) isFocusedState.value else false)
@@ -440,6 +442,7 @@ fun FocusableSurface(
 private fun Modifier.tvFocusOutline(
     shape: Shape,
     strokeWidth: Dp,
+    outlineColor: Color,
     focused: () -> Boolean,
 ): Modifier = drawWithContent {
     drawContent()
@@ -447,7 +450,7 @@ private fun Modifier.tvFocusOutline(
         val outline = shape.createOutline(size, layoutDirection, this)
         drawOutline(
             outline = outline,
-            color = Color.White,
+            color = outlineColor,
             style = Stroke(width = strokeWidth.toPx()),
         )
     }

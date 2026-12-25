@@ -128,8 +128,10 @@ TAR_EXCLUDES=(
   --exclude='shared/src/androidMain'
   --exclude='shared/src/commonTest'
   --exclude='shared/src/desktopTest'
-  --exclude='desktopApp/src/test'
 )
+if [[ "${ANDROMEDA_INCLUDE_DESKTOP_TESTS:-0}" != 1 ]]; then
+  TAR_EXCLUDES+=(--exclude='desktopApp/src/test')
+fi
 
 COPYFILE_DISABLE=1 tar --no-xattrs \
   "${TAR_EXCLUDES[@]}" \

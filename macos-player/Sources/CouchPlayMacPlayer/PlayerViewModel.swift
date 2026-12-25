@@ -952,19 +952,19 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
             } else if self.selectedSubKey.hasPrefix("emb:") {
                 self.selectedSubKey = "off"
             }
-            // If a remembered subtitle language was requested and no embedded sub matched,
-            // auto-select the best matching external subtitle track once.
-            if !self.didAutoSelectExternalSub && self.selectedSubKey == "off" && !self.config.isLive {
-                let prefSub = self.config.preferredSubLang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if !prefSub.isEmpty && prefSub != "off" && prefSub != "none" {
-                    self.didAutoSelectExternalSub = true
-                    let wantFr = prefSub.hasPrefix("fr") || prefSub.contains("french") || prefSub.contains("français")
-                    let desired: AllowedSubtitleLanguage = wantFr ? .french : .english
-                    if let match = self.externalSubtitles.first(where: {
-                        classifySubtitleTrack(language: $0.language, label: $0.label)?.language == desired
-                    }) {
-                        self.selectExternalSubtitle(match, remember: false)
-                    }
+            // If no embedded subtitle matched (or auto-forced found none embedded), try external subtitles once
+            // without overwriting the user's full-subtitle preference.
+            if !self.didAutoSelectExternalSub && self.selectedSubKey == "off" && !self.config.isLive && !self.externalSubtitles.isEmpty {
+                self.didAutoSelectExternalSub = true
+                if let match = pickStartupSubtitleTrack(
+                    tracks: self.externalSubtitles,
+                    preferredSubLang: self.config.preferredSubLang,
+                    preferredAudioOrAppLang: self.config.preferredAudioLang,
+                    languageOf: { $0.language },
+                    labelOf: { $0.label },
+                    isExternalOf: { _ in true }
+                ) {
+                    self.selectExternalSubtitle(match, remember: false)
                 }
             }
             if self.activePopover == .audio || self.activePopover == .subtitles {
@@ -3155,11 +3155,33 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
                     return a.optionIndex < b.optionIndex
                 }
                 let avSubLabels = formatDisambiguatedSubtitleLabels(sortedAvSubs.map { ($0.classified, false) })
+                var autoAvSubIdx: Int? = nil
+                if !self.config.isLive, let group = legGroup, !group.options.isEmpty {
+                    if let picked = pickStartupSubtitleTrack(
+                        tracks: sortedAvSubs,
+                        preferredSubLang: self.config.preferredSubLang,
+                        preferredAudioOrAppLang: self.config.preferredAudioLang,
+                        languageOf: { $0.classified.language.canonicalCode },
+                        labelOf: { $0.classified.cleanLabel },
+                        isForcedFlagOf: { $0.classified.isForced },
+                        isSdhFlagOf: { $0.classified.isSdh },
+                        isExternalOf: { _ in false }
+                    ), picked.optionIndex >= 0 && picked.optionIndex < group.options.count {
+                        let opt = group.options[picked.optionIndex]
+                        if !picked.selected {
+                            item.select(opt, in: group)
+                        }
+                        autoAvSubIdx = picked.optionIndex
+                    } else {
+                        item.select(nil, in: group)
+                    }
+                }
                 let subOut: [TrackOption] = sortedAvSubs.enumerated().map { idx, cand in
-                    TrackOption(
+                    let isSel = autoAvSubIdx != nil ? (cand.optionIndex == autoAvSubIdx) : false
+                    return TrackOption(
                         id: cand.optionIndex,
                         label: avSubLabels[idx],
-                        selected: cand.selected,
+                        selected: isSel,
                         subtitleClass: cand.classified
                     )
                 }

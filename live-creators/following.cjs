@@ -44,7 +44,7 @@ async function fastTwitchFollowing(prefs, model) {
         name: node.displayName || login,
         avatar: node.profileImageURL || null,
         live: true,
-        thumbnail: node.stream.previewImageURL || null,
+        thumbnail: node.stream.previewImageURL || `https://static-cdn.jtvnw.net/previews-ttv/live_user_${login}-640x360.jpg`,
         category: node.stream.game?.displayName || null,
         title: node.stream.title || null,
         startedAt: node.stream.createdAt || null,
@@ -85,11 +85,19 @@ async function fastKickFollowing(prefs, model) {
       if (!source) continue;
       channels.push(source);
       const name = item.user_username || item.username || slug;
+      const kickId = item.channel_id ?? item.id;
+      const kickAvatar = [item.profile_picture, item.profile_pic, item.user?.profile_pic]
+        .find(v => typeof v === 'string' && v.startsWith('https://')) || null;
+      const rawThumb = item.thumbnail;
+      const kickThumb = typeof rawThumb === 'string'
+        ? rawThumb
+        : (rawThumb?.url || rawThumb?.src || /(https:\/\/\S+?)\s+\d+w/.exec(rawThumb?.srcset ?? '')?.[1]
+          || (Number.isSafeInteger(kickId) ? `https://web.kick.com/api/v1/channels/${kickId}/thumbnail.jpeg?height=360&t=${Math.floor(Date.now()/60000)}` : null));
       metadata[model.sourceUrl(source)] = {
         name,
-        avatar: typeof item.profile_picture === 'string' ? item.profile_picture : null,
+        avatar: kickAvatar,
         live: true,
-        thumbnail: typeof item.thumbnail === 'string' ? item.thumbnail : (item.thumbnail?.url || null),
+        thumbnail: kickThumb,
         category: item.category_name || null,
         title: item.session_title || null,
         startedAt: null,

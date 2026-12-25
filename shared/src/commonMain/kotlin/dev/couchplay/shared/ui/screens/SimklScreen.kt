@@ -26,10 +26,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Public
@@ -38,9 +43,11 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -54,13 +61,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,18 +79,34 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import dev.couchplay.shared.data.simkl.SimklClient
+import dev.couchplay.shared.data.simkl.SimklCustomList
 import dev.couchplay.shared.data.simkl.SimklLibraryBundle
+import dev.couchplay.shared.data.simkl.SimklListFetchResult
 import dev.couchplay.shared.data.simkl.SimklPlanToWatch
 import dev.couchplay.shared.data.simkl.SimklReleaseNotification
 import dev.couchplay.shared.data.simkl.SimklSyncStatus
@@ -91,6 +117,7 @@ import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.platform.isRepeatedKeyDown
 import dev.couchplay.shared.platform.localDateIsoToday
 import dev.couchplay.shared.ui.LibrarySortMode
 import dev.couchplay.shared.ui.LibraryStatusFilter
@@ -98,13 +125,21 @@ import dev.couchplay.shared.ui.LibraryTypeFilter
 import dev.couchplay.shared.ui.LibraryUiState
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
-import dev.couchplay.shared.ui.components.PixelStarsBackground
+import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
+import dev.couchplay.shared.ui.components.OverlayTrapEntry
+import dev.couchplay.shared.ui.components.PixelStarsBackground
+import dev.couchplay.shared.ui.components.QuickActionsKeyGate
+import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.TvDialogWrapper
+import dev.couchplay.shared.ui.components.TvModalFocusEffect
+import dev.couchplay.shared.ui.components.TvSelectHoldTracker
 import dev.couchplay.shared.ui.components.matteSurface
+import kotlin.math.roundToInt
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
 import dev.couchplay.shared.ui.rememberPendingFocusKeyFor
@@ -119,15 +154,33 @@ internal fun sortLibraryItems(
     sortMode: LibrarySortMode,
 ): List<MediaItem> = when (sortMode) {
     LibrarySortMode.DEFAULT -> when (statusFilter) {
-        LibraryStatusFilter.FAVORITES ->
+        LibraryStatusFilter.FAVORITES, LibraryStatusFilter.LISTS ->
             items.sortedWith(
-                compareBy<MediaItem> { if (it.type == MediaType.MOVIE) 0 else 1 }
-                    .thenBy { it.playlistRank ?: Int.MAX_VALUE }
+                compareBy<MediaItem> { it.playlistRank ?: Int.MAX_VALUE }
+                    .thenBy { if (it.type == MediaType.MOVIE) 0 else 1 }
                     .thenBy { it.title.lowercase() },
             )
         LibraryStatusFilter.UPCOMING ->
             SimklClient.sortUpcomingChronologically(items, excludeMissingDates = false)
-        LibraryStatusFilter.WATCHLIST, LibraryStatusFilter.WATCHED -> items.toList()
+        LibraryStatusFilter.WATCHED ->
+            items.sortedWith(
+                compareBy<MediaItem> { if (it.lastWatchedAt.isNullOrBlank()) 1 else 0 }
+                    .thenByDescending { it.lastWatchedAt.orEmpty() }
+                    .thenByDescending {
+                        it.releaseDate?.takeIf { d -> d.length >= 4 } ?: it.year?.let { y -> "$y-01-01" } ?: ""
+                    }
+                    .thenBy { it.title.lowercase() },
+            )
+        LibraryStatusFilter.WATCHLIST ->
+            if (items.any { !it.addedToListAt.isNullOrBlank() }) {
+                items.sortedWith(
+                    compareBy<MediaItem> { if (it.addedToListAt.isNullOrBlank()) 1 else 0 }
+                        .thenByDescending { it.addedToListAt.orEmpty() }
+                        .thenBy { it.title.lowercase() },
+                )
+            } else {
+                items.toList()
+            }
     }
     LibrarySortMode.RATING -> items.sortedWith(
         compareByDescending<MediaItem> { it.rating ?: -1.0 }
@@ -188,6 +241,7 @@ internal fun resolveSmartDefaultLibrarySelection(
     showAnimePill: Boolean,
     showDocPill: Boolean,
     allowStatusSwitch: Boolean = true,
+    listsCount: Int = 0,
 ): Pair<LibraryStatusFilter, LibraryTypeFilter> {
     val enabledTypes = buildList {
         add(LibraryTypeFilter.MOVIES)
@@ -197,11 +251,16 @@ internal fun resolveSmartDefaultLibrarySelection(
     }
     val safeType = if (currentType in enabledTypes) currentType else LibraryTypeFilter.MOVIES
 
+    if (currentStatus == LibraryStatusFilter.LISTS) {
+        return currentStatus to safeType
+    }
+
     fun baseFor(status: LibraryStatusFilter): List<MediaItem> = when (status) {
         LibraryStatusFilter.WATCHLIST -> watchlistItems
         LibraryStatusFilter.WATCHED -> watchedItems
         LibraryStatusFilter.FAVORITES -> favoritesItems
         LibraryStatusFilter.UPCOMING -> upcomingItems
+        LibraryStatusFilter.LISTS -> emptyList()
     }
 
     fun isDivided(status: LibraryStatusFilter): Boolean =
@@ -233,6 +292,9 @@ internal fun resolveSmartDefaultLibrarySelection(
             firstNonEmptyTypeFor(st)?.let { pickedType ->
                 return st to pickedType
             }
+        }
+        if (listsCount > 0) {
+            return LibraryStatusFilter.LISTS to safeType
         }
     }
 
@@ -268,6 +330,11 @@ fun SimklScreen(
     onOpenDetail: (MediaItem) -> Unit,
     onSyncNow: () -> Unit,
     onOpenSimklSettings: () -> Unit,
+    onAddSimklList: suspend (String) -> SimklListFetchResult = { SimklListFetchResult(errorMessage = "Unavailable") },
+    onCreateSimklList: (name: String, description: String, privacy: String) -> Unit = { _, _, _ -> },
+    onSetSimklListHidden: (Long, Boolean) -> Unit = { _, _ -> },
+    onRemoveAddedSimklList: (Long) -> Unit = {},
+    onRefreshCustomLists: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
@@ -419,7 +486,95 @@ fun SimklScreen(
         val isDividedStatus = statusFilter == LibraryStatusFilter.FAVORITES ||
             statusFilter == LibraryStatusFilter.UPCOMING
 
+        val allCustomLists = remember(libraryBundle.customLists, preferences.addedSimklLists) {
+            val byId = LinkedHashMap<Long, SimklCustomList>()
+            for (l in libraryBundle.customLists) byId[l.id] = l
+            for (ref in preferences.addedSimklLists) {
+                if (!byId.containsKey(ref.listId)) {
+                    byId[ref.listId] = SimklCustomList(
+                        id = ref.listId,
+                        name = ref.title.ifBlank { "Simkl List #${ref.listId}" },
+                        sourceUrl = ref.sourceUrl,
+                        isManuallyAdded = true,
+                    )
+                }
+            }
+            byId.values.sortedBy { it.name.lowercase() }
+        }
+        val hiddenListIds = preferences.hiddenSimklListIds
+        val visibleCustomLists = remember(allCustomLists, hiddenListIds) {
+            allCustomLists.filterNot { it.id in hiddenListIds }
+        }
+        val hiddenListsCount = allCustomLists.size - visibleCustomLists.size
+        val openedList = remember(statusFilter, uiState.openedListId, visibleCustomLists) {
+            if (statusFilter == LibraryStatusFilter.LISTS && uiState.openedListId != null) {
+                visibleCustomLists.firstOrNull { it.id == uiState.openedListId }
+            } else {
+                null
+            }
+        }
+        val isListsOverview = statusFilter == LibraryStatusFilter.LISTS && openedList == null
+
+        var showAddListDialog by remember { mutableStateOf(false) }
+        var showCreateListDialog by remember { mutableStateOf(false) }
+        var activeListMenu by remember { mutableStateOf<SimklListActionRequest?>(null) }
+        var autoRefreshedListsOnce by remember { mutableStateOf(false) }
+
+        LaunchedEffect(statusFilter, simklConfig.connected, libraryBundle.customLists.size) {
+            if (statusFilter == LibraryStatusFilter.LISTS &&
+                simklConfig.connected &&
+                libraryBundle.customLists.isEmpty() &&
+                !autoRefreshedListsOnce
+            ) {
+                autoRefreshedListsOnce = true
+                onRefreshCustomLists()
+            }
+        }
+
+        DisposableEffect(focusTrapRegistry, openedList, navCoordinator) {
+            if (openedList == null) return@DisposableEffect onDispose { }
+            val backHandler: () -> Boolean = {
+                onUpdateUiState { it.copy(openedListId = null, userSelectedType = false) }
+                true
+            }
+            val prev = focusTrapRegistry.browseBackToNavHandler
+            focusTrapRegistry.browseBackToNavHandler = backHandler
+            onDispose {
+                if (focusTrapRegistry.browseBackToNavHandler === backHandler) {
+                    focusTrapRegistry.browseBackToNavHandler = prev
+                }
+            }
+        }
+
+        val filteredLists = remember(visibleCustomLists, searchText) {
+            val q = searchText.trim().lowercase()
+            if (q.isEmpty()) visibleCustomLists
+            else visibleCustomLists.filter {
+                it.name.lowercase().contains(q) || it.description.lowercase().contains(q)
+            }
+        }
+
         fun MediaItem.isDocumentaryItem(): Boolean = isLibraryDocumentary()
+
+        // Auto-select a non-empty type tab when opening a custom list (unless user explicitly chose one)
+        LaunchedEffect(openedList?.id, openedList?.items?.size, showAnimePill, showDocPill, uiState.userSelectedType) {
+            val curList = openedList ?: return@LaunchedEffect
+            if (uiState.userSelectedType || curList.items.isEmpty()) return@LaunchedEffect
+            val enabledTypes = buildList {
+                add(LibraryTypeFilter.MOVIES)
+                add(LibraryTypeFilter.TV_SHOWS)
+                if (showAnimePill) add(LibraryTypeFilter.ANIME)
+                if (showDocPill) add(LibraryTypeFilter.DOCUMENTARIES)
+            }
+            if (filterLibraryItemsByType(curList.items, effectiveTypeFilter, showDocPill).isEmpty()) {
+                val firstPopulated = enabledTypes.firstOrNull { t ->
+                    filterLibraryItemsByType(curList.items, t, showDocPill).isNotEmpty()
+                }
+                if (firstPopulated != null && firstPopulated != typeFilter) {
+                    onUpdateUiState { it.copy(typeFilter = firstPopulated) }
+                }
+            }
+        }
 
         // Smart default tab: skip empty Movies/Films (or empty status tab) automatically when another Library tab has items.
         LaunchedEffect(
@@ -427,6 +582,7 @@ fun SimklScreen(
             libraryBundle.watched,
             favoritesCombined,
             upcomingFromLibrary,
+            visibleCustomLists.size,
             statusFilter,
             effectiveTypeFilter,
             uiState.userSelectedStatus,
@@ -437,6 +593,7 @@ fun SimklScreen(
         ) {
             if (searchText.isNotBlank()) return@LaunchedEffect
             if (uiState.userSelectedType) return@LaunchedEffect
+            if (statusFilter == LibraryStatusFilter.LISTS) return@LaunchedEffect
             val (nextStatus, nextType) = resolveSmartDefaultLibrarySelection(
                 currentStatus = statusFilter,
                 currentType = effectiveTypeFilter,
@@ -447,6 +604,7 @@ fun SimklScreen(
                 showAnimePill = showAnimePill,
                 showDocPill = showDocPill,
                 allowStatusSwitch = !uiState.userSelectedStatus,
+                listsCount = visibleCustomLists.size,
             )
             if (nextStatus != statusFilter || nextType != typeFilter) {
                 onUpdateUiState {
@@ -467,6 +625,7 @@ fun SimklScreen(
             watchlistCombined,
             favoritesCombined,
             upcomingFromLibrary,
+            openedList,
             showDocPill,
             isDividedStatus,
         ) {
@@ -475,6 +634,7 @@ fun SimklScreen(
                 LibraryStatusFilter.WATCHED -> libraryBundle.watched
                 LibraryStatusFilter.FAVORITES -> favoritesCombined
                 LibraryStatusFilter.UPCOMING -> upcomingFromLibrary
+                LibraryStatusFilter.LISTS -> openedList?.items.orEmpty()
             }
             val typed = if (isDividedStatus) {
                 base
@@ -484,6 +644,7 @@ fun SimklScreen(
             val q = searchText.trim().lowercase()
             val queried = if (q.isEmpty()) typed else typed.filter { it.title.lowercase().contains(q) }
             sortLibraryItems(queried, statusFilter, sortMode)
+                .distinctBy { "${it.type}:${it.canonicalKey()}" }
         }
 
         val dividedSections = remember(
@@ -577,8 +738,8 @@ fun SimklScreen(
             }
 
             // Row 1 — Inline Status Pills + Media Type Pills (responsive FlowRow wrap on narrow windows)
-            val typeRowEnabled = !isDividedStatus
-            val upcomingFocusRequester = remember { FocusRequester() }
+            val typeRowEnabled = !isDividedStatus && !isListsOverview
+            val listsPillFocusRequester = remember { FocusRequester() }
             val moviesFocusRequester = remember { FocusRequester() }
 
             FlowRow(
@@ -628,6 +789,7 @@ fun SimklScreen(
                             onUpdateUiState {
                                 it.copy(
                                     statusFilter = LibraryStatusFilter.WATCHLIST,
+                                    openedListId = null,
                                     userSelectedStatus = true,
                                     userSelectedType = false,
                                 )
@@ -644,6 +806,7 @@ fun SimklScreen(
                             onUpdateUiState {
                                 it.copy(
                                     statusFilter = LibraryStatusFilter.WATCHED,
+                                    openedListId = null,
                                     userSelectedStatus = true,
                                     userSelectedType = false,
                                 )
@@ -660,6 +823,7 @@ fun SimklScreen(
                             onUpdateUiState {
                                 it.copy(
                                     statusFilter = LibraryStatusFilter.FAVORITES,
+                                    openedListId = null,
                                     userSelectedStatus = true,
                                     userSelectedType = false,
                                 )
@@ -672,15 +836,33 @@ fun SimklScreen(
                         icon = Icons.Rounded.CalendarMonth,
                         selected = statusFilter == LibraryStatusFilter.UPCOMING,
                         selectedBg = Color(0xFFB45309),
+                        onClick = {
+                            onUpdateUiState {
+                                it.copy(
+                                    statusFilter = LibraryStatusFilter.UPCOMING,
+                                    openedListId = null,
+                                    userSelectedStatus = true,
+                                    userSelectedType = false,
+                                )
+                            }
+                        },
+                    )
+                    LibraryFilterPill(
+                        label = strings.filterLists,
+                        count = visibleCustomLists.size,
+                        icon = Icons.AutoMirrored.Rounded.List,
+                        selected = statusFilter == LibraryStatusFilter.LISTS,
+                        selectedBg = LocalAndromedaAccent.current.primary,
                         modifier = Modifier
-                            .focusRequester(upcomingFocusRequester)
+                            .focusRequester(listsPillFocusRequester)
                             .focusProperties {
                                 if (typeRowEnabled) right = moviesFocusRequester
                             },
                         onClick = {
                             onUpdateUiState {
                                 it.copy(
-                                    statusFilter = LibraryStatusFilter.UPCOMING,
+                                    statusFilter = LibraryStatusFilter.LISTS,
+                                    openedListId = null,
                                     userSelectedStatus = true,
                                     userSelectedType = false,
                                 )
@@ -715,7 +897,7 @@ fun SimklScreen(
                         modifier = if (typeRowEnabled) {
                             Modifier
                                 .focusRequester(moviesFocusRequester)
-                                .focusProperties { left = upcomingFocusRequester }
+                                .focusProperties { left = listsPillFocusRequester }
                         } else {
                             Modifier
                         },
@@ -774,7 +956,69 @@ fun SimklScreen(
                 }
             }
 
-            // Row 3 — Search Input (Click-to-Edit on TV) + Sync Action + Sort Dropdown
+            // Opened List Header (when viewing inside a custom Simkl list in Watchlist layout)
+            if (openedList != null) {
+                val listCount = maxOf(openedList.itemsCount, openedList.items.size)
+                val countUnit = if (listCount == 1) strings.listTitlesCountSingular else strings.listTitlesCountPlural
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FocusableSurface(
+                        onClick = {
+                            onUpdateUiState { it.copy(openedListId = null, userSelectedType = false) }
+                        },
+                        shape = CircleShape,
+                        containerColor = Color(0xFF211E23),
+                        focusedContainerColor = Color.White,
+                        scaleOnFocus = 1.05f,
+                    ) { focused ->
+                        Box(
+                            modifier = Modifier.size(38.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = AndromedaIcons.BackArrow,
+                                contentDescription = strings.backBtn,
+                                tint = if (focused) Color.Black else Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = openedList.name,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "$listCount $countUnit" + if (openedList.authorName.isNotBlank()) " · ${openedList.authorName}" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CouchColors.TextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                    TvActionButton(
+                        label = strings.hideListAction,
+                        leadingIcon = Icons.Rounded.VisibilityOff,
+                        compact = true,
+                        onClick = { onSetSimklListHidden(openedList.id, true) },
+                    )
+                    if (openedList.isManuallyAdded) {
+                        TvActionButton(
+                            label = strings.removeListAction,
+                            leadingIcon = Icons.Rounded.DeleteOutline,
+                            compact = true,
+                            onClick = { onRemoveAddedSimklList(openedList.id) },
+                        )
+                    }
+                }
+            }
+
+            // Row 3 — Search Input (Click-to-Edit on TV) + Add List (Lists tab) + Sync Action + Sort Dropdown
             val syncBtnFocus = remember { FocusRequester() }
             val sortBtnFocus = remember { FocusRequester() }
             val isSyncing = syncStatus == SimklSyncStatus.SYNCING
@@ -788,10 +1032,10 @@ fun SimklScreen(
                                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 when (ev.key) {
                                     Key.DirectionUp -> runCatching { firstStatusPillFocus.requestFocus(); true }.getOrDefault(false)
-                                    Key.DirectionDown -> if (displayedItems.isNotEmpty()) {
-                                        runCatching { firstGridCardFocus.requestFocus(); true }.getOrDefault(false)
-                                    } else {
-                                        false
+                                    Key.DirectionDown -> {
+                                        val hasCards = if (isListsOverview) filteredLists.isNotEmpty() else displayedItems.isNotEmpty()
+                                        if (hasCards) runCatching { firstGridCardFocus.requestFocus(); true }.getOrDefault(false)
+                                        else false
                                     }
                                     else -> false
                                 }
@@ -814,6 +1058,29 @@ fun SimklScreen(
                             if (isTv) Modifier.focusProperties { right = syncBtnFocus } else Modifier,
                         ),
                 )
+                if (isListsOverview) {
+                    TvActionButton(
+                        label = strings.createListBtn,
+                        primary = true,
+                        leadingIcon = Icons.Rounded.Add,
+                        compact = true,
+                        onClick = { showCreateListDialog = true },
+                    )
+                    TvActionButton(
+                        label = strings.importSimklListBtn,
+                        leadingIcon = Icons.Rounded.CollectionsBookmark,
+                        compact = true,
+                        onClick = { showAddListDialog = true },
+                    )
+                    if (hiddenListsCount > 0) {
+                        TvActionButton(
+                            label = strings.hiddenListsChipTemplate.replace("{n}", hiddenListsCount.toString()),
+                            leadingIcon = Icons.Rounded.Visibility,
+                            compact = true,
+                            onClick = onOpenSimklSettings,
+                        )
+                    }
+                }
                 TvActionButton(
                     label = if (isSyncing) strings.librarySyncingBtn else strings.librarySyncBtn,
                     leadingIcon = Icons.Rounded.Refresh,
@@ -823,45 +1090,167 @@ fun SimklScreen(
                             .focusRequester(syncBtnFocus)
                             .focusProperties {
                                 left = filterRowFocus
-                                right = sortBtnFocus
+                                if (!isListsOverview) right = sortBtnFocus
                             }
                     } else {
                         Modifier
                     },
                     onClick = { if (!isSyncing) onSyncNow() },
                 )
-                val sortLabel = when (sortMode) {
-                    LibrarySortMode.DEFAULT -> when (statusFilter) {
-                        LibraryStatusFilter.FAVORITES -> strings.librarySortPlaylistOrder
-                        LibraryStatusFilter.UPCOMING -> strings.librarySortSoonest
-                        LibraryStatusFilter.WATCHLIST, LibraryStatusFilter.WATCHED -> strings.librarySortRecentlyAdded
+                if (!isListsOverview) {
+                    val sortLabel = when (sortMode) {
+                        LibrarySortMode.DEFAULT -> when (statusFilter) {
+                            LibraryStatusFilter.FAVORITES, LibraryStatusFilter.LISTS -> strings.librarySortPlaylistOrder
+                            LibraryStatusFilter.UPCOMING -> strings.librarySortSoonest
+                            LibraryStatusFilter.WATCHLIST, LibraryStatusFilter.WATCHED -> strings.librarySortRecentlyAdded
+                        }
+                        LibrarySortMode.RATING -> strings.librarySortRating
+                        LibrarySortMode.NEWEST -> strings.librarySortNewest
+                        LibrarySortMode.TITLE_AZ -> strings.librarySortTitleAz
                     }
-                    LibrarySortMode.RATING -> strings.librarySortRating
-                    LibrarySortMode.NEWEST -> strings.librarySortNewest
-                    LibrarySortMode.TITLE_AZ -> strings.librarySortTitleAz
+                    TvActionButton(
+                        label = sortLabel,
+                        leadingIcon = Icons.AutoMirrored.Rounded.Sort,
+                        compact = true,
+                        modifier = if (isTv) {
+                            Modifier
+                                .focusRequester(sortBtnFocus)
+                                .focusProperties { left = syncBtnFocus }
+                        } else {
+                            Modifier
+                        },
+                        onClick = {
+                            val all = LibrarySortMode.entries
+                            val next = all[(all.indexOf(sortMode) + 1) % all.size]
+                            onUpdateUiState { it.copy(sortMode = next) }
+                        },
+                    )
                 }
-                TvActionButton(
-                    label = sortLabel,
-                    leadingIcon = Icons.AutoMirrored.Rounded.Sort,
-                    compact = true,
-                    modifier = if (isTv) {
-                        Modifier
-                            .focusRequester(sortBtnFocus)
-                            .focusProperties { left = syncBtnFocus }
-                    } else {
-                        Modifier
-                    },
-                    onClick = {
-                        val all = LibrarySortMode.entries
-                        val next = all[(all.indexOf(sortMode) + 1) % all.size]
-                        onUpdateUiState { it.copy(sortMode = next) }
-                    },
-                )
             }
 
-            // Grid, Loading, Expired Session, Rate-Limited, or Empty State
-            val totalLibraryCount = watchlistCombined.size + libraryBundle.watched.size + favoritesCombined.size + upcomingFromLibrary.size
+            // Grid, Lists Overview, Loading, Expired Session, Rate-Limited, or Empty State
+            val totalLibraryCount = watchlistCombined.size + libraryBundle.watched.size + favoritesCombined.size + upcomingFromLibrary.size + visibleCustomLists.size
             when {
+                isListsOverview && filteredLists.isEmpty() -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.widthIn(max = 460.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(LocalAndromedaAccent.current.primary.copy(alpha = 0.14f))
+                                    .border(1.dp, LocalAndromedaAccent.current.primary.copy(alpha = 0.36f), RoundedCornerShape(16.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CollectionsBookmark,
+                                    contentDescription = null,
+                                    tint = LocalAndromedaAccent.current.primary,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                            Text(
+                                text = strings.listsEmptyTitle,
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                            )
+                            Text(
+                                text = strings.listsEmptyBody,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CouchColors.TextSecondary,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TvActionButton(
+                                    label = strings.createListBtn,
+                                    primary = true,
+                                    leadingIcon = Icons.Rounded.Add,
+                                    onClick = { showCreateListDialog = true },
+                                )
+                                TvActionButton(
+                                    label = strings.importSimklListBtn,
+                                    leadingIcon = Icons.Rounded.CollectionsBookmark,
+                                    onClick = { showAddListDialog = true },
+                                )
+                            }
+                        }
+                    }
+                }
+                isListsOverview -> {
+                    val listsPageKey = "${pageKey}_lists"
+                    val listsPendingFocusKey = rememberPendingFocusKeyFor(listsPageKey)
+                    val listGridState = rememberPersistentLazyGridState(key = listsPageKey, itemCount = filteredLists.size)
+                    LazyVerticalGrid(
+                        state = listGridState,
+                        columns = GridCells.Adaptive(248.dp),
+                        contentPadding = PaddingValues(
+                            top = if (isTv) 10.dp else 4.dp,
+                            bottom = 44.dp,
+                            start = if (isTv) 4.dp else 0.dp,
+                            end = if (isTv) 4.dp else 0.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        itemsIndexed(
+                            items = filteredLists,
+                            key = { _, l -> "simkl_list_${l.id}" },
+                            contentType = { _, _ -> "list_card" },
+                        ) { idx, list ->
+                            val cardKey = "list_${list.id}"
+                            val restoreFocus = rememberCardRestoreFocusRequester(listsPageKey, cardKey, listsPendingFocusKey)
+                            val effectiveFocus = restoreFocus ?: if (idx == 0) firstGridCardFocus else remember(list.id) { FocusRequester() }
+                            SimklListThumbnailCard(
+                                list = list,
+                                focusRequester = effectiveFocus,
+                                onClick = {
+                                    viewStateStore.saveScrollPosition(
+                                        listsPageKey,
+                                        listGridState.firstVisibleItemIndex,
+                                        listGridState.firstVisibleItemScrollOffset,
+                                    )
+                                    viewStateStore.recordClickedCard(listsPageKey, cardKey)
+                                    onUpdateUiState {
+                                        it.copy(
+                                            openedListId = list.id,
+                                            searchText = "",
+                                            userSelectedType = false,
+                                        )
+                                    }
+                                },
+                                onLongClick = if (isTv) {
+                                    {
+                                        activeListMenu = SimklListActionRequest(
+                                            list = list,
+                                            returnFocusRequester = effectiveFocus,
+                                            anchorPositionPx = null,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onSecondaryClick = if (!isTv) {
+                                    { anchorPx ->
+                                        activeListMenu = SimklListActionRequest(
+                                            list = list,
+                                            returnFocusRequester = null,
+                                            anchorPositionPx = anchorPx,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                    }
+                }
                 syncStatus == SimklSyncStatus.AUTH_EXPIRED && totalLibraryCount == 0 -> {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -1069,7 +1458,7 @@ fun SimklScreen(
                             }
                             itemsIndexed(
                                 items = section.items,
-                                key = { _, it -> "${section.key}:${it.type}:${it.canonicalKey()}:${it.playlistRank ?: 0}" },
+                                key = { itemIdx, it -> "${section.key}:${it.type}:${it.canonicalKey()}:${it.playlistRank ?: 0}:$itemIdx" },
                                 contentType = { _, _ -> "poster_card" },
                             ) { itemIdx, media ->
                                 val cardKey = "lib_${section.key}_${media.type}:${media.canonicalKey()}"
@@ -1093,7 +1482,7 @@ fun SimklScreen(
                     } else {
                         itemsIndexed(
                             items = displayedItems,
-                            key = { _, it -> "${it.type}:${it.canonicalKey()}:${it.playlistRank ?: 0}" },
+                            key = { itemIdx, it -> "${it.type}:${it.canonicalKey()}:${it.playlistRank ?: 0}:$itemIdx" },
                             contentType = { _, _ -> "poster_card" },
                         ) { itemIdx, media ->
                             val cardKey = "lib_${media.type}:${media.canonicalKey()}"
@@ -1102,6 +1491,7 @@ fun SimklScreen(
                             VerticalDiscoverPosterCard(
                                 item = media,
                                 focusRequester = effectiveFocus,
+                                showRankBadge = statusFilter != LibraryStatusFilter.LISTS,
                                 onClick = {
                                     viewStateStore.saveScrollPosition(
                                         pageKey,
@@ -1115,6 +1505,503 @@ fun SimklScreen(
                         }
                     }
                 }
+                }
+            }
+        }
+
+        if (showAddListDialog) {
+            AddSimklListDialog(
+                onAdd = { raw ->
+                    onAddSimklList(raw)
+                },
+                onDismiss = { showAddListDialog = false },
+            )
+        }
+
+        if (showCreateListDialog) {
+            dev.couchplay.shared.ui.components.CreateSimklListDialog(
+                onCreate = { name, desc, privacy ->
+                    onCreateSimklList(name, desc, privacy)
+                },
+                onDismiss = { showCreateListDialog = false },
+            )
+        }
+
+        activeListMenu?.let { req ->
+            SimklListActionsOverlay(
+                request = req,
+                isTv = isTv,
+                onOpen = {
+                    val list = req.list
+                    activeListMenu = null
+                    onUpdateUiState {
+                        it.copy(
+                            openedListId = list.id,
+                            searchText = "",
+                            userSelectedType = false,
+                        )
+                    }
+                },
+                onHide = {
+                    onSetSimklListHidden(req.list.id, true)
+                    activeListMenu = null
+                },
+                onRemove = {
+                    onRemoveAddedSimklList(req.list.id)
+                    activeListMenu = null
+                },
+                onDismiss = { activeListMenu = null },
+            )
+        }
+    }
+}
+
+private data class SimklListActionRequest(
+    val list: SimklCustomList,
+    val returnFocusRequester: FocusRequester?,
+    val anchorPositionPx: Offset?,
+)
+
+@Composable
+private fun SimklListThumbnailCard(
+    list: SimklCustomList,
+    focusRequester: FocusRequester?,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+    onSecondaryClick: ((Offset) -> Unit)?,
+) {
+    val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
+    val count = maxOf(list.itemsCount, list.items.size)
+    val countLabel = if (count == 1) "1 ${strings.listTitlesCountSingular}" else "$count ${strings.listTitlesCountPlural}"
+    val collagePosters = remember(list.previewPosters, list.items) {
+        if (list.previewPosters.isNotEmpty()) list.previewPosters.take(4)
+        else list.items.mapNotNull { it.posterUrl?.takeIf { u -> u.isNotBlank() } }.distinct().take(4)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FocusableSurface(
+            onClick = onClick,
+            onLongClick = onLongClick,
+            onSecondaryClick = onSecondaryClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+            shape = RoundedCornerShape(14.dp),
+            containerColor = Color(0xFF151722),
+            focusedContainerColor = Color(0xFF1E2130),
+            scaleOnFocus = 1.04f,
+            recomposeContentOnFocus = false,
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                when {
+                    !list.coverUrl.isNullOrBlank() -> {
+                        ResilientCardImage(
+                            url = list.coverUrl,
+                            contentDescription = list.name,
+                            tvWidthPx = 480,
+                            tvHeightPx = 300,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    collagePosters.size >= 4 -> {
+                        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                ResilientCardImage(
+                                    url = collagePosters[0],
+                                    contentDescription = null,
+                                    tvWidthPx = 240,
+                                    tvHeightPx = 150,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                )
+                                ResilientCardImage(
+                                    url = collagePosters[1],
+                                    contentDescription = null,
+                                    tvWidthPx = 240,
+                                    tvHeightPx = 150,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                )
+                            }
+                            Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                ResilientCardImage(
+                                    url = collagePosters[2],
+                                    contentDescription = null,
+                                    tvWidthPx = 240,
+                                    tvHeightPx = 150,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                )
+                                ResilientCardImage(
+                                    url = collagePosters[3],
+                                    contentDescription = null,
+                                    tvWidthPx = 240,
+                                    tvHeightPx = 150,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                )
+                            }
+                        }
+                    }
+                    collagePosters.isNotEmpty() -> {
+                        Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            collagePosters.forEach { poster ->
+                                ResilientCardImage(
+                                    url = poster,
+                                    contentDescription = null,
+                                    tvWidthPx = 280,
+                                    tvHeightPx = 300,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF1A1B24)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CollectionsBookmark,
+                                contentDescription = null,
+                                tint = accent.primary.copy(alpha = 0.72f),
+                                modifier = Modifier.size(38.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Bottom-right count badge (OLED dark, zero blur)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xE00A0A0D))
+                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = countLabel,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = list.name,
+                color = Color.White,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val metaText = buildString {
+                append(if (list.authorName.isNotBlank()) list.authorName else "Simkl")
+                if (list.mediaTypeHint.isNotBlank()) append(" · ${list.mediaTypeHint.replaceFirstChar { it.uppercase() }}")
+            }
+            Text(
+                text = metaText,
+                color = CouchColors.TextSecondary,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun SimklListActionsOverlay(
+    request: SimklListActionRequest,
+    isTv: Boolean,
+    onOpen: () -> Unit,
+    onHide: () -> Unit,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val focusTrapRegistry = LocalFocusTrapRegistry.current
+    if (!isTv && request.anchorPositionPx != null) {
+        val density = LocalDensity.current
+        val overlayId = remember(request) { focusTrapRegistry.nextOverlayId("desktop_list_menu") }
+        DisposableEffect(focusTrapRegistry, overlayId) {
+            focusTrapRegistry.pushOverlay(
+                OverlayTrapEntry(
+                    id = overlayId,
+                    dismissible = true,
+                    onDismiss = onDismiss,
+                    returnFocusRequester = null,
+                    blocksAppRoot = false,
+                ),
+            )
+            onDispose { focusTrapRegistry.popOverlay(overlayId) }
+        }
+        var menuSize by remember(request) { mutableStateOf(IntSize(with(density) { 248.dp.roundToPx() }, with(density) { 180.dp.roundToPx() })) }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(92f)
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Escape || ev.key == Key.Back)) {
+                        onDismiss(); true
+                    } else false
+                }
+                .pointerInput(request) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (ev.type == PointerEventType.Scroll) onDismiss()
+                        }
+                    }
+                },
+        ) {
+            val padPx = with(density) { 12.dp.roundToPx() }
+            val clampedX = request.anchorPositionPx.x.roundToInt()
+                .coerceIn(padPx, (constraints.maxWidth - menuSize.width - padPx).coerceAtLeast(padPx))
+            val clampedY = request.anchorPositionPx.y.roundToInt()
+                .coerceIn(padPx, (constraints.maxHeight - menuSize.height - padPx).coerceAtLeast(padPx))
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(request) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Main)
+                                if (ev.type == PointerEventType.Press) {
+                                    ev.changes.forEach { it.consume() }
+                                    onDismiss()
+                                }
+                            }
+                        }
+                    },
+            )
+            Column(
+                modifier = Modifier
+                    .offset { IntOffset(clampedX, clampedY) }
+                    .width(248.dp)
+                    .onSizeChanged { if (it.width > 0 && it.height > 0) menuSize = it }
+                    .shadow(24.dp, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFA211E24))
+                    .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(14.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = request.list.name,
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+                HorizontalDivider(color = Color(0x1CFFFFFF), modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                ListMenuActionRow(strings.openListAction, Icons.Rounded.CollectionsBookmark, Color.White, false, onOpen)
+                ListMenuActionRow(strings.hideListAction, Icons.Rounded.VisibilityOff, Color.White, false, onHide)
+                if (request.list.isManuallyAdded) {
+                    ListMenuActionRow(strings.removeListAction, Icons.Rounded.DeleteOutline, Color(0xFFFF6B6B), true, onRemove)
+                }
+            }
+        }
+    } else {
+        val keyGate = remember(request) { QuickActionsKeyGate() }
+        val firstFocus = remember { FocusRequester() }
+        DisposableEffect(request) {
+            onDispose { TvSelectHoldTracker.markReleased() }
+        }
+        TvDialogWrapper(
+            onDismissRequest = onDismiss,
+            overlayId = "simkl_list_actions",
+            returnFocusRequester = request.returnFocusRequester,
+        ) {
+            TvModalFocusEffect(focusRequester = firstFocus, key = request)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .onPreviewKeyEvent { ev ->
+                        keyGate.onKeyEvent(ev.key, ev.type, ev.isRepeatedKeyDown())
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 360.dp, max = 440.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF131622))
+                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = request.list.name,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    HorizontalDivider(color = Color(0x1AFFFFFF))
+                    ListMenuActionRow(
+                        label = strings.openListAction,
+                        icon = Icons.Rounded.CollectionsBookmark,
+                        iconTint = Color.White,
+                        destructive = false,
+                        modifier = Modifier.focusRequester(firstFocus),
+                        onClick = onOpen,
+                    )
+                    ListMenuActionRow(strings.hideListAction, Icons.Rounded.VisibilityOff, Color.White, false, onHide)
+                    if (request.list.isManuallyAdded) {
+                        ListMenuActionRow(strings.removeListAction, Icons.Rounded.DeleteOutline, Color(0xFFFF6B6B), true, onRemove)
+                    }
+                    Text(
+                        text = strings.quickActionsBackHint,
+                        color = CouchColors.TextMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ListMenuActionRow(
+    label: String,
+    icon: ImageVector,
+    iconTint: Color,
+    destructive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FocusableSurface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        containerColor = if (destructive) Color(0x1AFF453A) else Color.Transparent,
+        focusedContainerColor = if (destructive) Color(0x38FF453A) else Color(0x28FFFFFF),
+        scaleOnFocus = 1.0f,
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+            Text(
+                text = label,
+                color = if (destructive) Color(0xFFFFB4B0) else Color.White,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddSimklListDialog(
+    onAdd: suspend (String) -> SimklListFetchResult,
+    onDismiss: () -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    val scope = rememberCoroutineScope()
+    val inputFocus = remember { FocusRequester() }
+    var draft by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf("") }
+
+    TvDialogWrapper(
+        onDismissRequest = { if (!loading) onDismiss() },
+        overlayId = "add_simkl_list_dialog",
+    ) {
+        TvModalFocusEffect(focusRequester = inputFocus, key = "add_list")
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.76f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 380.dp, max = 520.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF131622))
+                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = strings.addSimklListTitle,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                )
+                Text(
+                    text = strings.addSimklListSubtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CouchColors.TextSecondary,
+                )
+                TvTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        errorMsg = ""
+                    },
+                    placeholder = strings.addSimklListPlaceholder,
+                    modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+                )
+                if (errorMsg.isNotBlank()) {
+                    Text(
+                        text = errorMsg,
+                        color = CouchColors.DangerCoral,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    TvActionButton(
+                        label = strings.cancelBtn,
+                        compact = true,
+                        onClick = { if (!loading) onDismiss() },
+                    )
+                    TvActionButton(
+                        label = if (loading) strings.addingSimklListBtn else strings.adminAddBtn,
+                        primary = true,
+                        compact = true,
+                        onClick = {
+                            if (loading || draft.isBlank()) return@TvActionButton
+                            loading = true
+                            errorMsg = ""
+                            scope.launch {
+                                val res = onAdd(draft)
+                                loading = false
+                                if (res.list != null) {
+                                    onDismiss()
+                                } else {
+                                    errorMsg = res.errorMessage.ifBlank { "Could not load Simkl list." }
+                                }
+                            }
+                        },
+                    )
                 }
             }
         }

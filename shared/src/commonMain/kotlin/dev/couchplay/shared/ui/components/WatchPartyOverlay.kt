@@ -402,20 +402,12 @@ fun WatchPartyBufferingBadge(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xE609090B))
-            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(999.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = strings.wpWaitingForBufferFmt.replace("%s", name),
-            color = CouchColors.TextPrimary,
-            fontSize = 12.sp,
-            lineHeight = 12.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
+    AndromedaTag(
+        text = strings.wpWaitingForBufferFmt.replace("%s", name),
+        tone = AndromedaTagTone.TANGERINE,
+        modifier = modifier,
+        mark = AndromedaTagMark.HOURGLASS,
+        compact = false,
+        tilted = false,
+    )
 }

@@ -355,7 +355,7 @@ private fun PersonTabItem(
                 modifier = Modifier
                     .width(if (selected) 36.dp else 0.dp)
                     .height(2.dp)
-                    .background(if (selected) CouchColors.FocusWhite else Color.Transparent),
+                    .background(if (selected) dev.couchplay.shared.ui.theme.LocalAndromedaAccent.current.primary else Color.Transparent),
             )
         }
     }

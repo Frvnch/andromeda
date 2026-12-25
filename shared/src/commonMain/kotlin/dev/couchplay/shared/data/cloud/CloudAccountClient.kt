@@ -890,15 +890,69 @@ class CloudAccountClient(
             }
             val obj = parseObject(resp.bodyAsText())
             if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-                return@withContext SignStreamResult(false, error = extractError(obj, "Could not sign stream proxy URL."))
+                return@withContext SignStreamResult(
+                    success = false,
+                    error = extractError(obj, "Could not sign stream proxy URL."),
+                    statusCode = resp.status.value,
+                )
             }
             SignStreamResult(
                 success = true,
                 proxiedUrl = obj["proxiedUrl"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 expiresInSec = obj["expiresInSec"]?.jsonPrimitive?.intOrNull ?: 14400,
+                statusCode = resp.status.value,
             )
         } catch (t: Throwable) {
             SignStreamResult(false, error = t.message ?: "Offline")
+        }
+    }
+
+    suspend fun signProxiedStreamUrlsBatch(
+        rawBaseUrl: String,
+        sessionToken: String,
+        streamUrls: List<String>,
+        headers: Map<String, String> = emptyMap(),
+    ): BatchSignStreamsResult = withContext(Dispatchers.Default) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || sessionToken.isBlank() || streamUrls.isEmpty()) {
+            return@withContext BatchSignStreamsResult(false)
+        }
+        try {
+            val payload = buildJsonObject {
+                put("urls", buildJsonArray {
+                    streamUrls.take(30).forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                })
+                if (headers.isNotEmpty()) {
+                    put("headers", buildJsonObject {
+                        headers.forEach { (k, v) -> put(k, v) }
+                    })
+                }
+            }
+            val resp = http.post("$base/v1/stream/sign-batch") {
+                contentType(ContentType.Application.Json)
+                header("Accept", "application/json")
+                header("Authorization", "Bearer $sessionToken")
+                setBody(json.encodeToString(payload))
+            }
+            val obj = parseObject(resp.bodyAsText())
+            if (!resp.status.isSuccess() || obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                return@withContext BatchSignStreamsResult(
+                    success = false,
+                    error = extractError(obj, "Could not sign stream relay URLs."),
+                    statusCode = resp.status.value,
+                )
+            }
+            val urls = obj["proxiedUrls"]?.jsonArray?.map { el ->
+                runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()
+            }.orEmpty()
+            BatchSignStreamsResult(
+                success = true,
+                proxiedUrls = urls,
+                expiresInSec = obj["expiresInSec"]?.jsonPrimitive?.intOrNull ?: 14400,
+                statusCode = resp.status.value,
+            )
+        } catch (t: Throwable) {
+            BatchSignStreamsResult(false, error = t.message ?: "Offline")
         }
     }
 

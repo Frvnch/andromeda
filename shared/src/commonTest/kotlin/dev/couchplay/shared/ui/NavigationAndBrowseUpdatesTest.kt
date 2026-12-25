@@ -80,6 +80,23 @@ class NavigationAndBrowseUpdatesTest {
 
         // Original input list must never be mutated in place
         assertEquals(listOf("Zeta", "Alpha", "Midway"), items.map { it.title })
+
+        // Watched DEFAULT ("Recently Added") strictly sorts descending by lastWatchedAt (newest first)
+        val watchedItems = listOf(
+            MediaItem(id = "w1", sourceId = "simkl", type = MediaType.MOVIE, title = "No Timestamp", year = 2026, lastWatchedAt = null),
+            MediaItem(id = "w2", sourceId = "simkl", type = MediaType.MOVIE, title = "Old Watch", year = 2025, lastWatchedAt = "2026-09-01T10:00:00Z"),
+            MediaItem(id = "w3", sourceId = "simkl", type = MediaType.SERIES, title = "Most Recent", year = 2021, lastWatchedAt = "2026-12-24T19:00:00Z"),
+            MediaItem(id = "w4", sourceId = "simkl", type = MediaType.MOVIE, title = "Mid Watch", year = 2024, lastWatchedAt = "2026-11-15T12:00:00Z"),
+        )
+        val watchedSorted = sortLibraryItems(watchedItems, LibraryStatusFilter.WATCHED, LibrarySortMode.DEFAULT)
+        assertEquals(
+            listOf("Most Recent", "Mid Watch", "Old Watch", "No Timestamp"),
+            watchedSorted.map { it.title },
+        )
+
+        // Custom LISTS DEFAULT preserves playlistRank order
+        val listsDefault = sortLibraryItems(items, LibraryStatusFilter.LISTS, LibrarySortMode.DEFAULT)
+        assertEquals(listOf("Midway", "Zeta", "Alpha"), listsDefault.map { it.title })
     }
 
     @Test

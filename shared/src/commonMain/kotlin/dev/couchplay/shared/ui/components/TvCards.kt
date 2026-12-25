@@ -41,10 +41,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -243,67 +245,35 @@ fun PosterCard(
                         }
                     }
 
-                    // Top-left crisp pill badge: unified dark + yellow/gold style for NEW SEASON & UNRELEASED (no dates inside pill)
+                    // Top-left matte micro-tilt tag badge (deep saturated Parallax Pills style)
                     if (item.isNewSeason) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xD90A0B0F))
-                                .border(0.75.dp, Color(0x99F5C518), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = strings.badgeNewSeason,
-                                color = CouchColors.AccentStarlight,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.4.sp,
-                                lineHeight = 11.sp,
-                            )
-                        }
+                        AndromedaTag(
+                            text = strings.badgeNewSeason,
+                            tone = AndromedaTagTone.AMBER,
+                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                            mark = AndromedaTagMark.CLAPPER,
+                            compact = true,
+                            tilted = true,
+                        )
                     } else if (item.isUnreleased) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xD90A0B0F))
-                                .border(0.75.dp, Color(0x99F5C518), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = strings.badgeUnreleased,
-                                color = CouchColors.AccentStarlight,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.4.sp,
-                                lineHeight = 11.sp,
-                            )
-                        }
+                        AndromedaTag(
+                            text = strings.badgeUnreleased,
+                            tone = AndromedaTagTone.INDIGO,
+                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                            mark = AndromedaTagMark.HOURGLASS,
+                            compact = true,
+                            tilted = true,
+                        )
                     } else if (!item.badgeLabel.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xD90A0B0F))
-                                .border(0.75.dp, Color(0x45FFFFFF), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = item.badgeLabel,
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.4.sp,
-                                lineHeight = 11.sp,
-                            )
-                        }
+                        val (badgeTone, badgeMark) = inferCardBadgeStyle(item.badgeLabel)
+                        AndromedaTag(
+                            text = item.badgeLabel,
+                            tone = badgeTone,
+                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                            mark = badgeMark,
+                            compact = true,
+                            tilted = true,
+                        )
                     }
 
                     if (isWatched && !item.isUnreleased && onRemove == null) {
@@ -410,80 +380,55 @@ fun UnreleasedBadge(
     } else {
         "${strings.badgeUnreleased} · ${strings.comingSoonUpper}"
     }
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0x2EF5C518))
-            .border(0.75.dp, Color(0x88F5C518), RoundedCornerShape(6.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.CalendarMonth,
-            contentDescription = null,
-            tint = CouchColors.AccentStarlight,
-            modifier = Modifier.size(12.dp),
-        )
-        Text(
-            text = label,
-            color = CouchColors.AccentStarlight,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.35.sp,
-            lineHeight = 13.sp,
-        )
-    }
+    AndromedaTag(
+        text = label,
+        tone = AndromedaTagTone.INDIGO,
+        modifier = modifier,
+        mark = AndromedaTagMark.HOURGLASS,
+        compact = false,
+        tilted = false,
+    )
 }
 
 @Composable
 internal fun WatchedCheckBadge(modifier: Modifier = Modifier) {
     Box(
-        modifier = modifier.size(23.dp)
-            .background(Color(0xED102A18), RoundedCornerShape(6.dp)),
+        modifier = modifier
+            .size(24.dp)
+            .graphicsLayer {
+                rotationZ = -2f
+                shadowElevation = 6.dp.toPx()
+                shape = RoundedCornerShape(7.dp)
+                clip = true
+            }
+            .background(AndromedaTagTone.EMERALD.bg),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = Icons.Rounded.Check,
             contentDescription = LocalAppStrings.current.badgeWatched,
-            tint = CouchColors.WatchedEmerald,
-            modifier = Modifier.size(15.dp),
+            tint = AndromedaTagTone.EMERALD.fg,
+            modifier = Modifier.size(14.dp),
         )
     }
 }
 
 /**
- * Prominent frosted emerald indicator for Hero Showcase & Detail Screen whenever a movie or show is already watched.
+ * Deep matte Emerald indicator for Hero Showcase & Detail Screen whenever a title is watched.
  */
 @Composable
 fun WatchedBadge(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0x2E30D158))
-            .border(0.75.dp, Color(0x8830D158), RoundedCornerShape(6.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.CheckCircle,
-            contentDescription = null,
-            tint = CouchColors.WatchedEmerald,
-            modifier = Modifier.size(12.dp),
-        )
-        Text(
-            text = strings.badgeWatchedUpper,
-            color = CouchColors.WatchedEmerald,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.35.sp,
-            lineHeight = 13.sp,
-        )
-    }
+    AndromedaTag(
+        text = strings.badgeWatchedUpper,
+        tone = AndromedaTagTone.EMERALD,
+        modifier = modifier,
+        mark = AndromedaTagMark.EYE,
+        compact = false,
+        tilted = false,
+    )
 }
 
 /**
@@ -495,19 +440,20 @@ fun RemoveWatchingChipButton(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
+    val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
         modifier = modifier.size(26.dp),
         shape = CircleShape,
         containerColor = Color(0xC40A0B0F),
-        focusedContainerColor = Color.White,
+        focusedContainerColor = accent.primary,
         scaleOnFocus = 1.12f,
         contentAlignment = Alignment.Center,
     ) { highlighted ->
         Icon(
             imageVector = Icons.Rounded.Close,
             contentDescription = strings.quickActionsRemoveCurrentlyWatching,
-            tint = if (highlighted) CouchColors.BgVoid else Color.White,
+            tint = if (highlighted) accent.onPrimary else Color.White,
             modifier = Modifier.size(14.dp),
         )
     }
@@ -698,25 +644,15 @@ fun CurrentlyWatchingCard(
                 )
 
                 if (!badgeLabel.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xD90A0B0F))
-                            .border(0.75.dp, Color(0x45FFFFFF), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = badgeLabel,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.4.sp,
-                            lineHeight = 11.sp,
-                        )
-                    }
+                    val (badgeTone, badgeMark) = inferCardBadgeStyle(badgeLabel)
+                    AndromedaTag(
+                        text = badgeLabel,
+                        tone = badgeTone,
+                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                        mark = badgeMark,
+                        compact = true,
+                        tilted = true,
+                    )
                 }
 
                 Column(
@@ -819,12 +755,13 @@ fun TvActionButton(
             Text(
                 text = label,
                 style = if (compact) {
-                    MaterialTheme.typography.labelMedium.copy(lineHeight = 14.sp)
+                    MaterialTheme.typography.labelMedium
                 } else {
-                    MaterialTheme.typography.labelLarge.copy(lineHeight = 16.sp)
+                    MaterialTheme.typography.labelLarge
                 },
                 color = fg,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
             )
             if (trailingIcon != null) {
@@ -883,6 +820,7 @@ fun <T> SegmentedPillRow(
     downFocusRequester: FocusRequester? = null,
     onItemActivated: ((T) -> Unit)? = null,
 ) {
+    val accent = LocalAndromedaAccent.current
     val segmentItems = remember(options) {
         options.map { RubberSegmentItem(value = it.first, label = it.second) }
     }
@@ -894,8 +832,8 @@ fun <T> SegmentedPillRow(
         height = 38.dp,
         cornerRadius = 16.dp,
         trackTint = Color(0xFF1B181D),
-        thumbColor = Color(0xFF353039),
-        activeContentColor = Color.White,
+        thumbColor = accent.primary,
+        activeContentColor = accent.onPrimary,
         inactiveContentColor = CouchColors.TextSecondary,
         horizontalItemPadding = 13.dp,
         autoSelectOnFocus = autoSelectOnFocus,

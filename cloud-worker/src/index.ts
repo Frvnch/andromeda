@@ -29,7 +29,9 @@ import {
 } from "./webpush";
 import {
   buildProxiedStreamUrl,
+  buildTorBoxRelayStreamUrl,
   handleProxiedStreamRequest,
+  handleTorBoxDirectStreamProxy,
   inferMediaContentType,
   isAllowedTorBoxHost,
   isSsrfSafeHttpUrl,
@@ -37,6 +39,7 @@ import {
   parseTotalMediaBytes,
   sanitizeProxyHeaders,
   signStreamToken,
+  verifyStreamToken,
   type ProxyStreamKind,
 } from "./streamProxy";
 import { lookupImdbRatings, syncDailyImdbRatings } from "./imdbRatings";
@@ -1068,7 +1071,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type,Authorization,Range",
+  "Access-Control-Allow-Headers":
+    "Content-Type,Authorization,Range,If-Range,X-Andromeda-Session,X-Upstream-Authorization",
   "Cache-Control": "no-store",
 };
 
@@ -1120,6 +1124,14 @@ function extractBearer(request: Request): string {
   return auth.slice(7).trim();
 }
 
+function extractSessionToken(request: Request): string {
+  const dedicated = (request.headers.get("X-Andromeda-Session") ?? "").trim();
+  if (dedicated) {
+    return dedicated.toLowerCase().startsWith("bearer ") ? dedicated.slice(7).trim() : dedicated;
+  }
+  return extractBearer(request);
+}
+
 const SESSION_TOUCH_INTERVAL_MS = 60 * 60 * 1000; // Update sessions.last_seen_at at most once per hour
 
 async function requireSession(
@@ -1127,7 +1139,7 @@ async function requireSession(
   env: Env,
   requiredRole?: "admin" | "viewer"
 ): Promise<{ session: SessionRow } | { response: Response }> {
-  const rawToken = extractBearer(request);
+  const rawToken = extractSessionToken(request);
   if (!rawToken) {
     return { response: errorResponse("Authentication required.", 401, "unauthorized") };
   }
@@ -2818,7 +2830,7 @@ function renderMobileReviewPage(opts: {
     border: 1px solid rgba(255,255,255,0.14); border-radius: 24px;
     padding: 26px; box-shadow: 0 24px 64px rgba(0,0,0,0.65);
   }
-  .eyebrow { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #8ab4f8; font-weight: 700; margin-bottom: 6px; }
+  .eyebrow { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #f59e0b; font-weight: 700; margin-bottom: 6px; }
   h1 { margin: 0 0 8px; font-size: 22px; font-weight: 700; }
   p { margin: 0 0 14px; color: #a8b0c4; font-size: 14.5px; line-height: 1.45; }
   .meta { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 14px; margin: 16px 0; }
@@ -2841,7 +2853,7 @@ function renderMobileReviewPage(opts: {
   }
   .btn-approve { background: #30d158; color: #06120a; }
   .btn-primary { background: #f5f7fc; color: #06070b; }
-  .btn-sms { background: #8ab4f8; color: #061020; }
+  .btn-sms { background: #f59e0b; color: #1a1000; }
   .btn-decline { background: rgba(255,107,107,0.16); color: #ff7b7b; border: 1px solid rgba(255,107,107,0.3); }
   .small { font-size: 12px; color: #8c95aa; text-align: center; margin-top: 12px; }
 </style>
@@ -2853,6 +2865,171 @@ function renderMobileReviewPage(opts: {
   </div>
 </body>
 </html>`;
+}
+
+const WORKER_DAILY_LIMIT = 100_000;
+const USAGE_FLUSH_BATCH_SIZE = 20;
+const USAGE_FLUSH_INTERVAL_MS = 15_000;
+const pendingWorkerUsage = new Map<string, number>();
+let lastWorkerUsageFlushMs = 0;
+let workerUsageTableEnsured = false;
+
+export function resetWorkerUsageStateForTests(): void {
+  pendingWorkerUsage.clear();
+  lastWorkerUsageFlushMs = 0;
+  workerUsageTableEnsured = false;
+}
+
+function utcDayKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+async function ensureWorkerUsageTable(env: Env): Promise<void> {
+  if (workerUsageTableEnsured) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS worker_daily_usage (
+        day_utc TEXT PRIMARY KEY,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )`
+    ).run();
+  } catch {
+    // Already exists
+  }
+  workerUsageTableEnsured = true;
+}
+
+type WorkerUsageStatus = "ok" | "warning_70" | "critical_90" | "limit_reached";
+
+function computeWorkerUsagePayload(day: string, requestsToday: number): {
+  ok: true;
+  date: string;
+  requestsToday: number;
+  dailyLimit: number;
+  percentUsed: number;
+  status: WorkerUsageStatus;
+} {
+  const safeCount = Math.max(0, Math.floor(Number.isFinite(requestsToday) ? requestsToday : 0));
+  const percentUsed = Math.round((safeCount / WORKER_DAILY_LIMIT) * 1000) / 10;
+  const status: WorkerUsageStatus =
+    safeCount >= WORKER_DAILY_LIMIT
+      ? "limit_reached"
+      : percentUsed >= 90
+        ? "critical_90"
+        : percentUsed >= 70
+          ? "warning_70"
+          : "ok";
+  return {
+    ok: true,
+    date: day,
+    requestsToday: safeCount,
+    dailyLimit: WORKER_DAILY_LIMIT,
+    percentUsed,
+    status,
+  };
+}
+
+async function checkAndSendWorkerUsageThresholdAlert(
+  env: Env,
+  day: string,
+  requestsToday: number
+): Promise<void> {
+  if (requestsToday < 70_000) return;
+  const thresholds: Array<{ threshold: 90 | 70; minCount: number; title: string; body: string }> = [
+    {
+      threshold: 90,
+      minCount: 90_000,
+      title: "Andromeda Worker Usage at 90%+",
+      body: `${requestsToday.toLocaleString()} / 100,000 requests today (${day} UTC). Exceeding 100,000/day triggers direct fallback unless upgraded to the $5/month Workers Paid plan.`,
+    },
+    {
+      threshold: 70,
+      minCount: 70_000,
+      title: "Andromeda Worker Usage at 70%+",
+      body: `${requestsToday.toLocaleString()} / 100,000 requests today (${day} UTC). Exceeding 100,000/day triggers direct fallback unless upgraded to the $5/month Workers Paid plan.`,
+    },
+  ];
+  for (const t of thresholds) {
+    if (requestsToday < t.minCount) continue;
+    const settingKey = `worker_usage_alert_${day}_${t.threshold}`;
+    try {
+      const existing = await getAppSetting(env, settingKey);
+      if (existing) break;
+      await setAppSetting(env, settingKey, String(requestsToday), Date.now());
+      await dispatchAdminPhoneAlert(env, t.title, t.body, "/admin/phone", `andromeda-worker-usage-${t.threshold}`);
+    } catch {
+      // Never fail requests due to usage alert side-effect
+    }
+    break;
+  }
+}
+
+async function flushWorkerUsage(env: Env, targetDay?: string): Promise<void> {
+  const days = targetDay ? [targetDay] : [...pendingWorkerUsage.keys()];
+  if (days.length === 0) return;
+  lastWorkerUsageFlushMs = Date.now();
+  await ensureWorkerUsageTable(env);
+  for (const day of days) {
+    const delta = pendingWorkerUsage.get(day) ?? 0;
+    if (delta <= 0) continue;
+    pendingWorkerUsage.delete(day);
+    try {
+      await env.DB.prepare(
+        `INSERT INTO worker_daily_usage (day_utc, request_count, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(day_utc) DO UPDATE SET
+           request_count = worker_daily_usage.request_count + excluded.request_count,
+           updated_at = excluded.updated_at`
+      )
+        .bind(day, delta, Date.now())
+        .run();
+      const row = await env.DB.prepare(
+        "SELECT request_count FROM worker_daily_usage WHERE day_utc = ?"
+      )
+        .bind(day)
+        .first<{ request_count: number }>();
+      const total = Number(row?.request_count ?? 0);
+      if (total >= 70_000) {
+        await checkAndSendWorkerUsageThresholdAlert(env, day, total);
+      }
+    } catch {
+      pendingWorkerUsage.set(day, (pendingWorkerUsage.get(day) ?? 0) + delta);
+    }
+  }
+}
+
+function recordWorkerUsage(env: Env, ctx?: ExecutionContext): void {
+  const now = Date.now();
+  const day = utcDayKey(now);
+  const nextCount = (pendingWorkerUsage.get(day) ?? 0) + 1;
+  pendingWorkerUsage.set(day, nextCount);
+  if (nextCount >= USAGE_FLUSH_BATCH_SIZE || now - lastWorkerUsageFlushMs >= USAGE_FLUSH_INTERVAL_MS) {
+    const p = flushWorkerUsage(env, day).catch(() => {});
+    if (ctx) {
+      ctx.waitUntil(p);
+    }
+  }
+}
+
+const RELAY_ADDON_ORIGINS: Record<"torrentio" | "comet", string> = {
+  torrentio: "https://torrentio.strem.fun",
+  comet: "https://comet.elfhosted.com",
+};
+
+function isCloudflareBlockHtml(contentType: string, bodyText: string): boolean {
+  const ct = contentType.toLowerCase();
+  const sample = bodyText.slice(0, 4096).trim().toLowerCase();
+  if (ct.includes("text/html") || sample.startsWith("<!doctype html") || sample.startsWith("<html") || sample.startsWith("<")) {
+    return true;
+  }
+  return (
+    sample.includes("just a moment") ||
+    sample.includes("cf-browser-verification") ||
+    sample.includes("challenge-platform") ||
+    sample.includes("attention required") ||
+    sample.includes("access denied")
+  );
 }
 
 const SIMKL_LIBRARY_CACHE_TTL_MS = 2 * 60 * 1000;
@@ -2869,6 +3046,8 @@ export async function handleRequest(
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
+
+  recordWorkerUsage(env, ctx);
 
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -3003,6 +3182,217 @@ export async function handleRequest(
     // ── Signed Zero-Buffer HTTP Range / HLS Stream Proxy ─────────────────────
     if ((method === "GET" || method === "HEAD") && path === "/v1/stream/proxy") {
       return handleProxiedStreamRequest(request, url.origin, env.VAULT_ENCRYPTION_KEY);
+    }
+
+    // ── TorBox API IP-Hiding Relay (Allowlisted to api.torbox.app only) ──────
+    if ((method === "GET" || method === "POST" || method === "HEAD") && path.startsWith("/proxy/torbox/api/")) {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      // Check raw pathname before URL normalization so `%2e%2e` or `..` traversal is rejected cleanly
+      const rawPathMatch = /^https?:\/\/[^/]+([^?#]*)/i.exec(request.url);
+      const rawSubPath = rawPathMatch?.[1]?.startsWith("/proxy/torbox/api/")
+        ? rawPathMatch[1].slice("/proxy/torbox/api/".length)
+        : path.slice("/proxy/torbox/api/".length);
+      let decodedSubPath = rawSubPath;
+      try {
+        decodedSubPath = decodeURIComponent(rawSubPath);
+      } catch {
+        return errorResponse("Invalid TorBox API relay path.", 400, "invalid_relay_path");
+      }
+      if (
+        !rawSubPath ||
+        rawSubPath.includes("..") ||
+        decodedSubPath.includes("..") ||
+        rawSubPath.includes("\\") ||
+        decodedSubPath.includes("\\") ||
+        /^[a-z]+:/i.test(decodedSubPath) ||
+        decodedSubPath.startsWith("/")
+      ) {
+        return errorResponse("Invalid TorBox API relay path.", 400, "invalid_relay_path");
+      }
+      const subPath = path.slice("/proxy/torbox/api/".length);
+
+      const target = new URL(`/${subPath}${url.search}`, "https://api.torbox.app");
+      if (target.protocol !== "https:" || target.hostname !== "api.torbox.app") {
+        return errorResponse("Blocked non-allowlisted TorBox API target.", 403, "host_not_allowed");
+      }
+
+      // Brand-new Headers() guarantees zero user-identifying IP headers or Andromeda session tokens leak upstream
+      const outboundHeaders = new Headers();
+      outboundHeaders.set("Accept", request.headers.get("Accept") ?? "application/json");
+      const clientUa = (request.headers.get("User-Agent") ?? "").replace(/[\r\n]/g, "").trim().slice(0, 256);
+      outboundHeaders.set("User-Agent", clientUa || "Andromeda/2.0");
+      const contentType = request.headers.get("Content-Type");
+      if (contentType) outboundHeaders.set("Content-Type", contentType);
+      const range = request.headers.get("Range");
+      if (range) outboundHeaders.set("Range", range);
+      const ifRange = request.headers.get("If-Range");
+      if (ifRange) outboundHeaders.set("If-Range", ifRange);
+
+      const upstreamAuth = (request.headers.get("X-Upstream-Authorization") ?? "").replace(/[\r\n]/g, "").trim();
+      const hasSeparateSession = Boolean((request.headers.get("X-Andromeda-Session") ?? "").trim());
+      if (upstreamAuth) {
+        outboundHeaders.set("Authorization", upstreamAuth);
+      } else if (hasSeparateSession) {
+        const bearerAuth = (request.headers.get("Authorization") ?? "").replace(/[\r\n]/g, "").trim();
+        if (bearerAuth) outboundHeaders.set("Authorization", bearerAuth);
+      }
+
+      try {
+        const upstream = await fetch(target.toString(), {
+          method,
+          headers: outboundHeaders,
+          body: method === "GET" || method === "HEAD" ? undefined : request.body,
+          redirect: "follow",
+        });
+        const respHeaders = new Headers(CORS_HEADERS);
+        const upCt = upstream.headers.get("Content-Type");
+        if (upCt) respHeaders.set("Content-Type", upCt);
+        const upLen = upstream.headers.get("Content-Length");
+        if (upLen) respHeaders.set("Content-Length", upLen);
+        respHeaders.set("Cache-Control", "no-store");
+        return new Response(method === "HEAD" ? null : upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: respHeaders,
+        });
+      } catch {
+        return jsonResponse({ ok: false, error: "upstream_unreachable", provider: "torbox" }, 502);
+      }
+    }
+
+    // ── TorBox Video Stream Zero-Buffer Relay (Allowlisted domains only) ─────
+    if ((method === "GET" || method === "HEAD") && path === "/proxy/torbox/stream") {
+      const rawUrl = (url.searchParams.get("url") ?? "").trim();
+      const token = (url.searchParams.get("token") ?? "").trim();
+      let targetUrl = rawUrl;
+      let customHeaders: Record<string, string> | undefined;
+      let forwardUpstreamAuth = false;
+
+      if (token) {
+        const verified = await verifyStreamToken(token, env.VAULT_ENCRYPTION_KEY);
+        if (!verified || verified.k !== "torbox") {
+          return errorResponse("Invalid or expired stream token.", 403, "invalid_stream_token");
+        }
+        if (rawUrl && rawUrl !== verified.u) {
+          return errorResponse("Stream URL does not match signed token.", 403, "stream_url_mismatch");
+        }
+        targetUrl = verified.u;
+        customHeaders = verified.h;
+        forwardUpstreamAuth = true;
+      } else {
+        const auth = await requireSession(request, env);
+        if ("response" in auth) return auth.response;
+        if (!rawUrl) {
+          return errorResponse("Missing url parameter.", 400, "missing_url");
+        }
+        forwardUpstreamAuth = true;
+      }
+
+      return handleTorBoxDirectStreamProxy(
+        request,
+        url.origin,
+        env.VAULT_ENCRYPTION_KEY,
+        targetUrl,
+        customHeaders,
+        forwardUpstreamAuth
+      );
+    }
+
+    // ── Torrentio & Comet Stream Lookup Relay (Zero IP Headers + Block Detect)
+    const addonRelayMatch = /^\/proxy\/addon\/(torrentio|comet)\/(.+)$/.exec(path);
+    if (method === "GET" && addonRelayMatch) {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const provider = addonRelayMatch[1] as "torrentio" | "comet";
+      const subPath = addonRelayMatch[2];
+      let decodedSubPath = subPath;
+      try {
+        decodedSubPath = decodeURIComponent(subPath);
+      } catch {
+        return errorResponse("Invalid addon relay path.", 400, "invalid_relay_path");
+      }
+      if (
+        !subPath ||
+        subPath.includes("..") ||
+        decodedSubPath.includes("..") ||
+        subPath.includes("\\") ||
+        decodedSubPath.includes("\\") ||
+        /^[a-z]+:/i.test(decodedSubPath) ||
+        decodedSubPath.startsWith("/")
+      ) {
+        return errorResponse("Invalid addon relay path.", 400, "invalid_relay_path");
+      }
+
+      const originBase = RELAY_ADDON_ORIGINS[provider];
+      const allowedHost = new URL(originBase).hostname;
+      const target = new URL(`/${subPath}${url.search}`, originBase);
+      if (target.protocol !== "https:" || target.hostname !== allowedHost) {
+        return errorResponse("Blocked non-allowlisted addon target.", 403, "host_not_allowed");
+      }
+
+      const outboundHeaders = new Headers();
+      outboundHeaders.set("Accept", "application/json, text/plain, */*");
+      outboundHeaders.set("Accept-Language", "en-US,en;q=0.9");
+      outboundHeaders.set(
+        "User-Agent",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+      );
+
+      try {
+        const upstream = await fetch(target.toString(), {
+          method: "GET",
+          headers: outboundHeaders,
+          redirect: "follow",
+          signal: AbortSignal.timeout(8000),
+        });
+        if (upstream.status === 403 || upstream.status === 429 || upstream.status === 503) {
+          try {
+            await upstream.body?.cancel();
+          } catch {
+            // ignore cancel errors
+          }
+          return jsonResponse(
+            { ok: false, error: "upstream_blocked", provider, upstreamStatus: upstream.status },
+            502
+          );
+        }
+        const upCt = upstream.headers.get("Content-Type") ?? "";
+        const bodyText = await upstream.text();
+        if (isCloudflareBlockHtml(upCt, bodyText)) {
+          return jsonResponse(
+            { ok: false, error: "upstream_blocked", provider, upstreamStatus: upstream.status },
+            502
+          );
+        }
+        return new Response(bodyText, {
+          status: upstream.status,
+          headers: {
+            ...CORS_HEADERS,
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        });
+      } catch {
+        return jsonResponse({ ok: false, error: "upstream_unreachable", provider }, 502);
+      }
+    }
+
+    // ── Admin Daily Cloudflare Worker Usage Endpoint ─────────────────────────
+    if (method === "GET" && (path === "/admin/worker-usage" || path === "/v1/admin/worker-usage")) {
+      const auth = await requireSession(request, env, "admin");
+      if ("response" in auth) return auth.response;
+      const today = utcDayKey();
+      await flushWorkerUsage(env, today);
+      await ensureWorkerUsageTable(env);
+      const row = await env.DB.prepare(
+        "SELECT request_count FROM worker_daily_usage WHERE day_utc = ?"
+      )
+        .bind(today)
+        .first<{ request_count: number }>();
+      return jsonResponse(computeWorkerUsagePayload(today, Number(row?.request_count ?? 0)));
     }
 
     // ── Built-In Mobile Admin PWA Assets (Direct Native iOS/Android Push) ────
@@ -3621,9 +4011,46 @@ export async function handleRequest(
         { u: rawStreamUrl, h: cleanHeaders, k: kind },
         env.VAULT_ENCRYPTION_KEY
       );
+      const proxiedUrl =
+        kind === "torbox"
+          ? buildTorBoxRelayStreamUrl(url.origin, rawStreamUrl, token)
+          : buildProxiedStreamUrl(url.origin, token);
       return jsonResponse({
         ok: true,
-        proxiedUrl: buildProxiedStreamUrl(url.origin, token),
+        proxiedUrl,
+        expiresInSec: 14400,
+      });
+    }
+
+    // ── Batch Sign TorBox Stream Relay URLs (1 Worker call for full server list)
+    if (method === "POST" && path === "/v1/stream/sign-batch") {
+      const auth = await requireSession(request, env);
+      if ("response" in auth) return auth.response;
+
+      const body = await readJsonBody<{
+        urls?: string[];
+        headers?: Record<string, string>;
+      }>(request);
+
+      const rawUrls = Array.isArray(body?.urls) ? body.urls.slice(0, 30) : [];
+      const cleanHeaders = sanitizeProxyHeaders(body?.headers);
+      const proxiedUrls: Array<string | null> = await Promise.all(
+        rawUrls.map(async (raw) => {
+          const trimmed = typeof raw === "string" ? raw.trim() : "";
+          if (!trimmed) return null;
+          const ssrf = isSsrfSafeHttpUrl(trimmed);
+          if (!ssrf.ok || !isAllowedTorBoxHost(ssrf.parsed.hostname)) return null;
+          const tok = await signStreamToken(
+            { u: trimmed, h: cleanHeaders, k: "torbox" },
+            env.VAULT_ENCRYPTION_KEY
+          );
+          return buildTorBoxRelayStreamUrl(url.origin, trimmed, tok);
+        })
+      );
+
+      return jsonResponse({
+        ok: true,
+        proxiedUrls,
         expiresInSec: 14400,
       });
     }

@@ -30,7 +30,7 @@ const files = new Map([
 
 const policy = [
   "default-src 'none'", "script-src 'self' https://player.twitch.tv https://www.youtube.com https://s.ytimg.com", "style-src 'self' 'unsafe-inline'", "font-src 'self'",
-  "img-src 'self' https://cdn.betterttv.net https://cdn.7tv.app https://cdn.7tv.io https://static-cdn.jtvnw.net https://files.kick.com https://static.kick.com https://images.kick.com https://web.kick.com https://kick.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://yt4.ggpht.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://i5.ytimg.com https://i6.ytimg.com https://i7.ytimg.com https://i8.ytimg.com https://i9.ytimg.com https://www.youtube.com https://fonts.gstatic.com",
+  "img-src 'self' data: https://cdn.betterttv.net https://cdn.7tv.app https://cdn.7tv.io https://static-cdn.jtvnw.net https://files.kick.com https://static.kick.com https://images.kick.com https://web.kick.com https://kick.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://yt4.ggpht.com https://lh3.googleusercontent.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://i5.ytimg.com https://i6.ytimg.com https://i7.ytimg.com https://i8.ytimg.com https://i9.ytimg.com https://www.youtube.com https://fonts.gstatic.com",
   "connect-src 'self' https://api.betterttv.net https://api.7tv.app https://7tv.io wss://irc-ws.chat.twitch.tv wss://ws-us2.pusher.com",
   'frame-src https://player.twitch.tv https://www.twitch.tv https://player.kick.com https://kick.com https://www.youtube.com',
   "base-uri 'none'", "frame-ancestors 'none'", "form-action 'none'",

@@ -6,9 +6,14 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.ui.PlayerView
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
+import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -52,6 +57,7 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.HighQuality
@@ -60,7 +66,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -121,11 +126,14 @@ import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.FileOutputStream
 
 data class LivePlaybackSession(
     val channel: LiveChannel,
@@ -169,6 +177,7 @@ fun AndroidLivePlayer(
     onSwitchVideoPlatform: (String) -> Unit,
     onSwitchChatPlatform: (String) -> Unit,
     onSwitchYoutubeStream: (LiveBroadcastStream) -> Unit,
+    onFirstFrameCaptured: () -> Unit = {},
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -224,6 +233,7 @@ fun AndroidLivePlayer(
     var webViewRef by remember(twitchManifest) { mutableStateOf<WebView?>(null) }
     var twitchUrl by remember(playbackUrl, reloadNonce) { mutableStateOf<String?>(null) }
     var useWeb by remember(playbackUrl, reloadNonce) { mutableStateOf(false) }
+    var nativePlayerView by remember(playbackUrl, reloadNonce, useWeb) { mutableStateOf<PlayerView?>(null) }
     LaunchedEffect(twitchManifest, useWeb, pageControlsMode) {
         if (twitchManifest != null && !useWeb && !pageControlsMode) {
             twitchUrl = withTimeoutOrNull(15000) { twitchManifest.await() }
@@ -329,16 +339,80 @@ fun AndroidLivePlayer(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    DisposableEffect(native) {
+    DisposableEffect(native, session.channel.id) {
+        var firstFrameCaptured = false
+        var captureJob: kotlinx.coroutines.Job? = null
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 loading = false
                 deferChat = false
+                if (!firstFrameCaptured) {
+                    firstFrameCaptured = true
+                    captureJob?.cancel()
+                    captureJob = scope.launch {
+                        delay(600L)
+                        runCatching {
+                            val surfaceView = nativePlayerView?.videoSurfaceView as? SurfaceView ?: return@runCatching
+                            if (!surfaceView.holder.surface.isValid) return@runCatching
+                            val bmp = Bitmap.createBitmap(480, 270, Bitmap.Config.ARGB_8888)
+                            val mainHandler = Handler(Looper.getMainLooper())
+                            PixelCopy.request(
+                                surfaceView,
+                                bmp,
+                                { copyResult ->
+                                    if (copyResult == PixelCopy.SUCCESS) {
+                                        scope.launch(Dispatchers.IO) {
+                                            val saved = runCatching {
+                                                val w = bmp.width
+                                                val h = bmp.height
+                                                val stepX = (w / 16).coerceAtLeast(1)
+                                                val stepY = (h / 9).coerceAtLeast(1)
+                                                var sum = 0L
+                                                var count = 0L
+                                                var y = 0
+                                                while (y < h) {
+                                                    var x = 0
+                                                    while (x < w) {
+                                                        val px = bmp.getPixel(x, y)
+                                                        sum += AndroidColor.red(px) + AndroidColor.green(px) + AndroidColor.blue(px)
+                                                        count += 3L
+                                                        x += stepX
+                                                    }
+                                                    y += stepY
+                                                }
+                                                if (count > 0 && (sum / count) >= 10L) {
+                                                    val dest = liveCapturedThumbFile(context, session.channel.id)
+                                                    dest.parentFile?.mkdirs()
+                                                    FileOutputStream(dest).use { out ->
+                                                        bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
+                                                    }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }.getOrDefault(false)
+                                            runCatching { bmp.recycle() }
+                                            if (saved) {
+                                                withContext(Dispatchers.Main.immediate) {
+                                                    onFirstFrameCaptured()
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        runCatching { bmp.recycle() }
+                                    }
+                                },
+                                mainHandler,
+                            )
+                        }
+                    }
+                }
             }
             override fun onPlayerError(error: PlaybackException) { useWeb = true }
         }
         native?.addListener(listener)
         onDispose {
+            captureJob?.cancel()
             native?.removeListener(listener)
             native?.release()
         }
@@ -746,10 +820,17 @@ fun AndroidLivePlayer(
                                 keepScreenOn = true
                                 isFocusable = false
                                 isFocusableInTouchMode = false
+                                nativePlayerView = this
                             }
                         },
-                        update = { it.player = native },
-                        onRelease = { it.player = null },
+                        update = {
+                            it.player = native
+                            nativePlayerView = it
+                        },
+                        onRelease = {
+                            it.player = null
+                            if (nativePlayerView === it) nativePlayerView = null
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else androidx.compose.runtime.key(twitchManifest) {
@@ -1016,17 +1097,17 @@ fun AndroidLivePlayer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0xF0121217))
-                                .border(1.dp, Color(0xFF282830), RoundedCornerShape(20.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xE0101116))
+                                .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            // Left: Primary circular Play/Pause + LIVE rose pill + elapsed timer
+                            // Left: Primary circular white Play/Pause + clickable crimson LIVE / DIRECT pill + Mute
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(11.dp),
                             ) {
                                 HudCircleButton(
                                     icon = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
@@ -1038,43 +1119,37 @@ fun AndroidLivePlayer(
                                     onClick = { togglePlayPause() },
                                 )
                                 if (isLiveNow) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(25.dp))
-                                            .background(Color(0xFF2C161E))
-                                            .padding(horizontal = 11.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFFEF4444)),
-                                        )
-                                        Text(
-                                            text = if (fr) "En direct" else "Live",
-                                            color = Color(0xFFFFA3B4),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
+                                    FocusableSurface(
+                                        onClick = {
+                                            reloadNonce++
+                                            hudActivityTick++
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        containerColor = Color(0xFFE50914),
+                                        focusedContainerColor = Color.White,
+                                        scaleOnFocus = 1.06f,
+                                        modifier = Modifier.onFocusChanged { if (it.isFocused) focusedControlLabel = strings.playerBackToLive },
+                                    ) { highlighted ->
+                                        Row(
+                                            modifier = Modifier.height(25.dp).padding(horizontal = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (highlighted) Color(0xFFE50914) else Color.White),
+                                            )
+                                            Text(
+                                                text = strings.playerLiveBadge,
+                                                color = if (highlighted) CouchColors.BgVoid else Color.White,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                            )
+                                        }
                                     }
                                 }
-                                if (elapsedText.isNotEmpty()) {
-                                    Text(
-                                        text = elapsedText,
-                                        color = Color(0xFFE4E4EB),
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
-                            }
-
-                            // Right: Circular icon-only utility buttons matching desktop .cinema-hud-right
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
                                 HudCircleButton(
                                     icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                                     label = if (isMuted) (if (fr) "Réactiver le son" else "Unmute") else (if (fr) "Couper le son" else "Mute"),
@@ -1082,6 +1157,13 @@ fun AndroidLivePlayer(
                                     onFocused = { focusedControlLabel = it },
                                     onClick = { toggleMute() },
                                 )
+                            }
+
+                            // Right: Identical transparent icon-only utility buttons matching the VOD base bar
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                                 if (session.videoPlatform == "youtube" && youtubeStreams.size > 1) {
                                     HudCircleButton(
                                         icon = Icons.Rounded.GridView,
@@ -1095,24 +1177,22 @@ fun AndroidLivePlayer(
                                     )
                                 }
                                 HudCircleButton(
-                                    icon = Icons.Rounded.Tune,
+                                    icon = Icons.Rounded.HighQuality,
                                     label = if (fr) "Qualité" else "Quality",
                                     active = activePicker == LivePlayerPicker.QUALITY,
                                     onFocused = { focusedControlLabel = it },
                                     onClick = { requestQualities(null) },
                                 )
-                                if (availablePlatforms.size > 1) {
-                                    HudCircleButton(
-                                        icon = Icons.Rounded.SwapHoriz,
-                                        label = "${if (fr) "Source" else "Source"}: ${LiveCreatorsModel.platformDisplayName(session.videoPlatform)}",
-                                        active = activePicker == LivePlayerPicker.VIDEO_SOURCE,
-                                        onFocused = { focusedControlLabel = it },
-                                        onClick = {
-                                            activePicker = LivePlayerPicker.VIDEO_SOURCE
-                                            hudActivityTick++
-                                        },
-                                    )
-                                }
+                                HudCircleButton(
+                                    icon = Icons.Rounded.Dns,
+                                    label = "${strings.playerSources}: ${LiveCreatorsModel.platformDisplayName(session.videoPlatform)}",
+                                    active = activePicker == LivePlayerPicker.VIDEO_SOURCE,
+                                    onFocused = { focusedControlLabel = it },
+                                    onClick = {
+                                        activePicker = LivePlayerPicker.VIDEO_SOURCE
+                                        hudActivityTick++
+                                    },
+                                )
                                 HudCircleButton(
                                     icon = Icons.AutoMirrored.Rounded.Chat,
                                     label = if (sidebarVisible) (if (fr) "Masquer le chat" else "Hide chat") else (if (fr) "Afficher le chat" else "Show chat"),
@@ -1238,14 +1318,14 @@ fun AndroidLivePlayer(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = if (fr) "Source vidéo" else "Video Source",
+                            text = strings.playerSources,
                             color = Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         availablePlatforms.forEach { p ->
                             val isLiveOnP = session.status?.platforms?.get(p)?.isLive == true
-                            val suffix = if (isLiveOnP) " · LIVE" else ""
+                            val suffix = if (isLiveOnP) " · ${strings.playerLiveBadge}" else ""
                             PickerOptionRow(
                                 title = LiveCreatorsModel.platformDisplayName(p) + suffix,
                                 selected = p == session.videoPlatform,
@@ -1255,11 +1335,28 @@ fun AndroidLivePlayer(
                                 },
                             )
                         }
+                        if (session.videoPlatform == "youtube" && youtubeStreams.size > 1) {
+                            Spacer(Modifier.height(4.dp))
+                            TvActionButton(
+                                label = if (fr) "Changer de flux (${youtubeStreams.size})" else "Switch stream (${youtubeStreams.size})",
+                                onClick = { activePicker = LivePlayerPicker.YOUTUBE_STREAMS },
+                            )
+                        }
                         if (availablePlatforms.size > 1 && sidebarVisible) {
                             Spacer(Modifier.height(4.dp))
                             TvActionButton(
                                 label = if (fr) "Changer la source du chat (${LiveCreatorsModel.platformDisplayName(session.chatPlatform)})" else "Switch Chat Source (${LiveCreatorsModel.platformDisplayName(session.chatPlatform)})",
                                 onClick = { activePicker = LivePlayerPicker.CHAT_SOURCE },
+                            )
+                        }
+                        if (availablePlatforms.size <= 1) {
+                            Spacer(Modifier.height(4.dp))
+                            TvActionButton(
+                                label = if (fr) "Recharger le flux" else "Reload stream",
+                                onClick = {
+                                    activePicker = LivePlayerPicker.NONE
+                                    reloadNonce++
+                                },
                             )
                         }
                     }
@@ -1349,20 +1446,15 @@ private fun HudCircleButton(
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAndromedaAccent.current
-    val size = if (primary) 44.dp else 40.dp
+    val size = 34.dp
     val bg = when {
-        primary -> accent.primary
-        active -> Color(0xFF34343E)
-        else -> Color(0xFF24242B)
+        primary -> Color.White
+        active -> accent.primary.copy(alpha = 0.16f)
+        else -> Color.Transparent
     }
     val focusedBg = when {
         primary -> accent.primary
-        else -> Color(0xFF3E3E4A)
-    }
-    val iconTint = when {
-        primary -> accent.onPrimary
-        active -> accent.primary
-        else -> Color(0xFFF4F4F6)
+        else -> Color.White
     }
     FocusableSurface(
         onClick = onClick,
@@ -1373,13 +1465,19 @@ private fun HudCircleButton(
         containerColor = bg,
         focusedContainerColor = focusedBg,
         scaleOnFocus = 1.08f,
-    ) {
+    ) { highlighted ->
+        val iconTint = when {
+            primary -> if (highlighted && accent.primary != Color.White) Color.White else CouchColors.BgVoid
+            highlighted -> CouchColors.BgVoid
+            active -> accent.primary
+            else -> Color(0xE6FFFFFF)
+        }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = iconTint,
-                modifier = Modifier.size(if (primary) 22.dp else 19.dp),
+                modifier = Modifier.size(if (primary) 19.dp else 18.dp),
             )
         }
     }

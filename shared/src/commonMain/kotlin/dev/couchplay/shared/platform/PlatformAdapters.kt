@@ -55,6 +55,13 @@ fun isoUtcNow(): String {
     return "${dt.year}-${dt.monthNumber.p2()}-${dt.dayOfMonth.p2()}T${dt.hour.p2()}:${dt.minute.p2()}:${dt.second.p2()}Z"
 }
 
+fun isoUtcFromEpochMs(epochMs: Long): String {
+    if (epochMs <= 0L) return isoUtcNow()
+    val dt = Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(TimeZone.UTC)
+    fun Int.p2() = toString().padStart(2, '0')
+    return "${dt.year}-${dt.monthNumber.p2()}-${dt.dayOfMonth.p2()}T${dt.hour.p2()}:${dt.minute.p2()}:${dt.second.p2()}Z"
+}
+
 fun localDateIsoToday(): String {
     val dt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
     fun Int.p2() = toString().padStart(2, '0')
