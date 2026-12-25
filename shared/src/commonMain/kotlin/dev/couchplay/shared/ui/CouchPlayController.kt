@@ -3111,12 +3111,12 @@ class CouchPlayController(
                     _detailState.value = updated
                     detailCache[detailCacheKey] = TimedCacheEntry(updated, currentTimeMillis())
 
-                    // Non-blocking Simkl API fallback for directors/cast missing TMDB profile photos
+                    // Non-blocking TMDB fallback for directors/cast missing profile photos (zero Simkl API calls)
                     val missingPortraits = updated.castMembers.filter { it.profileUrl.isNullOrBlank() }
                     if (missingPortraits.isNotEmpty()) {
                         launch {
                             val fallbackMap = runCatching {
-                                simklManager.resolveMissingCastPortraits(updated.item, missingPortraits)
+                                tmdbCatalog.resolveMissingCastPortraits(missingPortraits, store.cloudBaseUrl.value)
                             }.getOrDefault(emptyMap())
                             if (fallbackMap.isNotEmpty() && _detailState.value?.item?.canonicalKey() == targetKey) {
                                 val latest = _detailState.value ?: return@launch
@@ -4490,7 +4490,6 @@ class CouchPlayController(
         if (!simkl.connected) return
         val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle, isRewatch = isRewatch) ?: return
         simklManager.markWatched(candidate)
-        simklManager.syncWatchingNow()
     }
 
     fun combinedWatchedIndex(): WatchedIndex {
@@ -7998,9 +7997,6 @@ class CouchPlayController(
                     }
                 } else {
                     val synced = simklManager.unmarkWatched(item)
-                    if (synced) {
-                        simklManager.syncWatchingNow()
-                    }
                     _statusBanner.value = if (synced) {
                         if (fr) "« ${item.title} » marqué comme non vu (synchronisé Simkl)" else "Marked \"${item.title}\" as unwatched (synced to Simkl)"
                     } else {

@@ -1038,6 +1038,13 @@ class SimklClientTest {
     }
 
     @Test
+    fun simklSyncCooldownsProtectApiQuota() {
+        assertEquals(15L * 60L * 1000L, SimklManager.AUTO_SYNC_COOLDOWN_MS)
+        assertEquals(60L * 60L * 1000L, SimklManager.LISTS_SYNC_COOLDOWN_MS)
+        assertEquals(12L * 60L * 60L * 1000L, SimklManager.RECS_REFRESH_TTL_MS)
+    }
+
+    @Test
     fun buildsBatchHistoryPayloadWithMoviesWholeShowsAndEpisodes() {
         val payload = client.buildBatchHistoryPayloadJson(
             movies = listOf(
@@ -1133,5 +1140,172 @@ class SimklClientTest {
         val partial = shows.first { it.title == "Partial Show" }
         assertFalse(partial.markWholeShow)
         assertEquals(listOf(1 to 2), partial.episodes.map { it.season to it.episode })
+    }
+
+    @Test
+    fun parseActivitiesJsonAndChangeDetection() {
+        val activitiesJson = """
+            {
+              "all": "2026-12-25T10:00:00Z",
+              "settings": { "all": "2026-12-01T00:00:00Z" },
+              "tv_shows": { "all": "2026-12-25T09:00:00Z", "removed_from_list": "2026-12-20T00:00:00Z" },
+              "anime": { "all": null, "removed_from_list": null },
+              "movies": { "all": "2026-12-24T12:00:00Z", "removed_from_list": "2026-12-10T00:00:00Z" },
+              "custom_lists": {
+                "lists": {
+                  "all": "2026-12-22T00:00:00Z",
+                  "regular": "2026-12-22T00:00:00Z",
+                  "favorites": "2026-12-21T00:00:00Z"
+                }
+              }
+            }
+        """.trimIndent()
+        val snap = client.parseActivitiesJson(activitiesJson)
+        assertFalse(snap.isEmpty)
+        assertEquals("2026-12-25T10:00:00Z", snap.all)
+        assertEquals("2026-12-01T00:00:00Z", snap.settingsAll)
+        assertEquals("2026-12-25T09:00:00Z", snap.tvShowsAll)
+        assertEquals("2026-12-20T00:00:00Z", snap.tvShowsRemoved)
+        assertEquals("", snap.animeAll)
+        assertEquals("2026-12-22T00:00:00Z", snap.customListsRegular)
+        assertEquals("2026-12-21T00:00:00Z", snap.customListsFavorites)
+
+        // Identical snapshot -> nothing moved
+        assertFalse(snap.hasWatchlistChangesSince(snap))
+        assertFalse(snap.hasRemovedItemsSince(snap))
+        assertFalse(snap.hasFavoritesChangedSince(snap))
+        assertFalse(snap.hasCustomListsChangedSince(snap))
+        assertFalse(snap.hasSettingsChangedSince(snap))
+
+        // Only tv_shows.all moved
+        val tvMoved = snap.copy(all = "2026-12-25T11:00:00Z", tvShowsAll = "2026-12-25T11:00:00Z")
+        assertTrue(tvMoved.hasWatchlistChangesSince(snap))
+        assertFalse(tvMoved.hasRemovedItemsSince(snap))
+        assertFalse(tvMoved.hasFavoritesChangedSince(snap))
+        assertFalse(tvMoved.hasCustomListsChangedSince(snap))
+        assertFalse(tvMoved.hasSettingsChangedSince(snap))
+
+        // Only movies.removed_from_list moved
+        val movieRemoved = snap.copy(moviesRemoved = "2026-12-25T12:00:00Z")
+        assertTrue(movieRemoved.hasWatchlistChangesSince(snap))
+        assertTrue(movieRemoved.hasRemovedItemsSince(snap))
+        assertFalse(movieRemoved.hasFavoritesChangedSince(snap))
+        assertFalse(movieRemoved.hasCustomListsChangedSince(snap))
+
+        // Only favorites moved
+        val favMoved = snap.copy(customListsFavorites = "2026-12-25T13:00:00Z")
+        assertFalse(favMoved.hasWatchlistChangesSince(snap))
+        assertTrue(favMoved.hasFavoritesChangedSince(snap))
+        assertFalse(favMoved.hasCustomListsChangedSince(snap))
+
+        // Only regular custom lists moved
+        val listMoved = snap.copy(customListsRegular = "2026-12-25T14:00:00Z")
+        assertFalse(listMoved.hasWatchlistChangesSince(snap))
+        assertFalse(listMoved.hasFavoritesChangedSince(snap))
+        assertTrue(listMoved.hasCustomListsChangedSince(snap))
+
+        // Only settings moved
+        val settingsMoved = snap.copy(settingsAll = "2026-12-25T15:00:00Z")
+        assertFalse(settingsMoved.hasWatchlistChangesSince(snap))
+        assertTrue(settingsMoved.hasSettingsChangedSince(snap))
+    }
+
+    @Test
+    fun mergeUnifiedDeltaAndPruneDeletedSimklIds() {
+        val prevMovieWatchlist = MediaItem(
+            id = "tt1000001",
+            sourceId = "simkl",
+            type = MediaType.MOVIE,
+            title = "Move Me To Watched",
+            imdbId = "tt1000001",
+            simklId = 101L,
+        )
+        val prevMovieDropped = MediaItem(
+            id = "tt1000002",
+            sourceId = "simkl",
+            type = MediaType.MOVIE,
+            title = "Drop Me",
+            imdbId = "tt1000002",
+            simklId = 102L,
+        )
+        val prevUntouched = MediaItem(
+            id = "tt1000003",
+            sourceId = "simkl",
+            type = MediaType.MOVIE,
+            title = "Stay Put",
+            imdbId = "tt1000003",
+            simklId = 103L,
+        )
+        val prevOptimisticNoSimklId = MediaItem(
+            id = "tmdb:999",
+            sourceId = "tmdb",
+            type = MediaType.MOVIE,
+            title = "Optimistic Local",
+            tmdbId = "999",
+            simklId = null,
+        )
+
+        val deltaJson = """
+            {
+              "movies": [
+                {
+                  "status": "completed",
+                  "last_watched_at": "2026-12-25T12:00:00Z",
+                  "movie": { "title": "Move Me To Watched", "year": 2024, "ids": { "simkl": 101, "imdb": "tt1000001" } }
+                },
+                {
+                  "status": "dropped",
+                  "movie": { "title": "Drop Me", "year": 2023, "ids": { "simkl": 102, "imdb": "tt1000002" } }
+                }
+              ]
+            }
+        """.trimIndent()
+        val delta = client.parseUnifiedAllItemsJson(deltaJson)
+        assertTrue(delta.success)
+
+        val merged = client.mergeUnifiedDelta(
+            prevWatchingShows = emptyList(),
+            prevPlanToWatch = SimklPlanToWatch(movies = listOf(prevMovieWatchlist, prevMovieDropped, prevUntouched)),
+            prevLibrary = SimklLibraryBundle(
+                watchlist = listOf(prevMovieWatchlist, prevMovieDropped, prevUntouched, prevOptimisticNoSimklId),
+            ),
+            prevShowHistories = emptyList(),
+            delta = delta,
+        )
+
+        assertEquals(listOf("Move Me To Watched"), merged.library.watched.map { it.title })
+        assertEquals(listOf("Optimistic Local", "Stay Put"), merged.library.watchlist.map { it.title }.sorted())
+        assertEquals(listOf("Stay Put"), merged.planToWatch.movies.map { it.title })
+
+        val pruned = client.pruneDeletedSimklIds(merged, validSimklIds = setOf(101L))
+        assertEquals(listOf("Move Me To Watched"), pruned.library.watched.map { it.title })
+        // 103 is removed; optimistic item with null simklId is preserved
+        assertEquals(listOf("Optimistic Local"), pruned.library.watchlist.map { it.title })
+        assertTrue(pruned.planToWatch.movies.isEmpty())
+    }
+
+    @Test
+    fun simklHeadersProtectCloudflareCacheAndNormalizeParams() {
+        assertTrue(SimklClient.isPublicCloudflareCachedSimklUrl("https://api.simkl.com/movies/123?extended=full"))
+        assertTrue(SimklClient.isPublicCloudflareCachedSimklUrl("https://api.simkl.com/tv/episodes/456"))
+        assertTrue(SimklClient.isPublicCloudflareCachedSimklUrl("https://api.simkl.com/anime/789"))
+        assertTrue(SimklClient.isPublicCloudflareCachedSimklUrl("https://data.simkl.in/calendar/tv.json"))
+        assertFalse(SimklClient.isPublicCloudflareCachedSimklUrl("https://api.simkl.com/sync/activities"))
+        assertFalse(SimklClient.isPublicCloudflareCachedSimklUrl("https://api.simkl.com/sync/all-items/?extended=full"))
+        assertFalse(SimklClient.isPublicCloudflareCachedSimklUrl("https://api.simkl.com/lists/user/123"))
+
+        val normalized = SimklClient.normalizeSimklRequestUrl("https://api.simkl.com/sync/activities", "abc123")
+        assertTrue(normalized.contains("client_id=abc123"))
+        assertTrue(normalized.contains("app-name=andromeda"))
+        assertTrue(normalized.contains("app-version=1.5"))
+
+        val normalizedTwice = SimklClient.normalizeSimklRequestUrl(normalized, "abc123")
+        assertEquals(normalized, normalizedTwice)
+
+        assertTrue(SimklClient.isDailyQuotaLimit(429, """{"error":"user_limit_exceeded","code":429}"""))
+        assertTrue(SimklClient.isDailyQuotaLimit(429, """{"error":"app_limit_exceeded","code":429}"""))
+        assertFalse(SimklClient.isDailyQuotaLimit(429, """{"error":"rate_limit","code":429}"""))
+        assertTrue(SimklClient.isWriteLockRateLimit(400, """{"error":"RATE_LIMIT","code":400}"""))
+        assertFalse(SimklClient.isWriteLockRateLimit(429, """{"error":"RATE_LIMIT","code":429}"""))
     }
 }

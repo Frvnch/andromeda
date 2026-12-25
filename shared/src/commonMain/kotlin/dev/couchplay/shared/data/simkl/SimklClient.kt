@@ -229,11 +229,70 @@ data class SimklUserStats(
     val totalHoursWatched: Int = 0,
 )
 
+@Serializable
+data class SimklActivitiesSnapshot(
+    val all: String = "",
+    val settingsAll: String = "",
+    val tvShowsAll: String = "",
+    val tvShowsRemoved: String = "",
+    val animeAll: String = "",
+    val animeRemoved: String = "",
+    val moviesAll: String = "",
+    val moviesRemoved: String = "",
+    val customListsAll: String = "",
+    val customListsRegular: String = "",
+    val customListsFavorites: String = "",
+) {
+    val isEmpty: Boolean
+        get() = all.isBlank()
+
+    fun hasWatchlistChangesSince(prev: SimklActivitiesSnapshot): Boolean =
+        prev.isEmpty ||
+            tvShowsAll != prev.tvShowsAll ||
+            tvShowsRemoved != prev.tvShowsRemoved ||
+            animeAll != prev.animeAll ||
+            animeRemoved != prev.animeRemoved ||
+            moviesAll != prev.moviesAll ||
+            moviesRemoved != prev.moviesRemoved
+
+    fun hasRemovedItemsSince(prev: SimklActivitiesSnapshot): Boolean =
+        !prev.isEmpty && (
+            tvShowsRemoved != prev.tvShowsRemoved ||
+                animeRemoved != prev.animeRemoved ||
+                moviesRemoved != prev.moviesRemoved
+            )
+
+    fun hasFavoritesChangedSince(prev: SimklActivitiesSnapshot): Boolean =
+        prev.isEmpty ||
+            customListsFavorites != prev.customListsFavorites ||
+            (customListsFavorites.isBlank() && customListsAll != prev.customListsAll)
+
+    fun hasCustomListsChangedSince(prev: SimklActivitiesSnapshot): Boolean =
+        prev.isEmpty ||
+            customListsRegular != prev.customListsRegular ||
+            (customListsRegular.isBlank() && customListsAll != prev.customListsAll)
+
+    fun hasSettingsChangedSince(prev: SimklActivitiesSnapshot): Boolean =
+        prev.isEmpty || settingsAll != prev.settingsAll
+}
+
+data class SimklActivitiesResult(
+    val success: Boolean = false,
+    val httpStatus: Int = 0,
+    val authExpired: Boolean = false,
+    val rateLimited: Boolean = false,
+    val isDailyQuotaExceeded: Boolean = false,
+    val retryAfterSec: Long = 0L,
+    val errorMessage: String = "",
+    val snapshot: SimklActivitiesSnapshot = SimklActivitiesSnapshot(),
+)
+
 data class SimklUnifiedSyncResult(
     val success: Boolean = false,
     val httpStatus: Int = 0,
     val authExpired: Boolean = false,
     val rateLimited: Boolean = false,
+    val isDailyQuotaExceeded: Boolean = false,
     val retryAfterSec: Long = 0L,
     val errorMessage: String = "",
     val watchingShows: List<SimklWatchingShow> = emptyList(),
@@ -241,6 +300,7 @@ data class SimklUnifiedSyncResult(
     val completedIndex: WatchedIndex = WatchedIndex.EMPTY,
     val library: SimklLibraryBundle = SimklLibraryBundle(),
     val showWatchedHistories: List<ShowWatchedHistory> = emptyList(),
+    val touchedCanonicalKeys: Set<String> = emptySet(),
 )
 
 data class SimklTrackedItem(
@@ -1520,7 +1580,7 @@ class SimklClient(
             clientId,
             accessToken,
         )
-        if (resp.code == 429) {
+        if (resp.code == 429 && !isDailyQuotaLimit(resp.code, resp.body)) {
             val waitMs = resp.retryAfterSec.coerceIn(1L, 3L) * 1_000L
             delay(waitMs)
             resp = executeHttp(
@@ -1531,12 +1591,22 @@ class SimklClient(
                 clientId,
                 accessToken,
             )
+        } else if (isWriteLockRateLimit(resp.code, resp.body)) {
+            delay(1_200L)
+            resp = executeHttp(
+                "POST",
+                "$API_BASE/sync/history?allow_rewatch=yes",
+                "application/json",
+                payload,
+                clientId,
+                accessToken,
+            )
         }
         if (resp.ioError || resp.code == 429 || resp.code >= 500) {
-            val queuedMsg = if (resp.code == 429) {
-                "Simkl rate limit — queued for sync"
-            } else {
-                "Offline — queued for Simkl"
+            val queuedMsg = when {
+                isDailyQuotaLimit(resp.code, resp.body) -> "Simkl daily API limit reached — queued"
+                resp.code == 429 -> "Simkl rate limit — queued for sync"
+                else -> "Offline — queued for Simkl"
             }
             return@withContext SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE, message = queuedMsg) to payload
         }
@@ -1673,8 +1743,12 @@ class SimklClient(
             clientId,
             accessToken,
         )
-        if (resp.code == 429) {
-            delay(resp.retryAfterSec.coerceIn(1L, 3L) * 1_000L)
+        if (isDailyQuotaLimit(resp.code, resp.body)) {
+            return@withContext false
+        }
+        if (resp.code == 429 || isWriteLockRateLimit(resp.code, resp.body)) {
+            val waitMs = if (resp.code == 400) 1_200L else resp.retryAfterSec.coerceIn(1L, 3L) * 1_000L
+            delay(waitMs)
             resp = executeHttp(
                 "POST",
                 "$API_BASE/sync/history/remove",
@@ -1703,8 +1777,12 @@ class SimklClient(
             clientId,
             accessToken,
         )
-        if (resp.code == 429) {
-            delay(resp.retryAfterSec.coerceIn(1L, 3L) * 1_000L)
+        if (isDailyQuotaLimit(resp.code, resp.body)) {
+            return@withContext false
+        }
+        if (resp.code == 429 || isWriteLockRateLimit(resp.code, resp.body)) {
+            val waitMs = if (resp.code == 400) 1_200L else resp.retryAfterSec.coerceIn(1L, 3L) * 1_000L
+            delay(waitMs)
             resp = executeHttp(
                 "POST",
                 "$API_BASE/sync/add-to-list",
@@ -2207,6 +2285,265 @@ class SimklClient(
     }
 
     /**
+     * Phase-2 lightweight activity check (`GET /sync/activities`).
+     * Always call before `/sync/all-items` so unchanged accounts stop after 1 tiny request.
+     */
+    suspend fun fetchActivities(
+        clientId: String,
+        accessToken: String,
+    ): SimklActivitiesResult = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) {
+            return@withContext SimklActivitiesResult(
+                success = false,
+                authExpired = true,
+                errorMessage = "Missing Simkl credentials",
+            )
+        }
+        val url = "$API_BASE/sync/activities?client_id=${urlEncode(clientId)}"
+        val resp = executeHttp("GET", url, null, null, clientId, accessToken)
+        if (resp.ioError) {
+            return@withContext SimklActivitiesResult(
+                success = false,
+                httpStatus = 0,
+                errorMessage = resp.errMsg.ifBlank { "Network error contacting Simkl" },
+            )
+        }
+        if (resp.code == 401) {
+            return@withContext SimklActivitiesResult(
+                success = false,
+                httpStatus = 401,
+                authExpired = true,
+                errorMessage = "Simkl session expired — Reconnect",
+            )
+        }
+        if (resp.code == 429) {
+            val isDaily = isDailyQuotaLimit(resp.code, resp.body)
+            return@withContext SimklActivitiesResult(
+                success = false,
+                httpStatus = 429,
+                rateLimited = true,
+                isDailyQuotaExceeded = isDaily,
+                retryAfterSec = resp.retryAfterSec.coerceAtLeast(if (isDaily) 900L else 60L),
+                errorMessage = if (isDaily) "Simkl daily API limit reached" else "Simkl API rate limit reached",
+            )
+        }
+        if (resp.code !in 200..299) {
+            return@withContext SimklActivitiesResult(
+                success = false,
+                httpStatus = resp.code,
+                errorMessage = "Simkl returned HTTP ${resp.code}",
+            )
+        }
+        val snap = parseActivitiesJson(resp.body)
+        SimklActivitiesResult(success = true, httpStatus = resp.code, snapshot = snap)
+    }
+
+    internal fun parseActivitiesJson(body: String): SimklActivitiesSnapshot {
+        if (body.isBlank()) return SimklActivitiesSnapshot()
+        return runCatching {
+            val root = json.parseToJsonElement(body).jsonObject
+            fun str(obj: JsonObject?, key: String): String =
+                obj?.get(key)?.let { el -> (el as? JsonPrimitive)?.contentOrNull }.orEmpty().trim()
+            val settings = root["settings"] as? JsonObject
+            val tvShows = root["tv_shows"] as? JsonObject
+            val anime = root["anime"] as? JsonObject
+            val movies = root["movies"] as? JsonObject
+            val customLists = (root["custom_lists"] as? JsonObject)?.get("lists") as? JsonObject
+            SimklActivitiesSnapshot(
+                all = str(root, "all"),
+                settingsAll = str(settings, "all"),
+                tvShowsAll = str(tvShows, "all"),
+                tvShowsRemoved = str(tvShows, "removed_from_list"),
+                animeAll = str(anime, "all"),
+                animeRemoved = str(anime, "removed_from_list"),
+                moviesAll = str(movies, "all"),
+                moviesRemoved = str(movies, "removed_from_list"),
+                customListsAll = str(customLists, "all"),
+                customListsRegular = str(customLists, "regular"),
+                customListsFavorites = str(customLists, "favorites"),
+            )
+        }.getOrDefault(SimklActivitiesSnapshot())
+    }
+
+    /**
+     * Lightweight deletion-reconciliation ID list (`GET /sync/all-items/?extended=simkl_ids_only`).
+     * Only called when `/sync/activities` reports a `removed_from_list` timestamp change.
+     */
+    suspend fun fetchAllSimklIds(
+        clientId: String,
+        accessToken: String,
+    ): Set<Long>? = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext null
+        val url = "$API_BASE/sync/all-items/?extended=simkl_ids_only&client_id=${urlEncode(clientId)}"
+        val resp = executeHttp("GET", url, null, null, clientId, accessToken)
+        if (resp.ioError || resp.code !in 200..299 || resp.body.isBlank()) return@withContext null
+        parseSimklIdsOnlyJson(resp.body)
+    }
+
+    internal fun parseSimklIdsOnlyJson(body: String): Set<Long> {
+        if (body.isBlank()) return emptySet()
+        return runCatching {
+            val root = json.parseToJsonElement(body).jsonObject
+            val out = LinkedHashSet<Long>()
+            for (key in listOf("movies", "shows", "anime")) {
+                val arr = root[key] as? JsonArray ?: continue
+                for (el in arr) {
+                    val obj = el as? JsonObject ?: continue
+                    val node = (obj["movie"] as? JsonObject) ?: (obj["show"] as? JsonObject) ?: obj
+                    val ids = node["ids"] as? JsonObject ?: continue
+                    val sid = ids["simkl"]?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+                        ?: ids["simkl_id"]?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+                        ?: 0L
+                    if (sid > 0L) out.add(sid)
+                }
+            }
+            out
+        }.getOrDefault(emptySet())
+    }
+
+    internal fun mergeUnifiedDelta(
+        prevWatchingShows: List<SimklWatchingShow>,
+        prevPlanToWatch: SimklPlanToWatch,
+        prevLibrary: SimklLibraryBundle,
+        prevShowHistories: List<ShowWatchedHistory>,
+        delta: SimklUnifiedSyncResult,
+    ): SimklUnifiedSyncResult {
+        val touched = delta.touchedCanonicalKeys
+        val touchedSimklIds = LinkedHashSet<Long>()
+        fun collectItemId(item: MediaItem) {
+            item.simklId?.takeIf { it > 0L }?.let { touchedSimklIds.add(it) }
+            item.id.removePrefix("simkl_").toLongOrNull()?.takeIf { it > 0L }?.let { touchedSimklIds.add(it) }
+        }
+        delta.watchingShows.forEach { if (it.simklId > 0L) touchedSimklIds.add(it.simklId) }
+        delta.library.watched.forEach(::collectItemId)
+        delta.library.watchlist.forEach(::collectItemId)
+        delta.library.watching.forEach(::collectItemId)
+        delta.library.collection.forEach(::collectItemId)
+        delta.library.trackedUpcomingCandidates.forEach { collectItemId(it.item) }
+        for (key in touched) {
+            val idx = key.indexOf(":simkl_")
+            if (idx >= 0) {
+                key.substring(idx + 7).toLongOrNull()?.takeIf { it > 0L }?.let { touchedSimklIds.add(it) }
+            }
+        }
+
+        fun isTouchedItem(item: MediaItem): Boolean =
+            "${item.type}:${item.canonicalKey()}" in touched ||
+                (item.simklId != null && item.simklId > 0L && item.simklId in touchedSimklIds)
+
+        fun isTouchedWatching(s: SimklWatchingShow): Boolean =
+            (s.simklId > 0L && s.simklId in touchedSimklIds) ||
+                (s.imdbId != null && "${MediaType.SERIES}:${s.imdbId}" in touched)
+
+        val mergedWatched = (prevLibrary.watched.filterNot(::isTouchedItem) + delta.library.watched)
+            .sortedWith(
+                compareBy<MediaItem> { if (it.lastWatchedAt.isNullOrBlank()) 1 else 0 }
+                    .thenByDescending { it.lastWatchedAt.orEmpty() }
+                    .thenBy { it.title.lowercase() },
+            )
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+
+        val mergedWatchlist = (prevLibrary.watchlist.filterNot(::isTouchedItem) + delta.library.watchlist)
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+            .sortedWith(
+                compareBy<MediaItem> { if (it.addedToListAt.isNullOrBlank()) 1 else 0 }
+                    .thenByDescending { it.addedToListAt.orEmpty() }
+                    .thenBy { it.title.lowercase() },
+            )
+
+        val mergedWatching = (prevLibrary.watching.filterNot(::isTouchedItem) + delta.library.watching)
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+
+        val mergedCollection = (prevLibrary.collection.filterNot(::isTouchedItem) + delta.library.collection)
+            .distinctBy { "${it.type}:${it.canonicalKey()}" }
+
+        val mergedWatchingShows = (prevWatchingShows.filterNot(::isTouchedWatching) + delta.watchingShows)
+            .distinctBy { it.simklId }
+            .sortedByDescending { it.lastWatchedAt }
+
+        val mergedPlanToWatch = SimklPlanToWatch(
+            movies = (prevPlanToWatch.movies.filterNot(::isTouchedItem) + delta.planToWatch.movies)
+                .distinctBy { it.canonicalKey() },
+            shows = (prevPlanToWatch.shows.filterNot(::isTouchedItem) + delta.planToWatch.shows)
+                .distinctBy { it.canonicalKey() },
+        )
+
+        val mergedTrackedCandidates = (prevLibrary.trackedUpcomingCandidates.filterNot { isTouchedItem(it.item) } + delta.library.trackedUpcomingCandidates)
+            .distinctBy { "${it.item.type}:${it.item.canonicalKey()}" }
+
+        val mergedShowHistories = WatchedIndex.mergeShowHistories(prevShowHistories, delta.showWatchedHistories)
+        val mergedLibrary = SimklLibraryBundle(
+            watched = mergedWatched,
+            watchlist = mergedWatchlist,
+            watching = mergedWatching,
+            upcoming = prevLibrary.upcoming,
+            favoriteMovies = prevLibrary.favoriteMovies,
+            favoriteShows = prevLibrary.favoriteShows,
+            collection = mergedCollection,
+            customLists = prevLibrary.customLists,
+            episodesCount = maxOf(prevLibrary.episodesCount, mergedShowHistories.sumOf { it.watchedEpisodes.size }),
+            trackedUpcomingCandidates = mergedTrackedCandidates,
+        )
+        val mergedCompletedIndex = buildDefensiveWatchedIndex(
+            base = delta.completedIndex,
+            library = mergedLibrary,
+            watchingShows = mergedWatchingShows,
+            showHistories = mergedShowHistories,
+        )
+        return SimklUnifiedSyncResult(
+            success = true,
+            httpStatus = 200,
+            watchingShows = mergedWatchingShows,
+            planToWatch = mergedPlanToWatch,
+            completedIndex = mergedCompletedIndex,
+            library = mergedLibrary,
+            showWatchedHistories = mergedShowHistories,
+            touchedCanonicalKeys = touched,
+        )
+    }
+
+    internal fun pruneDeletedSimklIds(
+        result: SimklUnifiedSyncResult,
+        validSimklIds: Set<Long>,
+    ): SimklUnifiedSyncResult {
+        fun extractSimklId(item: MediaItem): Long? =
+            item.simklId?.takeIf { it > 0L }
+                ?: item.id.removePrefix("simkl_").toLongOrNull()?.takeIf { it > 0L }
+
+        fun keepItem(item: MediaItem): Boolean =
+            extractSimklId(item)?.let { it in validSimklIds } ?: true
+
+        val prunedShows = result.watchingShows.filter { it.simklId <= 0L || it.simklId in validSimklIds }
+        val prunedPtw = SimklPlanToWatch(
+            movies = result.planToWatch.movies.filter(::keepItem),
+            shows = result.planToWatch.shows.filter(::keepItem),
+        )
+        val prunedLib = result.library.copy(
+            watched = result.library.watched.filter(::keepItem),
+            watchlist = result.library.watchlist.filter(::keepItem),
+            watching = result.library.watching.filter(::keepItem),
+            collection = result.library.collection.filter(::keepItem),
+            trackedUpcomingCandidates = result.library.trackedUpcomingCandidates.filter { keepItem(it.item) },
+        )
+        val prunedHistories = result.showWatchedHistories.filter {
+            it.simklId == null || it.simklId <= 0L || it.simklId in validSimklIds
+        }
+        val prunedCompleted = buildDefensiveWatchedIndex(
+            base = WatchedIndex.EMPTY,
+            library = prunedLib,
+            watchingShows = prunedShows,
+            showHistories = prunedHistories,
+        )
+        return result.copy(
+            watchingShows = prunedShows,
+            planToWatch = prunedPtw,
+            library = prunedLib,
+            showWatchedHistories = prunedHistories,
+            completedIndex = prunedCompleted,
+        )
+    }
+
+    /**
      * Unified single-request baseline sync (`GET /sync/all-items/?extended=full&episode_watched_at=yes&allow_rewatch=yes`)
      * that fetches movies, shows, and anime across ALL statuses in ONE HTTP call instead of 10 redundant calls,
      * dramatically reducing Simkl API quota usage while explicitly surfacing HTTP 401 (expired token) and
@@ -2247,12 +2584,14 @@ class SimklClient(
             )
         }
         if (resp.code == 429) {
+            val isDaily = isDailyQuotaLimit(resp.code, resp.body)
             return@withContext SimklUnifiedSyncResult(
                 success = false,
                 httpStatus = 429,
                 rateLimited = true,
-                retryAfterSec = resp.retryAfterSec.coerceAtLeast(60L),
-                errorMessage = "Simkl API rate limit reached",
+                isDailyQuotaExceeded = isDaily,
+                retryAfterSec = resp.retryAfterSec.coerceAtLeast(if (isDaily) 900L else 60L),
+                errorMessage = if (isDaily) "Simkl daily API limit reached" else "Simkl API rate limit reached",
             )
         }
         if (resp.code !in 200..299) {
@@ -2457,6 +2796,14 @@ class SimklClient(
                 .distinctBy { "${it.item.type}:${it.item.canonicalKey()}" }
                 .map { it.tracked }
 
+            val touchedKeys = buildSet {
+                allEntries.forEach { add("${it.item.type}:${it.item.canonicalKey()}") }
+                watchingShows.forEach {
+                    add("${MediaType.SERIES}:${it.imdbId ?: "simkl_${it.simklId}"}")
+                    if (it.simklId > 0L) add("${MediaType.SERIES}:simkl_${it.simklId}")
+                }
+            }
+
             SimklUnifiedSyncResult(
                 success = true,
                 httpStatus = 200,
@@ -2472,6 +2819,7 @@ class SimklClient(
                     trackedUpcomingCandidates = trackedCandidates,
                 ),
                 showWatchedHistories = showWatchedHistories,
+                touchedCanonicalKeys = touchedKeys,
             )
         } catch (t: Throwable) {
             SimklUnifiedSyncResult(
@@ -2895,6 +3243,7 @@ class SimklClient(
         clientId: String,
         accessToken: String,
         knownUserId: Long? = null,
+        existingLists: List<SimklCustomList> = emptyList(),
     ): List<SimklCustomList> = withContext(Dispatchers.Default) {
         if (clientId.isBlank() || accessToken.isBlank()) return@withContext emptyList()
         val userId = knownUserId ?: fetchUserId(clientId, accessToken) ?: return@withContext emptyList()
@@ -2952,39 +3301,47 @@ class SimklClient(
         }
         val descriptors = descriptorMap.values.toList()
         if (descriptors.isEmpty()) return@withContext emptyList()
-        val sem = Semaphore(4)
-        coroutineScope {
-            descriptors.map { desc ->
-                async {
-                    sem.withPermit {
-                        val res = fetchCustomListById(
-                            listId = desc.id,
-                            sourceUrl = desc.sourceUrl,
-                            clientId = clientId,
-                            accessToken = accessToken,
-                            fallbackName = desc.name,
-                            isOwnedByUser = desc.isOwnedByUser,
-                            isManuallyAdded = false,
-                        )
-                        val loaded = res.list
-                        if (loaded != null && loaded.items.isNotEmpty()) {
-                            loaded.copy(
-                                description = loaded.description.ifBlank { desc.description },
-                                coverUrl = loaded.coverUrl ?: desc.coverUrl,
-                                previewPosters = loaded.previewPosters.ifEmpty { desc.previewPosters },
-                                itemsCount = maxOf(loaded.itemsCount, desc.itemsCount, loaded.items.size),
-                                mediaTypeHint = loaded.mediaTypeHint.ifBlank { desc.mediaTypeHint },
-                                authorName = loaded.authorName.ifBlank { desc.authorName },
-                                updatedAt = loaded.updatedAt.ifBlank { desc.updatedAt },
-                                isOwnedByUser = desc.isOwnedByUser,
-                            )
-                        } else {
-                            // Keep full descriptor metadata even when /lists/{id} requires PRO/VIP
-                            desc
-                        }
-                    }
+        val existingById = existingLists.associateBy { it.id }
+        descriptors.map { desc ->
+            val existing = existingById[desc.id]
+            if (existing != null &&
+                desc.updatedAt.isNotBlank() &&
+                existing.updatedAt == desc.updatedAt &&
+                existing.items.isNotEmpty()
+            ) {
+                existing.copy(
+                    name = desc.name.ifBlank { existing.name },
+                    description = desc.description.ifBlank { existing.description },
+                    coverUrl = desc.coverUrl ?: existing.coverUrl,
+                    isOwnedByUser = desc.isOwnedByUser,
+                )
+            } else {
+                val res = fetchCustomListById(
+                    listId = desc.id,
+                    sourceUrl = desc.sourceUrl,
+                    clientId = clientId,
+                    accessToken = accessToken,
+                    fallbackName = desc.name,
+                    isOwnedByUser = desc.isOwnedByUser,
+                    isManuallyAdded = false,
+                )
+                val loaded = res.list
+                if (loaded != null && loaded.items.isNotEmpty()) {
+                    loaded.copy(
+                        description = loaded.description.ifBlank { desc.description },
+                        coverUrl = loaded.coverUrl ?: desc.coverUrl,
+                        previewPosters = loaded.previewPosters.ifEmpty { desc.previewPosters },
+                        itemsCount = maxOf(loaded.itemsCount, desc.itemsCount, loaded.items.size),
+                        mediaTypeHint = loaded.mediaTypeHint.ifBlank { desc.mediaTypeHint },
+                        authorName = loaded.authorName.ifBlank { desc.authorName },
+                        updatedAt = loaded.updatedAt.ifBlank { desc.updatedAt },
+                        isOwnedByUser = desc.isOwnedByUser,
+                    )
+                } else {
+                    // Keep full descriptor metadata even when /lists/{id} requires PRO/VIP
+                    desc
                 }
-            }.awaitAll()
+            }
         }
     }
 
@@ -4078,7 +4435,7 @@ class SimklClient(
             ?: seed.id.removePrefix("simkl_").takeIf { it.all(Char::isDigit) }
             ?: return emptyList()
         val segment = if (isShow) "tv" else "movies"
-        val resp = executeHttp("GET", "$API_BASE/$segment/$idParam?extended=full", null, null, clientId, accessToken)
+        val resp = executeHttp("GET", "$API_BASE/$segment/$idParam?extended=full", null, null, clientId, null)
         if (resp.ioError || resp.code !in 200..299) return emptyList()
         return try {
             val root = json.parseToJsonElement(resp.body).jsonObject
@@ -4309,12 +4666,14 @@ class SimklClient(
     ): HttpResp = try {
         val cleanClientId = clientId?.let(::sanitizeClientId).orEmpty()
         val cleanBearer = bearerToken?.let(::sanitizeClientId).orEmpty()
+        val finalUrl = normalizeSimklRequestUrl(url, cleanClientId)
+        val attachBearer = cleanBearer.isNotEmpty() && !isPublicCloudflareCachedSimklUrl(finalUrl)
         val resp = if (method == "POST") {
-            http.post(url) {
+            http.post(finalUrl) {
                 header("User-Agent", USER_AGENT)
                 header("Accept", "application/json")
                 if (cleanClientId.isNotEmpty()) header("simkl-api-key", cleanClientId)
-                if (cleanBearer.isNotEmpty()) header("Authorization", "Bearer $cleanBearer")
+                if (attachBearer) header("Authorization", "Bearer $cleanBearer")
                 contentType(
                     if (contentTypeStr == "application/x-www-form-urlencoded") {
                         ContentType.Application.FormUrlEncoded
@@ -4325,11 +4684,11 @@ class SimklClient(
                 setBody(body ?: "")
             }
         } else {
-            http.get(url) {
+            http.get(finalUrl) {
                 header("User-Agent", USER_AGENT)
                 header("Accept", "application/json")
                 if (cleanClientId.isNotEmpty()) header("simkl-api-key", cleanClientId)
-                if (cleanBearer.isNotEmpty()) header("Authorization", "Bearer $cleanBearer")
+                if (attachBearer) header("Authorization", "Bearer $cleanBearer")
             }
         }
         val retryAfter = resp.headers["Retry-After"]?.trim()?.toLongOrNull() ?: 0L
@@ -4342,8 +4701,38 @@ class SimklClient(
         private const val API_BASE = "https://api.simkl.com"
         const val DEFAULT_PIN_URL = "https://simkl.com/pin"
         const val DEVELOPER_SETTINGS_URL = "https://simkl.com/settings/developer"
-        private const val USER_AGENT = "CouchPlay/0.1.0"
+        private const val USER_AGENT = "Andromeda/1.5"
         private const val SCOPE = "media:read media:write"
+        private val PUBLIC_CACHED_SIMKL_REGEX =
+            Regex("^https://api\\.simkl\\.com/(movies|tv|anime)/", RegexOption.IGNORE_CASE)
+
+        internal fun isPublicCloudflareCachedSimklUrl(url: String): Boolean =
+            url.startsWith("https://data.simkl.in/") ||
+                PUBLIC_CACHED_SIMKL_REGEX.containsMatchIn(url)
+
+        internal fun normalizeSimklRequestUrl(url: String, cleanClientId: String): String {
+            if (!url.startsWith(API_BASE)) return url
+            val params = ArrayList<String>(3)
+            if (cleanClientId.isNotEmpty() && !url.contains("client_id=", ignoreCase = true)) {
+                params.add("client_id=${urlEncode(cleanClientId)}")
+            }
+            if (!url.contains("app-name=", ignoreCase = true)) {
+                params.add("app-name=andromeda")
+                params.add("app-version=1.5")
+            }
+            if (params.isEmpty()) return url
+            val sep = if (url.contains('?')) '&' else '?'
+            return url + sep + params.joinToString("&")
+        }
+
+        internal fun isDailyQuotaLimit(httpCode: Int, body: String): Boolean =
+            httpCode == 429 && (
+                body.contains("user_limit_exceeded", ignoreCase = true) ||
+                    body.contains("app_limit_exceeded", ignoreCase = true)
+                )
+
+        internal fun isWriteLockRateLimit(httpCode: Int, body: String): Boolean =
+            httpCode == 400 && body.contains("RATE_LIMIT", ignoreCase = true)
 
         fun sanitizeClientId(raw: String): String =
             raw.filterNot { it.isWhitespace() || it.isISOControl() || it == '\u200B' || it == '\uFEFF' }

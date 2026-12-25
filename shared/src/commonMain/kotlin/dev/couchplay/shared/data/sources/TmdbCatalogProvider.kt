@@ -37,7 +37,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -2444,6 +2446,101 @@ class TmdbCatalogProvider(
         }
 
         (detail?.item?.runtimeMinutes ?: item.runtimeMinutes)?.takeIf { it > 0 }?.times(60)
+    }
+
+    private val missingPortraitCacheMutex = Mutex()
+    private val missingPortraitCache = HashMap<Int, String>()
+
+    /**
+     * Resolves missing cast/director portraits using TMDB person images and TMDB person search
+     * (zero Simkl API calls). Results (including misses) are cached in memory up to 400 entries.
+     */
+    suspend fun resolveMissingCastPortraits(
+        missingMembers: List<CastMember>,
+        cloudBaseUrl: String,
+    ): Map<Int, String> = withContext(Dispatchers.Default) {
+        if (missingMembers.isEmpty()) return@withContext emptyMap()
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl).ifBlank {
+            CloudAccountClient.DEFAULT_CLOUD_BASE_URL
+        }
+        if (base.isBlank()) return@withContext emptyMap()
+
+        val resolved = LinkedHashMap<Int, String>()
+        val uncached = ArrayList<CastMember>()
+        missingPortraitCacheMutex.withLock {
+            for (member in missingMembers) {
+                if (member.id <= 0 || member.name.isBlank()) continue
+                val cached = missingPortraitCache[member.id]
+                if (cached != null) {
+                    if (cached.isNotBlank()) resolved[member.id] = cached
+                } else {
+                    uncached.add(member)
+                }
+            }
+        }
+        if (uncached.isEmpty()) return@withContext resolved
+
+        val targets = uncached
+            .sortedByDescending { it.isDirectorOrCreator }
+            .distinctBy { it.id }
+            .take(4)
+        val sem = Semaphore(3)
+
+        fun normalizeTmdbProfilePath(raw: String?): String? {
+            val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            val path = if (clean.startsWith("/")) clean else "/$clean"
+            return "https://image.tmdb.org/t/p/w185$path"
+        }
+
+        val fetched = coroutineScope {
+            targets.map { member ->
+                async {
+                    sem.withPermit {
+                        var url: String? = null
+                        val personObj = fetchTmdbJsonObject(
+                            "$base/v1/tmdb/person/${member.id}?append_to_response=images",
+                        )
+                        url = normalizeTmdbProfilePath(personObj?.get("profile_path")?.jsonPrimitive?.contentOrNull)
+                        if (url == null) {
+                            val profiles = (personObj?.get("images") as? JsonObject)
+                                ?.get("profiles") as? JsonArray
+                            val firstPath = profiles
+                                ?.firstOrNull()
+                                ?.let { (it as? JsonObject)?.get("file_path")?.jsonPrimitive?.contentOrNull }
+                            url = normalizeTmdbProfilePath(firstPath)
+                        }
+                        if (url == null) {
+                            val searchObj = fetchTmdbJsonObject(
+                                "$base/v1/tmdb/search/person?query=${urlEncode(member.name.trim())}&page=1",
+                            )
+                            val results = searchObj?.get("results") as? JsonArray
+                            val exactNorm = member.name.trim().lowercase()
+                            val hit = results?.firstOrNull { el ->
+                                val obj = el as? JsonObject ?: return@firstOrNull false
+                                val n = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+                                val p = obj["profile_path"]?.jsonPrimitive?.contentOrNull
+                                n == exactNorm && !p.isNullOrBlank()
+                            } as? JsonObject
+                            url = normalizeTmdbProfilePath(hit?.get("profile_path")?.jsonPrimitive?.contentOrNull)
+                        }
+                        member.id to url.orEmpty()
+                    }
+                }
+            }.awaitAll()
+        }
+
+        missingPortraitCacheMutex.withLock {
+            if (missingPortraitCache.size > 400) {
+                missingPortraitCache.clear()
+            }
+            for ((id, url) in fetched) {
+                missingPortraitCache[id] = url
+                if (url.isNotBlank()) {
+                    resolved[id] = url
+                }
+            }
+        }
+        resolved
     }
 
     /**
