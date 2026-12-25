@@ -103,59 +103,58 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.4.1",
-  "versionCode": 24,
-  "pub_date": "2026-12-23T01:28:08Z",
-  "silent": true,
-  "notes": "[feature] Watch Twitch, Kick and YouTube live with chat on Android TV and Chromecast.\n[feature] Sign in with a phone using a QR code and see when channels you follow go live.\n[feature] Pick a broadcast when a channel has several streams live at once.\n[option] Choose video and chat sources for each channel, hide channels or separate grouped streams.\n[performance] LIVE loads faster, refreshes more reliably and uses less memory on Chromecast.\n[ui] Enjoy a matching black LIVE layout on Mac, Windows and TV, with smoother chat.\n[ui] Home now shows full backdrops, rotates high-quality artwork and displays larger titles and complete descriptions.\n[ui] Click the carousel progress lines to skip ahead without a background behind them.\n[fix] Fixed blank screens when opening LIVE streams on Windows.\n[fix] Fixed duplicate YouTube channels and synced hidden channels across devices.\n[fix] Improved Kick sign-in on TV and automatic video quality selection.\n[fix] Smoothed the fade below the top menu on Android TV and Chromecast.",
+  "version": "1.4.2",
+  "versionCode": 25,
+  "pub_date": "2026-12-25T08:14:30Z",
+  "notes": "[feature] Unified cinema player across macOS, Windows, and Android TV with floating scrub timestamp preview, automatic forced subtitles, and reliable Android TV trailers.\n[feature] Interactive custom accent color wheel with named saved swatches and automatic contrast-safe labels across every screen.\n[feature] Built-in IP privacy relay (\"Hide my IP\") with automatic direct fallback and admin usage monitoring.\n[feature] Simkl custom lists in Library with auto-sync, list creation, add/remove from any title, and automatic backfill of previously watched movies and shows.\n[feature] Auto-rotating HD movie preview backdrops on Details pages with Simkl fallback portraits for missing cast and director photos.\n[feature] Native Kick and Twitch playback on Android TV and Chromecast with smooth quality switching and LIVE first-frame thumbnail previews.\n[option] Added a setting to hide movies and TV shows released before 1995 everywhere except Search.\n[option] Replaced Settings > Connections with Settings > Library for Simkl account and custom list management.\n[ui] Redesigned tags and status badges across the app with deeper matte colors and matching icons, plus a cleaner inline language label beside ratings.\n[ui] New post-update visual What's New carousel with opt-in toggles for new features, plus a streamlined update prompt and fullscreen Windows startup with top hover controls.\n[performance] Faster Home and Details loading with Full HD Chromecast artwork previews, smoother Kick playback on macOS, and fresher, more relevant Home recommendations.\n[fix] Fixed Discover studio and network filters (including Marvel Studios and Paramount+), Library Watched sorting, Watchlist notifications, Rewatch tracking, and the clipped Android TV top navigation focus halo.",
   "changes": [
     {
       "category": "feature",
-      "en": "Watch Twitch, Kick and YouTube live with chat on Android TV and Chromecast."
+      "en": "Unified cinema player across macOS, Windows, and Android TV with floating scrub timestamp preview, automatic forced subtitles, and reliable Android TV trailers."
     },
     {
       "category": "feature",
-      "en": "Sign in with a phone using a QR code and see when channels you follow go live."
+      "en": "Interactive custom accent color wheel with named saved swatches and automatic contrast-safe labels across every screen."
     },
     {
       "category": "feature",
-      "en": "Pick a broadcast when a channel has several streams live at once."
+      "en": "Built-in IP privacy relay (\"Hide my IP\") with automatic direct fallback and admin usage monitoring."
+    },
+    {
+      "category": "feature",
+      "en": "Simkl custom lists in Library with auto-sync, list creation, add/remove from any title, and automatic backfill of previously watched movies and shows."
+    },
+    {
+      "category": "feature",
+      "en": "Auto-rotating HD movie preview backdrops on Details pages with Simkl fallback portraits for missing cast and director photos."
+    },
+    {
+      "category": "feature",
+      "en": "Native Kick and Twitch playback on Android TV and Chromecast with smooth quality switching and LIVE first-frame thumbnail previews."
     },
     {
       "category": "option",
-      "en": "Choose video and chat sources for each channel, hide channels or separate grouped streams."
+      "en": "Added a setting to hide movies and TV shows released before 1995 everywhere except Search."
+    },
+    {
+      "category": "option",
+      "en": "Replaced Settings > Connections with Settings > Library for Simkl account and custom list management."
+    },
+    {
+      "category": "ui",
+      "en": "Redesigned tags and status badges across the app with deeper matte colors and matching icons, plus a cleaner inline language label beside ratings."
+    },
+    {
+      "category": "ui",
+      "en": "New post-update visual What's New carousel with opt-in toggles for new features, plus a streamlined update prompt and fullscreen Windows startup with top hover controls."
     },
     {
       "category": "performance",
-      "en": "LIVE loads faster, refreshes more reliably and uses less memory on Chromecast."
-    },
-    {
-      "category": "ui",
-      "en": "Enjoy a matching black LIVE layout on Mac, Windows and TV, with smoother chat."
-    },
-    {
-      "category": "ui",
-      "en": "Home now shows full backdrops, rotates high-quality artwork and displays larger titles and complete descriptions."
-    },
-    {
-      "category": "ui",
-      "en": "Click the carousel progress lines to skip ahead without a background behind them."
+      "en": "Faster Home and Details loading with Full HD Chromecast artwork previews, smoother Kick playback on macOS, and fresher, more relevant Home recommendations."
     },
     {
       "category": "fix",
-      "en": "Fixed blank screens when opening LIVE streams on Windows."
-    },
-    {
-      "category": "fix",
-      "en": "Fixed duplicate YouTube channels and synced hidden channels across devices."
-    },
-    {
-      "category": "fix",
-      "en": "Improved Kick sign-in on TV and automatic video quality selection."
-    },
-    {
-      "category": "fix",
-      "en": "Smoothed the fade below the top menu on Android TV and Chromecast."
+      "en": "Fixed Discover studio and network filters (including Marvel Studios and Paramount+), Library Watched sorting, Watchlist notifications, Rewatch tracking, and the clipped Android TV top navigation focus halo."
     }
   ],
   "slides": [
