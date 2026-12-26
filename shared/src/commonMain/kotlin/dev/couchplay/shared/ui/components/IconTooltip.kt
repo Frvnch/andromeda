@@ -14,11 +14,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -44,38 +42,31 @@ enum class IconTooltipPlacement {
 }
 
 /**
- * Lightweight container kept for call-site compatibility.
- * Each icon button now renders its own MUI-style centered tooltip directly over itself.
+ * MUI-style `<Tooltip title="...">` wrapper for individual icon-only buttons across
+ * macOS, Windows, and Android TV.
+ *
+ * Wraps a single button in its own [Box] so the floating [Popup] anchors strictly to
+ * that individual button's exact bounds and never affects sibling button layout.
+ * Shows ONLY on mouse hover on Desktop, and on D-pad focus on Android TV.
  */
 @Composable
-fun IconTooltipHost(
+fun AndromedaTooltip(
+    label: String,
     modifier: Modifier = Modifier,
     placement: IconTooltipPlacement = IconTooltipPlacement.ABOVE,
+    enabled: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    Box(modifier = modifier, content = content)
-}
-
-/**
- * MUI-style `<Tooltip title="...">` for icon-only buttons across macOS, Windows, and Android TV.
- * - Always centered directly over (or under) the individual button.
- * - Shows ONLY while hovering on Desktop (macOS & Windows), and on D-pad focus on Android TV.
- * - Uses a compact dark rounded pill with a crisp 150ms fade + subtle scale transition.
- */
-fun Modifier.andromedaIconTooltip(
-    label: String,
-    placement: IconTooltipPlacement = IconTooltipPlacement.ABOVE,
-    enabled: Boolean = true,
-): Modifier = composed {
-    if (!enabled || label.isBlank()) return@composed this
+    if (!enabled || label.isBlank()) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center, content = content)
+        return
+    }
 
     val isTv = LocalIsTvDevice.current
     val reduceAnimations = LocalReduceAnimations.current
-    val currentLabel by rememberUpdatedState(label)
 
     var isHovered by remember { mutableStateOf(false) }
     var isFocused by remember { mutableStateOf(false) }
-
     val active = if (isTv) isFocused else isHovered
 
     val density = LocalDensity.current
@@ -88,55 +79,19 @@ fun Modifier.andromedaIconTooltip(
             durationMillis = if (active) durationMs else (durationMs * 2) / 3,
             easing = FastOutSlowInEasing,
         ),
-        label = "muiIconTooltipAlpha",
+        label = "muiTooltipAlpha",
     )
     val scale by animateFloatAsState(
         targetValue = if (active) 1f else 0.92f,
         animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
-        label = "muiIconTooltipScale",
+        label = "muiTooltipScale",
     )
 
-    if (alpha > 0.01f) {
-        val positionProvider = remember(placement, gapPx) {
-            object : PopupPositionProvider {
-                override fun calculatePosition(
-                    anchorBounds: IntRect,
-                    windowSize: IntSize,
-                    layoutDirection: LayoutDirection,
-                    popupContentSize: IntSize,
-                ): IntOffset {
-                    val x = (anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2)
-                        .coerceIn(4, (windowSize.width - popupContentSize.width - 4).coerceAtLeast(4))
-                    val y = when (placement) {
-                        IconTooltipPlacement.ABOVE -> anchorBounds.top - popupContentSize.height - gapPx
-                        IconTooltipPlacement.BELOW -> anchorBounds.bottom + gapPx
-                    }.coerceIn(4, (windowSize.height - popupContentSize.height - 4).coerceAtLeast(4))
-                    return IntOffset(x, y)
-                }
-            }
-        }
-        Popup(
-            popupPositionProvider = positionProvider,
-            properties = PopupProperties(focusable = false),
-        ) {
-            AndromedaIconTooltipPill(
-                label = currentLabel,
-                isTv = isTv,
-                modifier = Modifier.graphicsLayer {
-                    this.alpha = alpha
-                    this.scaleX = scale
-                    this.scaleY = scale
-                },
-            )
-        }
-    }
-
-    this
-        .then(
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier.then(
             if (isTv) {
-                Modifier.onFocusChanged { state ->
-                    isFocused = state.isFocused
-                }
+                Modifier.onFocusChanged { state -> isFocused = state.hasFocus }
             } else {
                 Modifier.pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -150,7 +105,45 @@ fun Modifier.andromedaIconTooltip(
                     }
                 }
             },
-        )
+        ),
+    ) {
+        content()
+
+        if (alpha > 0.01f) {
+            val positionProvider = remember(placement, gapPx) {
+                object : PopupPositionProvider {
+                    override fun calculatePosition(
+                        anchorBounds: IntRect,
+                        windowSize: IntSize,
+                        layoutDirection: LayoutDirection,
+                        popupContentSize: IntSize,
+                    ): IntOffset {
+                        val x = (anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2)
+                            .coerceIn(4, (windowSize.width - popupContentSize.width - 4).coerceAtLeast(4))
+                        val y = when (placement) {
+                            IconTooltipPlacement.ABOVE -> anchorBounds.top - popupContentSize.height - gapPx
+                            IconTooltipPlacement.BELOW -> anchorBounds.bottom + gapPx
+                        }.coerceIn(4, (windowSize.height - popupContentSize.height - 4).coerceAtLeast(4))
+                        return IntOffset(x, y)
+                    }
+                }
+            }
+            Popup(
+                popupPositionProvider = positionProvider,
+                properties = PopupProperties(focusable = false),
+            ) {
+                AndromedaIconTooltipPill(
+                    label = label,
+                    isTv = isTv,
+                    modifier = Modifier.graphicsLayer {
+                        this.alpha = alpha
+                        this.scaleX = scale
+                        this.scaleY = scale
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable

@@ -615,23 +615,26 @@ private fun HeaderUtilityIcon(
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAndromedaAccent.current
-    FocusableSurface(
-        onClick = onClick,
-        modifier = modifier
-            .size(40.dp)
-            .andromedaIconTooltip(contentDescription, placement = IconTooltipPlacement.BELOW),
-        shape = CircleShape,
-        containerColor = if (active) accent.primary else Color.Transparent,
-        focusedContainerColor = accent.primary,
-        scaleOnFocus = 1.07f,
-        contentAlignment = Alignment.Center,
-    ) { highlighted ->
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (active || highlighted) accent.onPrimary else Color(0xE8E8E8ED),
-            modifier = Modifier.size(23.dp),
-        )
+    AndromedaTooltip(
+        label = contentDescription,
+        placement = IconTooltipPlacement.BELOW,
+    ) {
+        FocusableSurface(
+            onClick = onClick,
+            modifier = modifier.size(40.dp),
+            shape = CircleShape,
+            containerColor = if (active) accent.primary else Color.Transparent,
+            focusedContainerColor = accent.primary,
+            scaleOnFocus = 1.07f,
+            contentAlignment = Alignment.Center,
+        ) { highlighted ->
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active || highlighted) accent.onPrimary else Color(0xE8E8E8ED),
+                modifier = Modifier.size(23.dp),
+            )
+        }
     }
 }
 

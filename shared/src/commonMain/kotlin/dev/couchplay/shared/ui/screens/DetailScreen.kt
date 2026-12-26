@@ -119,9 +119,8 @@ import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.platform.localDateIsoToday
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.components.AndromedaIcons
+import dev.couchplay.shared.ui.components.AndromedaTooltip
 import dev.couchplay.shared.ui.components.FocusableSurface
-import dev.couchplay.shared.ui.components.IconTooltipHost
-import dev.couchplay.shared.ui.components.andromedaIconTooltip
 import dev.couchplay.shared.ui.components.LocalAppWindowActive
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
@@ -467,7 +466,6 @@ fun DetailScreen(
                         }
 
                         Spacer(Modifier.height(18.dp))
-                        IconTooltipHost {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -505,29 +503,29 @@ fun DetailScreen(
                                     onClick = { onPlayTrailer(primaryTrailer.youtubeId, "${item.title} — ${primaryTrailer.title}") },
                                     modifier = Modifier.focusRequester(primaryFocus),
                                 )
-                                FocusableSurface(
-                                    onClick = {
-                                        pendingStreamSeason = playS
-                                        pendingStreamEpisode = playE
-                                        pendingStreamEpTitle = playEpTitle
-                                        onFetchStreams(playS, playE)
-                                        showStreamPicker = true
-                                    },
-                                    modifier = Modifier
-                                        .size(width = iconCircleW, height = iconCircleH)
-                                        .andromedaIconTooltip(strings.checkServersBtn),
-                                    shape = RoundedCornerShape(999.dp),
-                                    containerColor = Color(0xCC18181D),
-                                    focusedContainerColor = accent.primary,
-                                    scaleOnFocus = 1.06f,
-                                    contentAlignment = Alignment.Center,
-                                ) { focused ->
-                                    Icon(
-                                        imageVector = TablerIcons.Outlined.TablerServer,
-                                        contentDescription = strings.checkServersBtn,
-                                        tint = if (focused) accent.onPrimary else Color.White,
-                                        modifier = Modifier.size(19.dp),
-                                    )
+                                AndromedaTooltip(label = strings.checkServersBtn) {
+                                    FocusableSurface(
+                                        onClick = {
+                                            pendingStreamSeason = playS
+                                            pendingStreamEpisode = playE
+                                            pendingStreamEpTitle = playEpTitle
+                                            onFetchStreams(playS, playE)
+                                            showStreamPicker = true
+                                        },
+                                        modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                        shape = RoundedCornerShape(999.dp),
+                                        containerColor = Color(0xCC18181D),
+                                        focusedContainerColor = accent.primary,
+                                        scaleOnFocus = 1.06f,
+                                        contentAlignment = Alignment.Center,
+                                    ) { focused ->
+                                        Icon(
+                                            imageVector = TablerIcons.Outlined.TablerServer,
+                                            contentDescription = strings.checkServersBtn,
+                                            tint = if (focused) accent.onPrimary else Color.White,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
                                 }
                             } else {
                                 when {
@@ -617,64 +615,15 @@ fun DetailScreen(
                                     )
                                 }
                                 if (canHostWatchParty && !item.isUnreleased && !isSeriesTargetUnreleased && !torBoxUnavailable) {
-                                    FocusableSurface(
-                                        onClick = {
-                                            watchPartySeason = playS
-                                            watchPartyEpisode = playE
-                                            watchPartyEpTitle = playEpTitle
-                                            showWatchPartyModal = true
-                                        },
-                                        modifier = Modifier
-                                            .size(width = iconCircleW, height = iconCircleH)
-                                            .andromedaIconTooltip(strings.wpWatchTogetherBtn),
-                                        shape = RoundedCornerShape(999.dp),
-                                        containerColor = Color(0xCC18181D),
-                                        focusedContainerColor = accent.primary,
-                                        scaleOnFocus = 1.06f,
-                                        contentAlignment = Alignment.Center,
-                                    ) { focused ->
-                                        Icon(
-                                            imageVector = TablerIcons.Outlined.TablerUsers,
-                                            contentDescription = strings.wpWatchTogetherBtn,
-                                            tint = if (focused) accent.onPrimary else Color.White,
-                                            modifier = Modifier.size(19.dp),
-                                        )
-                                    }
-                                }
-                                // TV Shows ONLY: dedicated Series Graph Episode Ratings heatmap icon button
-                                if (item.type == MediaType.SERIES) {
-                                    FocusableSurface(
-                                        onClick = onOpenEpisodeRatings,
-                                        modifier = Modifier
-                                            .size(width = iconCircleW, height = iconCircleH)
-                                            .focusRequester(ratingsBtnFocus)
-                                            .andromedaIconTooltip(strings.episodeRatingsActionBtn),
-                                        shape = RoundedCornerShape(999.dp),
-                                        containerColor = Color(0xCC18181D),
-                                        focusedContainerColor = accent.primary,
-                                        scaleOnFocus = 1.06f,
-                                        contentAlignment = Alignment.Center,
-                                    ) { focused ->
-                                        Icon(
-                                            imageVector = TablerIcons.Outlined.TablerLayoutGrid,
-                                            contentDescription = strings.episodeRatingsActionBtn,
-                                            tint = if (focused) accent.onPrimary else Color.White,
-                                            modifier = Modifier.size(19.dp),
-                                        )
-                                    }
-                                }
-                                // Watched status + Rewatch icon buttons:
-                                if (!item.isUnreleased) {
-                                    val fullyWatched = progressResolution.isFullyWatched
-                                    if (fullyWatched && !progressResolution.isRewatching) {
+                                    AndromedaTooltip(label = strings.wpWatchTogetherBtn) {
                                         FocusableSurface(
                                             onClick = {
-                                                userPickedSeason = false
-                                                onStartRewatch()
+                                                watchPartySeason = playS
+                                                watchPartyEpisode = playE
+                                                watchPartyEpTitle = playEpTitle
+                                                showWatchPartyModal = true
                                             },
-                                            modifier = Modifier
-                                                .size(width = iconCircleW, height = iconCircleH)
-                                                .andromedaIconTooltip(strings.rewatchBtn),
+                                            modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
                                             shape = RoundedCornerShape(999.dp),
                                             containerColor = Color(0xCC18181D),
                                             focusedContainerColor = accent.primary,
@@ -682,11 +631,61 @@ fun DetailScreen(
                                             contentAlignment = Alignment.Center,
                                         ) { focused ->
                                             Icon(
-                                                imageVector = TablerIcons.Outlined.TablerRotate,
-                                                contentDescription = strings.rewatchBtn,
+                                                imageVector = TablerIcons.Outlined.TablerUsers,
+                                                contentDescription = strings.wpWatchTogetherBtn,
                                                 tint = if (focused) accent.onPrimary else Color.White,
                                                 modifier = Modifier.size(19.dp),
                                             )
+                                        }
+                                    }
+                                }
+                                // TV Shows ONLY: dedicated Series Graph Episode Ratings heatmap icon button
+                                if (item.type == MediaType.SERIES) {
+                                    AndromedaTooltip(label = strings.episodeRatingsActionBtn) {
+                                        FocusableSurface(
+                                            onClick = onOpenEpisodeRatings,
+                                            modifier = Modifier
+                                                .size(width = iconCircleW, height = iconCircleH)
+                                                .focusRequester(ratingsBtnFocus),
+                                            shape = RoundedCornerShape(999.dp),
+                                            containerColor = Color(0xCC18181D),
+                                            focusedContainerColor = accent.primary,
+                                            scaleOnFocus = 1.06f,
+                                            contentAlignment = Alignment.Center,
+                                        ) { focused ->
+                                            Icon(
+                                                imageVector = TablerIcons.Outlined.TablerLayoutGrid,
+                                                contentDescription = strings.episodeRatingsActionBtn,
+                                                tint = if (focused) accent.onPrimary else Color.White,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                // Watched status + Rewatch icon buttons:
+                                if (!item.isUnreleased) {
+                                    val fullyWatched = progressResolution.isFullyWatched
+                                    if (fullyWatched && !progressResolution.isRewatching) {
+                                        AndromedaTooltip(label = strings.rewatchBtn) {
+                                            FocusableSurface(
+                                                onClick = {
+                                                    userPickedSeason = false
+                                                    onStartRewatch()
+                                                },
+                                                modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                                shape = RoundedCornerShape(999.dp),
+                                                containerColor = Color(0xCC18181D),
+                                                focusedContainerColor = accent.primary,
+                                                scaleOnFocus = 1.06f,
+                                                contentAlignment = Alignment.Center,
+                                            ) { focused ->
+                                                Icon(
+                                                    imageVector = TablerIcons.Outlined.TablerRotate,
+                                                    contentDescription = strings.rewatchBtn,
+                                                    tint = if (focused) accent.onPrimary else Color.White,
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
                                         }
                                     }
                                     if (isTv) {
@@ -698,158 +697,158 @@ fun DetailScreen(
                                             DetailWatchedStatusPill(isFrench = strings.isFrench)
                                         }
                                     } else {
+                                        AndromedaTooltip(label = if (fullyWatched) strings.badgeWatched else strings.detailMarkWatchedShort) {
+                                            FocusableSurface(
+                                                onClick = {
+                                                    onToggleWatched(!fullyWatched, 0, 0, "")
+                                                },
+                                                modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                                shape = RoundedCornerShape(999.dp),
+                                                containerColor = if (fullyWatched) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
+                                                focusedContainerColor = if (fullyWatched) watchlistGreen else accent.primary,
+                                                scaleOnFocus = 1.06f,
+                                            ) { focused ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .then(
+                                                            if (fullyWatched && !focused) {
+                                                                Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
+                                                            } else {
+                                                                Modifier
+                                                            },
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (fullyWatched) TablerIcons.Filled.TablerCircleCheckFilled else TablerIcons.Outlined.TablerCheck,
+                                                        contentDescription = if (fullyWatched) strings.badgeWatched else strings.detailMarkWatchedShort,
+                                                        tint = when {
+                                                            focused && fullyWatched -> watchlistGreenInk
+                                                            focused -> accent.onPrimary
+                                                            fullyWatched -> watchlistGreen
+                                                            else -> Color.White
+                                                        },
+                                                        modifier = Modifier.size(19.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // Compact Watchlist toggle button right beside action buttons (always crisp green when added)
+                                AndromedaTooltip(label = if (isInWatchlist) strings.detailInWatchlistBtn else strings.detailWatchlistBtn) {
+                                    FocusableSurface(
+                                        onClick = onToggleWatchlist,
+                                        modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                        shape = RoundedCornerShape(999.dp),
+                                        containerColor = if (isInWatchlist) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
+                                        focusedContainerColor = if (isInWatchlist) watchlistGreen else accent.primary,
+                                        scaleOnFocus = 1.06f,
+                                    ) { focused ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .then(
+                                                    if (isInWatchlist && !focused) {
+                                                        Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isInWatchlist) TablerIcons.Filled.TablerBookmarkFilled else TablerIcons.Outlined.TablerBookmark,
+                                                contentDescription = if (isInWatchlist) strings.detailInWatchlistBtn else strings.detailWatchlistBtn,
+                                                tint = when {
+                                                    focused && isInWatchlist -> watchlistGreenInk
+                                                    focused -> accent.onPrimary
+                                                    isInWatchlist -> watchlistGreen
+                                                    else -> Color.White
+                                                },
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                // Compact Add-to-Custom-List button (synced to Simkl)
+                                AndromedaTooltip(label = strings.addToListBtn) {
+                                    FocusableSurface(
+                                        onClick = onOpenAddToList,
+                                        modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                        shape = RoundedCornerShape(999.dp),
+                                        containerColor = if (isInAnyCustomList) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
+                                        focusedContainerColor = if (isInAnyCustomList) watchlistGreen else accent.primary,
+                                        scaleOnFocus = 1.06f,
+                                    ) { focused ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .then(
+                                                    if (isInAnyCustomList && !focused) {
+                                                        Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isInAnyCustomList) TablerIcons.Outlined.TablerListCheck else TablerIcons.Outlined.TablerPlaylistAdd,
+                                                contentDescription = strings.addToListBtn,
+                                                tint = when {
+                                                    focused && isInAnyCustomList -> watchlistGreenInk
+                                                    focused -> accent.onPrimary
+                                                    isInAnyCustomList -> watchlistGreen
+                                                    else -> Color.White
+                                                },
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                // Compact icon-only Servers button on the far right (hidden when target episode is unreleased)
+                                if (!isSeriesTargetUnreleased) {
+                                    AndromedaTooltip(label = strings.serversBtn) {
                                         FocusableSurface(
                                             onClick = {
-                                                onToggleWatched(!fullyWatched, 0, 0, "")
+                                                pendingStreamSeason = playS
+                                                pendingStreamEpisode = playE
+                                                pendingStreamEpTitle = playEpTitle
+                                                onFetchStreams(playS, playE)
+                                                showStreamPicker = true
                                             },
                                             modifier = Modifier
                                                 .size(width = iconCircleW, height = iconCircleH)
-                                                .andromedaIconTooltip(if (fullyWatched) strings.badgeWatched else strings.detailMarkWatchedShort),
+                                                .focusRequester(serversBtnFocus)
+                                                .then(
+                                                    if (torBoxUnavailable && !item.isUnreleased && primaryTrailer == null) {
+                                                        Modifier.focusRequester(primaryFocus)
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
                                             shape = RoundedCornerShape(999.dp),
-                                            containerColor = if (fullyWatched) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
-                                            focusedContainerColor = if (fullyWatched) watchlistGreen else accent.primary,
+                                            containerColor = Color(0xCC18181D),
+                                            focusedContainerColor = accent.primary,
                                             scaleOnFocus = 1.06f,
                                         ) { focused ->
                                             Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .then(
-                                                        if (fullyWatched && !focused) {
-                                                            Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
-                                                        } else {
-                                                            Modifier
-                                                        },
-                                                    ),
+                                                modifier = Modifier.fillMaxSize(),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Icon(
-                                                    imageVector = if (fullyWatched) TablerIcons.Filled.TablerCircleCheckFilled else TablerIcons.Outlined.TablerCheck,
-                                                    contentDescription = if (fullyWatched) strings.badgeWatched else strings.detailMarkWatchedShort,
-                                                    tint = when {
-                                                        focused && fullyWatched -> watchlistGreenInk
-                                                        focused -> accent.onPrimary
-                                                        fullyWatched -> watchlistGreen
-                                                        else -> Color.White
-                                                    },
+                                                    imageVector = TablerIcons.Outlined.TablerServer,
+                                                    contentDescription = strings.serversBtn,
+                                                    tint = if (focused) accent.onPrimary else Color.White,
                                                     modifier = Modifier.size(19.dp),
                                                 )
                                             }
                                         }
                                     }
                                 }
-                                // Compact Watchlist toggle button right beside action buttons (always crisp green when added)
-                                FocusableSurface(
-                                    onClick = onToggleWatchlist,
-                                    modifier = Modifier
-                                        .size(width = iconCircleW, height = iconCircleH)
-                                        .andromedaIconTooltip(if (isInWatchlist) strings.detailInWatchlistBtn else strings.detailWatchlistBtn),
-                                    shape = RoundedCornerShape(999.dp),
-                                    containerColor = if (isInWatchlist) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
-                                    focusedContainerColor = if (isInWatchlist) watchlistGreen else accent.primary,
-                                    scaleOnFocus = 1.06f,
-                                ) { focused ->
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .then(
-                                                if (isInWatchlist && !focused) {
-                                                    Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
-                                                } else {
-                                                    Modifier
-                                                },
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isInWatchlist) TablerIcons.Filled.TablerBookmarkFilled else TablerIcons.Outlined.TablerBookmark,
-                                            contentDescription = if (isInWatchlist) strings.detailInWatchlistBtn else strings.detailWatchlistBtn,
-                                            tint = when {
-                                                focused && isInWatchlist -> watchlistGreenInk
-                                                focused -> accent.onPrimary
-                                                isInWatchlist -> watchlistGreen
-                                                else -> Color.White
-                                            },
-                                            modifier = Modifier.size(19.dp),
-                                        )
-                                    }
-                                }
-                                // Compact Add-to-Custom-List button (synced to Simkl)
-                                FocusableSurface(
-                                    onClick = onOpenAddToList,
-                                    modifier = Modifier
-                                        .size(width = iconCircleW, height = iconCircleH)
-                                        .andromedaIconTooltip(strings.addToListBtn),
-                                    shape = RoundedCornerShape(999.dp),
-                                    containerColor = if (isInAnyCustomList) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
-                                    focusedContainerColor = if (isInAnyCustomList) watchlistGreen else accent.primary,
-                                    scaleOnFocus = 1.06f,
-                                ) { focused ->
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .then(
-                                                if (isInAnyCustomList && !focused) {
-                                                    Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
-                                                } else {
-                                                    Modifier
-                                                },
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isInAnyCustomList) TablerIcons.Outlined.TablerListCheck else TablerIcons.Outlined.TablerPlaylistAdd,
-                                            contentDescription = strings.addToListBtn,
-                                            tint = when {
-                                                focused && isInAnyCustomList -> watchlistGreenInk
-                                                focused -> accent.onPrimary
-                                                isInAnyCustomList -> watchlistGreen
-                                                else -> Color.White
-                                            },
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                }
-                                // Compact icon-only Servers button on the far right (hidden when target episode is unreleased)
-                                if (!isSeriesTargetUnreleased) {
-                                    FocusableSurface(
-                                        onClick = {
-                                            pendingStreamSeason = playS
-                                            pendingStreamEpisode = playE
-                                            pendingStreamEpTitle = playEpTitle
-                                            onFetchStreams(playS, playE)
-                                            showStreamPicker = true
-                                        },
-                                        modifier = Modifier
-                                            .size(width = iconCircleW, height = iconCircleH)
-                                            .focusRequester(serversBtnFocus)
-                                            .andromedaIconTooltip(strings.serversBtn)
-                                            .then(
-                                                if (torBoxUnavailable && !item.isUnreleased && primaryTrailer == null) {
-                                                    Modifier.focusRequester(primaryFocus)
-                                                } else {
-                                                    Modifier
-                                                },
-                                            ),
-                                        shape = RoundedCornerShape(999.dp),
-                                        containerColor = Color(0xCC18181D),
-                                        focusedContainerColor = accent.primary,
-                                        scaleOnFocus = 1.06f,
-                                    ) { focused ->
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = TablerIcons.Outlined.TablerServer,
-                                                contentDescription = strings.serversBtn,
-                                                tint = if (focused) accent.onPrimary else Color.White,
-                                                modifier = Modifier.size(19.dp),
-                                            )
-                                        }
-                                    }
-                                }
                             }
-                        }
                         }
                         if (torBoxUnavailable && !item.isUnreleased && !isSeriesTargetUnreleased) {
                             Spacer(Modifier.height(10.dp))

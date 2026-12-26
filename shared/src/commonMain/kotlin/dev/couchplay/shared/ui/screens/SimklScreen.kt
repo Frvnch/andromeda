@@ -149,9 +149,8 @@ import dev.couchplay.shared.ui.LibraryUiState
 import dev.couchplay.shared.ui.LocalBrowseViewStateStore
 import dev.couchplay.shared.ui.NavTab
 import dev.couchplay.shared.ui.components.AndromedaIcons
+import dev.couchplay.shared.ui.components.AndromedaTooltip
 import dev.couchplay.shared.ui.components.FocusableSurface
-import dev.couchplay.shared.ui.components.IconTooltipHost
-import dev.couchplay.shared.ui.components.andromedaIconTooltip
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
@@ -793,19 +792,17 @@ fun SimklScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Group 1 — Status Pills: Watchlist | Watched | Favorites | Upcoming
-                IconTooltipHost(
-                    modifier = Modifier.align(Alignment.CenterVertically),
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .height(if (isTv) 46.dp else 42.dp)
+                        .then(if (!isTv) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier)
+                        .background(Color(0xFF211E23), RoundedCornerShape(14.dp))
+                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
+                        .padding(horizontal = if (isTv) 6.dp else 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .height(if (isTv) 46.dp else 42.dp)
-                            .then(if (!isTv) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier)
-                            .background(Color(0xFF211E23), RoundedCornerShape(14.dp))
-                            .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
-                            .padding(horizontal = if (isTv) 6.dp else 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
                     LibraryFilterPill(
                         label = strings.filterWatchlist,
                         count = watchlistCombined.size,
@@ -902,26 +899,23 @@ fun SimklScreen(
                             }
                         },
                     )
-                    }
                 }
 
                 // Group 2 — Media Type Pills: Movies | TV Shows | [Anime] | [Documentaries]
                 // Visually greyed out, non-clickable, and skipped by D-pad focus when inside divided tabs (Favorites & Upcoming)
-                IconTooltipHost(
-                    modifier = Modifier.align(Alignment.CenterVertically),
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .height(if (isTv) 46.dp else 42.dp)
+                        .alpha(if (typeRowEnabled) 1f else 0.36f)
+                        .focusProperties { canFocus = typeRowEnabled }
+                        .then(if (!isTv) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier)
+                        .background(Color(0xFF211E23), RoundedCornerShape(14.dp))
+                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
+                        .padding(horizontal = if (isTv) 6.dp else 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .height(if (isTv) 46.dp else 42.dp)
-                            .alpha(if (typeRowEnabled) 1f else 0.36f)
-                            .focusProperties { canFocus = typeRowEnabled }
-                            .then(if (!isTv) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier)
-                            .background(Color(0xFF211E23), RoundedCornerShape(14.dp))
-                            .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(14.dp))
-                            .padding(horizontal = if (isTv) 6.dp else 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
                     LibraryFilterPill(
                         label = strings.discoverMovies,
                         count = null,
@@ -992,7 +986,6 @@ fun SimklScreen(
                                 }
                             },
                         )
-                    }
                     }
                 }
             }
@@ -2100,41 +2093,41 @@ private fun LibraryIconButton(
     val isTv = LocalIsTvDevice.current
     val accent = LocalAndromedaAccent.current
     val size = if (isTv) 42.dp else 36.dp
-    FocusableSurface(
-        onClick = onClick,
-        modifier = modifier
-            .size(size)
-            .andromedaIconTooltip(contentDescription),
-        shape = CircleShape,
-        containerColor = if (primary) accent.primary else Color(0xFF262328),
-        focusedContainerColor = if (primary) accent.primary else Color(0xFF484848),
-        scaleOnFocus = 1.05f,
-        contentAlignment = Alignment.Center,
-    ) { _ ->
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = if (primary) accent.onPrimary else Color.White,
-                modifier = Modifier.size(if (isTv) 19.dp else 17.dp),
-            )
-            if (badgeCount != null && badgeCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(2.dp)
-                        .sizeIn(minWidth = 16.dp, minHeight = 16.dp)
-                        .background(accent.primary, CircleShape)
-                        .padding(horizontal = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = badgeCount.toString(),
-                        color = accent.onPrimary,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
+    AndromedaTooltip(label = contentDescription) {
+        FocusableSurface(
+            onClick = onClick,
+            modifier = modifier.size(size),
+            shape = CircleShape,
+            containerColor = if (primary) accent.primary else Color(0xFF262328),
+            focusedContainerColor = if (primary) accent.primary else Color(0xFF484848),
+            scaleOnFocus = 1.05f,
+            contentAlignment = Alignment.Center,
+        ) { _ ->
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = if (primary) accent.onPrimary else Color.White,
+                    modifier = Modifier.size(if (isTv) 19.dp else 17.dp),
+                )
+                if (badgeCount != null && badgeCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .sizeIn(minWidth = 16.dp, minHeight = 16.dp)
+                            .background(accent.primary, CircleShape)
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = badgeCount.toString(),
+                            color = accent.onPrimary,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -2228,15 +2221,20 @@ private fun LibraryFilterPill(
         return
     }
 
-    FocusableSurface(
-        onClick = onClick,
-        modifier = modifier.andromedaIconTooltip(label, enabled = iconOnly && icon != null),
-        shape = RoundedCornerShape(14.dp),
-        containerColor = if (selected) selectedBg else Color.Transparent,
-        focusedContainerColor = if (selected) selectedBg else Color(0x28FFFFFF),
-        scaleOnFocus = 1.03f,
-        recomposeContentOnFocus = false,
+    AndromedaTooltip(
+        label = label,
+        enabled = iconOnly && icon != null,
     ) {
-        pillContent()
+        FocusableSurface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = RoundedCornerShape(14.dp),
+            containerColor = if (selected) selectedBg else Color.Transparent,
+            focusedContainerColor = if (selected) selectedBg else Color(0x28FFFFFF),
+            scaleOnFocus = 1.03f,
+            recomposeContentOnFocus = false,
+        ) {
+            pillContent()
+        }
     }
 }
