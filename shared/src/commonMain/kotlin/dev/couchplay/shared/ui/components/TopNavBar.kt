@@ -617,7 +617,9 @@ private fun HeaderUtilityIcon(
     val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
-        modifier = modifier.size(40.dp),
+        modifier = modifier
+            .size(40.dp)
+            .andromedaIconTooltip(contentDescription, placement = IconTooltipPlacement.BELOW),
         shape = CircleShape,
         containerColor = if (active) accent.primary else Color.Transparent,
         focusedContainerColor = accent.primary,

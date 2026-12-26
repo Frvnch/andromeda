@@ -120,6 +120,8 @@ import dev.couchplay.shared.platform.localDateIsoToday
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.components.AndromedaIcons
 import dev.couchplay.shared.ui.components.FocusableSurface
+import dev.couchplay.shared.ui.components.IconTooltipHost
+import dev.couchplay.shared.ui.components.andromedaIconTooltip
 import dev.couchplay.shared.ui.components.LocalAppWindowActive
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
@@ -465,6 +467,7 @@ fun DetailScreen(
                         }
 
                         Spacer(Modifier.height(18.dp))
+                        IconTooltipHost {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -510,7 +513,9 @@ fun DetailScreen(
                                         onFetchStreams(playS, playE)
                                         showStreamPicker = true
                                     },
-                                    modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                    modifier = Modifier
+                                        .size(width = iconCircleW, height = iconCircleH)
+                                        .andromedaIconTooltip(strings.checkServersBtn),
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = Color(0xCC18181D),
                                     focusedContainerColor = accent.primary,
@@ -619,7 +624,9 @@ fun DetailScreen(
                                             watchPartyEpTitle = playEpTitle
                                             showWatchPartyModal = true
                                         },
-                                        modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                        modifier = Modifier
+                                            .size(width = iconCircleW, height = iconCircleH)
+                                            .andromedaIconTooltip(strings.wpWatchTogetherBtn),
                                         shape = RoundedCornerShape(999.dp),
                                         containerColor = Color(0xCC18181D),
                                         focusedContainerColor = accent.primary,
@@ -640,7 +647,8 @@ fun DetailScreen(
                                         onClick = onOpenEpisodeRatings,
                                         modifier = Modifier
                                             .size(width = iconCircleW, height = iconCircleH)
-                                            .focusRequester(ratingsBtnFocus),
+                                            .focusRequester(ratingsBtnFocus)
+                                            .andromedaIconTooltip(strings.episodeRatingsActionBtn),
                                         shape = RoundedCornerShape(999.dp),
                                         containerColor = Color(0xCC18181D),
                                         focusedContainerColor = accent.primary,
@@ -664,7 +672,9 @@ fun DetailScreen(
                                                 userPickedSeason = false
                                                 onStartRewatch()
                                             },
-                                            modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                            modifier = Modifier
+                                                .size(width = iconCircleW, height = iconCircleH)
+                                                .andromedaIconTooltip(strings.rewatchBtn),
                                             shape = RoundedCornerShape(999.dp),
                                             containerColor = Color(0xCC18181D),
                                             focusedContainerColor = accent.primary,
@@ -692,7 +702,9 @@ fun DetailScreen(
                                             onClick = {
                                                 onToggleWatched(!fullyWatched, 0, 0, "")
                                             },
-                                            modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                            modifier = Modifier
+                                                .size(width = iconCircleW, height = iconCircleH)
+                                                .andromedaIconTooltip(if (fullyWatched) strings.badgeWatched else strings.detailMarkWatchedShort),
                                             shape = RoundedCornerShape(999.dp),
                                             containerColor = if (fullyWatched) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
                                             focusedContainerColor = if (fullyWatched) watchlistGreen else accent.primary,
@@ -728,7 +740,9 @@ fun DetailScreen(
                                 // Compact Watchlist toggle button right beside action buttons (always crisp green when added)
                                 FocusableSurface(
                                     onClick = onToggleWatchlist,
-                                    modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                    modifier = Modifier
+                                        .size(width = iconCircleW, height = iconCircleH)
+                                        .andromedaIconTooltip(if (isInWatchlist) strings.detailInWatchlistBtn else strings.detailWatchlistBtn),
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = if (isInWatchlist) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
                                     focusedContainerColor = if (isInWatchlist) watchlistGreen else accent.primary,
@@ -762,7 +776,9 @@ fun DetailScreen(
                                 // Compact Add-to-Custom-List button (synced to Simkl)
                                 FocusableSurface(
                                     onClick = onOpenAddToList,
-                                    modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                    modifier = Modifier
+                                        .size(width = iconCircleW, height = iconCircleH)
+                                        .andromedaIconTooltip(strings.addToListBtn),
                                     shape = RoundedCornerShape(999.dp),
                                     containerColor = if (isInAnyCustomList) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
                                     focusedContainerColor = if (isInAnyCustomList) watchlistGreen else accent.primary,
@@ -806,6 +822,7 @@ fun DetailScreen(
                                         modifier = Modifier
                                             .size(width = iconCircleW, height = iconCircleH)
                                             .focusRequester(serversBtnFocus)
+                                            .andromedaIconTooltip(strings.serversBtn)
                                             .then(
                                                 if (torBoxUnavailable && !item.isUnreleased && primaryTrailer == null) {
                                                     Modifier.focusRequester(primaryFocus)
@@ -832,6 +849,7 @@ fun DetailScreen(
                                     }
                                 }
                             }
+                        }
                         }
                         if (torBoxUnavailable && !item.isUnreleased && !isSeriesTargetUnreleased) {
                             Spacer(Modifier.height(10.dp))

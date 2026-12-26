@@ -67,7 +67,7 @@ jobs:
   #    ZERO paid Apple certificates or notarization required!
   # ---------------------------------------------------------------------------
   build-macos:
-    if: inputs.finish_mac == true
+    if: ${{ inputs.finish_mac == true || !inputs.source_run }}
     name: Build macOS (Free Ed25519 Updater Signing)
     runs-on: macos-15
     steps:
@@ -390,10 +390,11 @@ jobs:
       always() && !cancelled() && needs.verify-cloud-api.result == 'success' &&
       ((inputs.finish_mac && needs.build-macos.result == 'success') ||
        (!inputs.finish_mac && (inputs.source_run != '' ||
-         (needs.build-windows.result == 'success' && needs.build-android-tv.result == 'success'))))
+         (needs.build-macos.result == 'success' && needs.build-windows.result == 'success' && needs.build-android-tv.result == 'success'))))
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       FINISH_MAC: ${{ inputs.finish_mac || false }}
+      SOURCE_RUN: ${{ inputs.source_run || '' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     name: Publish GitHub Release & latest.json
     runs-on: ubuntu-latest
@@ -446,6 +447,8 @@ jobs:
             test "$(gh release view --json tagName --jq .tagName)" = "$RELEASE_TAG"
             gh release download "$RELEASE_TAG" -D release-assets -p 'Andromeda-Windows*' -p 'Andromeda-TV.apk' -p SHA256SUMS.txt
             (cd release-assets && sha256sum --check SHA256SUMS.txt)
+          fi
+          if [[ "$FINISH_MAC" == true || -z "${SOURCE_RUN:-}" ]]; then
             for f in Andromeda-macOS.zip Andromeda-macOS.zip.sig Andromeda-macOS.zip.sha256.sig Andromeda-macOS.dmg; do
               test -s "release-assets/$f"
             done
@@ -473,7 +476,7 @@ jobs:
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
           LATEST_BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download"
           MAC_ARGS=(--keep-mac-from /tmp/baseline/latest.json)
-          if [[ "$FINISH_MAC" == true ]]; then
+          if [[ -s release-assets/Andromeda-macOS.zip ]]; then
             MAC_ARGS=(--mac-zip release-assets/Andromeda-macOS.zip --mac-sig release-assets/Andromeda-macOS.zip.sig --mac-sha256-sig release-assets/Andromeda-macOS.zip.sha256.sig --mac-dmg release-assets/Andromeda-macOS.dmg)
           fi
           WIN_SHA_ARGS=()
@@ -507,9 +510,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ASSETS=()
-          if [[ "$FINISH_MAC" == true ]]; then
+          if [[ -s release-assets/Andromeda-macOS.zip ]]; then
             ASSETS+=(release-assets/Andromeda-macOS.zip release-assets/Andromeda-macOS.zip.sig release-assets/Andromeda-macOS.zip.sha256.sig release-assets/Andromeda-macOS.dmg)
-          else
+          fi
+          if [[ "$FINISH_MAC" != true ]]; then
             ASSETS+=(release-assets/Andromeda-Windows-Setup.exe release-assets/Andromeda-Windows-Setup.exe.sig release-assets/Andromeda-Windows-Setup.exe.sha256.sig release-assets/Andromeda-TV.apk)
           fi
           ASSETS+=(release-assets/SHA256SUMS.txt release-assets/latest.json)
