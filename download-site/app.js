@@ -1354,8 +1354,11 @@
     if (!versionText) return;
     const m = state.manifest;
     if (m && m.version) {
-      const buildPart = m.versionCode ? ` · ${dict.buildPrefix} ${m.versionCode}` : "";
-      versionText.textContent = `Andromeda v${m.version}${buildPart}`;
+      const build = m.platforms?.androidTv?.versionCode || m.versionCode;
+      const buildPart = build ? ` · ${dict.buildPrefix} ${build}` : "";
+      const macVersion = m.platforms?.mac?.version;
+      const macPart = macVersion && macVersion !== m.version ? ` · macOS v${macVersion}` : "";
+      versionText.textContent = `Andromeda v${m.version}${buildPart}${macPart}`;
     } else if (state.isFallback) {
       versionText.textContent = dict.latestReleaseFallback;
     }
@@ -1385,7 +1388,9 @@
       if (chip) { chip.textContent = sizeStr; chip.hidden = !sizeStr; }
     };
 
-    setCard("macDownloadBtn", "macSizeChip", macPrimaryUrl, macSize);
+    const macLabel = mac.version && mac.version !== m?.version
+      ? [`v${mac.version}`, macSize].filter(Boolean).join(" · ") : macSize;
+    setCard("macDownloadBtn", "macSizeChip", macPrimaryUrl, macLabel);
     setCard("winDownloadBtn", "winSizeChip", winPrimaryUrl, winSize);
     setCard("tvDownloadBtn", "tvSizeChip", tvPrimaryUrl, tvSize);
 
@@ -1399,7 +1404,7 @@
         smartBtn.href = macPrimaryUrl;
         smartLabel.textContent = dict.smartCtaMac;
         if (smartIcon) smartIcon.innerHTML = ICON_DOWNLOAD;
-        if (smartSize) { smartSize.textContent = macSize ? `· ${macSize}` : ""; smartSize.hidden = !macSize; }
+        if (smartSize) { smartSize.textContent = macLabel ? `· ${macLabel}` : ""; smartSize.hidden = !macLabel; }
       } else if (state.os === "windows") {
         smartBtn.href = winPrimaryUrl;
         smartLabel.textContent = dict.smartCtaWindows;
