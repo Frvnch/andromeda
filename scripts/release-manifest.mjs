@@ -330,8 +330,10 @@ function cmdBuildManifest(flags) {
   }
   const macDmg = flags["mac-dmg"] || "";
   const macSig = flags["mac-sig"] || "";
+  const macSha256Sig = flags["mac-sha256-sig"] || "";
   const winExe = flags["win-exe"] || "";
   const winSig = flags["win-sig"] || "";
+  const winSha256Sig = flags["win-sha256-sig"] || "";
   const androidApk = flags["android-apk"];
   const baseUrl = String(flags["base-url"] || "").replace(/\/+$/, "");
   const latestBaseUrl = String(flags["latest-base-url"] || "").replace(/\/+$/, "")
@@ -355,6 +357,10 @@ function cmdBuildManifest(flags) {
   if (macSig && fs.existsSync(macSig)) {
     macSignature = fs.readFileSync(macSig, "utf8").trim();
   }
+  let macSha256Signature = "";
+  if (macSha256Sig && fs.existsSync(macSha256Sig)) {
+    macSha256Signature = fs.readFileSync(macSha256Sig, "utf8").trim();
+  }
   if (!previous && !macSignature && !allowMissingSig) {
     die(`Missing or empty macOS updater signature file (--mac-sig): ${macSig}`);
   }
@@ -366,6 +372,10 @@ function cmdBuildManifest(flags) {
   let winSignature = "";
   if (winSig && fs.existsSync(winSig)) {
     winSignature = fs.readFileSync(winSig, "utf8").trim();
+  }
+  let winSha256Signature = "";
+  if (winSha256Sig && fs.existsSync(winSha256Sig)) {
+    winSha256Signature = fs.readFileSync(winSha256Sig, "utf8").trim();
   }
   if (hasWinExe && !winSignature && !allowMissingSig) {
     die(`Missing or empty Windows updater signature file (--win-sig): ${winSig}`);
@@ -387,7 +397,7 @@ function cmdBuildManifest(flags) {
   const macVersion = oldMac?.version || previous?.version;
   const macCode = oldMac?.versionCode || previous?.versionCode;
   if (previous) {
-    if (!parseSemver(macVersion) || !Number.isInteger(macCode) || macCode < 1 || macCode >= versionCode ||
+    if (!parseSemver(macVersion) || !Number.isInteger(macCode) || macCode < 1 || macCode > versionCode ||
         Math.max(previous.versionCode, previous.platforms?.androidTv?.versionCode || 0,
           previous.platforms?.windows?.versionCode || 0) > versionCode ||
         !oldMac?.signature || !/^[a-f0-9]{64}$/i.test(oldMac.sha256 || "") ||
@@ -437,12 +447,14 @@ function cmdBuildManifest(flags) {
       installerUrl: winUrl,
       sha256: winSha,
       ...(winSignature ? { signature: winSignature } : {}),
+      ...(winSha256Signature ? { sha256Signature: winSha256Signature } : {}),
       sizeBytes: winSize,
     };
     winArchEntry = {
       version, versionCode,
       url: winUrl,
       ...(winSignature ? { signature: winSignature } : {}),
+      ...(winSha256Signature ? { sha256Signature: winSha256Signature } : {}),
     };
   }
 
@@ -455,14 +467,20 @@ function cmdBuildManifest(flags) {
       ...(dmgUrl ? { dmgUrl } : {}),
       sha256: macZipSha,
       ...(macSignature ? { signature: macSignature } : {}),
+      ...(macSha256Signature ? { sha256Signature: macSha256Signature } : {}),
       sizeBytes: macZipSize,
       ...(dmgSizeBytes > 0 ? { dmgSizeBytes } : {}),
     },
     "darwin-aarch64": previous ? {
-      url: oldMac.url, signature: oldMac.signature, version: macVersion, versionCode: macCode,
+      url: oldMac.url,
+      signature: oldMac.signature,
+      ...(oldMac.sha256Signature ? { sha256Signature: oldMac.sha256Signature } : {}),
+      version: macVersion,
+      versionCode: macCode,
     } : {
       url: macZipUrl,
       ...(macSignature ? { signature: macSignature } : {}),
+      ...(macSha256Signature ? { sha256Signature: macSha256Signature } : {}),
     },
     ...(winEntry ? { windows: winEntry } : {}),
     ...(winArchEntry ? { "windows-x86_64": winArchEntry } : {}),

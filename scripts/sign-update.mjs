@@ -7,7 +7,9 @@
  *   node scripts/sign-update.mjs keygen [out-dir]
  *   node scripts/sign-update.mjs pubkey <private-key-pem>
  *   node scripts/sign-update.mjs sign <artifact-file> <private-key-pem> [--out <sig-file>]
+ *   node scripts/sign-update.mjs sign-sha256 <artifact-file> <private-key-pem> [--out <sig-file>]
  *   node scripts/sign-update.mjs verify <artifact-file> <base64-sig-or-file> <public-key-b64-der>
+ *   node scripts/sign-update.mjs verify-sha256 <artifact-file> <base64-sig-or-file> <public-key-b64-der>
  *   node scripts/sign-update.mjs sha256 <artifact-file>
  *
  * Optional environment variable:
@@ -66,18 +68,34 @@ if (cmd === "pubkey") {
   process.exit(0);
 }
 
+const SHA256_SIG_PREFIX = "andromeda-sha256-v1:";
+
+function sha256FileHex(filePath) {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(filePath, "r");
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      hash.update(buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
 if (cmd === "sha256") {
   const filePath = rest[0];
   if (!filePath || !fs.existsSync(filePath)) {
     console.error("Usage: node scripts/sign-update.mjs sha256 <artifact-file>");
     process.exit(1);
   }
-  const hash = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
-  process.stdout.write(`${hash}\n`);
+  process.stdout.write(`${sha256FileHex(filePath)}\n`);
   process.exit(0);
 }
 
-if (cmd === "sign") {
+if (cmd === "sign" || cmd === "sign-sha256") {
   const [filePath, privPath, ...flags] = rest;
   let outPath = "";
   for (let i = 0; i < flags.length; i++) {
@@ -87,10 +105,12 @@ if (cmd === "sign") {
     }
   }
   if (!filePath || !privPath || !fs.existsSync(filePath) || !fs.existsSync(privPath)) {
-    console.error("Usage: node scripts/sign-update.mjs sign <artifact-file> <private-key-pem> [--out <sig-file>]");
+    console.error(`Usage: node scripts/sign-update.mjs ${cmd} <artifact-file> <private-key-pem> [--out <sig-file>]`);
     process.exit(1);
   }
-  const data = fs.readFileSync(filePath);
+  const data = cmd === "sign-sha256"
+    ? Buffer.from(`${SHA256_SIG_PREFIX}${sha256FileHex(filePath)}`, "utf8")
+    : fs.readFileSync(filePath);
   const privKey = loadPrivateKey(privPath);
   const sig = crypto.sign(null, data, privKey).toString("base64");
   if (outPath) {
@@ -100,14 +120,16 @@ if (cmd === "sign") {
   process.exit(0);
 }
 
-if (cmd === "verify") {
+if (cmd === "verify" || cmd === "verify-sha256") {
   const [filePath, sigArg, pubDerB64] = rest;
   if (!filePath || !sigArg || !pubDerB64 || !fs.existsSync(filePath)) {
-    console.error("Usage: node scripts/sign-update.mjs verify <artifact-file> <base64-sig-or-file> <public-key-b64-der>");
+    console.error(`Usage: node scripts/sign-update.mjs ${cmd} <artifact-file> <base64-sig-or-file> <public-key-b64-der>`);
     process.exit(1);
   }
   const sigB64 = fs.existsSync(sigArg) ? fs.readFileSync(sigArg, "utf8").trim() : sigArg.trim();
-  const data = fs.readFileSync(filePath);
+  const data = cmd === "verify-sha256"
+    ? Buffer.from(`${SHA256_SIG_PREFIX}${sha256FileHex(filePath)}`, "utf8")
+    : fs.readFileSync(filePath);
   const pubKey = crypto.createPublicKey({
     key: Buffer.from(pubDerB64.trim(), "base64"),
     format: "der",
@@ -118,5 +140,5 @@ if (cmd === "verify") {
   process.exit(ok ? 0 : 2);
 }
 
-console.error("Unknown command. Use: keygen | pubkey | sign | verify | sha256");
+console.error("Unknown command. Use: keygen | pubkey | sign | sign-sha256 | verify | verify-sha256 | sha256");
 process.exit(1);

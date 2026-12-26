@@ -54,6 +54,22 @@ class MacAppUpdaterTest {
             tmp.delete()
         }
 
+        // Verify constant-memory SHA-256 Ed25519 helper (valid, tampered digest, tampered sig)
+        val shaSigner = Signature.getInstance("Ed25519").apply {
+            initSign(kp.private)
+            update("andromeda-sha256-v1:$goodSha".toByteArray(Charsets.UTF_8))
+        }
+        val goodShaSigB64 = Base64.getEncoder().encodeToString(shaSigner.sign())
+        assertTrue(DesktopAppUpdater.verifyEd25519Sha256Signature(goodSha, goodShaSigB64, pubSpkiB64))
+        assertFalse(DesktopAppUpdater.verifyEd25519Sha256Signature(badSha, goodShaSigB64, pubSpkiB64))
+        assertFalse(
+            DesktopAppUpdater.verifyEd25519Sha256Signature(
+                goodSha,
+                Base64.getEncoder().encodeToString(ByteArray(64) { 0x11 }),
+                pubSpkiB64,
+            ),
+        )
+
         // Start local HTTP server serving both Mac & Windows artifacts
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/Andromeda-macOS.zip") { ex ->

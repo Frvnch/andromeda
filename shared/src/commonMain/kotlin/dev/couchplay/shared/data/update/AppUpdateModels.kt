@@ -61,6 +61,7 @@ data class PlatformReleaseArtifact(
     val versionCode: Int = 0,
     val sha256: String = "",
     val signature: String = "",
+    val sha256Signature: String = "",
     val sizeBytes: Long = 0L,
     val dmgSizeBytes: Long = 0L,
 ) {
@@ -92,6 +93,7 @@ data class PlatformReleaseArtifact(
             versionCode = if (versionCode > 0) versionCode else fallback.versionCode,
             sha256 = sha256.ifBlank { fallback.sha256 },
             signature = signature.ifBlank { fallback.signature },
+            sha256Signature = sha256Signature.ifBlank { fallback.sha256Signature },
             sizeBytes = if (sizeBytes > 0L) sizeBytes else fallback.sizeBytes,
             dmgSizeBytes = if (dmgSizeBytes > 0L) dmgSizeBytes else fallback.dmgSizeBytes,
         )

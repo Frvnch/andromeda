@@ -167,6 +167,7 @@ class DesktopAppUpdater(
             expectedSizeBytes = artifact.sizeBytes,
             expectedSha256 = artifact.sha256,
             expectedSignature = artifact.signature,
+            expectedSha256Signature = artifact.sha256Signature,
             requireSignatureIfKeyConfigured = true,
             fallbackBrowserUrl = artifact.directFallbackUrl().ifBlank { AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE },
             onProgress = {},
@@ -224,6 +225,7 @@ class DesktopAppUpdater(
             expectedSizeBytes = artifact.sizeBytes,
             expectedSha256 = artifact.sha256,
             expectedSignature = artifact.signature,
+            expectedSha256Signature = artifact.sha256Signature,
             requireSignatureIfKeyConfigured = true,
             fallbackBrowserUrl = artifact.directFallbackUrl().ifBlank { AppUpdateClient.GITHUB_RELEASES_LATEST_PAGE },
             onProgress = {},
@@ -353,6 +355,7 @@ class DesktopAppUpdater(
             expectedSizeBytes = if (isPrimarySignedArtifact) artifact.sizeBytes else artifact.dmgSizeBytes,
             expectedSha256 = if (isPrimarySignedArtifact) artifact.sha256 else "",
             expectedSignature = if (isPrimarySignedArtifact) artifact.signature else "",
+            expectedSha256Signature = if (isPrimarySignedArtifact) artifact.sha256Signature else "",
             requireSignatureIfKeyConfigured = isPrimarySignedArtifact,
             fallbackBrowserUrl = fallbackBrowserUrl,
             onProgress = onProgress,
@@ -403,6 +406,7 @@ class DesktopAppUpdater(
             expectedSizeBytes = artifact.sizeBytes,
             expectedSha256 = artifact.sha256,
             expectedSignature = artifact.signature,
+            expectedSha256Signature = artifact.sha256Signature,
             requireSignatureIfKeyConfigured = true,
             fallbackBrowserUrl = fallbackBrowserUrl,
             onProgress = onProgress,
@@ -427,6 +431,7 @@ class DesktopAppUpdater(
         expectedSizeBytes: Long,
         expectedSha256: String,
         expectedSignature: String,
+        expectedSha256Signature: String = "",
         requireSignatureIfKeyConfigured: Boolean,
         fallbackBrowserUrl: String,
         onProgress: (UpdateProgressEvent) -> Unit,
@@ -501,22 +506,41 @@ class DesktopAppUpdater(
                 }
 
                 val sigB64 = expectedSignature.trim()
+                val sha256SigB64 = expectedSha256Signature.trim()
                 val pubB64 = updatePublicKeySpkiB64?.trim().orEmpty()
                 if (pubB64.isNotEmpty() && requireSignatureIfKeyConfigured) {
-                    if (sigB64.isEmpty()) {
+                    if (sha256SigB64.isNotEmpty()) {
+                        val sigOk = verifyEd25519Sha256Signature(actualSha, sha256SigB64, pubB64)
+                        if (!sigOk) {
+                            partFile.delete()
+                            return@withContext UpdateInstallOutcome.Error(
+                                message = "Ed25519 update signature verification failed. Downloaded file discarded.",
+                                fallbackUrl = fallbackBrowserUrl,
+                            )
+                        }
+                    } else if (sigB64.isEmpty()) {
                         partFile.delete()
                         return@withContext UpdateInstallOutcome.Error(
                             message = "Ed25519 signature missing in release manifest. Download it manually from GitHub Releases.",
                             fallbackUrl = fallbackBrowserUrl,
                         )
-                    }
-                    val sigOk = verifyEd25519FileSignature(partFile, sigB64, pubB64)
-                    if (!sigOk) {
-                        partFile.delete()
-                        return@withContext UpdateInstallOutcome.Error(
-                            message = "Ed25519 update signature verification failed. Downloaded file discarded.",
-                            fallbackUrl = fallbackBrowserUrl,
-                        )
+                    } else {
+                        val sigOk = try {
+                            verifyEd25519FileSignature(partFile, sigB64, pubB64)
+                        } catch (_: OutOfMemoryError) {
+                            partFile.delete()
+                            return@withContext UpdateInstallOutcome.Error(
+                                message = "Not enough memory to verify large legacy update signature. Use Download Installer instead.",
+                                fallbackUrl = fallbackBrowserUrl,
+                            )
+                        }
+                        if (!sigOk) {
+                            partFile.delete()
+                            return@withContext UpdateInstallOutcome.Error(
+                                message = "Ed25519 update signature verification failed. Downloaded file discarded.",
+                                fallbackUrl = fallbackBrowserUrl,
+                            )
+                        }
                     }
                 }
 
@@ -842,11 +866,39 @@ class DesktopAppUpdater(
             return null
         }
 
+        private const val SHA256_SIGNATURE_PREFIX = "andromeda-sha256-v1:"
+
+        /**
+         * Constant-memory (< 1 KB) Ed25519 verification over the streaming SHA-256 digest of an artifact.
+         * Avoids JDK 17 EdDSASignature's full-file heap buffering on 250+ MB desktop bundles.
+         */
+        fun verifyEd25519Sha256Signature(
+            sha256Hex: String,
+            signatureBase64: String,
+            publicKeySpkiBase64: String,
+        ): Boolean = try {
+            val cleanSha = sha256Hex.trim().lowercase()
+            if (!cleanSha.matches(Regex("^[0-9a-f]{64}$"))) {
+                false
+            } else {
+                val pubBytes = Base64.getDecoder().decode(publicKeySpkiBase64.trim())
+                val sigBytes = Base64.getDecoder().decode(signatureBase64.trim())
+                val keySpec = X509EncodedKeySpec(pubBytes)
+                val pubKey = KeyFactory.getInstance("Ed25519").generatePublic(keySpec)
+                val sig = Signature.getInstance("Ed25519")
+                sig.initVerify(pubKey)
+                sig.update((SHA256_SIGNATURE_PREFIX + cleanSha).toByteArray(Charsets.UTF_8))
+                sig.verify(sigBytes)
+            }
+        } catch (_: Exception) {
+            false
+        }
+
         fun verifyEd25519FileSignature(
             file: File,
             signatureBase64: String,
             publicKeySpkiBase64: String,
-        ): Boolean = runCatching {
+        ): Boolean = try {
             val pubBytes = Base64.getDecoder().decode(publicKeySpkiBase64.trim())
             val sigBytes = Base64.getDecoder().decode(signatureBase64.trim())
             val keySpec = X509EncodedKeySpec(pubBytes)
@@ -856,7 +908,9 @@ class DesktopAppUpdater(
             val data = Files.readAllBytes(file.toPath())
             sig.update(data)
             sig.verify(sigBytes)
-        }.getOrDefault(false)
+        } catch (_: Exception) {
+            false
+        }
 
         private fun shellSingleQuote(value: String): String =
             "'" + value.replace("'", "'\\''") + "'"

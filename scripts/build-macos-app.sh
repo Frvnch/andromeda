@@ -75,7 +75,8 @@ codesign --force --deep -s - "$APP_PATH"
 echo "4/5 Packaging macOS update archive (Andromeda-macOS.zip)..."
 ZIP_PATH="$DIST_DIR/Andromeda-macOS.zip"
 SIG_PATH="$DIST_DIR/Andromeda-macOS.zip.sig"
-rm -f "$ZIP_PATH" "$SIG_PATH"
+SHA256_SIG_PATH="$DIST_DIR/Andromeda-macOS.zip.sha256.sig"
+rm -f "$ZIP_PATH" "$SIG_PATH" "$SHA256_SIG_PATH"
 ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ZIP_PATH"
 
 echo "5/5 Packaging drag-to-Applications DMG (Andromeda-macOS.dmg)..."
@@ -106,6 +107,13 @@ if [[ -n "$PRIV_KEY_PATH" && -f "$PRIV_KEY_PATH" ]]; then
     echo "ERROR: macOS updater Ed25519 signature verification failed!" >&2
     exit 1
   fi
+  ZIP_SHA_SIG="$(node "$ROOT_DIR/scripts/sign-update.mjs" sign-sha256 "$ZIP_PATH" "$PRIV_KEY_PATH" --out "$SHA256_SIG_PATH")"
+  VERIFY_SHA_OUT="$(node "$ROOT_DIR/scripts/sign-update.mjs" verify-sha256 "$ZIP_PATH" "$SHA256_SIG_PATH" "$EXPECTED_PUB_KEY")"
+  if [[ "$VERIFY_SHA_OUT" != "VALID" || ! -s "$SHA256_SIG_PATH" ]]; then
+    echo "ERROR: macOS updater Ed25519 SHA-256 signature verification failed!" >&2
+    exit 1
+  fi
   echo "ZIP Sig:    $SIG_PATH (Ed25519 verified VALID)"
   echo "Signature:  $ZIP_SIG"
+  echo "SHA256 Sig: $ZIP_SHA_SIG"
 fi

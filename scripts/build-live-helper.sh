@@ -32,11 +32,20 @@ node ./node_modules/@electron/packager/bin/electron-packager.mjs "$(node_path "$
 if [[ "$platform" == win32 ]]; then
   bundle="$work/out/$helper-win32-$arch"
   test -s "$bundle/$helper.exe"
+  if [[ -d "$bundle/locales" ]]; then
+    find "$bundle/locales" -maxdepth 1 -type f -name '*.pak' \
+      ! -name 'en-US.pak' ! -name 'en-GB.pak' ! -name 'fr.pak' -delete
+  fi
   rm -rf "$dest/windows"
   mv "$bundle" "$dest/windows"
 else
   bundle="$work/out/$helper-darwin-$arch/$helper.app"
   test -x "$bundle/Contents/MacOS/$helper"
+  res_dir="$bundle/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources"
+  if [[ -d "$res_dir" ]]; then
+    find "$res_dir" -maxdepth 1 -type d -name '*.lproj' \
+      ! -name 'en.lproj' ! -name 'en_GB.lproj' ! -name 'fr.lproj' -exec rm -rf {} +
+  fi
   rm -rf "$dest/$helper.app"
   mv "$bundle" "$dest/"
 fi

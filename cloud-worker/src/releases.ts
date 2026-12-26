@@ -23,6 +23,7 @@ export interface PlatformArtifact {
   versionCode?: number;
   sha256?: string;
   signature?: string;
+  sha256Signature?: string;
   sizeBytes?: number;
   dmgSizeBytes?: number;
 }
@@ -308,6 +309,7 @@ function sanitizeArtifact(raw: unknown, nativeOnly = false): PlatformArtifact | 
       : undefined;
   const sha256 = typeof obj.sha256 === "string" ? obj.sha256.trim().toLowerCase() : "";
   const signature = typeof obj.signature === "string" ? obj.signature.trim() : undefined;
+  const sha256Signature = typeof obj.sha256Signature === "string" ? obj.sha256Signature.trim() : undefined;
   const sizeBytes =
     typeof obj.sizeBytes === "number" && Number.isFinite(obj.sizeBytes) && obj.sizeBytes >= 0
       ? Math.floor(obj.sizeBytes)
@@ -331,6 +333,7 @@ function sanitizeArtifact(raw: unknown, nativeOnly = false): PlatformArtifact | 
     return {
       url: resolvedUrl,
       ...(signature ? { signature } : {}),
+      ...(sha256Signature ? { sha256Signature } : {}),
     };
   }
 
@@ -345,6 +348,7 @@ function sanitizeArtifact(raw: unknown, nativeOnly = false): PlatformArtifact | 
     ...(latestUrl ? { latestUrl } : {}),
     sha256,
     ...(signature ? { signature } : {}),
+    ...(sha256Signature ? { sha256Signature } : {}),
     sizeBytes: sizeBytes ?? 0,
     ...(dmgSizeBytes ? { dmgSizeBytes } : {}),
   };

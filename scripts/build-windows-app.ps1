@@ -166,8 +166,10 @@ try {
   $IconFile = Join-Path $RootDir "desktopApp\icons\Andromeda.ico"
   $OutExe = Join-Path $DistDir "Andromeda-Windows-Setup.exe"
   $OutSig = Join-Path $DistDir "Andromeda-Windows-Setup.exe.sig"
+  $OutShaSig = Join-Path $DistDir "Andromeda-Windows-Setup.exe.sha256.sig"
   if (Test-Path $OutExe) { Remove-Item -Force $OutExe }
   if (Test-Path $OutSig) { Remove-Item -Force $OutSig }
+  if (Test-Path $OutShaSig) { Remove-Item -Force $OutShaSig }
 
   & $MakeNsisExe `
     "/DAPP_VERSION=$VersionName" `
@@ -193,11 +195,20 @@ try {
     if ($LASTEXITCODE -ne 0 -or $VerifyOut -ne "VALID") {
       throw "Ed25519 signature verification failed for Andromeda-Windows-Setup.exe!"
     }
+    $ShaSigVal = (node (Join-Path $RootDir "scripts/sign-update.mjs") sign-sha256 $OutExe $PrivKeyPath --out $OutShaSig).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutShaSig)) {
+      throw "Failed to sign SHA-256 digest for Andromeda-Windows-Setup.exe!"
+    }
+    $VerifyShaOut = (node (Join-Path $RootDir "scripts/sign-update.mjs") verify-sha256 $OutExe $OutShaSig $ExpectedPubKey).Trim()
+    if ($LASTEXITCODE -ne 0 -or $VerifyShaOut -ne "VALID") {
+      throw "Ed25519 SHA-256 signature verification failed for Andromeda-Windows-Setup.exe!"
+    }
     Write-Host "=== Andromeda Windows Build Complete ==="
     Write-Host "Installer:  $OutExe ($ExeSize bytes)"
     Write-Host "SHA256:     $ExeSha"
     Write-Host "Ed25519:    $OutSig (VERIFIED VALID)"
     Write-Host "Signature:  $SigVal"
+    Write-Host "SHA256 Sig: $ShaSigVal"
   } else {
     Write-Host "=== Andromeda Windows Build Complete (unsigned local dev build) ==="
     Write-Host "Installer:  $OutExe ($ExeSize bytes)"

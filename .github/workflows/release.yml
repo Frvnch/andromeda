@@ -115,7 +115,7 @@ jobs:
           ANDROMEDA_UPDATE_PRIVATE_KEY: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY }}
           ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD: ${{ secrets.ANDROMEDA_UPDATE_PRIVATE_KEY_PASSWORD }}
         run: |
-          for required in dist/Andromeda-macOS.zip dist/Andromeda-macOS.zip.sig dist/Andromeda-macOS.dmg; do
+          for required in dist/Andromeda-macOS.zip dist/Andromeda-macOS.zip.sig dist/Andromeda-macOS.zip.sha256.sig dist/Andromeda-macOS.dmg; do
             if [[ ! -s "$required" ]]; then
               echo "::error::Expected macOS release artifact is missing or empty: $required"
               exit 1
@@ -142,6 +142,11 @@ jobs:
             echo "::error::macOS updater Ed25519 signature verification failed!"
             exit 1
           fi
+          VERIFY_SHA_STATUS="$(node scripts/sign-update.mjs verify-sha256 dist/Andromeda-macOS.zip dist/Andromeda-macOS.zip.sha256.sig "$PUB_KEY")"
+          if [[ "$VERIFY_SHA_STATUS" != "VALID" ]]; then
+            echo "::error::macOS updater Ed25519 SHA-256 signature verification failed!"
+            exit 1
+          fi
           echo "Verified macOS updater Ed25519 signature (public key: ${PUB_KEY})"
 
       - name: Upload macOS release artifacts
@@ -152,6 +157,7 @@ jobs:
           path: |
             dist/Andromeda-macOS.zip
             dist/Andromeda-macOS.zip.sig
+            dist/Andromeda-macOS.zip.sha256.sig
             dist/Andromeda-macOS.dmg
 
   # ---------------------------------------------------------------------------
@@ -214,6 +220,7 @@ jobs:
           foreach ($req in @(
             "dist/Andromeda-Windows-Setup.exe",
             "dist/Andromeda-Windows-Setup.exe.sig",
+            "dist/Andromeda-Windows-Setup.exe.sha256.sig",
             "desktopApp/build/compose/binaries/main/app/Andromeda/libmpv-2.dll",
             "desktopApp/build/compose/binaries/main/app/Andromeda/Helpers/Live/Andromeda Live Creators.exe"
           )) {
@@ -231,6 +238,11 @@ jobs:
               Write-Error "Windows updater Ed25519 signature verification failed!"
               exit 1
             }
+            $verifyShaStatus = (node scripts/sign-update.mjs verify-sha256 dist/Andromeda-Windows-Setup.exe dist/Andromeda-Windows-Setup.exe.sha256.sig $pubKey).Trim()
+            if ($verifyShaStatus -ne "VALID") {
+              Write-Error "Windows updater Ed25519 SHA-256 signature verification failed!"
+              exit 1
+            }
             Write-Host "Verified Windows installer Ed25519 signature (public key: $pubKey)"
           } finally {
             Remove-Item -Force $tmpKey -ErrorAction SilentlyContinue
@@ -244,6 +256,7 @@ jobs:
           path: |
             dist/Andromeda-Windows-Setup.exe
             dist/Andromeda-Windows-Setup.exe.sig
+            dist/Andromeda-Windows-Setup.exe.sha256.sig
 
       - name: Stop Gradle daemon & clear cache locks before cache save
         if: always()
@@ -433,7 +446,7 @@ jobs:
             test "$(gh release view --json tagName --jq .tagName)" = "$RELEASE_TAG"
             gh release download "$RELEASE_TAG" -D release-assets -p 'Andromeda-Windows*' -p 'Andromeda-TV.apk' -p SHA256SUMS.txt
             (cd release-assets && sha256sum --check SHA256SUMS.txt)
-            for f in Andromeda-macOS.zip Andromeda-macOS.zip.sig Andromeda-macOS.dmg; do
+            for f in Andromeda-macOS.zip Andromeda-macOS.zip.sig Andromeda-macOS.zip.sha256.sig Andromeda-macOS.dmg; do
               test -s "release-assets/$f"
             done
           fi
@@ -461,7 +474,11 @@ jobs:
           LATEST_BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download"
           MAC_ARGS=(--keep-mac-from /tmp/baseline/latest.json)
           if [[ "$FINISH_MAC" == true ]]; then
-            MAC_ARGS=(--mac-zip release-assets/Andromeda-macOS.zip --mac-sig release-assets/Andromeda-macOS.zip.sig --mac-dmg release-assets/Andromeda-macOS.dmg)
+            MAC_ARGS=(--mac-zip release-assets/Andromeda-macOS.zip --mac-sig release-assets/Andromeda-macOS.zip.sig --mac-sha256-sig release-assets/Andromeda-macOS.zip.sha256.sig --mac-dmg release-assets/Andromeda-macOS.dmg)
+          fi
+          WIN_SHA_ARGS=()
+          if [[ -s release-assets/Andromeda-Windows-Setup.exe.sha256.sig ]]; then
+            WIN_SHA_ARGS=(--win-sha256-sig release-assets/Andromeda-Windows-Setup.exe.sha256.sig)
           fi
           node scripts/release-manifest.mjs build-manifest \
             --template releases/latest.json \
@@ -472,6 +489,7 @@ jobs:
             "${MAC_ARGS[@]}" \
             --win-exe release-assets/Andromeda-Windows-Setup.exe \
             --win-sig release-assets/Andromeda-Windows-Setup.exe.sig \
+            "${WIN_SHA_ARGS[@]}" \
             --android-apk release-assets/Andromeda-TV.apk \
             --base-url "${BASE_URL}" \
             --latest-base-url "${LATEST_BASE_URL}"
@@ -490,9 +508,9 @@ jobs:
         run: |
           ASSETS=()
           if [[ "$FINISH_MAC" == true ]]; then
-            ASSETS+=(release-assets/Andromeda-macOS.zip release-assets/Andromeda-macOS.zip.sig release-assets/Andromeda-macOS.dmg)
+            ASSETS+=(release-assets/Andromeda-macOS.zip release-assets/Andromeda-macOS.zip.sig release-assets/Andromeda-macOS.zip.sha256.sig release-assets/Andromeda-macOS.dmg)
           else
-            ASSETS+=(release-assets/Andromeda-Windows-Setup.exe release-assets/Andromeda-Windows-Setup.exe.sig release-assets/Andromeda-TV.apk)
+            ASSETS+=(release-assets/Andromeda-Windows-Setup.exe release-assets/Andromeda-Windows-Setup.exe.sig release-assets/Andromeda-Windows-Setup.exe.sha256.sig release-assets/Andromeda-TV.apk)
           fi
           ASSETS+=(release-assets/SHA256SUMS.txt release-assets/latest.json)
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then

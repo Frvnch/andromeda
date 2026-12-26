@@ -74,19 +74,8 @@ sourceSets {
     }
 }
 
-// Tabler Icons ships Java 21 bytecode. Compose uses the Gradle JVM for
-// packaging by default, even when the app requires a newer runtime.
-val desktopLauncher = javaToolchains.launcherFor {
-    languageVersion.set(JavaLanguageVersion.of(21))
-}
-
-tasks.withType<Test>().configureEach {
-    javaLauncher.set(desktopLauncher)
-}
-
 compose.desktop {
     application {
-        javaHome = desktopLauncher.get().metadata.installationPath.asFile.absolutePath
         mainClass = "dev.couchplay.desktop.MainKt"
         val appJvmArgs = mutableListOf(
             "-Dandromeda.mode=desktop",
