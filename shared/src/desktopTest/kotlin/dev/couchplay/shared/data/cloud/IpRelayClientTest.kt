@@ -113,7 +113,8 @@ class IpRelayClientTest {
         assertNotNull(errRes)
         assertEquals(200, errRes.statusCode)
         assertTrue(errRes.usedFallback)
-        assertEquals(1, fallbackCalls)
+        // Public Torrentio/Comet addon metadata lookups fall back silently without false IP warnings
+        assertEquals(0, fallbackCalls)
         assertEquals(
             listOf(
                 "https://worker.test/proxy/addon/comet/cfg/stream/movie/tt123.json",
@@ -122,21 +123,22 @@ class IpRelayClientTest {
             errUrls,
         )
 
-        // Worker 503 outage on addon lookup MUST still notify fallback
+        // Real TorBox API Worker 503 outage MUST still notify fallback
         val outageRes = IpRelayClient.getWithFallbackInternal(
-            directUrl = "https://torrentio.strem.fun/stream/movie/tt999.json",
+            directUrl = "https://api.torbox.app/v1/api/user/me",
             relayConfig = IpRelayConfig(
                 enabled = true,
                 workerBaseUrl = "https://worker.test",
                 sessionToken = "sess_abc",
                 onDirectFallback = { fallbackCalls++ },
             ),
+            upstreamBearerToken = "tb_key",
         ) { url, _ ->
-            if (url.startsWith("https://worker.test/")) 503 to "" else 200 to """{"streams":[]}"""
+            if (url.startsWith("https://worker.test/")) 503 to "" else 200 to """{"success":true}"""
         }
         assertNotNull(outageRes)
         assertTrue(outageRes.usedFallback)
-        assertEquals(2, fallbackCalls)
+        assertEquals(1, fallbackCalls)
         assertFalse(IpRelayClient.isLikelyProxyFailureReason("HTTP 422 placeholder_stream"))
         assertFalse(IpRelayClient.isLikelyProxyFailureReason("Stream returned 404 Not Found"))
         assertTrue(IpRelayClient.isLikelyProxyFailureReason("HTTP 503 Service Unavailable"))

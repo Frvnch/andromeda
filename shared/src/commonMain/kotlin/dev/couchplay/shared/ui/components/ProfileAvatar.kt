@@ -2,6 +2,7 @@ package dev.couchplay.shared.ui.components
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -10,14 +11,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -37,99 +39,53 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.model.ProfileAvatarSpec
 import dev.couchplay.shared.resources.Res
-import dev.couchplay.shared.resources.avatar_char_alien
 import dev.couchplay.shared.resources.avatar_char_astronaut
-import dev.couchplay.shared.resources.avatar_char_bear
-import dev.couchplay.shared.resources.avatar_char_cat
-import dev.couchplay.shared.resources.avatar_char_cyber
 import dev.couchplay.shared.resources.avatar_char_dragon
 import dev.couchplay.shared.resources.avatar_char_fox
-import dev.couchplay.shared.resources.avatar_char_ghost
-import dev.couchplay.shared.resources.avatar_char_hero
 import dev.couchplay.shared.resources.avatar_char_knight
-import dev.couchplay.shared.resources.avatar_char_monster
 import dev.couchplay.shared.resources.avatar_char_ninja
-import dev.couchplay.shared.resources.avatar_char_owl
-import dev.couchplay.shared.resources.avatar_char_panda
-import dev.couchplay.shared.resources.avatar_char_penguin
-import dev.couchplay.shared.resources.avatar_char_pirate
-import dev.couchplay.shared.resources.avatar_char_robot
+import dev.couchplay.shared.resources.avatar_char_alien
 import dev.couchplay.shared.resources.avatar_char_wizard
-import dev.couchplay.shared.resources.avatar_classic_blue_cool
-import dev.couchplay.shared.resources.avatar_classic_coral_star
-import dev.couchplay.shared.resources.avatar_classic_gold_joy
-import dev.couchplay.shared.resources.avatar_classic_purple_chill
-import dev.couchplay.shared.resources.avatar_classic_red_smile
-import dev.couchplay.shared.resources.avatar_classic_teal_wink
-import dev.couchplay.shared.resources.avatar_dune_chani
-import dev.couchplay.shared.resources.avatar_dune_feyd
-import dev.couchplay.shared.resources.avatar_dune_jessica
 import dev.couchplay.shared.resources.avatar_dune_paul
-import dev.couchplay.shared.resources.avatar_dune_sandworm
-import dev.couchplay.shared.resources.avatar_dune_stilgar
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
+import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.outlined.Check as TablerCheck
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
 /**
- * Bundled 30-character avatar drawable registry.
- * Maps strictly to the 30 pre-generated PNG character assets in `composeResources/drawable/`.
+ * Curated 8-character avatar drawable registry.
  */
 object ProfileAvatarAssets {
     private val BY_AVATAR_ID: Map<String, DrawableResource> = mapOf(
-        // Dune / Arrakis
         "dune_paul" to Res.drawable.avatar_dune_paul,
-        "dune_sandworm" to Res.drawable.avatar_dune_sandworm,
-        "dune_chani" to Res.drawable.avatar_dune_chani,
-        "dune_stilgar" to Res.drawable.avatar_dune_stilgar,
-        "dune_jessica" to Res.drawable.avatar_dune_jessica,
-        "dune_feyd" to Res.drawable.avatar_dune_feyd,
-        // Classic Faces
-        "classic_red_smile" to Res.drawable.avatar_classic_red_smile,
-        "classic_blue_cool" to Res.drawable.avatar_classic_blue_cool,
-        "classic_teal_wink" to Res.drawable.avatar_classic_teal_wink,
-        "classic_gold_joy" to Res.drawable.avatar_classic_gold_joy,
-        "classic_purple_chill" to Res.drawable.avatar_classic_purple_chill,
-        "classic_coral_star" to Res.drawable.avatar_classic_coral_star,
-        // Animals
+        "char_wizard" to Res.drawable.avatar_char_wizard,
         "char_fox" to Res.drawable.avatar_char_fox,
-        "char_cat" to Res.drawable.avatar_char_cat,
-        "char_panda" to Res.drawable.avatar_char_panda,
-        "char_owl" to Res.drawable.avatar_char_owl,
-        "char_bear" to Res.drawable.avatar_char_bear,
-        "char_penguin" to Res.drawable.avatar_char_penguin,
-        // Sci-Fi & Cosmic
+        "char_knight" to Res.drawable.avatar_char_knight,
+        "char_ninja" to Res.drawable.avatar_char_ninja,
         "char_astronaut" to Res.drawable.avatar_char_astronaut,
         "char_alien" to Res.drawable.avatar_char_alien,
-        "char_robot" to Res.drawable.avatar_char_robot,
-        "char_cyber" to Res.drawable.avatar_char_cyber,
-        "char_monster" to Res.drawable.avatar_char_monster,
-        "char_ghost" to Res.drawable.avatar_char_ghost,
-        // Heroes & Legends
-        "char_ninja" to Res.drawable.avatar_char_ninja,
-        "char_wizard" to Res.drawable.avatar_char_wizard,
-        "char_pirate" to Res.drawable.avatar_char_pirate,
         "char_dragon" to Res.drawable.avatar_char_dragon,
-        "char_knight" to Res.drawable.avatar_char_knight,
-        "char_hero" to Res.drawable.avatar_char_hero,
     )
 
     fun drawableFor(avatarId: String?): DrawableResource {
         val resolved = ProfileAvatarCatalog.resolveOrDefault(avatarId)
-        return BY_AVATAR_ID[resolved] ?: Res.drawable.avatar_classic_red_smile
+        return BY_AVATAR_ID[resolved] ?: Res.drawable.avatar_dune_paul
     }
 }
 
 /**
- * Shared Netflix-style rounded-square character avatar renderer.
- * Falls back cleanly to `classic_red_smile` for legacy profiles with no `avatarId`.
+ * Shared borderless circular character avatar renderer.
  */
 @Composable
 fun ProfileAvatar(
@@ -139,12 +95,12 @@ fun ProfileAvatar(
     cornerRadius: Dp = if (size <= 36.dp) 9.dp else 12.dp,
     modifier: Modifier = Modifier,
 ) {
+    val _unused = cornerRadius
     val drawable = remember(avatarId) { ProfileAvatarAssets.drawableFor(avatarId) }
-    val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
             .size(size)
-            .clip(shape)
+            .clip(CircleShape)
             .background(CouchColors.SurfaceDark),
         contentAlignment = Alignment.Center,
     ) {
@@ -158,9 +114,8 @@ fun ProfileAvatar(
 }
 
 /**
- * Reusable character-only avatar picker content used both inside first-login Account Setup
- * (Onboarding) and inside the Settings / Profile Switcher modal.
- * Strictly zero custom uploads, zero file pickers, zero URL inputs, and zero blur effects.
+ * Spacious 4×2 showcase avatar picker with large circular portraits, unclipped selection badge,
+ * and live hero preview. Used consistently across PC, Mac, and Android TV (Onboarding & Settings).
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -176,45 +131,66 @@ fun CharacterAvatarPickerContent(
     initialFocusRequester: FocusRequester,
 ) {
     val strings = LocalAppStrings.current
-    val avatarRows = remember { ProfileAvatarCatalog.byCategory.map { (_, avatars) -> avatars } }
+    val isTv = LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
+    val avatarRows = remember { ProfileAvatarCatalog.all.chunked(4) }
     val selectedId = ProfileAvatarCatalog.resolveOrDefault(selectedAvatarId)
     val primaryFocus = remember { FocusRequester() }
     val secondaryFocus = remember { FocusRequester() }
     val gridFocus = remember { avatarRows.map { row -> row.map { FocusRequester() } } }
     val initialAvatarId = remember { selectedId }
 
-    var lastFocusedColumn by remember { mutableStateOf(avatarRows.first { row ->
-        row.any { it.id == initialAvatarId }
-    }.indexOfFirst { it.id == initialAvatarId }) }
+    var lastFocusedColumn by remember {
+        mutableStateOf(
+            avatarRows.firstOrNull { row -> row.any { it.id == initialAvatarId } }
+                ?.indexOfFirst { it.id == initialAvatarId }
+                ?.coerceAtLeast(0)
+                ?: 0,
+        )
+    }
     var focusedAvatarId by remember { mutableStateOf<String?>(null) }
     val preview = ProfileAvatarCatalog.specFor(focusedAvatarId ?: selectedId)
+
+    val tileSize = if (isTv) 104.dp else 118.dp
+    val previewSize = if (isTv) 68.dp else 76.dp
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 18.dp else 22.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF292929))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF18181F))
+                .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(16.dp))
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             ProfileAvatar(
                 avatarId = preview.id,
-                size = 38.dp,
-                cornerRadius = 8.dp,
-                contentDescription = null,
+                size = previewSize,
+                contentDescription = preview.localizedLabel(strings.isFrench),
             )
-            Column(Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
+                    text = title.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = preview.localizedLabel(strings.isFrench),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
                     color = Color.White,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (profileName.isNotBlank()) {
@@ -227,31 +203,44 @@ fun CharacterAvatarPickerContent(
                     )
                 }
             }
-            TvActionButton(
-                label = secondaryActionLabel,
-                compact = true,
-                onClick = onSecondaryAction,
-                modifier = Modifier.focusRequester(secondaryFocus).focusProperties {
-                    down = gridFocus.first()[lastFocusedColumn]
-                    right = primaryFocus
-                },
-            )
-            TvActionButton(
-                label = primaryActionLabel,
-                leadingIcon = Icons.Rounded.Check,
-                primary = true,
-                compact = true,
-                onClick = onPrimaryAction,
-                modifier = Modifier.focusRequester(primaryFocus).focusProperties {
-                    down = gridFocus.first()[lastFocusedColumn]
-                    left = secondaryFocus
-                },
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TvActionButton(
+                    label = secondaryActionLabel,
+                    compact = true,
+                    onClick = onSecondaryAction,
+                    modifier = Modifier.focusRequester(secondaryFocus).focusProperties {
+                        down = gridFocus.first()[lastFocusedColumn.coerceIn(0, gridFocus.first().lastIndex)]
+                        right = primaryFocus
+                    },
+                )
+                TvActionButton(
+                    label = primaryActionLabel,
+                    leadingIcon = TablerIcons.Outlined.TablerCheck,
+                    primary = true,
+                    compact = true,
+                    onClick = onPrimaryAction,
+                    modifier = Modifier.focusRequester(primaryFocus).focusProperties {
+                        down = gridFocus.first()[lastFocusedColumn.coerceIn(0, gridFocus.first().lastIndex)]
+                        left = secondaryFocus
+                    },
+                )
+            }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        HorizontalDivider(color = Color(0x14FFFFFF))
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 20.dp),
+        ) {
             avatarRows.forEachIndexed { rowIndex, avatars ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 26.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
                     avatars.forEachIndexed { columnIndex, avatar ->
                         val rowFocus = gridFocus[rowIndex]
                         val focusModifier = Modifier
@@ -269,6 +258,7 @@ fun CharacterAvatarPickerContent(
 
                         CharacterAvatarTile(
                             spec = avatar,
+                            size = tileSize,
                             isFrench = strings.isFrench,
                             isSelected = avatar.id == selectedId,
                             onSelect = { onSelectAvatar(avatar.id) },
@@ -292,38 +282,83 @@ fun CharacterAvatarPickerContent(
 @Composable
 private fun CharacterAvatarTile(
     spec: ProfileAvatarSpec,
+    size: Dp,
     isFrench: Boolean,
     isSelected: Boolean,
     onSelect: () -> Unit,
     onFocusChanged: (Boolean) -> Unit,
     modifier: Modifier,
 ) {
+    val accent = LocalAndromedaAccent.current
     val image = remember(spec.id) { ProfileAvatarAssets.drawableFor(spec.id) }
-    FocusableSurface(
-        onClick = onSelect,
-        onFocusedChange = onFocusChanged,
-        modifier = modifier.size(42.dp).semantics { selected = isSelected },
-        shape = RoundedCornerShape(10.dp),
-        containerColor = Color(0xFF252525),
-        focusedContainerColor = Color(0xFF252525),
-        scaleOnFocus = 1f,
-        recomposeContentOnFocus = false,
+    var isFocused by remember { mutableStateOf(false) }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.width(size + 8.dp),
     ) {
-        Image(
-            painter = painterResource(image),
-            contentDescription = spec.localizedLabel(isFrench),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-        if (isSelected) {
-            Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = null,
-                tint = CouchColors.WatchedEmerald,
-                modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(16.dp)
-                    .background(Color(0xFF181818), CircleShape),
-            )
+        // Outer unclipped Box so the selected checkmark badge is NEVER clipped by CircleShape
+        Box(
+            modifier = Modifier.size(size),
+            contentAlignment = Alignment.Center,
+        ) {
+            FocusableSurface(
+                onClick = onSelect,
+                onFocusedChange = { focused ->
+                    isFocused = focused
+                    onFocusChanged(focused)
+                },
+                modifier = modifier.fillMaxSize().semantics { selected = isSelected },
+                shape = CircleShape,
+                containerColor = Color.Transparent,
+                focusedContainerColor = Color.Transparent,
+                scaleOnFocus = 1.07f,
+                contentAlignment = Alignment.Center,
+            ) { focused ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(CouchColors.SurfaceDark)
+                        .then(
+                            when {
+                                focused -> Modifier.border(3.dp, accent.primary, CircleShape)
+                                isSelected -> Modifier.border(2.5.dp, Color.White, CircleShape)
+                                else -> Modifier
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(image),
+                        contentDescription = spec.localizedLabel(isFrench),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    )
+                }
+            }
+            if (isSelected) {
+                Icon(
+                    imageVector = TablerIcons.Outlined.TablerCheck,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 2.dp, y = 2.dp)
+                        .size(20.dp),
+                )
+            }
         }
+        Text(
+            text = spec.localizedLabel(isFrench),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (isSelected || isFocused) Color.White else CouchColors.TextSecondary,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -345,6 +380,7 @@ fun CharacterAvatarPickerModal(
         mutableStateOf(ProfileAvatarCatalog.resolveOrDefault(currentAvatarId))
     }
     val initialFocus = remember { FocusRequester() }
+    val modalShape = RoundedCornerShape(22.dp)
 
     TvDialogWrapper(
         onDismissRequest = onDismiss,
@@ -355,7 +391,7 @@ fun CharacterAvatarPickerModal(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.78f))
+                .background(Color.Black.copy(alpha = 0.80f))
                 .then(
                     if (isTv) {
                         Modifier
@@ -368,27 +404,31 @@ fun CharacterAvatarPickerModal(
                     },
                 )
                 .padding(
-                    horizontal = if (isTv) 36.dp else 32.dp,
-                    vertical = if (isTv) 18.dp else 24.dp,
+                    horizontal = if (isTv) 48.dp else 32.dp,
+                    vertical = if (isTv) 28.dp else 24.dp,
                 ),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = 720.dp)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xFF202020))
+                    .then(
+                        if (!isTv) Modifier.shadow(18.dp, modalShape, ambientColor = Color.Black, spotColor = Color.Black)
+                        else Modifier,
+                    )
+                    .clip(modalShape)
+                    .background(Color(0xFF121216))
+                    .border(1.dp, Color(0x1CFFFFFF), modalShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
                     )
                     .padding(
-                        horizontal = if (isTv) 20.dp else 24.dp,
-                        vertical = if (isTv) 14.dp else 20.dp,
+                        horizontal = if (isTv) 28.dp else 30.dp,
+                        vertical = if (isTv) 22.dp else 26.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
             ) {
                 CharacterAvatarPickerContent(
                     profileName = profileName,

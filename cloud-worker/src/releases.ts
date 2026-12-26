@@ -147,6 +147,28 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
   ],
   "slides": [
     {
+      "id": "new_avatars",
+      "icon": "avatars",
+      "accentHex": "#F59E0B",
+      "badgeEn": "New Avatars",
+      "badgeFr": "Nouveaux avatars",
+      "titleEn": "Redesigned Profile Avatars",
+      "titleFr": "Nouveaux avatars de profil",
+      "captionEn": "Choose one of eight colorful ink portraits to update your profile instantly.",
+      "captionFr": "Choisissez parmi huit portraits à l’encre en couleur pour mettre à jour votre profil instantanément."
+    },
+    {
+      "id": "ui_polish_simkl",
+      "icon": "polish",
+      "accentHex": "#F59E0B",
+      "badgeEn": "Polish & Sync",
+      "badgeFr": "Finition & Synchro",
+      "titleEn": "Cleaner UI, Visual Polish & Smarter Simkl Sync",
+      "titleFr": "Interface épurée, finition OLED et Simkl plus rapide",
+      "captionEn": "Unified Tabler icons, a sleeker profile menu, pure-OLED surfaces across all screens, and faster two-phase Simkl syncing without rate limits.",
+      "captionFr": "Icônes Tabler unifiées, menu de profil épuré, surfaces OLED pures et synchronisation Simkl en deux phases sans limites de requêtes."
+    },
+    {
       "id": "device_optimization",
       "icon": "speed",
       "accentHex": "#22C55E",

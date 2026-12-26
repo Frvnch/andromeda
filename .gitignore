@@ -44,3 +44,6 @@ signing.env
 
 # LIVE desktop helper dependencies
 live-creators/node_modules/
+
+# Debug-only automated screenshot captures
+screenshots/

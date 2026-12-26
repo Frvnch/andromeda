@@ -10,7 +10,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toPainter
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -49,13 +55,18 @@ import dev.couchplay.shared.platform.DesktopFileStore
 import dev.couchplay.shared.platform.DesktopSecureStore
 import dev.couchplay.shared.platform.clearDesktopImageMemoryCache
 import dev.couchplay.shared.platform.configureDesktopImageLoader
+import dev.couchplay.shared.ui.AppDestination
 import dev.couchplay.shared.ui.CouchPlayApp
 import dev.couchplay.shared.ui.CouchPlayController
+import dev.couchplay.shared.ui.NavTab
 import dev.couchplay.shared.ui.components.AppPlatform
 import dev.couchplay.shared.ui.components.FocusTrapRegistry
 import dev.couchplay.shared.ui.components.PlatformConfig
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image as SkiaImage
 import java.awt.Color as AwtColor
 import java.awt.Window as AwtWindow
+import java.io.File
 import javax.imageio.ImageIO
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
@@ -189,10 +200,30 @@ fun main(args: Array<String>) {
             }.getOrNull()
         }
 
+        val captureDir: File? = remember {
+            val raw = System.getenv("ANDROMEDA_CAPTURE_DIR")?.trim().orEmpty()
+            if (raw.isEmpty()) {
+                null
+            } else {
+                val candidate = File(raw)
+                if (candidate.isAbsolute) {
+                    candidate
+                } else {
+                    val cwd = File(System.getProperty("user.dir") ?: ".")
+                    val base = if (cwd.name == "desktopApp" && File(cwd.parentFile, "settings.gradle.kts").isFile) {
+                        cwd.parentFile
+                    } else {
+                        cwd
+                    }
+                    File(base, raw).canonicalFile
+                }
+            }
+        }
+
         val mainState = rememberWindowState(
-            placement = if (isWindows) WindowPlacement.Fullscreen else WindowPlacement.Floating,
-            width = 1360.dp,
-            height = 820.dp,
+            placement = if (captureDir != null) WindowPlacement.Floating else if (isWindows) WindowPlacement.Fullscreen else WindowPlacement.Floating,
+            width = if (captureDir != null) 1440.dp else 1360.dp,
+            height = if (captureDir != null) 900.dp else 820.dp,
         )
         var creatorsFullscreen by remember { mutableStateOf(false) }
         var previousPlacement by remember { mutableStateOf(WindowPlacement.Floating) }
@@ -368,7 +399,117 @@ fun main(args: Array<String>) {
             LaunchedEffect(creators, profileState.preferences.accentColorHex, profileState.preferences.uiLanguage, profileState.preferences.liveLibrary) {
                 creators?.update(profileState.preferences)
             }
-            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
+            val captureGraphicsLayer = if (captureDir != null) rememberGraphicsLayer() else null
+            if (captureDir != null && captureGraphicsLayer != null) {
+                LaunchedEffect(captureDir) {
+                    captureDir.mkdirs()
+                    suspend fun snap(fileName: String, settleMs: Long = 2_800L, ready: () -> Boolean = { true }) {
+                        val deadline = System.currentTimeMillis() + 10_000L
+                        while (!ready() && System.currentTimeMillis() < deadline) {
+                            kotlinx.coroutines.delay(200L)
+                        }
+                        kotlinx.coroutines.delay(settleMs)
+                        withFrameNanos { }
+                        withFrameNanos { }
+                        val skiaBitmap = captureGraphicsLayer.toImageBitmap().asSkiaBitmap()
+                        val pngBytes = SkiaImage.makeFromBitmap(skiaBitmap)
+                            .encodeToData(EncodedImageFormat.PNG)
+                            ?.bytes
+                        if (pngBytes != null && pngBytes.isNotEmpty()) {
+                            val outFile = File(captureDir, fileName)
+                            outFile.writeBytes(pngBytes)
+                            println("[ANDROMEDA_CAPTURE] Saved ${outFile.absolutePath} (${pngBytes.size} bytes)")
+                        } else {
+                            println("[ANDROMEDA_CAPTURE] Failed to encode $fileName")
+                        }
+                    }
+
+                    // 1) Desktop Pass (1440x900)
+                    platformConfig = PlatformConfig(platform = AppPlatform.DESKTOP, isSimulatedTvOnDesktop = false)
+                    mainState.size = DpSize(1440.dp, 900.dp)
+                    controller.selectTab(NavTab.HOME)
+                    snap("desktop-01-home.png", settleMs = 3_000L) {
+                        !controller.homeLoading.value && controller.homeRows.value.any { it.items.isNotEmpty() }
+                    }
+
+                    var sampleItem = controller.homeRows.value
+                        .asSequence()
+                        .flatMap { it.items.asSequence() }
+                        .firstOrNull { !it.isLiveEvent && !it.posterUrl.isNullOrBlank() }
+                        ?: controller.homeRows.value.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()
+
+                    controller.selectTab(NavTab.DISCOVER)
+                    snap("desktop-02-discover.png", settleMs = 2_800L) {
+                        !controller.catalogLoading.value && controller.catalogItems.value.isNotEmpty()
+                    }
+                    if (sampleItem == null) {
+                        sampleItem = controller.catalogItems.value.firstOrNull { !it.isLiveEvent }
+                            ?: controller.catalogItems.value.firstOrNull()
+                    }
+
+                    if (sampleItem != null) {
+                        controller.openDetail(sampleItem)
+                        snap("desktop-03-details.png", settleMs = 3_000L) {
+                            !controller.detailLoading.value && controller.detailState.value != null
+                        }
+                        if (controller.destination.value !is AppDestination.Browse) {
+                            controller.navigateBack()
+                        }
+                    }
+
+                    controller.selectTab(NavTab.SIMKL)
+                    snap("desktop-04-library.png", settleMs = 2_800L)
+
+                    controller.selectTab(NavTab.LIVE_SPORTS)
+                    snap("desktop-05-live-sports.png", settleMs = 2_800L)
+
+                    controller.selectTab(NavTab.SETTINGS)
+                    snap("desktop-06-settings.png", settleMs = 2_500L)
+
+                    // 2) TV Mode Pass (1920x1080)
+                    platformConfig = PlatformConfig(platform = AppPlatform.TV, isSimulatedTvOnDesktop = true)
+                    mainState.size = DpSize(1920.dp, 1080.dp)
+                    controller.selectTab(NavTab.HOME)
+                    snap("tv-01-home.png", settleMs = 3_000L)
+
+                    if (sampleItem != null) {
+                        controller.openDetail(sampleItem)
+                        snap("tv-02-details.png", settleMs = 3_000L) {
+                            !controller.detailLoading.value && controller.detailState.value != null
+                        }
+                        if (controller.destination.value !is AppDestination.Browse) {
+                            controller.navigateBack()
+                        }
+                    }
+
+                    controller.selectTab(NavTab.SIMKL)
+                    snap("tv-03-library.png", settleMs = 2_800L)
+
+                    println("[ANDROMEDA_CAPTURE] Tour complete -> ${captureDir.absolutePath}")
+                    WindowsWakeLock.release()
+                    if (MacEmbeddedNativeBridge.ensureLoaded()) {
+                        runCatching { MacEmbeddedNativeBridge.unregisterLifecycleObserver() }
+                        MacEmbeddedNativeBridge.nativeDetach()
+                    }
+                    controller.dispose()
+                    exitApplication()
+                    thread(isDaemon = true, name = "andromeda-capture-exit") {
+                        runCatching { Thread.sleep(500L) }
+                        exitProcess(0)
+                    }
+                }
+            }
+            val rootModifier = if (captureGraphicsLayer != null) {
+                androidx.compose.ui.Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        captureGraphicsLayer.record { this@drawWithContent.drawContent() }
+                        drawLayer(captureGraphicsLayer)
+                    }
+            } else {
+                androidx.compose.ui.Modifier.fillMaxSize()
+            }
+            androidx.compose.foundation.layout.Box(rootModifier) {
             CouchPlayApp(
                 creatorsFullscreen = creatorsFullscreen,
                 liveCreatorsContent = if (creators != null) { settings ->

@@ -55,7 +55,7 @@ object TmdbImageUrls {
 
     /**
      * Resolves a full-screen hero backdrop URL for large displays (`targetWidthPx > 1280`).
-     * TMDB CDN has no `w1920` tier above `w1280` (720p), only `original`; upgrade `>= w780`
+     * TMDB CDN has no `w1920` tier above `w1280` (720p), only `original`; upgrade `>= w500`
      * variants to `original` when requested at >1280px so Retina/1080p hero banners stay sharp,
      * while Coil still bounds the decoded bitmap dimensions. Never upscales small thumbnails.
      */
@@ -64,7 +64,7 @@ object TmdbImageUrls {
             return TMDB_SIZE_REGEX.replace(url) { match ->
                 val current = match.groupValues[2]
                 val currentPx = current.removePrefix("w").toIntOrNull()
-                if (current == "original" || (currentPx != null && currentPx >= 780)) {
+                if (current == "original" || (currentPx != null && currentPx >= 500)) {
                     "${match.groupValues[1]}original${match.groupValues[3]}"
                 } else {
                     match.value
@@ -72,5 +72,17 @@ object TmdbImageUrls {
             }
         }
         return capTmdbUrl(url, targetWidthPx)
+    }
+
+    /**
+     * Upgrades a poster fallback URL (often `w342`) when a title genuinely has no 16:9 backdrop
+     * so full-screen detail views never stretch a blurry 342px thumbnail across a desktop display.
+     */
+    fun upgradeFallbackHeroUrl(url: String, targetWidthPx: Int): String {
+        if (!url.contains("image.tmdb.org/t/p/")) return url
+        val targetBucket = if (targetWidthPx > 1280) "original" else BACKDROP_MAX_SIZE
+        return TMDB_SIZE_REGEX.replace(url) { match ->
+            "${match.groupValues[1]}$targetBucket${match.groupValues[3]}"
+        }
     }
 }

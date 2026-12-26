@@ -221,9 +221,9 @@
     },
     {
       "id": "char_ninja",
-      "category": "heroes",
-      "label_en": "Shadow Ninja",
-      "label_fr": "Ninja",
+      "category": "animals",
+      "label_en": "Monkey",
+      "label_fr": "Singe",
       "svg": "avatar_char_ninja.svg",
       "png": "avatar_char_ninja.png"
     },

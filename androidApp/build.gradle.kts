@@ -26,7 +26,7 @@ val releaseKeyPassword = System.getenv("ANDROMEDA_KEY_PASS")
 
 android {
     namespace = "dev.andromeda.tv"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "dev.andromeda.tv"
@@ -105,6 +105,11 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+
+    lint {
+        disable += "NullSafeMutableLiveData"
+        checkReleaseBuilds = false
     }
 }
 

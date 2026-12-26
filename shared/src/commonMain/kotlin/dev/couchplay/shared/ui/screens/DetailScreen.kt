@@ -1,6 +1,7 @@
 package dev.couchplay.shared.ui.screens
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -69,6 +70,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -122,6 +125,7 @@ import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalPlaybackReturnFocus
+import dev.couchplay.shared.ui.components.LocalReduceAnimations
 import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvDialogWrapper
@@ -135,6 +139,20 @@ import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
 import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
+import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.filled.Bookmark as TablerBookmarkFilled
+import dev.seyfarth.tablericons.filled.CircleCheck as TablerCircleCheckFilled
+import dev.seyfarth.tablericons.filled.PlayerPlay as TablerPlayFilled
+import dev.seyfarth.tablericons.outlined.Bookmark as TablerBookmark
+import dev.seyfarth.tablericons.outlined.Calendar as TablerCalendar
+import dev.seyfarth.tablericons.outlined.Check as TablerCheck
+import dev.seyfarth.tablericons.outlined.LayoutGrid as TablerLayoutGrid
+import dev.seyfarth.tablericons.outlined.ListCheck as TablerListCheck
+import dev.seyfarth.tablericons.outlined.Lock as TablerLock
+import dev.seyfarth.tablericons.outlined.PlaylistAdd as TablerPlaylistAdd
+import dev.seyfarth.tablericons.outlined.RotateClockwise as TablerRotate
+import dev.seyfarth.tablericons.outlined.Server as TablerServer
+import dev.seyfarth.tablericons.outlined.Users as TablerUsers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -352,7 +370,11 @@ fun DetailScreen(
         // Fills 100vw x 100vh with ContentScale.Crop anchored at center 20% (BiasAlignment(0f, -0.6f)).
         // Movies auto-rotate through up to 8 TMDB textless backdrops using the Home hero carousel's
         // exact 7.5s cadence & zero-blink top-layer crossfade; single-backdrop movies stay static.
-        val art = item.backdropUrl ?: item.posterUrl
+        val backdropTargetW = dev.couchplay.shared.platform.homeBackdropWidthPx()
+        val art = item.backdropUrl?.takeIf { it.isNotBlank() }
+            ?: item.posterUrl?.takeIf { it.isNotBlank() }?.let {
+                TmdbImageUrls.upgradeFallbackHeroUrl(it, backdropTargetW)
+            }
         val pauseBackdropRotation = showStreamPicker || showWatchPartyModal || isOverlayBlocking || !windowFocused
         DetailRotatingHeroBackdrop(
             movieKey = "${item.type}:${item.canonicalKey()}",
@@ -467,18 +489,20 @@ fun DetailScreen(
                             val playEpTitle = if (item.type == MediaType.SERIES) progressResolution.targetEpisodeTitle else ""
                             val primaryLabel = progressResolution.primaryButtonLabel(item.type, strings.isFrench)
 
+                            val iconCircleW = if (isTv) 48.dp else 44.dp
+                            val iconCircleH = if (isTv) 48.dp else 42.dp
+                            val watchlistGreen = CouchColors.WatchedEmerald
+                            val watchlistGreenInk = Color(0xFF051A0C)
+
                             if (item.type == MediaType.MOVIE && item.isUnreleased && primaryTrailer != null) {
                                 TvActionButton(
                                     label = strings.watchTrailerBtn,
                                     primary = true,
-                                    leadingIcon = Icons.Rounded.PlayCircleOutline,
+                                    leadingIcon = null,
                                     onClick = { onPlayTrailer(primaryTrailer.youtubeId, "${item.title} — ${primaryTrailer.title}") },
                                     modifier = Modifier.focusRequester(primaryFocus),
                                 )
-                                TvActionButton(
-                                    label = strings.checkServersBtn,
-                                    primary = false,
-                                    leadingIcon = Icons.Rounded.Tune,
+                                FocusableSurface(
                                     onClick = {
                                         pendingStreamSeason = playS
                                         pendingStreamEpisode = playE
@@ -486,7 +510,20 @@ fun DetailScreen(
                                         onFetchStreams(playS, playE)
                                         showStreamPicker = true
                                     },
-                                )
+                                    modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                    shape = RoundedCornerShape(999.dp),
+                                    containerColor = Color(0xCC18181D),
+                                    focusedContainerColor = accent.primary,
+                                    scaleOnFocus = 1.06f,
+                                    contentAlignment = Alignment.Center,
+                                ) { focused ->
+                                    Icon(
+                                        imageVector = TablerIcons.Outlined.TablerServer,
+                                        contentDescription = strings.checkServersBtn,
+                                        tint = if (focused) accent.onPrimary else Color.White,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             } else {
                                 when {
                                     isSeriesTargetUnreleased -> {
@@ -521,7 +558,7 @@ fun DetailScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 Icon(
-                                                    imageVector = if (hasKnownDate) Icons.Rounded.CalendarMonth else Icons.Rounded.Lock,
+                                                    imageVector = if (hasKnownDate) TablerIcons.Outlined.TablerCalendar else TablerIcons.Outlined.TablerLock,
                                                     contentDescription = null,
                                                     tint = fg,
                                                     modifier = Modifier.size(18.dp),
@@ -556,7 +593,7 @@ fun DetailScreen(
                                         TvActionButton(
                                             label = if (item.isUnreleased) strings.checkServersBtn else primaryLabel,
                                             primary = true,
-                                            leadingIcon = Icons.Rounded.PlayArrow,
+                                            leadingIcon = TablerIcons.Filled.TablerPlayFilled,
                                             onClick = {
                                                 playbackReturnFocus.requester = primaryFocus
                                                 onPlayPrimary(playS, playE, playEpTitle)
@@ -569,47 +606,78 @@ fun DetailScreen(
                                     TvActionButton(
                                         label = strings.heroTrailer,
                                         primary = false,
-                                        leadingIcon = Icons.Rounded.PlayCircleOutline,
+                                        leadingIcon = null,
                                         onClick = { onPlayTrailer(primaryTrailer.youtubeId, "${item.title} — ${primaryTrailer.title}") },
                                         modifier = if (torBoxUnavailable && !item.isUnreleased && !isSeriesTargetUnreleased) Modifier.focusRequester(primaryFocus) else Modifier,
                                     )
                                 }
                                 if (canHostWatchParty && !item.isUnreleased && !isSeriesTargetUnreleased && !torBoxUnavailable) {
-                                    TvActionButton(
-                                        label = strings.wpWatchTogetherBtn,
-                                        primary = false,
-                                        leadingIcon = Icons.Rounded.Groups,
+                                    FocusableSurface(
                                         onClick = {
                                             watchPartySeason = playS
                                             watchPartyEpisode = playE
                                             watchPartyEpTitle = playEpTitle
                                             showWatchPartyModal = true
                                         },
-                                    )
+                                        modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                        shape = RoundedCornerShape(999.dp),
+                                        containerColor = Color(0xCC18181D),
+                                        focusedContainerColor = accent.primary,
+                                        scaleOnFocus = 1.06f,
+                                        contentAlignment = Alignment.Center,
+                                    ) { focused ->
+                                        Icon(
+                                            imageVector = TablerIcons.Outlined.TablerUsers,
+                                            contentDescription = strings.wpWatchTogetherBtn,
+                                            tint = if (focused) accent.onPrimary else Color.White,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
                                 }
-                                // TV Shows ONLY: dedicated Series Graph Episode Ratings heatmap button
+                                // TV Shows ONLY: dedicated Series Graph Episode Ratings heatmap icon button
                                 if (item.type == MediaType.SERIES) {
-                                    TvActionButton(
-                                        label = strings.episodeRatingsActionBtn,
-                                        primary = false,
-                                        leadingIcon = Icons.Rounded.GridView,
-                                        modifier = Modifier.focusRequester(ratingsBtnFocus),
+                                    FocusableSurface(
                                         onClick = onOpenEpisodeRatings,
-                                    )
+                                        modifier = Modifier
+                                            .size(width = iconCircleW, height = iconCircleH)
+                                            .focusRequester(ratingsBtnFocus),
+                                        shape = RoundedCornerShape(999.dp),
+                                        containerColor = Color(0xCC18181D),
+                                        focusedContainerColor = accent.primary,
+                                        scaleOnFocus = 1.06f,
+                                        contentAlignment = Alignment.Center,
+                                    ) { focused ->
+                                        Icon(
+                                            imageVector = TablerIcons.Outlined.TablerLayoutGrid,
+                                            contentDescription = strings.episodeRatingsActionBtn,
+                                            tint = if (focused) accent.onPrimary else Color.White,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
                                 }
-                                // Watched status pill + Rewatch button beside Play / Trailer / Ratings:
+                                // Watched status + Rewatch icon buttons:
                                 if (!item.isUnreleased) {
                                     val fullyWatched = progressResolution.isFullyWatched
                                     if (fullyWatched && !progressResolution.isRewatching) {
-                                        TvActionButton(
-                                            label = strings.rewatchBtn,
-                                            primary = false,
-                                            leadingIcon = Icons.Rounded.Replay,
+                                        FocusableSurface(
                                             onClick = {
                                                 userPickedSeason = false
                                                 onStartRewatch()
                                             },
-                                        )
+                                            modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                            shape = RoundedCornerShape(999.dp),
+                                            containerColor = Color(0xCC18181D),
+                                            focusedContainerColor = accent.primary,
+                                            scaleOnFocus = 1.06f,
+                                            contentAlignment = Alignment.Center,
+                                        ) { focused ->
+                                            Icon(
+                                                imageVector = TablerIcons.Outlined.TablerRotate,
+                                                contentDescription = strings.rewatchBtn,
+                                                tint = if (focused) accent.onPrimary else Color.White,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
                                     }
                                     if (isTv) {
                                         if (fullyWatched) {
@@ -620,25 +688,44 @@ fun DetailScreen(
                                             DetailWatchedStatusPill(isFrench = strings.isFrench)
                                         }
                                     } else {
-                                        TvActionButton(
-                                            label = if (fullyWatched) {
-                                                "${strings.badgeWatched} ✓"
-                                            } else {
-                                                strings.detailMarkWatchedShort
-                                            },
-                                            primary = false,
-                                            leadingIcon = Icons.Rounded.CheckCircle,
+                                        FocusableSurface(
                                             onClick = {
                                                 onToggleWatched(!fullyWatched, 0, 0, "")
                                             },
-                                        )
+                                            modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
+                                            shape = RoundedCornerShape(999.dp),
+                                            containerColor = if (fullyWatched) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
+                                            focusedContainerColor = if (fullyWatched) watchlistGreen else accent.primary,
+                                            scaleOnFocus = 1.06f,
+                                        ) { focused ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .then(
+                                                        if (fullyWatched && !focused) {
+                                                            Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (fullyWatched) TablerIcons.Filled.TablerCircleCheckFilled else TablerIcons.Outlined.TablerCheck,
+                                                    contentDescription = if (fullyWatched) strings.badgeWatched else strings.detailMarkWatchedShort,
+                                                    tint = when {
+                                                        focused && fullyWatched -> watchlistGreenInk
+                                                        focused -> accent.onPrimary
+                                                        fullyWatched -> watchlistGreen
+                                                        else -> Color.White
+                                                    },
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 // Compact Watchlist toggle button right beside action buttons (always crisp green when added)
-                                val watchlistGreen = CouchColors.WatchedEmerald
-                                val watchlistGreenInk = Color(0xFF051A0C)
-                                val iconCircleW = if (isTv) 48.dp else 44.dp
-                                val iconCircleH = if (isTv) 48.dp else 42.dp
                                 FocusableSurface(
                                     onClick = onToggleWatchlist,
                                     modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
@@ -660,7 +747,7 @@ fun DetailScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
-                                            imageVector = if (isInWatchlist) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                                            imageVector = if (isInWatchlist) TablerIcons.Filled.TablerBookmarkFilled else TablerIcons.Outlined.TablerBookmark,
                                             contentDescription = if (isInWatchlist) strings.detailInWatchlistBtn else strings.detailWatchlistBtn,
                                             tint = when {
                                                 focused && isInWatchlist -> watchlistGreenInk
@@ -694,7 +781,7 @@ fun DetailScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
-                                            imageVector = if (isInAnyCustomList) Icons.Rounded.PlaylistAddCheck else Icons.Rounded.PlaylistAdd,
+                                            imageVector = if (isInAnyCustomList) TablerIcons.Outlined.TablerListCheck else TablerIcons.Outlined.TablerPlaylistAdd,
                                             contentDescription = strings.addToListBtn,
                                             tint = when {
                                                 focused && isInAnyCustomList -> watchlistGreenInk
@@ -736,7 +823,7 @@ fun DetailScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Tune,
+                                                imageVector = TablerIcons.Outlined.TablerServer,
                                                 contentDescription = strings.serversBtn,
                                                 tint = if (focused) accent.onPrimary else Color.White,
                                                 modifier = Modifier.size(19.dp),
@@ -2012,12 +2099,15 @@ private fun DetailRotatingHeroBackdrop(
     loadBackdrops: suspend () -> List<String>,
     isPaused: Boolean,
     contentDescription: String,
+    onPrimaryLoaded: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val platformContext = LocalPlatformContext.current
     val isTv = LocalIsTvDevice.current
     val reduceAnimations = LocalReduceAnimations.current
     val windowActive = LocalAppWindowActive.current
+    val backdropWidth = dev.couchplay.shared.platform.homeBackdropWidthPx()
+    val backdropHeight = backdropWidth * 9 / 16
 
     var backdropPool by remember(movieKey, primaryArtUrl) {
         mutableStateOf(listOfNotNull(primaryArtUrl?.takeIf { it.isNotBlank() }))
@@ -2055,12 +2145,12 @@ private fun DetailRotatingHeroBackdrop(
                 continue
             }
 
-            // Preload next still off-main-thread before revealing top layer
+            // Preload next still off-main-thread before revealing top layer (matching exact cache size)
             val preloaded = preloadOptimizedImage(
                 platformContext,
                 nextUrl,
-                tvWidthPx = 1920,
-                tvHeightPx = 1080,
+                tvWidthPx = backdropWidth,
+                tvHeightPx = backdropHeight,
                 isTv = isTv,
             )
             if (!preloaded) {
@@ -2103,8 +2193,6 @@ private fun DetailRotatingHeroBackdrop(
         }
     }
 
-    val backdropWidth = dev.couchplay.shared.platform.homeBackdropWidthPx()
-    val backdropHeight = backdropWidth * 9 / 16
     val model0 = rememberOptimizedImageModel(slot0Url, tvWidthPx = backdropWidth, tvHeightPx = backdropHeight)
     val model1 = rememberOptimizedImageModel(slot1Url, tvWidthPx = backdropWidth, tvHeightPx = backdropHeight)
     val cropAlignment = remember { BiasAlignment(horizontalBias = 0f, verticalBias = -0.6f) }
@@ -2119,9 +2207,11 @@ private fun DetailRotatingHeroBackdrop(
                 filterQuality = FilterQuality.Medium,
                 alignment = cropAlignment,
                 onSuccess = {
+                    if (slot0Url == primaryArtUrl) onPrimaryLoaded()
                     if (pendingSlot == 0 && pendingUrl == slot0Url) pendingReadyGate?.complete(true)
                 },
                 onError = {
+                    if (slot0Url == primaryArtUrl) onPrimaryLoaded()
                     if (pendingSlot == 0 && pendingUrl == slot0Url) pendingReadyGate?.complete(false)
                 },
                 modifier = Modifier

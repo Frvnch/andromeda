@@ -1271,7 +1271,7 @@ private fun HeroShowcaseOverlay(
             TvActionButton(
                 label = strings.heroPlay,
                 primary = true,
-                leadingIcon = Icons.Rounded.PlayArrow,
+                leadingIcon = null,
                 modifier = if (playFocusRequester != null) Modifier.focusRequester(playFocusRequester) else Modifier,
                 onClick = onPlay,
             )
@@ -1283,14 +1283,14 @@ private fun HeroShowcaseOverlay(
             ) {
                 TvActionButton(
                     label = strings.heroTrailer,
-                    leadingIcon = Icons.Rounded.PlayCircleOutline,
+                    leadingIcon = null,
                     modifier = Modifier.padding(start = 12.dp).focusProperties { canFocus = hasTrailer },
                     onClick = onTrailer,
                 )
             }
             TvActionButton(
                 label = strings.heroDetails,
-                leadingIcon = Icons.Rounded.Info,
+                leadingIcon = null,
                 modifier = Modifier.padding(start = 12.dp),
                 onClick = onMoreInfo,
             )

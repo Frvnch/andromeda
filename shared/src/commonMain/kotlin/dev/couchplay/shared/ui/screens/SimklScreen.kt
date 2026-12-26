@@ -113,6 +113,26 @@ import dev.couchplay.shared.data.simkl.SimklListFetchResult
 import dev.couchplay.shared.data.simkl.SimklPlanToWatch
 import dev.couchplay.shared.data.simkl.SimklReleaseNotification
 import dev.couchplay.shared.data.simkl.SimklSyncStatus
+import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.filled.Heart as TablerHeartFilled
+import dev.seyfarth.tablericons.filled.Star as TablerStarFilled
+import dev.seyfarth.tablericons.outlined.ArrowsSort as TablerArrowsSort
+import dev.seyfarth.tablericons.outlined.Calendar as TablerCalendar
+import dev.seyfarth.tablericons.outlined.Check as TablerCheck
+import dev.seyfarth.tablericons.outlined.Clock as TablerClock
+import dev.seyfarth.tablericons.outlined.DeviceTv as TablerDeviceTv
+import dev.seyfarth.tablericons.outlined.Eye as TablerEye
+import dev.seyfarth.tablericons.outlined.EyeOff as TablerEyeOff
+import dev.seyfarth.tablericons.outlined.FolderPlus as TablerFolderPlus
+import dev.seyfarth.tablericons.outlined.Heart as TablerHeart
+import dev.seyfarth.tablericons.outlined.List as TablerList
+import dev.seyfarth.tablericons.outlined.Movie as TablerMovie
+import dev.seyfarth.tablericons.outlined.Plus as TablerPlus
+import dev.seyfarth.tablericons.outlined.Refresh as TablerRefresh
+import dev.seyfarth.tablericons.outlined.Sparkles as TablerSparkles
+import dev.seyfarth.tablericons.outlined.Star as TablerStar
+import dev.seyfarth.tablericons.outlined.Trash as TablerTrash
+import dev.seyfarth.tablericons.outlined.World as TablerWorld
 import dev.couchplay.shared.data.simkl.SimklUserStats
 import dev.couchplay.shared.data.simkl.SimklWatchingShow
 import dev.couchplay.shared.model.ContentCategory
@@ -727,17 +747,17 @@ fun SimklScreen(
                 SimklStatCard(
                     label = if (userStats.moviesWatched == 1) strings.statMovieWatched else strings.statMoviesWatched,
                     value = userStats.moviesWatched,
-                    icon = Icons.Rounded.Movie,
+                    icon = TablerIcons.Outlined.TablerMovie,
                 )
                 SimklStatCard(
                     label = if (userStats.episodesWatched == 1) strings.statEpisodeWatched else strings.statEpisodesWatched,
                     value = userStats.episodesWatched,
-                    icon = Icons.Rounded.Tv,
+                    icon = TablerIcons.Outlined.TablerDeviceTv,
                 )
                 SimklStatCard(
                     label = if (userStats.totalHoursWatched == 1) strings.statHourWatched else strings.statHoursWatched,
                     value = userStats.totalHoursWatched,
-                    icon = Icons.Rounded.Schedule,
+                    icon = TablerIcons.Outlined.TablerClock,
                 )
             }
 
@@ -785,7 +805,8 @@ fun SimklScreen(
                     LibraryFilterPill(
                         label = strings.filterWatchlist,
                         count = watchlistCombined.size,
-                        icon = Icons.Rounded.Star,
+                        icon = if (statusFilter == LibraryStatusFilter.WATCHLIST) TablerIcons.Filled.TablerStarFilled else TablerIcons.Outlined.TablerStar,
+                        iconOnly = true,
                         selected = statusFilter == LibraryStatusFilter.WATCHLIST,
                         selectedBg = Color(0xFFD97706),
                         modifier = Modifier.focusRequester(firstStatusPillFocus),
@@ -803,7 +824,8 @@ fun SimklScreen(
                     LibraryFilterPill(
                         label = strings.filterWatched,
                         count = libraryBundle.watched.size,
-                        icon = Icons.Rounded.Check,
+                        icon = TablerIcons.Outlined.TablerCheck,
+                        iconOnly = true,
                         selected = statusFilter == LibraryStatusFilter.WATCHED,
                         selectedBg = Color(0xFF16A34A),
                         onClick = {
@@ -820,7 +842,8 @@ fun SimklScreen(
                     LibraryFilterPill(
                         label = strings.filterFavorites,
                         count = favoritesCombined.size,
-                        icon = Icons.Rounded.Favorite,
+                        icon = if (statusFilter == LibraryStatusFilter.FAVORITES) TablerIcons.Filled.TablerHeartFilled else TablerIcons.Outlined.TablerHeart,
+                        iconOnly = true,
                         selected = statusFilter == LibraryStatusFilter.FAVORITES,
                         selectedBg = Color(0xFFE11D48),
                         onClick = {
@@ -837,7 +860,8 @@ fun SimklScreen(
                     LibraryFilterPill(
                         label = strings.filterUpcoming,
                         count = upcomingFromLibrary.size,
-                        icon = Icons.Rounded.CalendarMonth,
+                        icon = TablerIcons.Outlined.TablerCalendar,
+                        iconOnly = true,
                         selected = statusFilter == LibraryStatusFilter.UPCOMING,
                         selectedBg = Color(0xFFB45309),
                         onClick = {
@@ -854,7 +878,8 @@ fun SimklScreen(
                     LibraryFilterPill(
                         label = strings.filterLists,
                         count = visibleCustomLists.size,
-                        icon = Icons.AutoMirrored.Rounded.List,
+                        icon = TablerIcons.Outlined.TablerList,
+                        iconOnly = true,
                         selected = statusFilter == LibraryStatusFilter.LISTS,
                         selectedBg = LocalAndromedaAccent.current.primary,
                         modifier = Modifier
@@ -893,8 +918,9 @@ fun SimklScreen(
                     LibraryFilterPill(
                         label = strings.discoverMovies,
                         count = null,
-                        icon = Icons.Rounded.Movie,
+                        icon = TablerIcons.Outlined.TablerMovie,
                         iconTint = Color(0xFFFF4D6D),
+                        iconOnly = true,
                         selected = typeRowEnabled && typeFilter == LibraryTypeFilter.MOVIES,
                         selectedBg = Color(0xFF3A3D4B),
                         enabled = typeRowEnabled,
@@ -914,8 +940,9 @@ fun SimklScreen(
                     LibraryFilterPill(
                         label = strings.discoverTvShows,
                         count = null,
-                        icon = Icons.Rounded.Tv,
+                        icon = TablerIcons.Outlined.TablerDeviceTv,
                         iconTint = Color(0xFFA855F7),
+                        iconOnly = true,
                         selected = typeRowEnabled && typeFilter == LibraryTypeFilter.TV_SHOWS,
                         selectedBg = Color(0xFF3A3D4B),
                         enabled = typeRowEnabled,
@@ -929,8 +956,9 @@ fun SimklScreen(
                         LibraryFilterPill(
                             label = strings.filterAnime,
                             count = null,
-                            icon = Icons.Rounded.AutoAwesome,
+                            icon = TablerIcons.Outlined.TablerSparkles,
                             iconTint = Color(0xFFF472B6),
+                            iconOnly = true,
                             selected = typeRowEnabled && typeFilter == LibraryTypeFilter.ANIME,
                             selectedBg = Color(0xFF3A3D4B),
                             enabled = typeRowEnabled,
@@ -945,8 +973,9 @@ fun SimklScreen(
                         LibraryFilterPill(
                             label = strings.filterDocumentaries,
                             count = null,
-                            icon = Icons.Rounded.Public,
+                            icon = TablerIcons.Outlined.TablerWorld,
                             iconTint = Color(0xFF34D399),
+                            iconOnly = true,
                             selected = typeRowEnabled && typeFilter == LibraryTypeFilter.DOCUMENTARIES,
                             selectedBg = Color(0xFF3A3D4B),
                             enabled = typeRowEnabled,
@@ -1005,17 +1034,15 @@ fun SimklScreen(
                             maxLines = 1,
                         )
                     }
-                    TvActionButton(
-                        label = strings.hideListAction,
-                        leadingIcon = Icons.Rounded.VisibilityOff,
-                        compact = true,
+                    LibraryIconButton(
+                        icon = TablerIcons.Outlined.TablerEyeOff,
+                        contentDescription = strings.hideListAction,
                         onClick = { onSetSimklListHidden(openedList.id, true) },
                     )
                     if (openedList.isManuallyAdded) {
-                        TvActionButton(
-                            label = strings.removeListAction,
-                            leadingIcon = Icons.Rounded.DeleteOutline,
-                            compact = true,
+                        LibraryIconButton(
+                            icon = TablerIcons.Outlined.TablerTrash,
+                            contentDescription = strings.removeListAction,
                             onClick = { onRemoveAddedSimklList(openedList.id) },
                         )
                     }
@@ -1063,32 +1090,29 @@ fun SimklScreen(
                         ),
                 )
                 if (isListsOverview) {
-                    TvActionButton(
-                        label = strings.createListBtn,
+                    LibraryIconButton(
+                        icon = TablerIcons.Outlined.TablerPlus,
+                        contentDescription = strings.createListBtn,
                         primary = true,
-                        leadingIcon = Icons.Rounded.Add,
-                        compact = true,
                         onClick = { showCreateListDialog = true },
                     )
-                    TvActionButton(
-                        label = strings.importSimklListBtn,
-                        leadingIcon = Icons.Rounded.CollectionsBookmark,
-                        compact = true,
+                    LibraryIconButton(
+                        icon = TablerIcons.Outlined.TablerFolderPlus,
+                        contentDescription = strings.importSimklListBtn,
                         onClick = { showAddListDialog = true },
                     )
                     if (hiddenListsCount > 0) {
-                        TvActionButton(
-                            label = strings.hiddenListsChipTemplate.replace("{n}", hiddenListsCount.toString()),
-                            leadingIcon = Icons.Rounded.Visibility,
-                            compact = true,
+                        LibraryIconButton(
+                            icon = TablerIcons.Outlined.TablerEye,
+                            contentDescription = strings.hiddenListsChipTemplate.replace("{n}", hiddenListsCount.toString()),
+                            badgeCount = hiddenListsCount,
                             onClick = onOpenSimklSettings,
                         )
                     }
                 }
-                TvActionButton(
-                    label = if (isSyncing) strings.librarySyncingBtn else strings.librarySyncBtn,
-                    leadingIcon = Icons.Rounded.Refresh,
-                    compact = true,
+                LibraryIconButton(
+                    icon = TablerIcons.Outlined.TablerRefresh,
+                    contentDescription = if (isSyncing) strings.librarySyncingBtn else strings.librarySyncBtn,
                     modifier = if (isTv) {
                         Modifier
                             .focusRequester(syncBtnFocus)
@@ -1112,21 +1136,20 @@ fun SimklScreen(
                         LibrarySortMode.NEWEST -> strings.librarySortNewest
                         LibrarySortMode.TITLE_AZ -> strings.librarySortTitleAz
                     }
-                    TvActionButton(
-                        label = sortLabel,
-                        leadingIcon = Icons.AutoMirrored.Rounded.Sort,
-                        compact = true,
+                    LibraryIconButton(
+                        icon = TablerIcons.Outlined.TablerArrowsSort,
+                        contentDescription = sortLabel,
+                        onClick = {
+                            val all = LibrarySortMode.entries
+                            val next = all[(all.indexOf(sortMode) + 1) % all.size]
+                            onUpdateUiState { it.copy(sortMode = next) }
+                        },
                         modifier = if (isTv) {
                             Modifier
                                 .focusRequester(sortBtnFocus)
                                 .focusProperties { left = syncBtnFocus }
                         } else {
                             Modifier
-                        },
-                        onClick = {
-                            val all = LibrarySortMode.entries
-                            val next = all[(all.indexOf(sortMode) + 1) % all.size]
-                            onUpdateUiState { it.copy(sortMode = next) }
                         },
                     )
                 }
@@ -2058,11 +2081,63 @@ private fun SimklStatCard(
 }
 
 @Composable
+private fun LibraryIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    primary: Boolean = false,
+    badgeCount: Int? = null,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val isTv = LocalIsTvDevice.current
+    val accent = LocalAndromedaAccent.current
+    val size = if (isTv) 42.dp else 36.dp
+    FocusableSurface(
+        onClick = onClick,
+        modifier = modifier.size(size),
+        shape = CircleShape,
+        containerColor = if (primary) accent.primary else Color(0xFF262328),
+        focusedContainerColor = if (primary) accent.primary else Color(0xFF484848),
+        scaleOnFocus = 1.05f,
+        contentAlignment = Alignment.Center,
+    ) { _ ->
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (primary) accent.onPrimary else Color.White,
+                modifier = Modifier.size(if (isTv) 19.dp else 17.dp),
+            )
+            if (badgeCount != null && badgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(2.dp)
+                        .sizeIn(minWidth = 16.dp, minHeight = 16.dp)
+                        .background(accent.primary, CircleShape)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = badgeCount.toString(),
+                        color = accent.onPrimary,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LibraryFilterPill(
     label: String,
     count: Int?,
     icon: ImageVector?,
     iconTint: Color? = null,
+    iconOnly: Boolean = false,
     selected: Boolean,
     selectedBg: Color,
     enabled: Boolean = true,
@@ -2073,34 +2148,40 @@ private fun LibraryFilterPill(
     val labelCenterFromBaseline = with(LocalDensity.current) { (labelSize * 0.36f).roundToPx() }
     val pillContent: @Composable () -> Unit = {
         Box(
-            modifier = Modifier.height(34.dp).padding(horizontal = 13.dp),
+            modifier = Modifier
+                .height(34.dp)
+                .padding(horizontal = if (iconOnly && icon != null) 11.dp else 13.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (icon != null) {
                     Icon(
                         imageVector = icon,
-                        contentDescription = null,
+                        contentDescription = label,
                         tint = if (selected && enabled) Color.White else (iconTint ?: CouchColors.TextSecondary),
-                        modifier = Modifier.size(14.dp).alignBy { it.measuredHeight / 2 },
+                        modifier = Modifier.size(if (iconOnly) 16.dp else 14.dp),
                     )
                 }
-                Text(
-                    text = label,
-                    color = if (selected && enabled) Color.White else CouchColors.TextSecondary,
-                    fontSize = labelSize,
-                    fontWeight = if (selected && enabled) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier.alignBy { it[FirstBaseline] - labelCenterFromBaseline },
-                )
+                if (!iconOnly || icon == null) {
+                    Text(
+                        text = label,
+                        color = if (selected && enabled) Color.White else CouchColors.TextSecondary,
+                        fontSize = labelSize,
+                        fontWeight = if (selected && enabled) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier.alignBy { it[FirstBaseline] - labelCenterFromBaseline },
+                    )
+                }
                 if (count != null) {
                     val countSize = 11.sp
                     Box(
                         modifier = Modifier
-                            .alignBy { it.measuredHeight / 2 }
-                            .sizeIn(minWidth = 23.dp, minHeight = 23.dp)
+                            .sizeIn(minWidth = 22.dp, minHeight = 22.dp)
                             .background(if (selected && enabled) Color(0x33000000) else Color(0x1CFFFFFF), CircleShape)
-                            .padding(horizontal = 7.dp),
+                            .padding(horizontal = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(

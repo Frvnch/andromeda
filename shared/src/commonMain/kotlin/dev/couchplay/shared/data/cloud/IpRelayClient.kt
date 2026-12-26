@@ -144,10 +144,10 @@ object IpRelayClient {
                     usedFallback = false,
                 )
             }
-            // Torrentio/Comet frequently block Cloudflare datacenter IPs on metadata scrapes while
-            // TorBox video streaming remains 100% proxied — silently fall back without alarming the user.
-            val silentScraperBlock = isAddonLookup && pair != null && isUpstreamScraperBlock(pair.first, pair.second)
-            if (!silentScraperBlock) {
+            // Torrentio/Comet frequently block or drop Cloudflare datacenter IPs (403/429/502/503/52x
+            // or timeouts) on public metadata scrapes while TorBox video streaming remains 100% proxied —
+            // always fall back silently on addon metadata lookups without alarming the user.
+            if (!isAddonLookup) {
                 // Worker unavailable, quota reached, or TorBox API relay failure -> notify user
                 runCatching { relayConfig.onDirectFallback() }
             }

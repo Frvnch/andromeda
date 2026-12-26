@@ -94,6 +94,8 @@ import dev.couchplay.shared.platform.localDateIsoToday
 import dev.couchplay.shared.ui.NavTab
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
+import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.outlined.Search as TablerSearch
 import kotlinx.coroutines.launch
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 
@@ -578,7 +580,7 @@ fun TopNavBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 HeaderUtilityIcon(
-                    icon = Icons.Rounded.Search,
+                    icon = TablerIcons.Outlined.TablerSearch,
                     contentDescription = strings.navSearch,
                     active = selectedTab == NavTab.SEARCH,
                     onClick = {
@@ -658,21 +660,32 @@ private fun ProfileAvatarButton(
     val accent = LocalAndromedaAccent.current
     FocusableSurface(
         onClick = onClick,
-        modifier = modifier.size(38.dp),
-        shape = RoundedCornerShape(10.dp),
-        containerColor = Color(0x28FFFFFF),
-        focusedContainerColor = accent.primary,
+        modifier = modifier.size(36.dp),
+        shape = CircleShape,
+        containerColor = Color.Transparent,
+        focusedContainerColor = Color.Transparent,
         scaleOnFocus = 1.07f,
-        recomposeContentOnFocus = false,
         contentAlignment = Alignment.Center,
-    ) {
-        ProfileAvatarView(profile = profile, size = 33.dp)
-        if (unread) {
-            Box(
-                Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp)
-                    .background(accent.primary, CircleShape)
-                    .border(1.dp, Color.Black, CircleShape),
-            )
+    ) { focused ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (focused) Modifier.border(2.dp, accent.primary, CircleShape)
+                    else Modifier,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            ProfileAvatarView(profile = profile, size = 36.dp)
+            if (unread) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(9.dp)
+                        .background(accent.primary, CircleShape)
+                        .border(1.5.dp, Color.Black, CircleShape),
+                )
+            }
         }
     }
 }

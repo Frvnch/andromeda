@@ -97,6 +97,9 @@ import dev.couchplay.shared.ui.components.LocalAppWindowActive
 import dev.couchplay.shared.ui.components.LocalCardQuickActions
 import dev.couchplay.shared.ui.components.LocalDesktopScrollAxisLock
 import dev.couchplay.shared.ui.components.LocalFocusTrapRegistry
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.shadow
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalPlatformConfig
 import dev.couchplay.shared.ui.components.LocalPlaybackReturnFocus
@@ -146,6 +149,18 @@ import dev.couchplay.shared.ui.components.clearImageMemoryCache
 import dev.couchplay.shared.ui.components.preloadOptimizedImage
 import dev.couchplay.shared.ui.screens.clearPreparedHeroTitles
 import dev.couchplay.shared.ui.screens.prepareHeroTitle
+import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.outlined.Bell as TablerBell
+import dev.seyfarth.tablericons.outlined.Check as TablerCheck
+import dev.seyfarth.tablericons.outlined.Checks as TablerChecks
+import dev.seyfarth.tablericons.outlined.ChevronRight as TablerChevronRight
+import dev.seyfarth.tablericons.outlined.Message as TablerMessage
+import dev.seyfarth.tablericons.outlined.Palette as TablerPalette
+import dev.seyfarth.tablericons.outlined.Pencil as TablerPencil
+import dev.seyfarth.tablericons.outlined.Settings as TablerSettings
+import dev.seyfarth.tablericons.outlined.Trash as TablerTrash
+import dev.seyfarth.tablericons.outlined.UserPlus as TablerUserPlus
+import dev.seyfarth.tablericons.outlined.X as TablerX
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -859,6 +874,10 @@ fun CouchPlayApp(
                     UpdatePromptModal(
                         uiState = updateUi,
                         preferences = profileState.preferences,
+                        currentAvatarId = profileState.profile.avatarId,
+                        onSelectAvatar = { avatarId ->
+                            controller.updateProfileAvatarId(profileState.profile.id, avatarId)
+                        },
                         onToggleFeatureOptIn = { featureKey, enabled ->
                             controller.applyUpdateFeatureOptIn(featureKey, enabled)
                         },
@@ -1167,26 +1186,27 @@ private fun DetailDestinationHost(
                 val preview = thumbnail ?: dest.item.posterUrl ?: art
                 if (!preview.isNullOrBlank()) {
                     key(preview) {
-                        ResilientCardImage(
-                            url = preview,
-                            contentDescription = null,
-                            tvWidthPx = if (thumbnail != null) 420 else 220,
-                            tvHeightPx = if (thumbnail != null) 236 else 330,
-                            modifier = Modifier.fillMaxSize(),
-                            onFinalError = { backdropFailed = true },
-                        )
-                        if (isTv) {
-                            ResilientCardImage(
-                                url = preview,
-                                contentDescription = null,
-                                tvWidthPx = backdropWidth,
-                                tvHeightPx = backdropWidth * 9 / 16,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                        val frostRequest = remember(preview, context) {
+                            coil3.request.ImageRequest.Builder(context)
+                                .data(dev.couchplay.shared.model.TmdbImageUrls.capTmdbUrl(preview, 300))
+                                .size(24, 14)
+                                .precision(coil3.size.Precision.EXACT)
+                                .memoryCacheKey("frost24:$preview")
+                                .build()
                         }
+                        coil3.compose.AsyncImage(
+                            model = frostRequest,
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                            onError = { backdropFailed = true },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .blur(36.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded),
+                        )
                     }
                 }
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.52f)))
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
                 return@Box
             }
@@ -1736,16 +1756,17 @@ private fun ProfileSwitcherModal(
     val initialFocus = remember { FocusRequester() }
     val isTv = dev.couchplay.shared.ui.components.LocalIsTvDevice.current
     val accent = LocalAndromedaAccent.current
-    val hasUnreadNotifications = remember(notifications, readNotificationIds) {
-        notifications.any { it.isReleased && it.id !in readNotificationIds }
+    val unreadCount = remember(notifications, readNotificationIds) {
+        notifications.count { it.isReleased && it.id !in readNotificationIds }
     }
+    val hasUnreadNotifications = unreadCount > 0
 
     TvDialogWrapper(onDismissRequest = onClose, overlayId = "profile_switcher", returnFocusRequester = returnFocusRequester) {
         TvModalFocusEffect(initialFocus)
         androidx.compose.foundation.layout.BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = if (isTv) 0.62f else 0.22f))
+                .background(Color.Black.copy(alpha = if (isTv) 0.66f else 0.24f))
                 .then(
                     if (isTv) Modifier else Modifier.clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -1755,13 +1776,19 @@ private fun ProfileSwitcherModal(
                 ),
             contentAlignment = if (isTv) Alignment.Center else Alignment.TopEnd,
         ) {
-            val top = if (isTv) 0.dp else 72.dp
+            val top = if (isTv) 0.dp else 70.dp
+            val shape = RoundedCornerShape(18.dp)
             Column(
                 Modifier
-                    .padding(start = 16.dp, end = 23.dp, top = top)
-                    .width(455.dp)
-                    .heightIn(max = (maxHeight - top - 18.dp).coerceAtLeast(160.dp))
-                    .background(Color(0xFF19171B), RoundedCornerShape(20.dp))
+                    .padding(start = 16.dp, end = 24.dp, top = top)
+                    .width(if (isTv) 420.dp else 380.dp)
+                    .heightIn(max = (maxHeight - top - 20.dp).coerceAtLeast(180.dp))
+                    .then(
+                        if (!isTv) Modifier.shadow(14.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+                        else Modifier,
+                    )
+                    .background(Color(0xFF121216), shape)
+                    .border(1.dp, Color(0x1CFFFFFF), shape)
                     .then(
                         if (isTv) Modifier else Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -1770,148 +1797,410 @@ private fun ProfileSwitcherModal(
                         ),
                     )
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ProfileAvatarView(profile = activeProfile, size = 40.dp)
-                    Text(activeProfile.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    TvActionButton(strings.closeBtn, compact = true, onClick = onClose, modifier = Modifier.focusRequester(initialFocus))
-                }
-                listOf(strings.navSettings to "GENERAL", strings.settingsFeedback to "FEEDBACK").forEach { (label, section) ->
-                    TvActionButton(label, compact = true, onClick = { onSettings(section) }, modifier = Modifier.fillMaxWidth())
-                }
-                HorizontalDivider(color = CouchColors.GlassRimTop)
+                // Identity Header + Inline Edit Avatar + Subtle Circle Close
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
-                    Text(strings.notifCenterTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    if (hasUnreadNotifications) {
-                        TvActionButton(
-                            label = if (strings.isFrench) "Tout lu" else "Mark all read",
-                            compact = true,
-                            onClick = onMarkAllNotificationsRead,
-                        )
-                    }
-                    if (notifications.isNotEmpty()) TvActionButton(strings.clearBtn, compact = true, onClick = onClearNotifications)
-                }
-                if (notifications.isEmpty()) Text(strings.notifEmptyAll, color = CouchColors.TextSecondary)
-                notifications.forEach { item ->
-                    val isUnread = item.isReleased && item.id !in readNotificationIds
-                    val canOpen = item.mediaItem != null || item.id.startsWith("wp_active:")
-                    Row(
-                        Modifier.fillMaxWidth().background(Color(0xFF252226), RoundedCornerShape(13.dp)).padding(7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ProfileAvatarView(profile = activeProfile, size = 42.dp)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        // Keep text-only notifications (e.g. Admin Announcements) focusable so TV D-pad never
-                        // skips straight to the Delete button next to them.
-                        FocusableSurface(
-                            onClick = {
-                                if (canOpen) {
-                                    onOpenNotification(item)
-                                } else {
-                                    onMarkNotificationRead(item)
-                                }
-                            },
-                            enabled = true,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            containerColor = Color.Transparent,
-                            focusedContainerColor = Color(0xFF353138),
-                            contentAlignment = Alignment.CenterStart,
-                            scaleOnFocus = 1f,
-                        ) {
-                            Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    if (isUnread) {
-                                        Box(
-                                            Modifier
-                                                .size(7.dp)
-                                                .background(accent.primary, CircleShape),
-                                        )
-                                    }
-                                    Text(
-                                        item.category.displayLabel(strings.isFrench),
-                                        color = accent.primary,
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
-                                Text(item.title, style = MaterialTheme.typography.titleSmall, color = CouchColors.TextPrimary)
-                                listOf(item.subtitle, item.body).filter { it.isNotBlank() }.distinct().forEach {
-                                    Text(it, style = MaterialTheme.typography.bodySmall, color = CouchColors.TextSecondary)
-                                }
-                            }
-                        }
-                        TvActionButton(
-                            label = if (strings.isFrench) "Supprimer" else "Delete",
-                            compact = true, onClick = { onDeleteNotification(item) },
+                        Text(
+                            text = activeProfile.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
                         )
-                    }
-                }
-                HorizontalDivider(color = CouchColors.GlassRimTop)
-                if (profiles.isNotEmpty()) Text(strings.switchProfileTitle, style = MaterialTheme.typography.titleSmall, color = CouchColors.TextPrimary)
-                profiles.forEach { prof ->
-                    val isSel = prof.id == activeProfile.id
-                    FocusableSurface(
-                        onClick = { onSelect(prof) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        containerColor = if (isSel) Color(0xFF3A373C) else Color(0xFF28262A),
-                        focusedContainerColor = accent.primary,
-                        scaleOnFocus = 1.02f,
-                        contentAlignment = Alignment.CenterStart,
-                    ) { highlighted ->
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ProfileAvatarView(
-                                profile = prof,
-                                size = 34.dp,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                prof.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (highlighted) accent.onPrimary else Color.White,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (isSel) {
+                        FocusableSurface(
+                            onClick = onChangeAvatar,
+                            shape = RoundedCornerShape(6.dp),
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color(0xFF262630),
+                            scaleOnFocus = 1f,
+                            contentAlignment = Alignment.CenterStart,
+                        ) { focused ->
+                            Row(
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 Icon(
-                                    Icons.Rounded.Check,
+                                    imageVector = TablerIcons.Outlined.TablerPencil,
                                     contentDescription = null,
-                                    tint = if (highlighted) accent.onPrimary else Color.White,
-                                    modifier = Modifier.size(18.dp),
+                                    tint = if (focused) Color.White else CouchColors.TextSecondary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = strings.changeAvatarBtn,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (focused) Color.White else CouchColors.TextSecondary,
                                 )
                             }
                         }
                     }
+                    FocusableSurface(
+                        onClick = onClose,
+                        modifier = Modifier.size(30.dp),
+                        shape = CircleShape,
+                        containerColor = Color(0xFF1D1D24),
+                        focusedContainerColor = accent.primary,
+                        scaleOnFocus = 1.05f,
+                        contentAlignment = Alignment.Center,
+                    ) { focused ->
+                        Icon(
+                            imageVector = TablerIcons.Outlined.TablerX,
+                            contentDescription = strings.closeBtn,
+                            tint = if (focused) accent.onPrimary else CouchColors.TextSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TvActionButton(
-                        label = strings.changeAvatarBtn,
-                        compact = true,
-                        onClick = onChangeAvatar,
+
+                // Clean Left-Aligned Menu Rows
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ProfilePopoverMenuRow(
+                        label = strings.navSettings,
+                        icon = TablerIcons.Outlined.TablerSettings,
+                        onClick = { onSettings("GENERAL") },
+                        modifier = Modifier.focusRequester(initialFocus),
                     )
-                    TvActionButton(
-                        label = strings.joinWithInviteBtn,
-                        leadingIcon = Icons.Rounded.PersonAdd,
-                        compact = true,
+                    ProfilePopoverMenuRow(
+                        label = strings.settingsFeedback,
+                        icon = TablerIcons.Outlined.TablerMessage,
+                        onClick = { onSettings("FEEDBACK") },
+                    )
+                }
+
+                HorizontalDivider(color = Color(0x16FFFFFF))
+
+                // Notifications Section (Compact when empty)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = TablerIcons.Outlined.TablerBell,
+                        contentDescription = null,
+                        tint = if (hasUnreadNotifications) accent.primary else CouchColors.TextSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = strings.notifCenterTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (hasUnreadNotifications) {
+                        Box(
+                            modifier = Modifier
+                                .background(accent.primary.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = unreadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        FocusableSurface(
+                            onClick = onMarkAllNotificationsRead,
+                            shape = RoundedCornerShape(7.dp),
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color(0xFF282832),
+                            scaleOnFocus = 1f,
+                        ) { focused ->
+                            Text(
+                                text = if (strings.isFrench) "Tout lu" else "Read all",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (focused) Color.White else CouchColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    if (notifications.isNotEmpty()) {
+                        FocusableSurface(
+                            onClick = onClearNotifications,
+                            shape = RoundedCornerShape(7.dp),
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color(0xFF282832),
+                            scaleOnFocus = 1f,
+                        ) { focused ->
+                            Text(
+                                text = strings.clearBtn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (focused) Color.White else CouchColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (notifications.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF18181E), RoundedCornerShape(11.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = TablerIcons.Outlined.TablerChecks,
+                            contentDescription = null,
+                            tint = CouchColors.TextSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (strings.isFrench) "Tout est à jour" else "All caught up",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CouchColors.TextSecondary,
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        notifications.forEach { item ->
+                            val isUnread = item.isReleased && item.id !in readNotificationIds
+                            val canOpen = item.mediaItem != null || item.id.startsWith("wp_active:")
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF191920), RoundedCornerShape(12.dp))
+                                    .border(1.dp, Color(0x12FFFFFF), RoundedCornerShape(12.dp))
+                                    .padding(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FocusableSurface(
+                                    onClick = {
+                                        if (canOpen) {
+                                            onOpenNotification(item)
+                                        } else {
+                                            onMarkNotificationRead(item)
+                                        }
+                                    },
+                                    enabled = true,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(9.dp),
+                                    containerColor = Color.Transparent,
+                                    focusedContainerColor = Color(0xFF282832),
+                                    contentAlignment = Alignment.CenterStart,
+                                    scaleOnFocus = 1f,
+                                ) {
+                                    Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (isUnread) {
+                                                Box(
+                                                    Modifier
+                                                        .size(6.dp)
+                                                        .background(accent.primary, CircleShape),
+                                                )
+                                            }
+                                            Text(
+                                                item.category.displayLabel(strings.isFrench),
+                                                color = accent.primary,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
+                                        Text(item.title, style = MaterialTheme.typography.bodyMedium, color = Color.White, fontWeight = FontWeight.Medium)
+                                        listOf(item.subtitle, item.body).filter { it.isNotBlank() }.distinct().forEach {
+                                            Text(it, style = MaterialTheme.typography.bodySmall, color = CouchColors.TextSecondary)
+                                        }
+                                    }
+                                }
+                                FocusableSurface(
+                                    onClick = { onDeleteNotification(item) },
+                                    modifier = Modifier.size(30.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    containerColor = Color.Transparent,
+                                    focusedContainerColor = Color(0xFF3A1F24),
+                                    scaleOnFocus = 1f,
+                                    contentAlignment = Alignment.Center,
+                                ) { focused ->
+                                    Icon(
+                                        imageVector = TablerIcons.Outlined.TablerTrash,
+                                        contentDescription = if (strings.isFrench) "Supprimer" else "Delete",
+                                        tint = if (focused) Color(0xFFFF6B6B) else CouchColors.TextSecondary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color(0x16FFFFFF))
+
+                // Switch Profile Header + Inline Join with Invite
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (profiles.isNotEmpty()) {
+                        Text(
+                            text = strings.switchProfileTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CouchColors.TextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    FocusableSurface(
                         onClick = onJoinWithInvite,
+                        shape = RoundedCornerShape(8.dp),
+                        containerColor = Color(0xFF1D1D24),
+                        focusedContainerColor = accent.primary,
+                        scaleOnFocus = 1.02f,
+                        contentAlignment = Alignment.Center,
+                    ) { focused ->
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = TablerIcons.Outlined.TablerUserPlus,
+                                contentDescription = null,
+                                tint = if (focused) accent.onPrimary else Color.White,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = strings.joinWithInviteBtn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (focused) accent.onPrimary else Color.White,
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    profiles.forEach { prof ->
+                        val isSel = prof.id == activeProfile.id
+                        FocusableSurface(
+                            onClick = { onSelect(prof) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = if (isSel) Color(0xFF1E1E26) else Color(0xFF17171D),
+                            focusedContainerColor = accent.primary,
+                            scaleOnFocus = 1.01f,
+                            contentAlignment = Alignment.CenterStart,
+                        ) { highlighted ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (isSel && !highlighted) {
+                                            Modifier.border(1.dp, accent.primary.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ProfileAvatarView(
+                                    profile = prof,
+                                    size = 30.dp,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    prof.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (highlighted) accent.onPrimary else Color.White,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isSel) {
+                                    Icon(
+                                        TablerIcons.Outlined.TablerCheck,
+                                        contentDescription = null,
+                                        tint = if (highlighted) accent.onPrimary else accent.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfilePopoverMenuRow(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    badge: String? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = LocalAndromedaAccent.current
+    FocusableSurface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(11.dp),
+        containerColor = Color(0xFF1A1A21),
+        focusedContainerColor = accent.primary,
+        scaleOnFocus = 1.01f,
+        contentAlignment = Alignment.CenterStart,
+    ) { focused ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (focused) accent.onPrimary else Color(0xFFD4D4DC),
+                modifier = Modifier.size(17.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (focused) accent.onPrimary else Color.White,
+                modifier = Modifier.weight(1f),
+            )
+            if (badge != null) {
+                Box(
+                    modifier = Modifier
+                        .background(
+                            if (focused) accent.onPrimary.copy(alpha = 0.16f) else accent.primary.copy(alpha = 0.18f),
+                            RoundedCornerShape(6.dp),
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (focused) accent.onPrimary else accent.primary,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
             }
+            Icon(
+                imageVector = TablerIcons.Outlined.TablerChevronRight,
+                contentDescription = null,
+                tint = if (focused) accent.onPrimary.copy(alpha = 0.7f) else Color(0x55FFFFFF),
+                modifier = Modifier.size(15.dp),
+            )
         }
     }
 }

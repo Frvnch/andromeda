@@ -2512,7 +2512,6 @@ class CouchPlayController(
         if (!activeProfileState.value.preferences.hideIpEnabled) return stream
         if (!TorBoxProvider.isTorBoxStream(stream)) return stream
         if (baseUrl.isBlank() || token.isBlank()) {
-            notifyIpRelayFallback()
             return stream
         }
         val signed = cloudClient.signProxiedStreamUrl(
@@ -2525,7 +2524,7 @@ class CouchPlayController(
         return if (signed.success && signed.proxiedUrl.isNotBlank()) {
             stream.copy(url = signed.proxiedUrl, directFallbackUrl = stream.url, headers = emptyMap())
         } else {
-            if (signed.statusCode != 403) {
+            if (signed.statusCode != 403 && signed.statusCode != 401) {
                 notifyIpRelayFallback()
             }
             stream
@@ -2546,7 +2545,6 @@ class CouchPlayController(
         }.take(30)
         if (eligibleIndices.isEmpty()) return streams
         if (baseUrl.isBlank() || token.isBlank()) {
-            notifyIpRelayFallback()
             return streams
         }
         val res = cloudClient.signProxiedStreamUrlsBatch(
@@ -2555,7 +2553,8 @@ class CouchPlayController(
             streamUrls = eligibleIndices.map { streams[it].url },
         )
         if (!res.success) {
-            notifyIpRelayFallback()
+            // Do not alarm the user during background Detail-page stream prefetch; playback will
+            // retry single-stream signing in maybeProxySingleStream() when the user presses Play.
             return streams
         }
         val updated = streams.toMutableList()
@@ -8542,6 +8541,28 @@ class CouchPlayController(
             version = platformUpdater.installedVersionName,
             versionCode = platformUpdater.installedVersionCode,
             slides = listOf(
+                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
+                    id = "new_avatars",
+                    icon = "avatars",
+                    accentHex = "#F59E0B",
+                    badgeEn = "New Avatars",
+                    badgeFr = "Nouveaux avatars",
+                    titleEn = "Redesigned Profile Avatars",
+                    titleFr = "Nouveaux avatars de profil",
+                    captionEn = "Choose one of eight colorful ink portraits to update your profile instantly.",
+                    captionFr = "Choisissez parmi huit portraits à l’encre en couleur pour mettre à jour votre profil instantanément.",
+                ),
+                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
+                    id = "ui_polish_simkl",
+                    icon = "polish",
+                    accentHex = "#F59E0B",
+                    badgeEn = "Polish & Sync",
+                    badgeFr = "Finition & Synchro",
+                    titleEn = "Cleaner UI, Visual Polish & Smarter Simkl Sync",
+                    titleFr = "Interface épurée, finition OLED et Simkl plus rapide",
+                    captionEn = "Unified Tabler icons, a sleeker profile menu, pure-OLED surfaces across all screens, and faster two-phase Simkl syncing without rate limits.",
+                    captionFr = "Icônes Tabler unifiées, menu de profil épuré, surfaces OLED pures et synchronisation Simkl en deux phases sans limites de requêtes.",
+                ),
                 dev.couchplay.shared.data.update.ReleaseFeatureSlide(
                     id = "device_optimization",
                     icon = "speed",

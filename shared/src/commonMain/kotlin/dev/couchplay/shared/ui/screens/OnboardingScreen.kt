@@ -180,7 +180,7 @@ fun OnboardingScreen(
                     key(uiState.step, if (access) page else null) {
                         Column(
                             modifier = Modifier
-                                .widthIn(max = if (avatar) 1080.dp else if (access) 500.dp else 720.dp)
+                                .widthIn(max = if (avatar) 760.dp else if (access) 500.dp else 720.dp)
                                 .fillMaxWidth()
                                 .then(if (avatar && isTv) Modifier else Modifier.verticalScroll(rememberScrollState()))
                                 .padding(horizontal = if (isTv) 28.dp else 34.dp, vertical = if (isTv) 14.dp else 24.dp),

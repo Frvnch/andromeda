@@ -79,10 +79,15 @@ import dev.couchplay.shared.data.update.AppUpdateClient
 import dev.couchplay.shared.data.update.AppUpdateUiState
 import dev.couchplay.shared.data.update.ReleaseFeatureSlide
 import dev.couchplay.shared.data.update.UpdateInstallPhase
+import dev.couchplay.shared.model.ProfileAvatarCatalog
 import dev.couchplay.shared.model.UserPreferences
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
+import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.outlined.LayoutGrid as TablerLayoutGrid
+import dev.seyfarth.tablericons.outlined.Refresh as TablerRefresh
+import dev.seyfarth.tablericons.outlined.Sparkles as TablerSparkles
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -110,6 +115,8 @@ private fun isTabToggleFeature(featureKey: String): Boolean =
 fun UpdatePromptModal(
     uiState: AppUpdateUiState,
     preferences: UserPreferences = UserPreferences(),
+    currentAvatarId: String? = null,
+    onSelectAvatar: ((String) -> Unit)? = null,
     onToggleFeatureOptIn: (featureKey: String, enabled: Boolean) -> Unit = { _, _ -> },
     onUpdateNow: () -> Unit,
     onLater: () -> Unit,
@@ -193,6 +200,8 @@ fun UpdatePromptModal(
                     slideIndex = safeIndex,
                     totalSlides = slides.size,
                     preferences = preferences,
+                    currentAvatarId = currentAvatarId,
+                    onSelectAvatar = onSelectAvatar,
                     isFrench = strings.isFrench,
                     isTv = isTv,
                     reduceAnimations = reduceAnimations,
@@ -644,6 +653,8 @@ private fun OriginOnboardingUpdateDialog(
     slideIndex: Int,
     totalSlides: Int,
     preferences: UserPreferences,
+    currentAvatarId: String?,
+    onSelectAvatar: ((String) -> Unit)?,
     isFrench: Boolean,
     isTv: Boolean,
     reduceAnimations: Boolean,
@@ -733,7 +744,14 @@ private fun OriginOnboardingUpdateDialog(
                 contentAlignment = Alignment.Center,
             ) {
                 val renderStage: @Composable (ReleaseFeatureSlide) -> Unit = { target ->
-                    if (target.imageUrl.isNotBlank()) {
+                    if (target.id == "new_avatars" || target.icon == "avatars") {
+                        WhatsNewAvatarPickerStage(
+                            currentAvatarId = currentAvatarId,
+                            isFrench = isFrench,
+                            isTv = isTv,
+                            onSelectAvatar = onSelectAvatar,
+                        )
+                    } else if (target.imageUrl.isNotBlank()) {
                         AsyncImage(
                             model = target.imageUrl,
                             contentDescription = target.localizedTitle(isFrench),
@@ -1348,6 +1366,68 @@ private fun FeatureSlideCardContent(
 }
 
 @Composable
+private fun WhatsNewAvatarPickerStage(
+    currentAvatarId: String?,
+    isFrench: Boolean,
+    isTv: Boolean,
+    onSelectAvatar: ((String) -> Unit)?,
+) {
+    val accent = LocalAndromedaAccent.current
+    val resolvedId = ProfileAvatarCatalog.resolveOrDefault(currentAvatarId)
+    val rows = remember { ProfileAvatarCatalog.all.chunked(4) }
+    val tileSize = if (isTv) 58.dp else 64.dp
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        rows.forEach { rowAvatars ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                rowAvatars.forEach { spec ->
+                    val isSelected = spec.id == resolvedId
+                    FocusableSurface(
+                        onClick = { onSelectAvatar?.invoke(spec.id) },
+                        enabled = onSelectAvatar != null,
+                        modifier = Modifier.size(tileSize),
+                        shape = CircleShape,
+                        containerColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        scaleOnFocus = 1.09f,
+                        contentAlignment = Alignment.Center,
+                    ) { focused ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .then(
+                                    when {
+                                        focused -> Modifier.border(2.5.dp, accent.primary, CircleShape)
+                                        isSelected -> Modifier.border(2.5.dp, Color.White, CircleShape)
+                                        else -> Modifier
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ProfileAvatar(
+                                avatarId = spec.id,
+                                size = tileSize,
+                                contentDescription = spec.localizedLabel(isFrench),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun FeatureMiniPreview(
     slideId: String,
     iconKey: String,
@@ -1356,6 +1436,7 @@ private fun FeatureMiniPreview(
     modifier: Modifier = Modifier,
 ) {
     val key = when {
+        slideId.contains("polish", true) || iconKey.equals("polish", true) -> "polish"
         slideId.contains("optim", true) || slideId.contains("perf", true) || iconKey.equals("speed", true) -> "optimization"
         slideId.contains("tag", true) || slideId.contains("badge", true) || iconKey.equals("tag", true) -> "tags"
         slideId.contains("live", true) || iconKey.equals("live", true) -> "live"
@@ -1367,6 +1448,67 @@ private fun FeatureMiniPreview(
     }
 
     when (key) {
+        "polish" -> {
+            // Flat pure-OLED 3-pillar showcase: Cleaner UI, Visual Polish, Smarter Simkl Sync
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(118.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val pillars = listOf(
+                    Triple(TablerIcons.Outlined.TablerLayoutGrid, "Cleaner UI", "Tabler icons & menus"),
+                    Triple(TablerIcons.Outlined.TablerSparkles, "OLED Polish", "Pure charcoal & TV fit"),
+                    Triple(TablerIcons.Outlined.TablerRefresh, "Simkl Sync", "Faster 2-phase sync"),
+                )
+                pillars.forEach { (iconVec, heading, sub) ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF0E0E12))
+                            .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0xFF18181F)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = iconVec,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = heading,
+                                color = Color.White,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = sub,
+                                color = CouchColors.TextSecondary,
+                                fontSize = 8.5.sp,
+                                lineHeight = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         "optimization" -> {
             // Flat pure-OLED cross-device optimization card (macOS / Windows / Android TV)
             Column(
