@@ -103,46 +103,38 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.5.0",
-  "versionCode": 26,
-  "pub_date": "2026-12-25T17:23:44Z",
-  "notes": "[performance] Strict lazy top-bar tab loading across macOS, Windows, and Android TV with instant request cancellation when switching tabs and 300ms TV D-pad debounce so tabs never load while scrolling past them.\n[performance] Major RAM, CPU, and GPU reductions on every device: idle window pause and player cleanup on macOS, minimized RAM trimming on Windows, and hardware-backed low-memory rendering under 200 MB on Chromecast and Android TV.\n[ui] Redesigned the What's New carousel with a sleek onboarding dialog layout, added Global Device Optimization and Matte Tags preview slides, and cleaned up LIVE preview cards.\n[ui] Unified all in-app, IP fallback, error, Watchlist, and player notifications with a crisp new dark alert-toast design, and aligned Save Swatch and opt-in button labels cleanly with their icons.\n[ui] Clearer Upcoming state on Show Details for unreleased and TBA episodes, hiding playable buttons and replacing broken thumbnails with dimmed show artwork and release-date badges.\n[ui] Made the Discover \"Because You Watched\" carousel scroll edge-to-edge, aligned Android TV overscan margins and contrast, and restored crisp Full HD and Retina hero backdrops with sharp Android TV thumbnails.\n[fix] Eliminated vertical screen jumping when moving horizontally across buttons on Android TV and Chromecast.\n[fix] Fixed Simkl watched syncing for TMDB shows (like Invasion) and HTTP 429 rate-limit errors by removing redundant pre-search requests, adding automatic backoff and queued retry, and clearing stale dedupe locks on unmark.\n[fix] Excluded hidden Simkl lists from the Add to List modal and Details in-list indicator, added show-backdrop fallback for missing aired episode thumbnails, and fixed mid-parenthesis toast text splitting.",
+  "version": "1.5.1",
+  "versionCode": 27,
+  "pub_date": "2026-12-26T00:19:06Z",
+  "notes": "[feature] Eight colorful profile avatars, selectable directly from What's New.\n[ui] Refreshed navigation, Library controls, profile menu and Details buttons.\n[ui] Refined OLED styling across desktop, Android TV, players and web.\n[ui] Frosted loading screens and sharper movie and series backdrops.\n[performance] Faster Simkl synchronization with fewer unnecessary requests.\n[fix] Improved cast portrait availability.\n[fix] Removed misleading IP protection warnings during background lookups.",
   "changes": [
     {
+      "category": "feature",
+      "en": "Eight colorful profile avatars, selectable directly from What's New."
+    },
+    {
+      "category": "ui",
+      "en": "Refreshed navigation, Library controls, profile menu and Details buttons."
+    },
+    {
+      "category": "ui",
+      "en": "Refined OLED styling across desktop, Android TV, players and web."
+    },
+    {
+      "category": "ui",
+      "en": "Frosted loading screens and sharper movie and series backdrops."
+    },
+    {
       "category": "performance",
-      "en": "Strict lazy top-bar tab loading across macOS, Windows, and Android TV with instant request cancellation when switching tabs and 300ms TV D-pad debounce so tabs never load while scrolling past them."
-    },
-    {
-      "category": "performance",
-      "en": "Major RAM, CPU, and GPU reductions on every device: idle window pause and player cleanup on macOS, minimized RAM trimming on Windows, and hardware-backed low-memory rendering under 200 MB on Chromecast and Android TV."
-    },
-    {
-      "category": "ui",
-      "en": "Redesigned the What's New carousel with a sleek onboarding dialog layout, added Global Device Optimization and Matte Tags preview slides, and cleaned up LIVE preview cards."
-    },
-    {
-      "category": "ui",
-      "en": "Unified all in-app, IP fallback, error, Watchlist, and player notifications with a crisp new dark alert-toast design, and aligned Save Swatch and opt-in button labels cleanly with their icons."
-    },
-    {
-      "category": "ui",
-      "en": "Clearer Upcoming state on Show Details for unreleased and TBA episodes, hiding playable buttons and replacing broken thumbnails with dimmed show artwork and release-date badges."
-    },
-    {
-      "category": "ui",
-      "en": "Made the Discover \"Because You Watched\" carousel scroll edge-to-edge, aligned Android TV overscan margins and contrast, and restored crisp Full HD and Retina hero backdrops with sharp Android TV thumbnails."
+      "en": "Faster Simkl synchronization with fewer unnecessary requests."
     },
     {
       "category": "fix",
-      "en": "Eliminated vertical screen jumping when moving horizontally across buttons on Android TV and Chromecast."
+      "en": "Improved cast portrait availability."
     },
     {
       "category": "fix",
-      "en": "Fixed Simkl watched syncing for TMDB shows (like Invasion) and HTTP 429 rate-limit errors by removing redundant pre-search requests, adding automatic backoff and queued retry, and clearing stale dedupe locks on unmark."
-    },
-    {
-      "category": "fix",
-      "en": "Excluded hidden Simkl lists from the Add to List modal and Details in-list indicator, added show-backdrop fallback for missing aired episode thumbnails, and fixed mid-parenthesis toast text splitting."
+      "en": "Removed misleading IP protection warnings during background lookups."
     }
   ],
   "slides": [
