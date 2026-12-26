@@ -322,7 +322,12 @@ function cmdSyncFiles(flags) {
 function cmdBuildManifest(flags) {
   const templatePath = flags.template;
   const outPath = flags.out;
+  const previous = flags["keep-mac-from"]
+    ? JSON.parse(fs.readFileSync(flags["keep-mac-from"], "utf8")) : null;
   const macZip = flags["mac-zip"];
+  if (previous && (macZip || flags["mac-dmg"] || flags["mac-sig"])) {
+    die("Choose either new Mac assets or --keep-mac-from.");
+  }
   const macDmg = flags["mac-dmg"] || "";
   const macSig = flags["mac-sig"] || "";
   const winExe = flags["win-exe"] || "";
@@ -339,7 +344,7 @@ function cmdBuildManifest(flags) {
 
   if (!templatePath || !fs.existsSync(templatePath)) die(`Missing --template manifest: ${templatePath}`);
   if (!outPath) die("Missing --out path");
-  if (!macZip || !fs.existsSync(macZip) || fs.statSync(macZip).size === 0) {
+  if (!previous && (!macZip || !fs.existsSync(macZip) || fs.statSync(macZip).size === 0)) {
     die(`Missing or empty macOS updater archive (--mac-zip): ${macZip}`);
   }
   if (!androidApk || !fs.existsSync(androidApk) || fs.statSync(androidApk).size === 0) {
@@ -350,7 +355,7 @@ function cmdBuildManifest(flags) {
   if (macSig && fs.existsSync(macSig)) {
     macSignature = fs.readFileSync(macSig, "utf8").trim();
   }
-  if (!macSignature && !allowMissingSig) {
+  if (!previous && !macSignature && !allowMissingSig) {
     die(`Missing or empty macOS updater signature file (--mac-sig): ${macSig}`);
   }
 
@@ -378,9 +383,22 @@ function cmdBuildManifest(flags) {
   if (!Number.isInteger(versionCode) || versionCode < 1) die(`Invalid manifest versionCode '${versionCode}'`);
   if (baseUrl && !baseUrl.startsWith("https://")) die(`--base-url must start with https:// (got '${baseUrl}')`);
 
-  const macZipName = path.basename(macZip);
-  const macZipSha = sha256File(macZip);
-  const macZipSize = fs.statSync(macZip).size;
+  const oldMac = previous?.platforms?.mac;
+  const macVersion = oldMac?.version || previous?.version;
+  const macCode = oldMac?.versionCode || previous?.versionCode;
+  if (previous) {
+    if (!parseSemver(macVersion) || !Number.isInteger(macCode) || macCode < 1 || macCode >= versionCode ||
+        Math.max(previous.versionCode, previous.platforms?.androidTv?.versionCode || 0,
+          previous.platforms?.windows?.versionCode || 0) > versionCode ||
+        !oldMac?.signature || !/^[a-f0-9]{64}$/i.test(oldMac.sha256 || "") ||
+        !oldMac.url?.startsWith("https://") || !oldMac.dmgUrl?.startsWith("https://") ||
+        !oldMac.url.includes("/download/v" + macVersion + "/")) {
+      die("Cannot retain macOS without a previous signed, versioned release.");
+    }
+  }
+  const macZipName = previous ? "" : path.basename(macZip);
+  const macZipSha = previous ? oldMac.sha256 : sha256File(macZip);
+  const macZipSize = previous ? oldMac.sizeBytes : fs.statSync(macZip).size;
   const macZipUrl = baseUrl ? `${baseUrl}/${macZipName}` : "";
 
   const apkName = path.basename(androidApk);
@@ -389,7 +407,7 @@ function cmdBuildManifest(flags) {
   const apkUrl = baseUrl ? `${baseUrl}/${apkName}` : "";
   const apkLatestUrl = latestBaseUrl ? `${latestBaseUrl}/${apkName}` : apkUrl;
 
-  const sumsLines = [
+  const sumsLines = previous ? [] : [
     `${macZipSha}  ${macZipName}`,
   ];
 
@@ -413,6 +431,7 @@ function cmdBuildManifest(flags) {
     const winUrl = baseUrl ? `${baseUrl}/${winName}` : "";
     sumsLines.push(`${winSha}  ${winName}`);
     winEntry = {
+      version, versionCode,
       url: winUrl,
       downloadUrl: winUrl,
       installerUrl: winUrl,
@@ -421,6 +440,7 @@ function cmdBuildManifest(flags) {
       sizeBytes: winSize,
     };
     winArchEntry = {
+      version, versionCode,
       url: winUrl,
       ...(winSignature ? { signature: winSignature } : {}),
     };
@@ -429,7 +449,7 @@ function cmdBuildManifest(flags) {
   sumsLines.push(`${apkSha}  ${apkName}`);
 
   const platforms = {
-    mac: {
+    mac: previous ? { ...oldMac, version: macVersion, versionCode: macCode } : {
       url: macZipUrl,
       downloadUrl: macZipUrl,
       ...(dmgUrl ? { dmgUrl } : {}),
@@ -438,7 +458,9 @@ function cmdBuildManifest(flags) {
       sizeBytes: macZipSize,
       ...(dmgSizeBytes > 0 ? { dmgSizeBytes } : {}),
     },
-    "darwin-aarch64": {
+    "darwin-aarch64": previous ? {
+      url: oldMac.url, signature: oldMac.signature, version: macVersion, versionCode: macCode,
+    } : {
       url: macZipUrl,
       ...(macSignature ? { signature: macSignature } : {}),
     },
@@ -457,7 +479,9 @@ function cmdBuildManifest(flags) {
 
   const manifest = {
     version,
-    versionCode,
+    // Installed clients take max(global, platform). Keep the floor at the
+    // Mac build until it ships, and publish newer codes on TV and Windows.
+    versionCode: previous ? macCode : versionCode,
     pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
     ...(Boolean(flags.silent) || base.silent === true ? { silent: true } : {}),
     notes: String(base.notes || "").trim(),
@@ -489,7 +513,7 @@ function cmdBuildManifest(flags) {
       macZipSha,
       ...(winSha ? { winSha } : {}),
       apkSha,
-      macSigned: Boolean(macSignature),
+      macSigned: Boolean(platforms.mac.signature),
       winSigned: Boolean(winSignature),
     }, null, 2)}\n`
   );
@@ -500,14 +524,16 @@ function cmdGithubBody(flags) {
   if (!manifestPath || !fs.existsSync(manifestPath)) die(`Missing --manifest: ${manifestPath}`);
   const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   const lines = [
-    `## Andromeda v${m.version} (Build ${m.versionCode})`,
+    `## Andromeda v${m.version} (Build ${m.platforms?.androidTv?.versionCode || m.versionCode})`,
     "",
     "### What's New",
     ...(String(m.notes || "").split(/\r?\n/).filter(Boolean).map((l) => `- ${l}`)),
     "",
     "### Downloads & Verification (SHA-256)",
   ];
-  if (m.platforms?.mac?.sha256) {
+  if (m.platforms?.mac?.version && m.platforms.mac.version !== m.version) {
+    lines.push(`- **macOS** remains on [v${m.platforms.mac.version}](${m.platforms.mac.dmgUrl}) until its build is ready.`);
+  } else if (m.platforms?.mac?.sha256) {
     lines.push(`- **macOS Updater (\`Andromeda-macOS.zip\`):** \`${m.platforms.mac.sha256}\``);
   }
   if (m.platforms?.windows?.sha256) {

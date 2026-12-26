@@ -13,18 +13,26 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build & publish (leave default for current version, e.g. v1.3.1)"
-        required: false
-        default: "v1.3.1"
+        description: "Existing release tag, e.g. v1.5.1"
+        required: true
         type: string
+      finish_mac:
+        description: "Add macOS to the latest published TV and Windows release"
+        type: boolean
+        default: false
+      source_run:
+        description: "Optional release run ID with successful Windows and TV jobs for the same tag"
+        type: string
+        required: false
 
 permissions:
+  actions: read
   contents: write
   pages: write
   id-token: write
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -38,7 +46,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v6
@@ -59,13 +67,14 @@ jobs:
   #    ZERO paid Apple certificates or notarization required!
   # ---------------------------------------------------------------------------
   build-macos:
+    if: inputs.finish_mac == true
     name: Build macOS (Free Ed25519 Updater Signing)
     runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Guard — require free Ed25519 updater private key secret
         env:
@@ -150,13 +159,14 @@ jobs:
   #    Uses the EXACT same free local Ed25519 keypair as macOS (zero paid Windows cert!)
   # ---------------------------------------------------------------------------
   build-windows:
+    if: ${{ !inputs.finish_mac && !inputs.source_run }}
     name: Build Windows (NSIS Installer + Free Ed25519 Signing)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Guard — require free Ed25519 updater private key secret
         shell: pwsh
@@ -251,13 +261,14 @@ jobs:
   #    Uses free self-signed keystore from GitHub Secrets (never committed to git)
   # ---------------------------------------------------------------------------
   build-android-tv:
+    if: ${{ !inputs.finish_mac && !inputs.source_run }}
     name: Build Android TV (Free Self-Signed Keystore)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Guard — require Android keystore GitHub Secrets
         env:
@@ -362,6 +373,15 @@ jobs:
   # 5. Publish GitHub Release, SHA-256 Checksums & Multi-Platform latest.json
   # ---------------------------------------------------------------------------
   publish-release:
+    if: >-
+      always() && !cancelled() && needs.verify-cloud-api.result == 'success' &&
+      ((inputs.finish_mac && needs.build-macos.result == 'success') ||
+       (!inputs.finish_mac && (inputs.source_run != '' ||
+         (needs.build-windows.result == 'success' && needs.build-android-tv.result == 'success'))))
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      FINISH_MAC: ${{ inputs.finish_mac || false }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     name: Publish GitHub Release & latest.json
     runs-on: ubuntu-latest
     needs: [verify-cloud-api, build-macos, build-windows, build-android-tv]
@@ -369,36 +389,57 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v6
         with:
           node-version: "20"
 
-      - name: Download macOS, Windows & Android TV artifacts
+      - name: Download freshly signed artifacts
+        if: inputs.finish_mac || !inputs.source_run
         uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Guard — verify all signed binaries & tag/version parity before publishing
+      - name: Recover signed artifacts from a release interrupted by a runner outage
+        if: inputs.source_run && !inputs.finish_mac
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RUN_ID: ${{ inputs.source_run }}
         run: |
-          for f in \
-            release-assets/Andromeda-macOS.zip \
-            release-assets/Andromeda-macOS.zip.sig \
-            release-assets/Andromeda-macOS.dmg \
-            release-assets/Andromeda-Windows-Setup.exe \
-            release-assets/Andromeda-Windows-Setup.exe.sig \
-            release-assets/Andromeda-TV.apk
-          do
-            if [[ ! -s "$f" ]]; then
-              echo "::error::Refusing to publish release: required artifact missing or empty: $f"
-              exit 1
-            fi
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > /tmp/source-run.json
+          jq -e '.path == ".github/workflows/release.yml" and (.event == "push" or .event == "workflow_dispatch") and .status == "completed"' /tmp/source-run.json
+          SHA=$(jq -r .head_sha /tmp/source-run.json)
+          git fetch --no-tags origin "$SHA"
+          git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
+          git diff --exit-code --stat FETCH_HEAD "$SHA" -- . ':!.github/workflows/release.yml'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] |
+            any(startswith("Build Windows ")) and any(startswith("Build Android TV "))'
+          for name in andromeda-windows andromeda-android-tv; do
+            gh run download "$RUN_ID" --name "$name" --dir release-assets
           done
+
+      - name: Guard signed packages and version parity
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          gh release download -p latest.json -D /tmp/baseline
+          git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
+          git checkout FETCH_HEAD -- gradle.properties releases/latest.json
+          if [[ "$FINISH_MAC" == true ]]; then
+            test "$(gh release view --json tagName --jq .tagName)" = "$RELEASE_TAG"
+            gh release download "$RELEASE_TAG" -D release-assets -p 'Andromeda-Windows*' -p 'Andromeda-TV.apk' -p SHA256SUMS.txt
+            (cd release-assets && sha256sum --check SHA256SUMS.txt)
+            for f in Andromeda-macOS.zip Andromeda-macOS.zip.sig Andromeda-macOS.dmg; do
+              test -s "release-assets/$f"
+            done
+          fi
+          test -s release-assets/Andromeda-TV.apk
+          node scripts/sign-update.mjs verify release-assets/Andromeda-Windows-Setup.exe \
+            release-assets/Andromeda-Windows-Setup.exe.sig "$(grep '^andromeda.updatePublicKey=' gradle.properties | cut -d= -f2-)"
 
           GRADLE_VER="$(grep -E '^andromeda\.versionName=' gradle.properties | head -n1 | cut -d= -f2- | tr -d '[:space:]')"
           GRADLE_CODE="$(grep -E '^andromeda\.versionCode=' gradle.properties | head -n1 | cut -d= -f2- | tr -d '[:space:]')"
@@ -418,15 +459,17 @@ jobs:
         run: |
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
           LATEST_BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download"
+          MAC_ARGS=(--keep-mac-from /tmp/baseline/latest.json)
+          if [[ "$FINISH_MAC" == true ]]; then
+            MAC_ARGS=(--mac-zip release-assets/Andromeda-macOS.zip --mac-sig release-assets/Andromeda-macOS.zip.sig --mac-dmg release-assets/Andromeda-macOS.dmg)
+          fi
           node scripts/release-manifest.mjs build-manifest \
             --template releases/latest.json \
             --out release-assets/latest.json \
             --sums-out release-assets/SHA256SUMS.txt \
             --version "${RELEASE_VERSION}" \
             --version-code "${RELEASE_VERSION_CODE}" \
-            --mac-zip release-assets/Andromeda-macOS.zip \
-            --mac-sig release-assets/Andromeda-macOS.zip.sig \
-            --mac-dmg release-assets/Andromeda-macOS.dmg \
+            "${MAC_ARGS[@]}" \
             --win-exe release-assets/Andromeda-Windows-Setup.exe \
             --win-sig release-assets/Andromeda-Windows-Setup.exe.sig \
             --android-apk release-assets/Andromeda-TV.apk \
@@ -441,25 +484,23 @@ jobs:
           echo "=== latest.json ==="
           cat release-assets/latest.json
 
-      - name: Create or update GitHub Release with all native binaries & latest.json
+      - name: Publish signed platform downloads and latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ASSETS=(
-            release-assets/Andromeda-macOS.zip
-            release-assets/Andromeda-macOS.zip.sig
-            release-assets/Andromeda-macOS.dmg
-            release-assets/Andromeda-Windows-Setup.exe
-            release-assets/Andromeda-Windows-Setup.exe.sig
-            release-assets/Andromeda-TV.apk
-            release-assets/latest.json
-            release-assets/SHA256SUMS.txt
-          )
+          ASSETS=()
+          if [[ "$FINISH_MAC" == true ]]; then
+            ASSETS+=(release-assets/Andromeda-macOS.zip release-assets/Andromeda-macOS.zip.sig release-assets/Andromeda-macOS.dmg)
+          else
+            ASSETS+=(release-assets/Andromeda-Windows-Setup.exe release-assets/Andromeda-Windows-Setup.exe.sig release-assets/Andromeda-TV.apk)
+          fi
+          ASSETS+=(release-assets/SHA256SUMS.txt release-assets/latest.json)
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release edit "${RELEASE_TAG}" \
               --title "Andromeda ${RELEASE_TAG}" \
               --notes-file release-assets/RELEASE_NOTES.md
-            gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber
+            gh release upload "${RELEASE_TAG}" "${ASSETS[@]:0:${#ASSETS[@]}-1}" --clobber
+            gh release upload "${RELEASE_TAG}" release-assets/latest.json --clobber
           else
             gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
               --target "${GITHUB_SHA}" \
@@ -495,7 +536,7 @@ jobs:
             exit 0
           fi
 
-          LIVE_CODE="$(curl -fsSL "${BASE}/releases/latest.json?t=$(date +%s)" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.versionCode);')"
+          LIVE_CODE="$(curl -fsSL "${BASE}/releases/latest.json?t=$(date +%s)" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.platforms.androidTv.versionCode);')"
           if [[ "${LIVE_CODE}" != "${RELEASE_VERSION_CODE}" ]]; then
             echo "::warning::Cloud /releases/latest.json reported versionCode=${LIVE_CODE}, expected ${RELEASE_VERSION_CODE}"
             exit 0
@@ -523,7 +564,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Download newly generated latest.json
         uses: actions/download-artifact@v8
