@@ -13,9 +13,11 @@ class PostUpdateCarouselTest {
     fun bundledPanelsAreScopedToTheInstalledBuildAndTheBuildsSkipped() = runTest {
         val bundled = assertNotNull(readBundledReleaseManifest())
         val latest = bundled.versionCode
-        val previous = bundled.slides.map { it.introducedVersionCode }.distinct().sorted().filter { it < latest }.last()
-        val normal = assertNotNull(installedReleaseCarousel(bundled, bundled.version, latest, previous, false))
-        assertEquals(bundled.slides.filter { it.introducedVersionCode == latest }.map { it.id }, normal.slides.map { it.id })
+        val normal = assertNotNull(installedReleaseCarousel(bundled, bundled.version, latest, latest - 1, false))
+        val authored = bundled.slides.filter { it.introducedVersionCode == latest }
+        assertTrue(normal.slides.isNotEmpty())
+        assertTrue(normal.slides.all { it.introducedVersionCode == latest })
+        if (authored.isNotEmpty()) assertEquals(authored.map { it.id }, normal.slides.map { it.id })
         val skipped = assertNotNull(installedReleaseCarousel(bundled, bundled.version, latest, 22, false))
         assertTrue(skipped.slides.size > normal.slides.size)
         assertTrue(skipped.slides.any { it.optInFeatureKey == "hide_ip" })
@@ -56,7 +58,7 @@ class PostUpdateCarouselTest {
 
     @Test
     fun aReplacementAppearsOnceWhenSkippingReleasesAndKeepsItsOptIn() = runTest {
-        val bundled = assertNotNull(readBundledReleaseManifest()).copy(version = "1.5.2", versionCode = 28)
+        val bundled = assertNotNull(readBundledReleaseManifest()).copy(version = "1.6.0", versionCode = 28)
         val updated = assertNotNull(installedReleaseCarousel(bundled, bundled.version, 28, 25, false))
         assertEquals(4, updated.slides.count { it.introducedVersionCode == 28 })
         val skippedPrivacy = assertNotNull(installedReleaseCarousel(bundled, bundled.version, 28, 24, false))
@@ -64,5 +66,21 @@ class PostUpdateCarouselTest {
         assertTrue(skippedPrivacy.slides.any { it.id == "simkl_lists" })
         assertTrue(skippedPrivacy.slides.any { it.id == "new_avatars" })
     }
+    @Test
+    fun aPatchKeepsAllFourCardsForSomeoneWhoSkippedTheFeatureRelease() = runTest {
+        val patch = assertNotNull(readBundledReleaseManifest()).copy(
+            version = "1.6.1",
+            versionCode = 29,
+            notes = "",
+            changes = listOf(ReleaseChangeItem(category = "fix", en = "Restore upcoming episodes at launch")),
+        )
+        val fromPreviousVersion = assertNotNull(installedReleaseCarousel(patch, patch.version, 29, 28, false))
+        assertEquals(listOf(29), fromPreviousVersion.slides.map { it.introducedVersionCode })
+        val skipped = assertNotNull(installedReleaseCarousel(patch, patch.version, 29, 27, false))
+        assertEquals(listOf("watch_tracking", "rewatch_history", "simkl_sync_reliable", "relay_privacy"),
+            skipped.slides.filter { it.introducedVersionCode == 28 }.map { it.id })
+        assertEquals(29, skipped.slides.last().introducedVersionCode)
+    }
+
 
 }

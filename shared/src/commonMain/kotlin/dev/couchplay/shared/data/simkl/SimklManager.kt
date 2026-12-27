@@ -16,6 +16,7 @@ import dev.couchplay.shared.platform.KeyValueSecretStore
 import dev.couchplay.shared.platform.TextFileStore
 import dev.couchplay.shared.platform.currentTimeMillis
 import dev.couchplay.shared.platform.isoUtcFromEpochMs
+import dev.couchplay.shared.platform.localDateIsoToday
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +55,8 @@ private data class ProfileSimklCache(
     val watchingItems: List<MediaItem> = emptyList(),
     val dropped: List<MediaItem> = emptyList(),
     val upcoming: List<MediaItem> = emptyList(),
+    val trackedUpcomingCandidates: List<SimklTrackedItem> = emptyList(),
+    val lastWatchingCalendarCheckAtMs: Long = 0L,
     val favoriteMovies: List<MediaItem> = emptyList(),
     val favoriteShows: List<MediaItem> = emptyList(),
     val collection: List<MediaItem> = emptyList(),
@@ -212,12 +215,12 @@ class SimklManager(
             watchlist = cached.watchlist,
             watching = cached.watchingItems,
             dropped = cached.dropped,
-            upcoming = cached.upcoming.map { item ->
-                val air = cached.upcomingCache[client.upcomingCacheKey(item)]
-                if (air == null || air.releaseDate != item.releaseDate) item else item.copy(
-                    upcomingSeason = air.season, upcomingEpisode = air.episode,
-                    isNewSeason = item.isNewSeason && air.episode <= 1,
-                )
+            upcoming = client.restoreWatchingSchedule(cached.shows, cached.watchingItems, cached.upcoming, cached.upcomingCache),
+            trackedUpcomingCandidates = cached.trackedUpcomingCandidates.ifEmpty {
+                cached.shows.map { show ->
+                    val item = cached.watchingItems.firstOrNull { it.sameSeries(show.toMediaItem()) } ?: show.toMediaItem()
+                    SimklTrackedItem("watching", watchedEpisodes = show.watchedEpisodesCount, item = item)
+                }
             },
             favoriteMovies = cached.favoriteMovies,
             favoriteShows = cached.favoriteShows,
@@ -495,7 +498,11 @@ class SimklManager(
         val pid = activeProfileId()
         return syncLock.withLock {
             if (pid != activeProfileId()) return@withLock 0
-            syncWatching(pid, forceRefreshUpcoming, checkOnOpen)
+            val count = syncWatching(pid, forceRefreshUpcoming, checkOnOpen)
+            if (checkOnOpen && pid == activeProfileId() && syncRepository.activeProfileState.value.simkl.connected) {
+                refreshMissingWatchingSchedule(pid, currentTimeMillis())
+            }
+            count
         }
     }
 
@@ -909,7 +916,14 @@ class SimklManager(
                     cand
                 }
             }
-            val cachedUpcoming = client.applyCachedUpcomingResolutions(mergedCandidates, savedCache.upcomingCache)
+            val today = localDateIsoToday()
+            val retainedWatchingSchedule = prevLibrary.upcoming.filter { item ->
+                item.releaseDate.orEmpty() >= today && shows.any { it.toMediaItem().sameSeries(item) }
+            }
+            val cachedUpcoming = client.mergeWatchingSchedule(
+                retainedWatchingSchedule,
+                client.applyCachedUpcomingResolutions(mergedCandidates, savedCache.upcomingCache, today),
+            )
             // A write can finish while the normal sync is reading data. Preserve only
             // IDs confirmed after that sync started, so a full sync can still remove old IDs.
             val confirmedDuringSync = _libraryBundle.value.watched.filter { it.type == MediaType.MOVIE }
@@ -960,9 +974,17 @@ class SimklManager(
                         forceRefresh = forceRefreshUpcoming,
                     )
                 }.getOrDefault(cachedUpcoming to savedCache.upcomingCache)
-                val updatedLib = _libraryBundle.value.copy(upcoming = resolvedUpcoming)
+                val current = _libraryBundle.value
+                val retained = current.upcoming.filter { upcoming ->
+                    upcoming.releaseDate.orEmpty() >= localDateIsoToday() &&
+                        shows.any { it.toMediaItem().sameSeries(upcoming) } &&
+                        nextUpcomingCache[client.upcomingCacheKey(upcoming)]?.isEnded != true
+                }
+                val updatedLib = current.copy(upcoming = client.mergeWatchingSchedule(retained, resolvedUpcoming))
                 _libraryBundle.value = updatedLib
-                saveProfileCache(_watchingShows.value, nextUpcomingCache, updatedLib, _userStats.value, _recommendations.value)
+                saveProfileCache(_watchingShows.value, nextUpcomingCache + loadProfileCache().upcomingCache.filterValues {
+                    it.checkedAtMs > (nextUpcomingCache[it.key]?.checkedAtMs ?: -1)
+                }, updatedLib, _userStats.value, _recommendations.value)
             }
 
             // Re-fetch Simkl seed recommendations every 12h (Home rotates locally with TMDB between refreshes)
@@ -1032,6 +1054,39 @@ class SimklManager(
             if (pid == activeProfileId() && _syncStatus.value == SimklSyncStatus.SYNCING) {
                 _syncStatus.value = SimklSyncStatus.IDLE
             }
+        }
+    }
+
+    private fun refreshMissingWatchingSchedule(profileId: String, nowMs: Long) {
+        if (upcomingResolveJob?.isActive == true) return
+        val cached = loadProfileCache()
+        if (nowMs - cached.lastWatchingCalendarCheckAtMs in 0 until WATCHING_CALENDAR_COOLDOWN_MS) return
+        val today = localDateIsoToday()
+        val library = _libraryBundle.value
+        val missing = _watchingShows.value
+            .filter { !it.hasUnwatchedEpisodes && !it.isActiveRewatch && it.watchedEpisodesCount > 0 }
+            .map { it.toMediaItem() }
+            .filter { show -> library.upcoming.none { it.sameSeries(show) && it.releaseDate.orEmpty() >= today } }
+            .map { show -> library.watching.firstOrNull { it.sameSeries(show) } ?: show }
+        if (missing.isEmpty()) return
+        saveProfileCache(_watchingShows.value, cached.upcomingCache, lastWatchingCalendarCheckAtMs = nowMs)
+        upcomingResolveJob = scope.launch {
+            val upcoming = client.fetchWatchingCalendar(missing, today)
+            if (profileId != activeProfileId() || upcoming.isEmpty()) return@launch
+            val currentShows = _watchingShows.value
+            val trackedUpcoming = upcoming.filter { item -> currentShows.any { it.toMediaItem().sameSeries(item) } }
+            val updated = _libraryBundle.value.let { current ->
+                current.copy(upcoming = client.mergeWatchingSchedule(current.upcoming, trackedUpcoming))
+            }
+            val entries = trackedUpcoming.associate { item ->
+                val key = client.upcomingCacheKey(item)
+                key to SimklUpcomingCacheEntry(
+                    key = key, checkedAtMs = nowMs, releaseDate = item.releaseDate,
+                    season = item.upcomingSeason, episode = item.upcomingEpisode, isNewSeason = item.isNewSeason,
+                )
+            }
+            _libraryBundle.value = updated
+            saveProfileCache(currentShows, loadProfileCache().upcomingCache + entries, updated)
         }
     }
 
@@ -1947,6 +2002,7 @@ class SimklManager(
         lastActivities: SimklActivitiesSnapshot? = null,
         cachedUserId: Long? = null,
         seriesRewatchesLoaded: Boolean? = null,
+        lastWatchingCalendarCheckAtMs: Long? = null,
     ) {
         val pid = activeProfileId()
         val existing = loadProfileCache()
@@ -1962,6 +2018,8 @@ class SimklManager(
                         watchingItems = library.watching,
                         dropped = library.dropped,
                         upcoming = library.upcoming,
+                        trackedUpcomingCandidates = library.trackedUpcomingCandidates,
+                        lastWatchingCalendarCheckAtMs = maxOf(lastWatchingCalendarCheckAtMs ?: 0L, existing.lastWatchingCalendarCheckAtMs),
                         favoriteMovies = library.favoriteMovies,
                         favoriteShows = library.favoriteShows,
                         collection = library.collection,
@@ -2070,6 +2128,7 @@ class SimklManager(
 
     companion object {
         private const val DEDUPE_TTL_MS = 12L * 60L * 60L * 1000L
+        private const val WATCHING_CALENDAR_COOLDOWN_MS = 6L * 60L * 60L * 1000L
         private const val OPENING_SYNC_COOLDOWN_MS = 60_000L
         internal const val AUTO_SYNC_COOLDOWN_MS = 15L * 60L * 1000L
         internal const val LISTS_SYNC_COOLDOWN_MS = 60L * 60L * 1000L

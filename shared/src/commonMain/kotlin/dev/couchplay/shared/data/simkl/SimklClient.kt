@@ -351,6 +351,7 @@ data class SimklUnifiedSyncResult(
     val touchedCanonicalKeys: Set<String> = emptySet(),
 )
 
+@Serializable
 data class SimklTrackedItem(
     val listStatus: String,
     val mediaStatus: String = "",
@@ -1052,6 +1053,62 @@ class SimklClient(
             )
         }
     }
+
+    suspend fun fetchWatchingCalendar(items: List<MediaItem>, todayIso: String): List<MediaItem> =
+        coroutineScope {
+            suspend fun fetchCalendar(kind: String): String {
+                val response = executeHttp("GET", "https://data.simkl.in/calendar/$kind.json", null, null, null, null)
+                return if (!response.ioError && response.code in 200..299) response.body else ""
+            }
+            val tv = async { if (items.any { !it.isAnime }) fetchCalendar("tv") else "" }
+            val anime = async { if (items.any { it.isAnime }) fetchCalendar("anime") else "" }
+            val dates = buildUpcomingShowAirDateMap(tv.await(), anime.await(), todayIso)
+            items.mapNotNull { item ->
+                val next = findReturningShowAirDate(item, dates) ?: return@mapNotNull null
+                if (next.season < 1 || next.episode < 1) return@mapNotNull null
+                item.copy(
+                    releaseDate = next.airDateIso,
+                    upcomingSeason = next.season,
+                    upcomingEpisode = next.episode,
+                    isUnreleased = false,
+                    isNewSeason = next.episode == 1,
+                )
+            }
+        }
+
+    internal fun restoreWatchingSchedule(
+        shows: List<SimklWatchingShow>,
+        watching: List<MediaItem>,
+        savedSchedule: List<MediaItem>,
+        cache: Map<String, SimklUpcomingCacheEntry>,
+        todayIso: String = localDateIsoToday(),
+    ): List<MediaItem> {
+        val hydrated = savedSchedule.map { item ->
+            val entry = cache[upcomingCacheKey(item)]
+            if (entry == null || entry.releaseDate != item.releaseDate) item else item.copy(
+                upcomingSeason = entry.season,
+                upcomingEpisode = entry.episode,
+                isNewSeason = item.isNewSeason && entry.episode <= 1,
+            )
+        }
+        val restored = shows.mapNotNull { show ->
+            val media = show.toMediaItem()
+            val item = watching.firstOrNull { it.sameSeries(media) } ?: media
+            val entry = cache[upcomingCacheKey(item)] ?: return@mapNotNull null
+            // A dated episode is useful even if the metadata refresh TTL elapsed while the app was closed.
+            if (entry.season < show.lastSeason ||
+                entry.season == show.lastSeason && entry.episode <= show.lastEpisode
+            ) return@mapNotNull null
+            buildUpcomingItemFromCacheEntry(SimklTrackedItem("watching", item = item), entry, todayIso)
+        }
+        return mergeWatchingSchedule(hydrated, restored)
+    }
+
+    internal fun mergeWatchingSchedule(saved: List<MediaItem>, updated: List<MediaItem>): List<MediaItem> =
+        sortUpcomingChronologically(
+            saved.filterNot { old -> updated.any { it.sameSeries(old) } } + updated,
+            excludeMissingDates = false,
+        )
 
     internal fun annotateWatchlistUpcoming(
         items: List<MediaItem>,

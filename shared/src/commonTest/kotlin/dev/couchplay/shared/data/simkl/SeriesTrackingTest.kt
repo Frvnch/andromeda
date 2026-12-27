@@ -43,6 +43,45 @@ class SeriesTrackingTest {
     }
 
     @Test
+    fun aColdStartRestoresTheDatedEpisodeFromAnOlderCacheWithoutSyncing() {
+        val profileFile = InMemoryFileStore()
+        profileFile.writeText(Json.encodeToString(AppStoreRoot(activeProfileId = "p", profiles = listOf(
+            ProfileDataState(UserProfile("p", "Viewer"), simkl = SimklProfileConfig(enabled = true, connected = true)),
+        ))))
+        val profile = LocalProfileStore(profileFile, InMemorySecretStore())
+        val cache = InMemoryFileStore()
+        val client = SimklClient()
+        val key = client.upcomingCacheKey(show.toMediaItem())
+        val nextDate = "2099-01-03"
+        cache.writeText("""
+            {
+                "profileId": "p",
+                "shows": [${Json.encodeToString(show)}],
+                "upcomingCache": {
+                    "$key": {
+                        "key": "$key", "checkedAtMs": 1000,
+                        "releaseDate": "$nextDate", "season": 1, "episode": 3
+                    }
+                }
+            }
+        """.trimIndent())
+
+        val manager = SimklManager(profile, InMemorySecretStore(), cache, client)
+        val restored = manager.libraryBundle.value.upcoming
+        val card = assertNotNull(show.continueWatchingItem(restored, "2099-01-01"))
+        assertEquals(nextDate, card.releaseDate)
+        assertEquals(3, card.upcomingEpisode)
+        assertNull(show.undatedSeasonItem(restored, "2099-01-01"))
+        assertNull(show.copy(lastEpisode = 3).continueWatchingItem(
+            client.restoreWatchingSchedule(
+                listOf(show.copy(lastEpisode = 3)), emptyList(), emptyList(),
+                mapOf(key to SimklUpcomingCacheEntry(key, 1000, nextDate, 1, 3)), "2099-01-01",
+            ),
+            "2099-01-01",
+        ))
+    }
+
+    @Test
     fun firstTwoCheckmarksDoNotCompleteFutureEpisodes() {
         val detail = MediaDetail(show.toMediaItem(), listOf(Season(1, "Season 1", (1..3).map {
             Episode("e$it", 1, it, "Episode $it", released = if (it == 3) "2027-01-03" else "2026-12-26")
