@@ -123,15 +123,20 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.6.1",
+  "version": "1.6.0",
   "versionCode": 29,
-  "pub_date": "2026-12-27T01:25:11Z",
-  "notes": "[fix] Continue Watching remembers the next episode for caught-up shows when you open Andromeda, without a manual SIMKL sync.",
+  "pub_date": "2026-12-27T01:34:02Z",
+  "notes": "[fix] Continue Watching restores the next episode for caught-up shows at launch, without a manual SIMKL sync.\n[feature] Future updates can use smaller downloads on macOS, Windows and Android TV when a compatible installer is available.",
   "changes": [
     {
       "category": "fix",
-      "en": "Continue Watching remembers the next episode for caught-up shows when you open Andromeda, without a manual SIMKL sync.",
+      "en": "Continue Watching restores the next episode for caught-up shows at launch, without a manual SIMKL sync.",
       "fr": "À reprendre retrouve le prochain épisode des séries à jour à l’ouverture, sans synchro SIMKL manuelle."
+    },
+    {
+      "category": "feature",
+      "en": "Future updates can use smaller downloads on macOS, Windows and Android TV when a compatible installer is available.",
+      "fr": "Les prochaines mises à jour pourront télécharger moins de données sur macOS, Windows et Android TV si un installateur compatible est disponible."
     }
   ],
   "slides": [
