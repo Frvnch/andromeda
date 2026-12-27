@@ -59,6 +59,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -85,8 +86,16 @@ import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.outlined.Bell as TablerBell
+import dev.seyfarth.tablericons.outlined.Calendar as TablerCalendar
+import dev.seyfarth.tablericons.outlined.Checks as TablerChecks
+import dev.seyfarth.tablericons.outlined.Clock as TablerClock
 import dev.seyfarth.tablericons.outlined.LayoutGrid as TablerLayoutGrid
+import dev.seyfarth.tablericons.outlined.ListCheck as TablerListCheck
+import dev.seyfarth.tablericons.outlined.PlayerPlay as TablerPlayerPlay
 import dev.seyfarth.tablericons.outlined.Refresh as TablerRefresh
+import dev.seyfarth.tablericons.outlined.RotateClockwise as TablerRotate
+import dev.seyfarth.tablericons.outlined.Server as TablerServer
 import dev.seyfarth.tablericons.outlined.Sparkles as TablerSparkles
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -1427,6 +1436,74 @@ private fun WhatsNewAvatarPickerStage(
     }
 }
 
+private data class PreviewTile(val icon: ImageVector, val label: String, val detail: String)
+
+@Composable
+private fun FeaturePreviewTiles(tiles: List<PreviewTile>, accent: Color, modifier: Modifier) {
+    Row(
+        modifier = modifier.fillMaxWidth().height(118.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (tile in tiles) {
+            Column(
+                modifier = Modifier.weight(1f).fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0E0E12))
+                    .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(
+                    modifier = Modifier.size(26.dp)
+                        .background(Color(0xFF18181F), RoundedCornerShape(7.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(tile.icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(tile.label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(tile.detail, color = CouchColors.TextSecondary, fontSize = 9.sp, lineHeight = 12.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+private fun releasePreviewTiles(iconKey: String, isFrench: Boolean): List<PreviewTile> {
+    fun tile(icon: ImageVector, en: String, fr: String, detailEn: String, detailFr: String) =
+        PreviewTile(icon, if (isFrench) fr else en, if (isFrench) detailFr else detailEn)
+
+    return when (iconKey) {
+        "watch_tracking" -> listOf(
+            tile(TablerIcons.Outlined.TablerListCheck, "Mark As", "Statut", "Show status and episode checkmarks", "Statut et cases des épisodes"),
+            tile(TablerIcons.Outlined.TablerChecks, "Caught Up", "À jour", "Know when a new episode airs", "Voyez les nouveaux épisodes"),
+            tile(TablerIcons.Outlined.TablerCalendar, "Continue Watching", "À reprendre", "Next air date and Upcoming", "Prochaine diffusion et À venir"),
+        )
+        "rewatch_history" -> listOf(
+            tile(TablerIcons.Outlined.TablerRotate, "×12 total plays", "×12 visionnements", "Original watch and repeats", "Premier visionnement et reprises"),
+            tile(TablerIcons.Outlined.TablerPlayerPlay, "Rewatching", "Revisionnage", "Resume a movie rewatch", "Reprenez un film"),
+            tile(TablerIcons.Outlined.TablerCalendar, "Today or another day", "Aujourd’hui ou autre date", "Date a movie, episode or series", "Datez un film, épisode ou une série"),
+        )
+        "simkl_sync_reliable" -> listOf(
+            tile(TablerIcons.Outlined.TablerRefresh, "Auto-sync", "Synchro auto", "Starts when you open the app", "Démarre à l’ouverture"),
+            tile(TablerIcons.Outlined.TablerListCheck, "Fewer requests", "Moins de requêtes", "Check for changes first", "Vérifie d’abord les changements"),
+            tile(TablerIcons.Outlined.TablerClock, "Track locally", "Suivi local", "Keep tracking during rate limits", "Suivi même si la limite est atteinte"),
+        )
+        "relay_privacy" -> listOf(
+            tile(Icons.Rounded.Security, "Hide my IP", "Masquer mon IP", "TorBox video requires the relay", "Les vidéos TorBox passent par le relais"),
+            tile(TablerIcons.Outlined.TablerServer, "Relay first", "Relais en priorité", "Torrentio and Comet lookups", "Recherches Torrentio et Comet"),
+            tile(TablerIcons.Outlined.TablerBell, "IP public", "IP publique", "One alert for a direct lookup", "Une alerte en cas de recherche directe"),
+        )
+        "polish" -> listOf(
+            tile(TablerIcons.Outlined.TablerLayoutGrid, "Cleaner UI", "Interface épurée", "Sleeker profile menu", "Menu de profil simplifié"),
+            tile(TablerIcons.Outlined.TablerSparkles, "OLED polish", "Finition OLED", "Pure charcoal surfaces", "Surfaces noir charbon"),
+        )
+        else -> emptyList()
+    }
+}
+
 @Composable
 private fun FeatureMiniPreview(
     slideId: String,
@@ -1435,8 +1512,12 @@ private fun FeatureMiniPreview(
     onAccent: Color,
     modifier: Modifier = Modifier,
 ) {
+    val tiles = releasePreviewTiles(iconKey, LocalAppStrings.current.isFrench)
+    if (tiles.isNotEmpty()) {
+        FeaturePreviewTiles(tiles, accent, modifier)
+        return
+    }
     val key = when {
-        slideId.contains("polish", true) || iconKey.equals("polish", true) -> "polish"
         slideId.contains("optim", true) || slideId.contains("perf", true) || iconKey.equals("speed", true) -> "optimization"
         slideId.contains("tag", true) || slideId.contains("badge", true) || iconKey.equals("tag", true) -> "tags"
         slideId.contains("live", true) || iconKey.equals("live", true) -> "live"
@@ -1448,67 +1529,6 @@ private fun FeatureMiniPreview(
     }
 
     when (key) {
-        "polish" -> {
-            // Flat pure-OLED 3-pillar showcase: Cleaner UI, Visual Polish, Smarter Simkl Sync
-            Row(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .height(118.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val pillars = listOf(
-                    Triple(TablerIcons.Outlined.TablerLayoutGrid, "Cleaner UI", "Tabler icons & menus"),
-                    Triple(TablerIcons.Outlined.TablerSparkles, "OLED Polish", "Pure charcoal & TV fit"),
-                    Triple(TablerIcons.Outlined.TablerRefresh, "Simkl Sync", "Faster 2-phase sync"),
-                )
-                pillars.forEach { (iconVec, heading, sub) ->
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF0E0E12))
-                            .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(Color(0xFF18181F)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = iconVec,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = heading,
-                                color = Color.White,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = sub,
-                                color = CouchColors.TextSecondary,
-                                fontSize = 8.5.sp,
-                                lineHeight = 11.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
         "optimization" -> {
             // Flat pure-OLED cross-device optimization card (macOS / Windows / Android TV)
             Column(
@@ -1646,8 +1666,8 @@ private fun FeatureMiniPreview(
                         tilted = true,
                     )
                     AndromedaTag(
-                        text = "UPCOMING",
-                        tone = AndromedaTagTone.AMBER,
+                        text = "UNRELEASED",
+                        tone = AndromedaTagTone.INDIGO,
                         mark = AndromedaTagMark.HOURGLASS,
                         compact = true,
                         tilted = true,

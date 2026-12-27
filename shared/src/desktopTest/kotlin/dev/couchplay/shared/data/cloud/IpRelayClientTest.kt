@@ -1,7 +1,12 @@
 package dev.couchplay.shared.data.cloud
 
 import dev.couchplay.shared.model.UserPreferences
+import dev.couchplay.shared.model.StreamSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.test.assertFailsWith
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -10,6 +15,58 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class IpRelayClientTest {
+
+    @Test
+    fun browseProbeNeverRetriesDirectlyAndRemembersPartialFailure() = runBlocking {
+        val probe = RelayPrefetch()
+        var notices = 0
+        val config = IpRelayConfig(true, "https://worker.test", "session", probe) { notices++ }
+        val calls = mutableListOf<String>()
+        val api = "https://api.torbox.app/v1/api/torrents/mylist"
+        suspend fun lookup(url: String, status: Int?) =
+            IpRelayClient.requestInternal(url, config) { target, _ ->
+                calls.add(target)
+                (status ?: error("offline")) to "{}"
+            }
+
+        assertEquals(200, lookup(api, 200)?.statusCode)
+        assertFalse(probe.isIncomplete)
+        assertEquals(429, lookup(api, 429)?.statusCode)
+        assertTrue(probe.isIncomplete)
+        assertNull(lookup(api, null))
+        assertEquals(502, lookup("https://torrentio.strem.fun/stream/movie/tt123.json", 502)?.statusCode)
+        assertEquals(200, lookup(api, 200)?.statusCode)
+        assertTrue(probe.isIncomplete)
+        assertEquals(5, calls.size)
+        assertTrue(calls.all { it.startsWith("https://worker.test/") })
+        assertEquals(0, notices)
+    }
+
+    @Test
+    fun cancelledAndTimedOutLookupsNeverStartDirectRequestsOrWarn() = runBlocking {
+        var notices = 0
+        var attempts = 0
+        val config = IpRelayConfig(true, "https://worker.test", "session") { notices++ }
+        val url = "https://api.torbox.app/v1/api/torrents/checkcached"
+        assertFailsWith<CancellationException> {
+            IpRelayClient.requestInternal(url, config) { _, _ ->
+                attempts++
+                throw CancellationException("left detail page")
+            }
+        }
+        withTimeoutOrNull(100L) {
+            IpRelayClient.requestInternal(url, config) { _, _ ->
+                attempts++
+                try {
+                    awaitCancellation()
+                } catch (_: CancellationException) {
+                    error("wrapped transport failure")
+                }
+            }
+        }
+        assertEquals(2, attempts)
+        assertEquals(0, notices)
+    }
 
     @Test
     fun hideIpDefaultsToEnabled() {
@@ -38,13 +95,13 @@ class IpRelayClientTest {
     fun usesWorkerRelayWhenEnabledAndDoesNotCallFallbackOnSuccess() = runBlocking {
         val seenUrls = mutableListOf<String>()
         var fallbackCalls = 0
-        val res = IpRelayClient.getWithFallbackInternal(
+        val res = IpRelayClient.requestInternal(
             directUrl = "https://api.torbox.app/v1/api/user/me",
             relayConfig = IpRelayConfig(
                 enabled = true,
                 workerBaseUrl = "https://worker.test",
                 sessionToken = "sess_abc",
-                onDirectFallback = { fallbackCalls++ },
+                onBlocked = { fallbackCalls++ },
             ),
             upstreamBearerToken = "tb_key",
         ) { url, headers ->
@@ -56,134 +113,59 @@ class IpRelayClientTest {
         }
         assertNotNull(res)
         assertEquals(200, res.statusCode)
-        assertFalse(res.usedFallback)
         assertEquals(0, fallbackCalls)
         assertEquals(listOf("https://worker.test/proxy/torbox/api/v1/api/user/me"), seenUrls)
     }
 
     @Test
-    fun fallsBackDirectlyOnUpstreamBlockedAndNetworkError() = runBlocking {
-        val seenUrls = mutableListOf<String>()
-        var fallbackCalls = 0
-        val blockedRes = IpRelayClient.getWithFallbackInternal(
-            directUrl = "https://torrentio.strem.fun/stream/movie/tt123.json",
-            relayConfig = IpRelayConfig(
-                enabled = true,
-                workerBaseUrl = "https://worker.test",
-                sessionToken = "sess_abc",
-                onDirectFallback = { fallbackCalls++ },
-            ),
-        ) { url, _ ->
-            seenUrls.add(url)
-            if (url.startsWith("https://worker.test/")) {
-                502 to """{"ok":false,"error":"upstream_blocked","provider":"torrentio"}"""
-            } else {
-                200 to """{"streams":[]}"""
+    fun strictRequestsNeverRetryDirectly() = runBlocking {
+        val urls = listOf("https://api.torbox.app/v1/api/user/me", "https://torrentio.strem.fun/stream/movie/test",
+            "https://comet.elfhosted.com/stream/movie/test")
+        for (url in urls) {
+            for (status in listOf(302, 429, 502, 503, null)) {
+                val attempts = mutableListOf<String>()
+                val config = IpRelayConfig(true, "https://worker.test", "session")
+                IpRelayClient.requestInternal(url, config) { target, _ ->
+                    attempts += target
+                    (status ?: error("offline")) to ""
+                }
+                assertEquals(listOf(IpRelayClient.rewriteForRelay(url, config.workerBaseUrl)!!), attempts)
             }
+            assertNull(IpRelayClient.requestInternal(url, IpRelayConfig(enabled = true)) { _, _ ->
+                throw AssertionError("missing session must not send anything")
+            })
         }
-        assertNotNull(blockedRes)
-        assertEquals(200, blockedRes.statusCode)
-        assertTrue(blockedRes.usedFallback)
-        // Addon scraper upstream_blocked falls back silently without triggering the false IP warning
-        assertEquals(0, fallbackCalls)
-        assertEquals(
-            listOf(
-                "https://worker.test/proxy/addon/torrentio/stream/movie/tt123.json",
-                "https://torrentio.strem.fun/stream/movie/tt123.json",
-            ),
-            seenUrls,
-        )
-
-        val errUrls = mutableListOf<String>()
-        val errRes = IpRelayClient.getWithFallbackInternal(
-            directUrl = "https://comet.elfhosted.com/cfg/stream/movie/tt123.json",
-            relayConfig = IpRelayConfig(
-                enabled = true,
-                workerBaseUrl = "https://worker.test",
-                sessionToken = "sess_abc",
-                onDirectFallback = { fallbackCalls++ },
-            ),
-        ) { url, _ ->
-            errUrls.add(url)
-            if (url.startsWith("https://worker.test/")) {
-                error("Worker unreachable")
-            }
-            200 to """{"streams":[]}"""
-        }
-        assertNotNull(errRes)
-        assertEquals(200, errRes.statusCode)
-        assertTrue(errRes.usedFallback)
-        // Public Torrentio/Comet addon metadata lookups fall back silently without false IP warnings
-        assertEquals(0, fallbackCalls)
-        assertEquals(
-            listOf(
-                "https://worker.test/proxy/addon/comet/cfg/stream/movie/tt123.json",
-                "https://comet.elfhosted.com/cfg/stream/movie/tt123.json",
-            ),
-            errUrls,
-        )
-
-        // Real TorBox API Worker 503 outage MUST still notify fallback
-        val outageRes = IpRelayClient.getWithFallbackInternal(
-            directUrl = "https://api.torbox.app/v1/api/user/me",
-            relayConfig = IpRelayConfig(
-                enabled = true,
-                workerBaseUrl = "https://worker.test",
-                sessionToken = "sess_abc",
-                onDirectFallback = { fallbackCalls++ },
-            ),
-            upstreamBearerToken = "tb_key",
-        ) { url, _ ->
-            if (url.startsWith("https://worker.test/")) 503 to "" else 200 to """{"success":true}"""
-        }
-        assertNotNull(outageRes)
-        assertTrue(outageRes.usedFallback)
-        assertEquals(1, fallbackCalls)
-        assertFalse(IpRelayClient.isLikelyProxyFailureReason("HTTP 422 placeholder_stream"))
-        assertFalse(IpRelayClient.isLikelyProxyFailureReason("Stream returned 404 Not Found"))
-        assertTrue(IpRelayClient.isLikelyProxyFailureReason("HTTP 503 Service Unavailable"))
     }
 
     @Test
-    fun fallsBackDirectlyOn429QuotaLimit() = runBlocking {
-        val seenUrls = mutableListOf<String>()
-        var fallbackCalls = 0
-        val res = IpRelayClient.getWithFallbackInternal(
-            directUrl = "https://api.torbox.app/v1/api/user/me",
-            relayConfig = IpRelayConfig(
-                enabled = true,
-                workerBaseUrl = "https://worker.test",
-                sessionToken = "sess_abc",
-                onDirectFallback = { fallbackCalls++ },
-            ),
-            upstreamBearerToken = "tb_key",
-        ) { url, headers ->
-            seenUrls.add(url)
-            if (url.startsWith("https://worker.test/")) {
-                429 to """{"error":"limit_reached"}"""
-            } else {
-                assertEquals("Bearer tb_key", headers["Authorization"])
-                200 to """{"success":true}"""
-            }
-        }
-        assertNotNull(res)
-        assertEquals(200, res.statusCode)
-        assertTrue(res.usedFallback)
-        assertEquals(1, fallbackCalls)
-        assertEquals(2, seenUrls.size)
+    fun playbackRejectsUnsignedAlternativesAndRetriesSelectedOnce() = runBlocking {
+        val config = IpRelayConfig(true, "https://worker.test", "session")
+        val source = StreamSource("a", "torbox", "TorBox", "Test", url = "https://cdn.torbox.app/a")
+        val second = source.copy(id = "b", url = "https://cdn.torbox.app/b")
+        val signed = "https://worker.test/proxy/torbox/stream?url=test&token=signed"
+        val spoof = signed.replace("worker.test", "other.test")
+        val result = protectedPlayback(source, listOf(second), config, { listOf(null, spoof) }, { signed })
+        assertNotNull(result)
+        assertEquals(signed, result.selected.url)
+        assertEquals(listOf(result.selected), result.servers)
+        assertNull(protectedPlayback(source, listOf(second), config, { emptyList() }, { spoof }))
+        assertNull(protectedPlayback(source, listOf(second), config.copy(sessionToken = ""),
+            { error("no session") }, { error("no session") }))
+        assertEquals(source, protectedPlayback(source, emptyList(), config.copy(enabled = false),
+            { error("disabled") }, { error("disabled") })?.selected)
     }
 
     @Test
     fun sendsDirectlyWhenDisabled() = runBlocking {
         val seenUrls = mutableListOf<String>()
         var fallbackCalls = 0
-        val res = IpRelayClient.getWithFallbackInternal(
+        val res = IpRelayClient.requestInternal(
             directUrl = "https://api.torbox.app/v1/api/user/me",
             relayConfig = IpRelayConfig(
                 enabled = false,
                 workerBaseUrl = "https://worker.test",
                 sessionToken = "sess_abc",
-                onDirectFallback = { fallbackCalls++ },
+                onBlocked = { fallbackCalls++ },
             ),
             upstreamBearerToken = "tb_key",
         ) { url, headers ->
@@ -193,17 +175,8 @@ class IpRelayClientTest {
             200 to """{"success":true}"""
         }
         assertNotNull(res)
-        assertFalse(res.usedFallback)
         assertEquals(0, fallbackCalls)
         assertEquals(listOf("https://api.torbox.app/v1/api/user/me"), seenUrls)
     }
 
-    @Test
-    fun detects429QuotaAsFallbackTrigger() {
-        assertTrue(IpRelayClient.shouldFallbackToDirect(429, ""))
-        assertTrue(IpRelayClient.shouldFallbackToDirect(502, """{"error":"upstream_blocked"}"""))
-        assertTrue(IpRelayClient.shouldFallbackToDirect(503, ""))
-        assertFalse(IpRelayClient.shouldFallbackToDirect(404, """{"error":"not_found"}"""))
-        assertFalse(IpRelayClient.shouldFallbackToDirect(200, """{"streams":[]}"""))
-    }
 }

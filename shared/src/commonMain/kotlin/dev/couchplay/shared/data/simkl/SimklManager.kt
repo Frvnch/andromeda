@@ -4,6 +4,8 @@ import dev.couchplay.shared.data.cloud.CloudSimklSecrets
 import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.data.storage.SyncRepository
 import dev.couchplay.shared.model.EpisodeKey
+import dev.couchplay.shared.model.WatchStatus
+import dev.couchplay.shared.model.withoutEpisode
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.ShowWatchedHistory
@@ -29,9 +31,18 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+@OptIn(kotlin.time.ExperimentalTime::class)
+internal fun seriesRewatchIsTooSoon(requestedAtMs: Long, lastOriginalWatch: String?): Boolean {
+    val originalMs = lastOriginalWatch?.let { value ->
+        runCatching { kotlin.time.Instant.parse(value).toEpochMilliseconds() }.getOrNull()
+    } ?: return false
+    return requestedAtMs < originalMs + 48 * 60 * 60 * 1000L
+}
 
 @Serializable
 private data class ProfileSimklCache(
@@ -41,6 +52,7 @@ private data class ProfileSimklCache(
     val watched: List<MediaItem> = emptyList(),
     val watchlist: List<MediaItem> = emptyList(),
     val watchingItems: List<MediaItem> = emptyList(),
+    val dropped: List<MediaItem> = emptyList(),
     val upcoming: List<MediaItem> = emptyList(),
     val favoriteMovies: List<MediaItem> = emptyList(),
     val favoriteShows: List<MediaItem> = emptyList(),
@@ -56,6 +68,9 @@ private data class ProfileSimklCache(
     val lastRecsSyncedAtMs: Long = 0L,
     val lastActivities: SimklActivitiesSnapshot = SimklActivitiesSnapshot(),
     val cachedUserId: Long = 0L,
+    val movieRewatchesLoaded: Boolean = false,
+    val seriesRewatches: List<SimklSeriesRewatch> = emptyList(),
+    val seriesRewatchesLoaded: Boolean = false,
 )
 
 enum class SimklSyncStatus {
@@ -85,6 +100,7 @@ class SimklManager(
     private val secretStore: KeyValueSecretStore,
     private val watchingCacheStore: TextFileStore,
     private val client: SimklClient = SimklClient(),
+    pendingFile: TextFileStore = dev.couchplay.shared.platform.InMemoryFileStore(),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -125,20 +141,31 @@ class SimklManager(
     private var recommendationShuffleNonce = ((currentTimeMillis() / 1000L).toInt() and 0x7FFF)
     private val recentlyShownRecommendationKeys = LinkedHashSet<String>()
     private var rateLimitUntilMs = 0L
-    private var syncInFlight = false
+    private val syncLock = kotlinx.coroutines.sync.Mutex()
+    private val openingChecks = mutableSetOf<Pair<String, String>>()
 
     private var pollJob: Job? = null
     private var metaEnrichJob: Job? = null
     private var upcomingResolveJob: Job? = null
     private var retryFlushJob: Job? = null
     private val dedupeMap = HashMap<String, Long>()
-    private val retryQueue = ArrayList<String>()
+    internal val pendingHistory = PendingHistoryStore(pendingFile)
+    private val historyLock = kotlinx.coroutines.sync.Mutex()
+    private val attemptedMovieHistoryBootstrap = mutableSetOf<String>()
+    private fun pendingRows() = pendingHistory.forProfile(activeProfileId(), syncRepository.activeProfileState.value.simkl.username)
+    private fun resumePendingWrites() {
+        val rows = pendingRows()
+        if (rows.isEmpty()) return
+        rateLimitUntilMs = maxOf(rateLimitUntilMs, rows.maxOf { it.retryAt })
+        scheduleRetryQueueFlush()
+    }
 
     /** Optional hook invoked after Simkl config or tokens change so cloud backup stays current. */
     var onStateChanged: (() -> Unit)? = null
 
     init {
         hydrateFromCacheForActiveProfile()
+        resumePendingWrites()
     }
 
     private fun keyClientId(profileId: String) = "simkl_${profileId}_client_id"
@@ -180,9 +207,18 @@ class SimklManager(
         _userStats.value = cached.stats
         val bundle = SimklLibraryBundle(
             watched = cached.watched,
+            movieRewatchesLoaded = cached.movieRewatchesLoaded,
+            seriesRewatches = cached.seriesRewatches,
             watchlist = cached.watchlist,
             watching = cached.watchingItems,
-            upcoming = cached.upcoming,
+            dropped = cached.dropped,
+            upcoming = cached.upcoming.map { item ->
+                val air = cached.upcomingCache[client.upcomingCacheKey(item)]
+                if (air == null || air.releaseDate != item.releaseDate) item else item.copy(
+                    upcomingSeason = air.season, upcomingEpisode = air.episode,
+                    isNewSeason = item.isNewSeason && air.episode <= 1,
+                )
+            },
             favoriteMovies = cached.favoriteMovies,
             favoriteShows = cached.favoriteShows,
             collection = cached.collection,
@@ -250,9 +286,8 @@ class SimklManager(
         retryFlushJob?.cancel()
         retryFlushJob = null
         dedupeMap.clear()
-        retryQueue.clear()
         rateLimitUntilMs = 0L
-        syncInFlight = false
+        openingChecks.clear()
         _syncStatus.value = SimklSyncStatus.IDLE
         _syncErrorMessage.value = null
         _watchingShows.value = emptyList()
@@ -264,6 +299,7 @@ class SimklManager(
         _libraryBundle.value = SimklLibraryBundle()
         _recommendations.value = SimklRecommendations()
         hydrateFromCacheForActiveProfile()
+        resumePendingWrites()
     }
 
     suspend fun setSimklEnabled(enabled: Boolean) {
@@ -327,7 +363,8 @@ class SimklManager(
                 when (poll.status) {
                     SimklPollStatus.SUCCESS -> {
                         saveTokens(pid, poll.accessToken, poll.refreshToken, poll.expiresInSec)
-                        val uname = client.fetchUsername(cid, poll.accessToken)
+                        val account = client.fetchAccountSettings(cid, poll.accessToken)
+                        val uname = account?.username.orEmpty()
                         val cur = syncRepository.activeProfileState.value.simkl
                         syncRepository.updateSimklConfig(
                             cur.copy(
@@ -335,6 +372,7 @@ class SimklManager(
                                 connected = true,
                                 clientIdStored = true,
                                 username = uname,
+                                accountPlan = account?.plan,
                             ),
                         )
                         syncWatchingNow(forceRefreshUpcoming = true)
@@ -453,7 +491,15 @@ class SimklManager(
         }
     }
 
-    suspend fun syncWatchingNow(forceRefreshUpcoming: Boolean = false): Int {
+    suspend fun syncWatchingNow(forceRefreshUpcoming: Boolean = false, checkOnOpen: Boolean = false): Int {
+        val pid = activeProfileId()
+        return syncLock.withLock {
+            if (pid != activeProfileId()) return@withLock 0
+            syncWatching(pid, forceRefreshUpcoming, checkOnOpen)
+        }
+    }
+
+    private suspend fun syncWatching(pid: String, forceRefreshUpcoming: Boolean, checkOnOpen: Boolean): Int {
         val cfg = syncRepository.activeProfileState.value.simkl
         if (!cfg.connected) {
             _syncStatus.value = SimklSyncStatus.IDLE
@@ -467,38 +513,45 @@ class SimklManager(
             _recommendations.value = SimklRecommendations()
             return 0
         }
-        val pid = activeProfileId()
-        val cid = getClientId(pid)
-        var at = ensureFreshToken(pid)
-        if (cid.isBlank() || at.isNullOrBlank()) {
-            _syncStatus.value = SimklSyncStatus.AUTH_EXPIRED
-            _syncErrorMessage.value = "Simkl session expired — Reconnect"
-            return _watchingShows.value.count { it.hasUnwatchedEpisodes }
-        }
-
-        // Respect rate-limit backoff unless user explicitly triggered manual Sync
+        // Honor backoff before refreshing credentials or querying activity.
         val nowMs = currentTimeMillis()
-        if (!forceRefreshUpcoming && rateLimitUntilMs > nowMs) {
+        if (rateLimitUntilMs > nowMs) {
             _syncStatus.value = SimklSyncStatus.RATE_LIMITED
-            return _watchingShows.value.count { it.hasUnwatchedEpisodes }
-        }
-        if (syncInFlight && !forceRefreshUpcoming) {
             return _watchingShows.value.count { it.hasUnwatchedEpisodes }
         }
         val preCache = loadProfileCache()
         val hasHydratedData = _watchingShows.value.isNotEmpty() ||
             _libraryBundle.value.watched.isNotEmpty() ||
             _libraryBundle.value.watchlist.isNotEmpty()
-        if (!forceRefreshUpcoming && hasHydratedData &&
-            preCache.lastSyncedAtMs > 0L && (nowMs - preCache.lastSyncedAtMs) < AUTO_SYNC_COOLDOWN_MS
-        ) {
-            if (retryQueue.isNotEmpty()) {
-                flushRetryQueue(cid, at)
-            }
+        val rewatchHistoryLoaded = preCache.movieRewatchesLoaded && preCache.seriesRewatchesLoaded
+        val firstMovieHistorySync = !rewatchHistoryLoaded &&
+            "$pid:${cfg.username}" !in attemptedMovieHistoryBootstrap
+        val account = pid to cfg.username
+        val openingCheck = checkOnOpen && account !in openingChecks
+        val cooldown = if (openingCheck) OPENING_SYNC_COOLDOWN_MS else AUTO_SYNC_COOLDOWN_MS
+        val reuseCache = !forceRefreshUpcoming && hasHydratedData && !firstMovieHistorySync &&
+            preCache.lastSyncedAtMs > 0L && (nowMs - preCache.lastSyncedAtMs) in 0 until cooldown
+        val hasPendingWrites = pendingRows().isNotEmpty()
+        if (reuseCache && !hasPendingWrites) {
+            if (openingCheck) openingChecks.add(account)
             return _watchingShows.value.count { it.hasUnwatchedEpisodes }
         }
 
-        syncInFlight = true
+        val cid = getClientId(pid)
+        var at = ensureFreshToken(pid)
+        if (pid != activeProfileId()) return 0
+        if (cid.isBlank() || at.isNullOrBlank()) {
+            _syncStatus.value = SimklSyncStatus.AUTH_EXPIRED
+            _syncErrorMessage.value = "Simkl session expired — Reconnect"
+            return _watchingShows.value.count { it.hasUnwatchedEpisodes }
+        }
+        if (reuseCache) {
+            if (openingCheck) openingChecks.add(account)
+            flushRetryQueue(cid, at)
+            return _watchingShows.value.count { it.hasUnwatchedEpisodes }
+        }
+
+        if (firstMovieHistorySync) attemptedMovieHistoryBootstrap.add("$pid:${cfg.username}")
         _syncStatus.value = SimklSyncStatus.SYNCING
         _syncErrorMessage.value = null
         try {
@@ -529,7 +582,7 @@ class SimklManager(
             }
             if (actRes.rateLimited) {
                 val minBackoff = if (actRes.isDailyQuotaExceeded) 900L else 60L
-                val backoffMs = actRes.retryAfterSec.coerceIn(minBackoff, 3600L) * 1000L
+                val backoffMs = actRes.retryAfterSec.coerceAtLeast(minBackoff) * 1000L
                 rateLimitUntilMs = currentTimeMillis() + backoffMs
                 _syncStatus.value = SimklSyncStatus.RATE_LIMITED
                 val mins = ((actRes.retryAfterSec + 59L) / 60L).coerceAtLeast(1L)
@@ -546,11 +599,12 @@ class SimklManager(
                 return _watchingShows.value.count { it.hasUnwatchedEpisodes }
             }
 
+            if (pid != activeProfileId()) return 0
             val nowActivities = actRes.snapshot
             val effectiveToken = at!!
 
             // Zero-change short-circuit: nothing moved since last snapshot
-            if (!forceRefreshUpcoming && hasHydratedData &&
+            if (!forceRefreshUpcoming && hasHydratedData && rewatchHistoryLoaded &&
                 !prevActivities.isEmpty &&
                 nowActivities.all == prevActivities.all
             ) {
@@ -567,19 +621,21 @@ class SimklManager(
                     lastSyncedAtMs = currentTimeMillis(),
                     lastActivities = prevActivities,
                 )
-                if (retryQueue.isNotEmpty()) {
+                if (pendingRows().isNotEmpty()) {
                     flushRetryQueue(cid, effectiveToken)
                 }
+                openingChecks.add(account)
                 return prevWatchingShows.count { it.hasUnwatchedEpisodes }
             }
 
-            val needWatchlistSync = !hasHydratedData ||
+            val needWatchlistSync = !hasHydratedData || !rewatchHistoryLoaded ||
                 forceRefreshUpcoming ||
                 prevActivities.isEmpty ||
                 nowActivities.hasWatchlistChangesSince(prevActivities)
 
             var unified = if (needWatchlistSync) {
-                val useDelta = hasHydratedData && !forceRefreshUpcoming && !prevActivities.isEmpty && prevActivities.all.isNotBlank()
+                val useDelta = hasHydratedData && rewatchHistoryLoaded && !forceRefreshUpcoming && !prevActivities.isEmpty &&
+                    prevActivities.all.isNotBlank() && !nowActivities.hasRemovedItemsSince(prevActivities)
                 var rawUnified = client.fetchUnifiedAllItems(
                     cid,
                     effectiveToken,
@@ -607,7 +663,7 @@ class SimklManager(
                 }
                 if (rawUnified.rateLimited) {
                     val minBackoff = if (rawUnified.isDailyQuotaExceeded) 900L else 60L
-                    val backoffMs = rawUnified.retryAfterSec.coerceIn(minBackoff, 3600L) * 1000L
+                    val backoffMs = rawUnified.retryAfterSec.coerceAtLeast(minBackoff) * 1000L
                     rateLimitUntilMs = currentTimeMillis() + backoffMs
                     _syncStatus.value = SimklSyncStatus.RATE_LIMITED
                     val mins = ((rawUnified.retryAfterSec + 59L) / 60L).coerceAtLeast(1L)
@@ -625,19 +681,13 @@ class SimklManager(
                     return _watchingShows.value.count { it.hasUnwatchedEpisodes }
                 }
                 if (useDelta) {
-                    val merged = client.mergeUnifiedDelta(
+                    client.mergeUnifiedDelta(
                         prevWatchingShows = prevWatchingShows,
                         prevPlanToWatch = prevPlanToWatch,
                         prevLibrary = prevLibrary,
                         prevShowHistories = prevShowHistories,
                         delta = rawUnified,
                     )
-                    if (nowActivities.hasRemovedItemsSince(prevActivities)) {
-                        val validIds = client.fetchAllSimklIds(cid, at!!)
-                        if (validIds != null) client.pruneDeletedSimklIds(merged, validIds) else merged
-                    } else {
-                        merged
-                    }
                 } else {
                     rawUnified
                 }
@@ -729,10 +779,15 @@ class SimklManager(
                     (nowMs - preCache.lastListsSyncedAtMs) >= LISTS_SYNC_COOLDOWN_MS
                 )
 
-            val shouldResolveUserId = (needStats || needFavorites || needOwnedLists) &&
-                (preCache.cachedUserId <= 0L || nowActivities.hasSettingsChangedSince(prevActivities))
+            val shouldResolveUserId = nowActivities.hasSettingsChangedSince(prevActivities) ||
+                (needStats || needFavorites || needOwnedLists) && preCache.cachedUserId <= 0L
             val effectiveUserId = if (shouldResolveUserId) {
-                runCatching { client.fetchUserId(cid, activeToken) }.getOrNull() ?: preCache.cachedUserId.takeIf { it > 0L }
+                val account = client.fetchAccountSettings(cid, activeToken)
+                if (activeProfileId() == pid && account?.plan != null) {
+                    val current = syncRepository.activeProfileState.value.simkl
+                    if (current.accountPlan != account.plan) syncRepository.updateSimklConfig(current.copy(accountPlan = account.plan))
+                }
+                account?.userId ?: preCache.cachedUserId.takeIf { it > 0L }
             } else {
                 preCache.cachedUserId.takeIf { it > 0L }
             }
@@ -855,7 +910,19 @@ class SimklManager(
                 }
             }
             val cachedUpcoming = client.applyCachedUpcomingResolutions(mergedCandidates, savedCache.upcomingCache)
+            // A write can finish while the normal sync is reading data. Preserve only
+            // IDs confirmed after that sync started, so a full sync can still remove old IDs.
+            val confirmedDuringSync = _libraryBundle.value.watched.filter { it.type == MediaType.MOVIE }
             val calendarLibrary = library.copy(
+                watched = library.watched.map { item ->
+                    val recent = confirmedDuringSync.firstOrNull { it.sameMovie(item) }
+                    val previous = prevLibrary.watched.firstOrNull { it.sameMovie(item) }
+                    val newIds = recent?.movieRewatchIds.orEmpty() - previous?.movieRewatchIds.orEmpty()
+                    if (newIds.isEmpty()) item else item.copy(movieRewatchIds = item.movieRewatchIds + newIds)
+                },
+                movieRewatchesLoaded = preCache.movieRewatchesLoaded || needWatchlistSync,
+                seriesRewatches = mergeSeriesRewatches(library.seriesRewatches,
+                    _libraryBundle.value.seriesRewatches.filter { it !in prevLibrary.seriesRewatches }),
                 watchlist = enrichedWatchlist,
                 upcoming = cachedUpcoming.ifEmpty { prevLibrary.upcoming },
                 trackedUpcomingCandidates = mergedCandidates,
@@ -877,6 +944,7 @@ class SimklManager(
                 lastListsSyncedAtMs = nextListsSyncedAtMs,
                 lastActivities = nowActivities,
                 cachedUserId = effectiveUserId ?: preCache.cachedUserId,
+                seriesRewatchesLoaded = needWatchlistSync || preCache.seriesRewatchesLoaded,
             )
 
             // Dynamic upcoming resolution across plantowatch, watching, and completed (bounded & cached to protect quota)
@@ -958,9 +1026,12 @@ class SimklManager(
             }
 
             flushRetryQueue(cid, effectiveToken)
+            openingChecks.add(account)
             return shows.count { it.hasUnwatchedEpisodes }
         } finally {
-            syncInFlight = false
+            if (pid == activeProfileId() && _syncStatus.value == SimklSyncStatus.SYNCING) {
+                _syncStatus.value = SimklSyncStatus.IDLE
+            }
         }
     }
 
@@ -1006,8 +1077,9 @@ class SimklManager(
         val cfg = syncRepository.activeProfileState.value.simkl
         if (!cfg.enabled || !cfg.connected) return null
         val pid = activeProfileId()
-        val cid = getClientId(pid)
-        val at = ensureFreshToken(pid) ?: return null
+        val limited = rateLimitUntilMs > currentTimeMillis()
+        val cid = if (limited) "" else getClientId(pid)
+        val at = if (limited) "" else ensureFreshToken(pid) ?: return null
         val cache = _watchingShows.value.ifEmpty { loadWatchingCache() }
         val cand = client.resolveCandidate(cid, at, item, season, episode, episodeTitle, cache, isRewatch = isRewatch) ?: return null
         if (!ignoreDedupe && isRecentlyMarked(cand.dedupeKey())) return null
@@ -1016,13 +1088,142 @@ class SimklManager(
 
     suspend fun markWatched(candidate: SimklCandidate): SimklMarkResult {
         val pid = activeProfileId()
-        val cid = getClientId(pid)
-        val at = ensureFreshToken(pid)
-            ?: return SimklMarkResult(SimklMarkStatus.NOT_SIGNED_IN, message = "Connect Simkl in Settings")
-        val (result, queuedPayload) = client.markWatched(cid, at, candidate)
+        val username = syncRepository.activeProfileState.value.simkl.username
+        return historyLock.withLock {
+            if (pid != activeProfileId() || username != syncRepository.activeProfileState.value.simkl.username)
+                return@withLock SimklMarkResult(SimklMarkStatus.NOT_SIGNED_IN)
+            if (pendingRows().any { !it.remove && it.candidate.dedupeKey() == candidate.dedupeKey() })
+                return@withLock SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE)
+            val removal = pendingRows().firstOrNull { it.remove && it.candidate.dedupeKey() == candidate.dedupeKey() }
+            val result = recordHistory(pid, username, candidate)
+            if (removal != null && result.status == SimklMarkStatus.OK) pendingHistory.acknowledge(removal)
+            result
+        }
+    }
+
+    suspend fun logRewatch(
+        item: MediaItem,
+        watchedAtMs: Long,
+        episode: EpisodeKey? = null,
+        seriesEpisodes: Set<EpisodeKey> = emptySet(),
+    ): SimklMarkResult {
+        require(
+            item.type == MediaType.MOVIE && episode == null && seriesEpisodes.isEmpty() ||
+                item.type == MediaType.SERIES &&
+                (episode != null && episode.season > 0 && episode.episode > 0 && seriesEpisodes.isEmpty() ||
+                    episode == null && seriesEpisodes.isNotEmpty() && seriesEpisodes.all { it.season > 0 && it.episode > 0 }),
+        )
+        val pid = activeProfileId()
+        val config = syncRepository.activeProfileState.value.simkl
+        return historyLock.withLock {
+            if (pid != activeProfileId() || !config.connected) return@withLock SimklMarkResult(SimklMarkStatus.NOT_SIGNED_IN)
+            val candidate = SimklCandidate(
+                isShow = item.type == MediaType.SERIES, title = item.title, year = item.year ?: 0, isAnime = item.isAnime,
+                season = episode?.season ?: 0, episode = episode?.episode ?: 0,
+                movieRewatchAtMs = watchedAtMs.takeIf { item.type == MediaType.MOVIE },
+                episodeRewatchAtMs = watchedAtMs.takeIf { item.type == MediaType.SERIES },
+                seriesRewatchEpisodes = seriesEpisodes,
+                simklId = item.simklId ?: 0, imdbId = item.imdbId ?: item.id.takeIf { it.startsWith("tt") },
+                tmdbId = item.tmdbId ?: item.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:"),
+            )
+            if (candidate.simklId <= 0 && candidate.imdbId == null && candidate.tmdbId == null)
+                return@withLock SimklMarkResult(SimklMarkStatus.ERROR, message = "This title has no SIMKL-compatible ID.")
+            if (pendingRows().any { it.candidate.dedupeKey() == candidate.dedupeKey() })
+                return@withLock SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE)
+            val lastWatch = latestOriginalWatchForBatch(item, seriesEpisodes)
+            if (seriesRewatchIsTooSoon(watchedAtMs, lastWatch)) {
+                return@withLock SimklMarkResult(SimklMarkStatus.ERROR, rewatchTooSoon = true)
+            }
+            val now = currentTimeMillis()
+            val result = if (rateLimitUntilMs > now) SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE) else {
+                val token = ensureFreshToken(pid) ?: return@withLock SimklMarkResult(SimklMarkStatus.NOT_SIGNED_IN)
+                sendRewatch(pid, getClientId(pid), token, candidate)
+            }
+            if (result.status == SimklMarkStatus.QUEUED_OFFLINE) {
+                val retryAt = maxOf(rateLimitUntilMs, currentTimeMillis() + result.retryAfterMs)
+                val payload = client.buildHistoryPayloadJson(candidate, isoUtcFromEpochMs(watchedAtMs))
+                pendingHistory.enqueue(PendingHistory(pid, config.username, candidate, payload, watchedAtMs, retryAt))
+                if (pid == activeProfileId()) {
+                    rateLimitUntilMs = retryAt
+                    scheduleRetryQueueFlush()
+                }
+            }
+            result
+        }
+    }
+
+    private fun latestOriginalWatchForBatch(item: MediaItem, episodes: Set<EpisodeKey>): String? {
+        if (episodes.isEmpty()) return null
+        val history = _completedWatchedIndex.value.showHistoryFor(item)
+        // A full-show write includes the most recently watched episode. Use canonical
+        // history only, since a rewatch row may carry a different viewing date.
+        if (history == null || EpisodeKey(history.lastSeason, history.lastEpisode) !in episodes) return null
+        val library = _libraryBundle.value
+        return (library.watching + library.watched).firstOrNull { it.sameSeries(item) }?.lastWatchedAt
+    }
+
+    private suspend fun sendRewatch(pid: String, cid: String, token: String, candidate: SimklCandidate): SimklMarkResult {
+        val current = syncRepository.activeProfileState.value.simkl
+        val plan = current.accountPlan ?: client.fetchAccountSettings(cid, token)?.plan?.also { plan ->
+            if (pid == activeProfileId()) {
+                val latest = syncRepository.activeProfileState.value.simkl
+                syncRepository.updateSimklConfig(latest.copy(accountPlan = plan))
+            }
+        } ?: return SimklMarkResult(SimklMarkStatus.ERROR, message = "Could not confirm your SIMKL plan.")
+        if (pid != activeProfileId()) return SimklMarkResult(SimklMarkStatus.NOT_SIGNED_IN)
+        if (plan !in setOf("pro", "vip"))
+            return SimklMarkResult(SimklMarkStatus.ERROR, message = "SIMKL rewatches require PRO or VIP.")
+        val result = client.markWatched(cid, token, candidate).first
+        if (pid == activeProfileId() && result.confirmedRewatchId != null) {
+            val library = _libraryBundle.value
+            val item = MediaItem(
+                id = candidate.imdbId ?: candidate.tmdbId?.let { "tmdb:$it" } ?: "simkl_${candidate.simklId}",
+                title = candidate.title, sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID, type = if (candidate.isShow) MediaType.SERIES else MediaType.MOVIE,
+                imdbId = candidate.imdbId, tmdbId = candidate.tmdbId, simklId = candidate.simklId.takeIf { it > 0 },
+            )
+            if (candidate.isShow) {
+                // For a partial batch response SIMKL does not identify which episodes were accepted.
+                // Cache the confirmed session and let the normal library sync fill in that coverage.
+                val accepted = when {
+                    candidate.seriesRewatchEpisodes.isEmpty() -> setOf(EpisodeKey(candidate.season, candidate.episode))
+                    result.rewatchComplete -> candidate.seriesRewatchEpisodes
+                    else -> emptySet()
+                }
+                val session = SimklSeriesRewatch(item, result.confirmedRewatchId, accepted, result.rewatchComplete)
+                _libraryBundle.value = library.copy(seriesRewatches =
+                    mergeSeriesRewatches(library.seriesRewatches, listOf(session)))
+            } else {
+                val existing = library.watched.firstOrNull { it.type == MediaType.MOVIE && matchesMediaItem(it, item) }
+                val recorded = (existing ?: item).let { it.copy(movieRewatchIds = it.movieRewatchIds + result.confirmedRewatchId) }
+                _libraryBundle.value = library.copy(watched = listOf(recorded) + library.watched.filterNot { it == existing })
+            }
+            saveWatchingCache(_watchingShows.value)
+        }
+        return result
+    }
+
+    private suspend fun recordHistory(pid: String, username: String, candidate: SimklCandidate): SimklMarkResult {
+        val now = currentTimeMillis()
+        val (result, queuedPayload) = if (rateLimitUntilMs > now) {
+            SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE, message = "Saved locally for Simkl") to
+                client.buildHistoryPayloadJson(candidate, isoUtcFromEpochMs(now))
+        } else {
+            val cid = getClientId(pid)
+            val at = ensureFreshToken(pid)
+                ?: return SimklMarkResult(SimklMarkStatus.NOT_SIGNED_IN, message = "Connect Simkl in Settings")
+            client.markWatched(cid, at, candidate)
+        }
+        if (result.status == SimklMarkStatus.QUEUED_OFFLINE && queuedPayload != null) {
+            val until = maxOf(rateLimitUntilMs, currentTimeMillis() + result.retryAfterMs)
+            pendingHistory.enqueue(PendingHistory(pid, username, candidate, queuedPayload, now, until))
+        }
+        if (pid != activeProfileId() || username != syncRepository.activeProfileState.value.simkl.username) return result
         if (result.status == SimklMarkStatus.QUEUED_OFFLINE && queuedPayload != null) {
             markDedupe(candidate.dedupeKey())
-            retryQueue.add(queuedPayload)
+            if (result.retryAfterMs > 0) {
+                rateLimitUntilMs = currentTimeMillis() + result.retryAfterMs
+                _syncStatus.value = SimklSyncStatus.RATE_LIMITED
+            }
             scheduleRetryQueueFlush()
             if (!candidate.isShow) {
                 _completedWatchedIndex.value = _completedWatchedIndex.value + WatchedIndex.fromRecords(
@@ -1124,6 +1325,39 @@ class SimklManager(
                 recs = _recommendations.value,
                 showHistories = _completedWatchedIndex.value.showHistories,
             )
+        }
+        if (candidate.isShow && candidate.season > 0 && candidate.episode > 0 &&
+            result.status in setOf(SimklMarkStatus.OK, SimklMarkStatus.QUEUED_OFFLINE)) {
+            val item = MediaItem(
+                id = candidate.imdbId ?: candidate.tmdbId?.let { "tmdb:$it" } ?: "simkl_${candidate.simklId}",
+                title = candidate.title, sourceId = LocalProfileStore.BUILTIN_TMDB_SOURCE_ID, type = MediaType.SERIES,
+                simklId = candidate.simklId.takeIf { it > 0 }, imdbId = candidate.imdbId, tmdbId = candidate.tmdbId,
+            )
+            val lib = _libraryBundle.value
+            if (lib.watched.none { matchesMediaItem(it, item) }) {
+                val prior = _watchingShows.value.firstOrNull { matchesMediaItem(it.toMediaItem(), item) }
+                val history = _completedWatchedIndex.value.showHistoryFor(item)
+                val air = lib.upcoming.firstOrNull { it.sameSeries(item) }
+                val justWatchedScheduled = air?.upcomingSeason == candidate.season && air.upcomingEpisode == candidate.episode
+                val wasCaughtUp = prior?.hasUnwatchedEpisodes == false
+                val nextShow = (prior ?: SimklWatchingShow(
+                    candidate.simklId, candidate.title, SimklClient.normalizeTitle(candidate.title),
+                    imdbId = candidate.imdbId, tmdbId = candidate.tmdbId,
+                )).copy(
+                    lastSeason = history?.lastSeason ?: candidate.season,
+                    lastEpisode = history?.lastEpisode ?: candidate.episode,
+                    watchedEpisodesCount = maxOf(prior?.watchedEpisodesCount ?: 0, history?.watchedEpisodes?.size ?: 1),
+                    hasUnwatchedEpisodes = !(wasCaughtUp && justWatchedScheduled),
+                )
+                _watchingShows.value = listOf(nextShow) + _watchingShows.value.filterNot { matchesMediaItem(it.toMediaItem(), item) }
+                _libraryBundle.value = lib.copy(
+                    watchlist = lib.watchlist.filterNot { matchesMediaItem(it, item) },
+                    dropped = lib.dropped.filterNot { matchesMediaItem(it, item) },
+                    watching = listOf(item) + lib.watching.filterNot { matchesMediaItem(it, item) },
+                )
+                _planToWatch.value = _planToWatch.value.copy(shows = _planToWatch.value.shows.filterNot { matchesMediaItem(it, item) })
+                saveWatchingCache(_watchingShows.value)
+            }
         }
         return result
     }
@@ -1378,6 +1612,86 @@ class SimklManager(
         return list.any { matchesMediaItem(it, item) }
     }
 
+    suspend fun unmarkEpisode(item: MediaItem, season: Int, episode: Int, watchedKeys: Set<EpisodeKey> = emptySet()): Boolean {
+        require(item.type == MediaType.SERIES && season > 0 && episode > 0)
+        val pid = activeProfileId()
+        val cfg = syncRepository.activeProfileState.value.simkl
+        return historyLock.withLock {
+            if (activeProfileId() != pid || !cfg.connected) return@withLock false
+            val candidate = resolveForPrompt(item, season, episode, "", ignoreDedupe = true)
+                ?: return@withLock false
+            val payload = client.buildHistoryPayloadJson(candidate.copy(rewatchId = 0), null)
+            val now = currentTimeMillis()
+            val wait = if (rateLimitUntilMs > now) rateLimitUntilMs - now else {
+                val token = ensureFreshToken(pid) ?: return@withLock false
+                client.postQueuedPayload(getClientId(pid), token, payload, remove = true)
+            }
+            if (wait < 0) return@withLock false
+            if (wait > 0) {
+                val retryAt = now + wait
+                rateLimitUntilMs = maxOf(rateLimitUntilMs, retryAt)
+                pendingHistory.enqueue(PendingHistory(pid, cfg.username, candidate, payload, now, retryAt, remove = true))
+                scheduleRetryQueueFlush()
+            } else {
+                pendingRows().firstOrNull { it.candidate.dedupeKey() == candidate.dedupeKey() }
+                    ?.let { pendingHistory.acknowledge(it) }
+            }
+            if (activeProfileId() != pid) return@withLock true
+            dedupeMap.remove(candidate.dedupeKey())
+            val index = watchedKeys.fold(_completedWatchedIndex.value) { index, key ->
+                index.withWatchedEpisode(item, key.season, key.episode)
+            }
+            _completedWatchedIndex.value = index.withoutEpisode(item, season, episode)
+            val lib = _libraryBundle.value
+            val history = _completedWatchedIndex.value.showHistoryFor(item)
+            _watchingShows.value = _watchingShows.value.mapNotNull { show ->
+                if (!matchesMediaItem(show.toMediaItem(), item)) show
+                else history?.let { show.copy(
+                    hasUnwatchedEpisodes = true, watchedEpisodesCount = it.watchedEpisodes.size,
+                    lastSeason = it.lastSeason, lastEpisode = it.lastEpisode,
+                ) }
+            }
+            _libraryBundle.value = lib.copy(
+                watched = lib.watched.filterNot { matchesMediaItem(it, item) },
+                watching = if (history == null) lib.watching.filterNot { matchesMediaItem(it, item) } else lib.watching,
+            )
+            saveWatchingCache(_watchingShows.value)
+            true
+        }
+    }
+
+    suspend fun setStatus(item: MediaItem, status: WatchStatus?): Boolean {
+        val pid = activeProfileId()
+        if (rateLimitUntilMs > currentTimeMillis()) return false
+        val token = ensureFreshToken(pid) ?: return false
+        val cid = getClientId(pid)
+        val ok = if (status == null) client.removeWatchedHistory(cid, token, item)
+            else client.setListStatus(cid, token, item, status)
+        if (!ok || activeProfileId() != pid) return ok
+        fun update(items: List<MediaItem>, expected: WatchStatus): List<MediaItem> =
+            items.filterNot { matchesMediaItem(it, item) } + listOfNotNull(item.takeIf { status == expected })
+        val lib = _libraryBundle.value
+        _libraryBundle.value = lib.copy(
+            watched = update(lib.watched, WatchStatus.COMPLETED),
+            watchlist = update(lib.watchlist, WatchStatus.WATCHLIST),
+            watching = update(lib.watching, WatchStatus.WATCHING),
+            dropped = update(lib.dropped, WatchStatus.DROPPED),
+        )
+        val plan = _planToWatch.value
+        _planToWatch.value = if (item.type == MediaType.SERIES) plan.copy(shows = update(plan.shows, WatchStatus.WATCHLIST))
+            else plan.copy(movies = update(plan.movies, WatchStatus.WATCHLIST))
+        if (status == null) _completedWatchedIndex.value = _completedWatchedIndex.value.without(item)
+        val shows = _watchingShows.value
+        if (status != WatchStatus.WATCHING) {
+            _watchingShows.value = shows.filterNot { matchesMediaItem(it.toMediaItem(), item) }
+        } else if (shows.none { matchesMediaItem(it.toMediaItem(), item) }) {
+            _watchingShows.value = listOf(SimklWatchingShow(item.simklId ?: 0, item.title, SimklClient.normalizeTitle(item.title),
+                imdbId = item.imdbId, tmdbId = item.tmdbId, backdropUrl = item.backdropUrl, posterUrl = item.posterUrl)) + shows
+        }
+        saveWatchingCache(_watchingShows.value)
+        return true
+    }
+
     suspend fun unmarkWatched(item: MediaItem): Boolean {
         _completedWatchedIndex.value = _completedWatchedIndex.value.without(item)
         val curLib = _libraryBundle.value
@@ -1571,35 +1885,45 @@ class SimklManager(
         }
     }
 
-    private fun scheduleRetryQueueFlush(delayMs: Long = 15_000L) {
-        retryFlushJob?.cancel()
+    private fun scheduleRetryQueueFlush() {
+        if (retryFlushJob?.isActive == true) return
+        val pid = activeProfileId()
         retryFlushJob = scope.launch {
-            delay(delayMs)
-            if (retryQueue.isEmpty()) return@launch
-            val cfg = syncRepository.activeProfileState.value.simkl
-            if (!cfg.enabled || !cfg.connected) return@launch
-            val pid = activeProfileId()
-            val cid = getClientId(pid)
-            val at = ensureFreshToken(pid) ?: return@launch
-            flushRetryQueue(cid, at)
-            if (retryQueue.isEmpty()) {
-                syncWatchingNow()
+            while (isActive && pid == activeProfileId() && pendingRows().isNotEmpty()) {
+                delay((rateLimitUntilMs - currentTimeMillis()).coerceAtLeast(15_000L))
+                val cfg = syncRepository.activeProfileState.value.simkl
+                if (!cfg.enabled || !cfg.connected || pid != activeProfileId()) return@launch
+                val at = ensureFreshToken(pid) ?: return@launch
+                flushRetryQueue(getClientId(pid), at)
+                if (pendingRows().isEmpty() && activeProfileId() == pid) syncWatchingNow()
             }
         }
     }
 
     private suspend fun flushRetryQueue(cid: String, at: String) {
-        if (retryQueue.isEmpty()) return
-        val snapshot = retryQueue.toList()
-        val remaining = ArrayList<String>()
-        for (payload in snapshot) {
-            if (!client.postQueuedPayload(cid, at, payload)) remaining.add(payload)
+        val pid = activeProfileId()
+        if (pendingRows().isEmpty() || secretStore.getSecret(keyAccessToken(pid)) != at) return
+        historyLock.withLock {
+            if (pid != activeProfileId() || rateLimitUntilMs > currentTimeMillis()) return
+            for (row in pendingRows()) {
+                if (row.profileId != pid || pid != activeProfileId() ||
+                    row.username != syncRepository.activeProfileState.value.simkl.username) break
+                val backoff = if (row.candidate.explicitRewatchAtMs != null) {
+                    val result = sendRewatch(pid, cid, at, row.candidate)
+                    if (result.status == SimklMarkStatus.QUEUED_OFFLINE) result.retryAfterMs.coerceAtLeast(60_000L) else 0L
+                } else client.postQueuedPayload(cid, at, row.payload, remove = row.remove, allowRewatch = row.candidate.isShow)
+                if (backoff <= 0L) {
+                    pendingHistory.acknowledge(row)
+                } else {
+                    val until = currentTimeMillis() + backoff
+                    pendingHistory.defer(row, until)
+                    if (pid == activeProfileId()) rateLimitUntilMs = until
+                    break
+                }
+            }
         }
-        retryQueue.clear()
-        retryQueue.addAll(remaining)
     }
 
-    // Cast portraits now resolve via TMDB (TmdbCatalogProvider.resolveMissingCastPortraits) to protect Simkl quota.
     suspend fun resolveMissingCastPortraits(
         item: MediaItem,
         missingMembers: List<dev.couchplay.shared.model.CastMember>,
@@ -1622,6 +1946,7 @@ class SimklManager(
         lastRecsSyncedAtMs: Long? = null,
         lastActivities: SimklActivitiesSnapshot? = null,
         cachedUserId: Long? = null,
+        seriesRewatchesLoaded: Boolean? = null,
     ) {
         val pid = activeProfileId()
         val existing = loadProfileCache()
@@ -1635,6 +1960,7 @@ class SimklManager(
                         watched = library.watched,
                         watchlist = library.watchlist,
                         watchingItems = library.watching,
+                        dropped = library.dropped,
                         upcoming = library.upcoming,
                         favoriteMovies = library.favoriteMovies,
                         favoriteShows = library.favoriteShows,
@@ -1650,6 +1976,9 @@ class SimklManager(
                         lastRecsSyncedAtMs = lastRecsSyncedAtMs ?: existing.lastRecsSyncedAtMs,
                         lastActivities = lastActivities ?: existing.lastActivities,
                         cachedUserId = cachedUserId ?: existing.cachedUserId,
+                        movieRewatchesLoaded = library.movieRewatchesLoaded,
+                        seriesRewatches = library.seriesRewatches,
+                        seriesRewatchesLoaded = library.movieRewatchesLoaded && (seriesRewatchesLoaded ?: existing.seriesRewatchesLoaded),
                     ),
                 ),
             )
@@ -1741,6 +2070,7 @@ class SimklManager(
 
     companion object {
         private const val DEDUPE_TTL_MS = 12L * 60L * 60L * 1000L
+        private const val OPENING_SYNC_COOLDOWN_MS = 60_000L
         internal const val AUTO_SYNC_COOLDOWN_MS = 15L * 60L * 1000L
         internal const val LISTS_SYNC_COOLDOWN_MS = 60L * 60L * 1000L
         internal const val RECS_REFRESH_TTL_MS = 12L * 60L * 60L * 1000L

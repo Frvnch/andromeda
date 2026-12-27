@@ -9,7 +9,7 @@ import kotlinx.datetime.toLocalDateTime
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
-expect fun createPlatformHttpClient(): HttpClient
+expect fun createPlatformHttpClient(allowRedirects: Boolean = true): HttpClient
 expect val supportsLocalFilePicker: Boolean
 expect val platformDeviceLabel: String
 expect val platformFeedbackKey: String

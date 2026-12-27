@@ -101,7 +101,7 @@ class MacAvKitBridge(
                     val balancedStreams = dev.couchplay.shared.data.sources.TorBoxProvider.selectBalancedStreams(
                         streams = allStreams,
                         perTierLimit = 5,
-                        maxTotal = 18,
+                        maxTotal = if (allStreams.any { it.isTorBox }) allStreams.size else 18,
                         pinnedStreamId = streamId,
                     )
                     balancedStreams.forEach { st ->

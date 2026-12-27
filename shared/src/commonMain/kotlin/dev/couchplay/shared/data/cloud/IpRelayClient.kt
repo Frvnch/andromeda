@@ -4,38 +4,56 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import dev.couchplay.shared.platform.createPlatformHttpClient
+import io.ktor.http.Url
+
+// One per browse request, shared by concurrent providers. A failed probe cannot
+// establish that a title is unavailable. Play performs a fresh interactive lookup.
+class RelayPrefetch {
+    private val limited = MutableStateFlow(false)
+    val isRateLimited: Boolean get() = limited.value
+    internal fun markRateLimited() {
+        limited.value = true
+        markIncomplete()
+    }
+    private val incomplete = MutableStateFlow(false)
+    val isIncomplete: Boolean get() = incomplete.value
+    internal fun markIncomplete() { incomplete.value = true }
+}
 
 data class IpRelayConfig(
     val enabled: Boolean = false,
     val workerBaseUrl: String = "",
     val sessionToken: String = "",
-    val onDirectFallback: () -> Unit = {},
+    val prefetch: RelayPrefetch? = null,
+    val allowDirectAddonLookup: Boolean = false,
+    val onDirectAddonLookup: (String) -> Unit = {},
+    val onBlocked: () -> Unit = {},
 ) {
     val isActive: Boolean
-        get() = enabled && workerBaseUrl.isNotBlank() && sessionToken.isNotBlank()
+        get() = enabled && workerBaseUrl.trim().startsWith("https://") && sessionToken.isNotBlank()
 }
 
 data class RelayHttpResult(
     val statusCode: Int,
     val body: String,
-    val usedFallback: Boolean = false,
 )
 
-/**
- * Shared IP-hiding relay client routing TorBox API calls and Torrentio/Comet stream lookups
- * through Andromeda's Cloudflare Worker when "Hide my IP" is enabled, with automatic direct
- * fallback on Worker outages, 429 quota limits, or upstream Cloudflare blocks.
- */
+/** TorBox stays fail-closed. Only the two supported add-on metadata endpoints can retry directly. */
 object IpRelayClient {
+    private val workerLookups = mapOf("torrentio" to AddonLookup(), "comet" to AddonLookup())
+    private val directLookups = mapOf("torrentio" to AddonLookup(), "comet" to AddonLookup())
+    private val streamLookup = Regex(
+        """^https://(?:torrentio\.strem\.fun|comet\.elfhosted\.com)/[^?#]+/stream/(?:movie|series)/tt[0-9]+(?:(?::|%3[Aa])[0-9]+){0,2}\.json$"""
+    )
+    private val relayHttp by lazy { createPlatformHttpClient(allowRedirects = false) }
     private const val TORBOX_API_PREFIX = "https://api.torbox.app/"
     private const val TORRENTIO_PREFIX = "https://torrentio.strem.fun/"
     private const val COMET_PREFIX = "https://comet.elfhosted.com/"
-
-    private val json = Json { ignoreUnknownKeys = true }
 
     private fun normalizeWorkerBase(rawBaseUrl: String): String =
         rawBaseUrl.trim().trimEnd('/')
@@ -69,46 +87,27 @@ object IpRelayClient {
     fun rewriteForRelay(directUrl: String, workerBaseUrl: String): String? =
         rewriteTorBoxApiUrl(directUrl, workerBaseUrl) ?: rewriteAddonUrl(directUrl, workerBaseUrl)
 
-    fun isLikelyProxyFailureReason(reason: String): Boolean {
-        val lower = reason.lowercase()
-        if (lower.contains("422") || lower.contains("placeholder") || lower.contains("404") || lower.contains("410")) {
-            return false
-        }
-        return true
-    }
-
     fun isProxiedStreamUrl(url: String): Boolean =
         url.contains("/proxy/torbox/stream", ignoreCase = true) ||
             url.contains("/v1/stream/proxy", ignoreCase = true)
 
-    internal fun isUpstreamScraperBlock(statusCode: Int, body: String): Boolean {
-        if (statusCode < 400 || body.isBlank()) return false
-        val errorCode = runCatching {
-            json.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.contentOrNull?.lowercase()
-        }.getOrNull()
-        return errorCode == "upstream_blocked"
+    fun isTrustedStream(url: String, workerBase: String): Boolean {
+        val base = normalizeWorkerBase(workerBase)
+        if (!base.startsWith("https://") || !url.startsWith("$base/proxy/torbox/stream?")) return false
+        return runCatching {
+            val parsed = Url(url)
+            !parsed.parameters["token"].isNullOrBlank() && !parsed.parameters["url"].isNullOrBlank()
+        }.getOrDefault(false)
     }
 
-    internal fun shouldFallbackToDirect(statusCode: Int, body: String): Boolean {
-        if (statusCode == 429 || statusCode == 502 || statusCode == 503 || statusCode == 504 || statusCode in 520..530) {
-            return true
-        }
-        if (statusCode >= 400 && body.isNotBlank()) {
-            val errorCode = runCatching {
-                json.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.contentOrNull?.lowercase()
-            }.getOrNull()
-            if (errorCode == "upstream_blocked" ||
-                errorCode == "upstream_unreachable" ||
-                errorCode == "limit_reached" ||
-                errorCode == "quota_exceeded"
-            ) {
-                return true
-            }
-        }
-        return false
+    fun isProtectedHost(url: String): Boolean {
+        val host = runCatching { Url(url.trim()).host.lowercase().trimEnd('.') }.getOrNull() ?: return false
+        return listOf("torbox.app", "torbox.cloud", "torbox.stream", "torbox.io", "torbox-cdn.com",
+            "tb-cdn.io", "tb-cdn.com", "tbcdn.io", "torrentio.strem.fun", "comet.elfhosted.com")
+            .any { host == it || host.endsWith(".$it") }
     }
 
-    internal suspend fun getWithFallbackInternal(
+    internal suspend fun requestInternal(
         directUrl: String,
         relayConfig: IpRelayConfig?,
         upstreamBearerToken: String? = null,
@@ -116,75 +115,95 @@ object IpRelayClient {
         userAgent: String = "Andromeda/1.0.0",
         fetcher: suspend (url: String, headers: Map<String, String>) -> Pair<Int, String>,
     ): RelayHttpResult? {
-        val isAddonLookup = if (relayConfig?.isActive == true) {
-            rewriteAddonUrl(directUrl, relayConfig.workerBaseUrl) != null
-        } else {
-            false
+        currentCoroutineContext().ensureActive()
+        val strict = relayConfig?.enabled == true
+        val provider = when {
+            directUrl.startsWith(TORRENTIO_PREFIX, true) -> "torrentio"
+            directUrl.startsWith(COMET_PREFIX, true) -> "comet"
+            else -> "torbox"
         }
-        val relayedUrl = if (relayConfig?.isActive == true) {
-            rewriteForRelay(directUrl, relayConfig.workerBaseUrl)
-        } else {
-            null
+        val route = if (strict) "worker" else "direct"
+        fun blocked() {
+            relayConfig?.prefetch?.markIncomplete()
+            if (relayConfig?.prefetch == null) relayConfig?.onBlocked?.invoke()
         }
-
-        if (relayedUrl != null && relayConfig != null) {
-            val relayHeaders = buildMap {
-                put("Accept", accept)
-                put("User-Agent", userAgent)
-                put("X-Andromeda-Session", relayConfig.sessionToken)
-                if (!upstreamBearerToken.isNullOrBlank()) {
-                    put("X-Upstream-Authorization", "Bearer $upstreamBearerToken")
-                }
+        val target = if (strict) {
+            val config = requireNotNull(relayConfig)
+            val url = if (config.isActive) rewriteForRelay(directUrl, config.workerBaseUrl) else null
+            if (url == null) {
+                println("[IP] provider=$provider route=blocked reason=missing_session_or_invalid_route")
+                blocked()
+                return null
             }
-            val pair = runCatching { fetcher(relayedUrl, relayHeaders) }.getOrNull()
-            if (pair != null && !shouldFallbackToDirect(pair.first, pair.second)) {
-                return RelayHttpResult(
-                    statusCode = pair.first,
-                    body = pair.second,
-                    usedFallback = false,
-                )
-            }
-            // Torrentio/Comet frequently block or drop Cloudflare datacenter IPs (403/429/502/503/52x
-            // or timeouts) on public metadata scrapes while TorBox video streaming remains 100% proxied —
-            // always fall back silently on addon metadata lookups without alarming the user.
-            if (!isAddonLookup) {
-                // Worker unavailable, quota reached, or TorBox API relay failure -> notify user
-                runCatching { relayConfig.onDirectFallback() }
-            }
-        }
-
-        val directHeaders = buildMap {
+            url
+        } else directUrl
+        val headers = buildMap {
             put("Accept", accept)
             put("User-Agent", userAgent)
+            if (strict) put("X-Andromeda-Session", requireNotNull(relayConfig).sessionToken)
             if (!upstreamBearerToken.isNullOrBlank()) {
-                put("Authorization", "Bearer $upstreamBearerToken")
+                put(if (strict) "X-Upstream-Authorization" else "Authorization", "Bearer $upstreamBearerToken")
             }
         }
-        return runCatching {
-            val pair = fetcher(directUrl, directHeaders)
-            RelayHttpResult(
-                statusCode = pair.first,
-                body = pair.second,
-                usedFallback = relayedUrl != null,
-            )
-        }.getOrNull()
+        val lookup = workerLookups[provider]?.takeIf { strict && streamLookup.matches(directUrl) }
+        suspend fun load(url: String, requestHeaders: Map<String, String>, path: String): RelayHttpResult? {
+            currentCoroutineContext().ensureActive()
+            val response = try {
+                val (status, body) = fetcher(url, requestHeaders)
+                RelayHttpResult(status, body)
+            } catch (cancelled: CancellationException) {
+                relayConfig?.prefetch?.markIncomplete()
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            currentCoroutineContext().ensureActive()
+            println("[IP] provider=$provider route=$path status=${response?.statusCode ?: "network_error"}")
+            return response
+        }
+        var result = if (lookup != null && relayConfig != null) {
+            lookup.get(directUrl, relayConfig.workerBaseUrl, relayConfig.sessionToken) {
+                load(target, headers, route)
+            }
+        } else load(target, headers, route)
+        val workerStatus = result?.statusCode
+        if (lookup != null && relayConfig?.allowDirectAddonLookup == true && upstreamBearerToken == null &&
+            (workerStatus == null || workerStatus == 429 || workerStatus in 500..599)
+        ) {
+            currentCoroutineContext().ensureActive()
+            result = directLookups.getValue(provider).get(directUrl, "direct", relayConfig.sessionToken) {
+                currentCoroutineContext().ensureActive()
+                relayConfig.onDirectAddonLookup(provider)
+                // Build fresh headers. Never forward the Worker session or Authorization to an add-on.
+                load(directUrl, mapOf("Accept" to accept, "User-Agent" to userAgent), "direct_addon")
+            }
+        }
+        val status = result?.statusCode
+        if (strict && lookup != null && status == 429) {
+            relayConfig?.prefetch?.markRateLimited()
+        } else if (strict && (status == null || status !in 200..299)) {
+            relayConfig?.prefetch?.markIncomplete()
+            if (lookup == null && (status == null || status in 300..399 || status == 429 || status >= 500)) blocked()
+        }
+        return result
     }
 
-    suspend fun getWithFallback(
+    suspend fun request(
         http: HttpClient,
         directUrl: String,
         relayConfig: IpRelayConfig?,
         upstreamBearerToken: String? = null,
         accept: String = "application/json",
         userAgent: String = "Andromeda/1.0.0",
-    ): RelayHttpResult? = getWithFallbackInternal(
+    ): RelayHttpResult? = requestInternal(
         directUrl = directUrl,
         relayConfig = relayConfig,
         upstreamBearerToken = upstreamBearerToken,
         accept = accept,
         userAgent = userAgent,
     ) { targetUrl, reqHeaders ->
-        val resp = http.get(targetUrl) {
+        val client = if (relayConfig?.enabled == true) relayHttp else http
+        val resp = client.get(targetUrl) {
             reqHeaders.forEach { (k, v) -> header(k, v) }
         }
         resp.status.value to resp.bodyAsText()

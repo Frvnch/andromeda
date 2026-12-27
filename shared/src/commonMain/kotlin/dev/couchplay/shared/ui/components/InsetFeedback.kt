@@ -212,6 +212,7 @@ fun AlertToastCard(
     iconOverride: ImageVector? = null,
     trailingAction: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val isTv = LocalIsTvDevice.current
     val shape = RoundedCornerShape(10.dp)
@@ -259,8 +260,8 @@ fun AlertToastCard(
             .clip(shape)
             .background(surfaceColor, shape)
             .border(1.dp, borderColor, shape)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = if (compact) 9.dp else 16.dp, vertical = if (compact) 5.dp else 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp),
         verticalAlignment = if (hasDescription) Alignment.Top else Alignment.CenterVertically,
     ) {
         Icon(
@@ -269,19 +270,19 @@ fun AlertToastCard(
             tint = iconTint,
             modifier = Modifier
                 .padding(top = if (hasDescription) 1.dp else 0.dp)
-                .size(22.dp),
+                .size(if (compact) 14.dp else 22.dp),
         )
 
         Column(
-            modifier = Modifier.weight(1f, fill = true),
+            modifier = if (compact) Modifier else Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 text = title,
                 color = Color(0xFFF5F5F7),
                 style = LocalTextStyle.current.copy(
-                    fontSize = 13.5.sp,
-                    lineHeight = 18.sp,
+                    fontSize = if (compact) 12.sp else 13.5.sp,
+                    lineHeight = if (compact) 15.sp else 18.sp,
                     fontWeight = FontWeight.SemiBold,
                     lineHeightStyle = LineHeightStyle(
                         alignment = LineHeightStyle.Alignment.Center,
@@ -380,6 +381,7 @@ internal fun InsetToastStack(
     items: List<InsetToast>,
     onDismiss: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    compactNotice: String? = null,
 ) {
     val reduceAnimations = LocalReduceAnimations.current
     Column(
@@ -423,6 +425,13 @@ internal fun InsetToastStack(
                     )
                 }
             }
+        }
+        compactNotice?.let { notice ->
+            AlertToastCard(
+                variant = AlertToastVariant.WARNING,
+                title = notice,
+                compact = true,
+            )
         }
     }
 }

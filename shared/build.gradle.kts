@@ -84,7 +84,21 @@ android {
     }
 }
 
+// Bundle the repository release metadata alongside the existing shared assets.
+val prepareSharedResources by tasks.registering(Sync::class) {
+    from(layout.projectDirectory.dir("src/commonMain/composeResources"))
+    from(rootProject.layout.projectDirectory.file("releases/latest.json")) {
+        into("files")
+        rename { "installed-release.json" }
+    }
+    into(layout.buildDirectory.dir("generated/andromeda-compose-resources"))
+}
+
 compose.resources {
+    customDirectory(
+        sourceSetName = "commonMain",
+        directoryProvider = prepareSharedResources.map { it.destinationDir }.map { layout.projectDirectory.dir(it.absolutePath) },
+    )
     publicResClass = true
     packageOfResClass = "dev.couchplay.shared.resources"
 }

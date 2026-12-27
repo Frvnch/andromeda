@@ -30,6 +30,8 @@ export interface PlatformArtifact {
 
 export interface ReleaseFeatureSlide {
   id: string;
+  introducedVersionCode?: number;
+  supersedesSlideIds?: string[];
   icon: string;
   accentHex?: string;
   imageUrl?: string;
@@ -45,6 +47,13 @@ export interface ReleaseFeatureSlide {
   optInDefaultEnabled?: boolean;
 }
 
+export interface ReleaseCarouselSummary {
+  version: string;
+  versionCode: number;
+  notes: string;
+  changes: ReleaseChangeEntry[];
+}
+
 export interface ReleaseManifest {
   version: string;
   versionCode: number;
@@ -53,6 +62,7 @@ export interface ReleaseManifest {
   notes: string;
   changes: ReleaseChangeEntry[];
   slides?: ReleaseFeatureSlide[];
+  carouselHistory?: ReleaseCarouselSummary[];
   platforms: {
     mac?: PlatformArtifact;
     windows?: PlatformArtifact;
@@ -369,6 +379,28 @@ export function manifestHasAnyDownloadUrl(m: ReleaseManifest): boolean {
   );
 }
 
+function normalizeStructuredChanges(value: unknown): ReleaseChangeEntry[] {
+  const changes: ReleaseChangeEntry[] = [];
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const cat = normalizeCategory(rec.category);
+      const en = typeof rec.en === "string" ? rec.en.trim() : typeof rec.text === "string" ? rec.text.trim() : "";
+      const fr = typeof rec.fr === "string" ? rec.fr.trim() : "";
+      if (cat && en) {
+        changes.push({
+          category: cat,
+          en: en.slice(0, 240),
+          ...(fr ? { fr: fr.slice(0, 240) } : {}),
+        });
+      }
+    }
+  }
+
+  return changes;
+}
+
 export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseManifest {
   if (!input || typeof input !== "object") {
     throw new Error("Release manifest must be a JSON object.");
@@ -386,23 +418,7 @@ export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseMani
     ? obj.pub_date.trim()
     : new Date().toISOString();
 
-  let changes: ReleaseChangeEntry[] = [];
-  if (Array.isArray(obj.changes)) {
-    for (const item of obj.changes) {
-      if (!item || typeof item !== "object") continue;
-      const rec = item as Record<string, unknown>;
-      const cat = normalizeCategory(rec.category);
-      const en = typeof rec.en === "string" ? rec.en.trim() : typeof rec.text === "string" ? rec.text.trim() : "";
-      const fr = typeof rec.fr === "string" ? rec.fr.trim() : "";
-      if (cat && en) {
-        changes.push({
-          category: cat,
-          en: en.slice(0, 240),
-          ...(fr ? { fr: fr.slice(0, 240) } : {}),
-        });
-      }
-    }
-  }
+  let changes = normalizeStructuredChanges(obj.changes);
 
   let notes = typeof obj.notes === "string" ? obj.notes.trim() : "";
   if (changes.length === 0 && notes) {
@@ -436,8 +452,16 @@ export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseMani
       const imageUrl = str("imageUrl", 512);
       const safeImageUrl = imageUrl.startsWith("https://") ? imageUrl : "";
       const accentHex = str("accentHex", 16);
+      const supersedesSlideIds = Array.isArray(rec.supersedesSlideIds)
+        ? [...new Set(rec.supersedesSlideIds
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          .map((id) => id.trim().slice(0, 64)))].slice(0, 16)
+        : [];
       slides.push({
         id: str("id", 64) || `slide_${slides.length + 1}`,
+        ...(typeof rec.introducedVersionCode === "number" && Number.isSafeInteger(rec.introducedVersionCode) &&
+          rec.introducedVersionCode > 0 ? { introducedVersionCode: rec.introducedVersionCode } : {}),
+        ...(supersedesSlideIds.length > 0 ? { supersedesSlideIds } : {}),
         icon: str("icon", 32) || "sparkles",
         ...(accentHex ? { accentHex } : {}),
         ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
@@ -455,6 +479,28 @@ export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseMani
     }
   }
 
+  const carouselHistory: ReleaseCarouselSummary[] = [];
+  if (Array.isArray(obj.carouselHistory)) {
+    const versions = new Set<number>();
+    for (const item of obj.carouselHistory) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.version !== "string" || !/^\d+\.\d+\.\d+$/.test(rec.version) ||
+          typeof rec.versionCode !== "number" || !Number.isSafeInteger(rec.versionCode) ||
+          rec.versionCode <= 0 || versions.has(rec.versionCode)) continue;
+      const historyNotes = typeof rec.notes === "string" ? rec.notes.trim() : "";
+      const historyChanges = normalizeStructuredChanges(rec.changes);
+      if (!historyNotes && historyChanges.length === 0) continue;
+      versions.add(rec.versionCode);
+      carouselHistory.push({
+        version: rec.version,
+        versionCode: rec.versionCode,
+        notes: historyNotes,
+        changes: historyChanges,
+      });
+    }
+  }
+
   const silent = obj.silent === true;
 
   return {
@@ -465,6 +511,7 @@ export function validateAndNormalizeReleaseManifest(input: unknown): ReleaseMani
     notes,
     changes,
     ...(slides.length > 0 ? { slides } : {}),
+    ...(carouselHistory.length > 0 ? { carouselHistory } : {}),
     platforms: {
       ...(mac ? { mac } : {}),
       ...(darwinAarch64 ? { "darwin-aarch64": darwinAarch64 } : {}),

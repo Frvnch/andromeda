@@ -4,13 +4,13 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import java.util.concurrent.TimeUnit
 
-actual fun createPlatformHttpClient(): HttpClient = HttpClient(OkHttp) {
-    followRedirects = true
+actual fun createPlatformHttpClient(allowRedirects: Boolean): HttpClient = HttpClient(OkHttp) {
+    followRedirects = allowRedirects
     engine {
         config {
             dns(ResilientDohDns)
-            followRedirects(true)
-            followSslRedirects(true)
+            followRedirects(allowRedirects)
+            followSslRedirects(allowRedirects)
             connectTimeout(8, TimeUnit.SECONDS)
             readTimeout(15, TimeUnit.SECONDS)
             retryOnConnectionFailure(true)

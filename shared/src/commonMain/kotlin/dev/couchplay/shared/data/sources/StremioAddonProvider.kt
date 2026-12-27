@@ -546,8 +546,8 @@ class StremioAddonProvider(
     }
 
     private suspend fun getText(url: String): String? {
-        if (relayConfig?.isActive == true && IpRelayClient.rewriteAddonUrl(url, relayConfig.workerBaseUrl) != null) {
-            val res = IpRelayClient.getWithFallback(
+        if (relayConfig?.enabled == true && IpRelayClient.isProtectedHost(url)) {
+            val res = IpRelayClient.request(
                 http = http,
                 directUrl = url,
                 relayConfig = relayConfig,

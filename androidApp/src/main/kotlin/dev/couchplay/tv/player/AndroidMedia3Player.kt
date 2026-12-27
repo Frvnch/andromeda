@@ -323,7 +323,6 @@ fun AndroidMedia3Player(
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
     onSwitchStream: (StreamSource, Long) -> Unit,
-    onIpRelayDirectFallback: () -> Unit = {},
     onPlayEpisode: (Episode) -> Unit,
     onResolveSimklCandidate: suspend (MediaItem, Int, Int, String) -> SimklCandidate?,
     onConfirmSimklMark: suspend (SimklCandidate) -> Pair<Boolean, String>,
@@ -435,7 +434,6 @@ fun AndroidMedia3Player(
     val latestStartPositionMs by rememberUpdatedState(startPositionMs)
     val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
     val latestOnSwitchStream by rememberUpdatedState(onSwitchStream)
-    val latestOnIpRelayDirectFallback by rememberUpdatedState(onIpRelayDirectFallback)
     val latestNextEpisode by rememberUpdatedState(nextEpisode)
     val latestPlayerSettings by rememberUpdatedState(playerSettings)
     val latestExpectedRuntimeSec by rememberUpdatedState(expectedRuntimeSec)
@@ -1173,23 +1171,6 @@ fun AndroidMedia3Player(
                             return
                         }
                     }
-                }
-                val directFallbackUrl = latestStream.directFallbackUrl
-                    ?.takeIf { it.isNotBlank() && it != latestStream.url && it !in failedServerUrls }
-                val errorReason = "${error.errorCodeName} ${error.localizedMessage.orEmpty()}"
-                val canFallbackDirect = !latestIsLive &&
-                    directFallbackUrl != null &&
-                    !rejectedCurrentStreamRef.get() &&
-                    dev.couchplay.shared.data.cloud.IpRelayClient.isLikelyProxyFailureReason(errorReason)
-                if (canFallbackDirect && directFallbackUrl != null) {
-                    Log.w(PLAYER_LOG_TAG, "IP relay failed for ${latestStream.id}; retrying direct stream URL")
-                    failedServerUrls.add(latestStream.url)
-                    latestOnIpRelayDirectFallback()
-                    latestOnSwitchStream(
-                        latestStream.copy(url = directFallbackUrl, directFallbackUrl = null),
-                        validResumePositionMs,
-                    )
-                    return
                 }
                 failedServerIds.add(latestStream.id)
                 failedServerUrls.add(latestStream.url)

@@ -909,7 +909,11 @@ class LocalProfileStore(
 
     override suspend fun saveUpdateCheckPersistence(persistence: UpdateCheckPersistence) {
         mutex.withLock {
-            root = root.copy(updateCheck = persistence)
+            val previous = root.updateCheck
+            root = root.copy(updateCheck = persistence.copy(
+                lastSeenVersionCode = maxOf(previous.lastSeenVersionCode, persistence.lastSeenVersionCode),
+                promptedOptInKeys = previous.promptedOptInKeys + persistence.promptedOptInKeys,
+            ))
             persistAndEmitLocked()
         }
     }

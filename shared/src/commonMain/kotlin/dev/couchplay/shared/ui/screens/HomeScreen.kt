@@ -143,7 +143,9 @@ import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.PosterCard
 import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.UnreleasedBadge
-import dev.couchplay.shared.ui.components.WatchedBadge
+import dev.couchplay.shared.ui.components.label
+import dev.couchplay.shared.model.WatchStatus
+import dev.couchplay.shared.model.ShowProgressResolver
 import dev.couchplay.shared.ui.components.matteSurface
 import dev.couchplay.shared.ui.components.preloadOptimizedImage
 import dev.couchplay.shared.ui.components.rememberOptimizedImageModel
@@ -162,8 +164,8 @@ private sealed interface HomeWatchingEntry {
     data class Local(val progress: WatchProgress) : HomeWatchingEntry {
         override val key: String = "local_${progress.itemProgressKey()}"
     }
-    data class Simkl(val show: SimklWatchingShow, val item: MediaItem) : HomeWatchingEntry {
-        override val key: String = "simkl_${show.simklId}"
+    data class Simkl(val show: SimklWatchingShow?, val item: MediaItem) : HomeWatchingEntry {
+        override val key: String = "watching_${item.canonicalKey()}"
     }
 }
 
@@ -174,6 +176,7 @@ fun HomeScreen(
     continueWatching: List<WatchProgress>,
     simklConnected: Boolean = false,
     simklWatchingShows: List<SimklWatchingShow> = emptyList(),
+    upcomingShows: List<MediaItem> = emptyList(),
     simklPlanToWatch: SimklPlanToWatch = SimklPlanToWatch(),
     simklRecommendations: List<MediaItem> = emptyList(),
     becauseYouWatchedRows: List<CatalogRow> = emptyList(),
@@ -197,13 +200,25 @@ fun HomeScreen(
     onOpenSimklSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val unifiedWatching = remember(continueWatching, simklWatchingShows, simklConnected, preferences.dismissedContinueWatching) {
+    val today = rememberLibraryDate()
+    val watchStatus = dev.couchplay.shared.ui.components.LocalWatchStatus.current
+    val unifiedWatching = remember(continueWatching, simklWatchingShows, upcomingShows, today, simklConnected, preferences.dismissedContinueWatching, watchStatus) {
         val entries = ArrayList<HomeWatchingEntry>()
         val seenIds = HashSet<String>()
         val seenTitles = HashSet<String>()
         val dismissed = preferences.dismissedContinueWatching
 
         continueWatching.forEach { wp ->
+            if (wp.mediaType == MediaType.SERIES) {
+                val item = MediaItem(id = wp.canonicalId, title = wp.title, sourceId = wp.sourceId,
+                    type = wp.mediaType, imdbId = wp.imdbId, tmdbId = wp.tmdbId)
+                val status = watchStatus?.status(item)
+                if (!wp.isRewatch && status in setOf(WatchStatus.DROPPED, WatchStatus.WATCHLIST, WatchStatus.COMPLETED)) return@forEach
+                // Synthetic next-episode entries must not crowd out a real dated reminder.
+                if (!wp.isRewatch && wp.positionMs <= 0 && status == WatchStatus.CAUGHT_UP) return@forEach
+                val futureSeason = upcomingShows.any { it.sameSeries(item) && it.isNewSeason && it.releaseDate.orEmpty() > today }
+                if (futureSeason && wp.positionMs <= 0) return@forEach
+            }
             entries.add(HomeWatchingEntry.Local(wp))
             seenIds.add(wp.canonicalId)
             wp.imdbId?.takeIf { it.isNotBlank() }?.let { seenIds.add(it) }
@@ -214,16 +229,12 @@ fun HomeScreen(
 
         if (simklConnected) {
             simklWatchingShows
-                .filter { it.hasUnwatchedEpisodes }
                 .forEach { show ->
-                    val media = show.toMediaItem()
-                    val normTitle = show.title.lowercase().replace(Regex("[^a-z0-9]"), "")
-                    val isDismissed = media.canonicalKey() in dismissed ||
-                        "simkl_${show.simklId}" in dismissed ||
-                        (!show.imdbId.isNullOrBlank() && show.imdbId in dismissed) ||
-                        (!show.tmdbId.isNullOrBlank() && "tmdb:${show.tmdbId}" in dismissed) ||
-                        (normTitle.length >= 3 && "title:$normTitle" in dismissed)
-                    if (isDismissed) return@forEach
+                    val media = show.continueWatchingItem(upcomingShows, today) ?: return@forEach
+                    val status = watchStatus?.status(media)
+                    if (show.dismissedFromHome(media, dismissed) || status == WatchStatus.DROPPED ||
+                        status == WatchStatus.WATCHLIST ||
+                        status == WatchStatus.COMPLETED && !show.isActiveRewatch) return@forEach
                     val duplicate = media.canonicalKey() in seenIds ||
                         (!show.imdbId.isNullOrBlank() && show.imdbId in seenIds) ||
                         (!show.tmdbId.isNullOrBlank() && "tmdb:${show.tmdbId}" in seenIds) ||
@@ -234,6 +245,20 @@ fun HomeScreen(
                         if (show.normalizedTitle.isNotBlank()) seenTitles.add(show.normalizedTitle)
                     }
                 }
+        }
+        watchStatus?.trackedDetails()?.forEach { detail ->
+            val item = detail.item
+            if (item.canonicalKey() in seenIds || item.canonicalKey() in dismissed ||
+                SimklClient.normalizeTitle(item.title) in seenTitles ||
+                simklWatchingShows.any { it.toMediaItem().sameSeries(item) }) return@forEach
+            val future = detail.seasons.flatMap { it.episodes }
+                .filter { it.season > 0 && ShowProgressResolver.parseIsoDate(it.released).orEmpty() > today }
+                .minByOrNull { it.released.orEmpty() }
+            val status = watchStatus.status(item)
+            if (status == WatchStatus.CAUGHT_UP && (future == null || future.episode == 1)) return@forEach
+            entries.add(HomeWatchingEntry.Simkl(null, if (future != null && status == WatchStatus.CAUGHT_UP) {
+                item.copy(releaseDate = future.released, upcomingSeason = future.season, upcomingEpisode = future.episode)
+            } else item.copy(releaseDate = null)))
         }
         entries
     }
@@ -468,12 +493,21 @@ fun HomeScreen(
                                             onRemove = { onRemoveContinueWatching(entry.progress) },
                                         )
                                         is HomeWatchingEntry.Simkl -> CurrentlyWatchingCard(
-                                            title = entry.show.title,
-                                            subtitle = entry.show.nextEpisodeSummary(),
+                                            title = entry.item.title,
+                                            subtitle = entry.item.releaseDate?.let { date ->
+                                                val label = if (entry.item.upcomingSeason > 0 && entry.item.upcomingEpisode > 0)
+                                                    "S${entry.item.upcomingSeason} E${entry.item.upcomingEpisode}" else strings.outOnPrefix
+                                                "$label · ${dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(date, strings.isFrench)}"
+                                            } ?: if (entry.item.upcomingEpisode > 0) "S${entry.item.upcomingSeason} E${entry.item.upcomingEpisode}"
+                                            else entry.show?.nextEpisodeSummary() ?: WatchStatus.WATCHING.label(strings.isFrench),
                                             backdropUrl = entry.item.backdropUrl,
                                             posterUrl = entry.item.posterUrl,
                                             progressFraction = null,
-                                            badgeLabel = "SIMKL",
+                                            badgeLabel = when (watchStatus?.status(entry.item)) {
+                                                WatchStatus.CAUGHT_UP -> WatchStatus.CAUGHT_UP.label(strings.isFrench)
+                                                WatchStatus.NEW_EPISODE -> WatchStatus.NEW_EPISODE.label(strings.isFrench)
+                                                else -> if (entry.item.isNewEpisode && entry.item.releaseDate != null) strings.badgeNewEpisode else null
+                                            },
                                             mediaItem = entry.item,
                                             focusRequester = cardFocus,
                                             onClick = {
@@ -481,7 +515,7 @@ fun HomeScreen(
                                                 viewStateStore.recordClickedCard(pageKey, cardKey)
                                                 onOpenDetail(entry.item)
                                             },
-                                            onRemove = { onRemoveSimklWatching(entry.show) },
+                                            onRemove = entry.show?.let { show -> { onRemoveSimklWatching(show) } },
                                         )
                                     }
                                 }
@@ -1380,7 +1414,10 @@ fun InlineHeroMetadata(
         }
     }
 
-    val isWatched = isWatchedOverride ?: LocalWatchedIndex.current.isWatched(item)
+    val statusView = dev.couchplay.shared.ui.components.LocalWatchStatus.current
+    val status = statusView?.status(item)
+    val isWatched = status == WatchStatus.COMPLETED ||
+        statusView == null && (isWatchedOverride ?: LocalWatchedIndex.current.isWatched(item))
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1390,7 +1427,11 @@ fun InlineHeroMetadata(
             UnreleasedBadge(item.releaseDate)
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         } else if (showWatchedBadge && isWatched) {
-            WatchedBadge()
+            dev.couchplay.shared.ui.components.WatchedCheckBadge()
+            Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
+        } else if (showWatchedBadge && (status == WatchStatus.CAUGHT_UP ||
+                status == WatchStatus.NEW_EPISODE)) {
+            dev.couchplay.shared.ui.components.DynamicWatchBadge(status)
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         }
         if (showRatingLogosInline) {

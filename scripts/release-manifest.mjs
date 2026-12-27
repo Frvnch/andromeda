@@ -21,6 +21,14 @@ function die(msg) {
   process.exit(1);
 }
 
+function versionedFeatureSlides(slides, versionCode) {
+  return (Array.isArray(slides) ? slides : []).map((slide) => ({
+    ...slide,
+    introducedVersionCode: Number.isInteger(slide.introducedVersionCode) && slide.introducedVersionCode > 0
+      ? slide.introducedVersionCode : versionCode,
+  }));
+}
+
 function parseFlags(argv) {
   const flags = {};
   const positionals = [];
@@ -266,6 +274,21 @@ function cmdSyncFiles(flags) {
     windows: { url: "", downloadUrl: "", installerUrl: "", sha256: "", signature: "", sizeBytes: 0 },
     androidTv: { version, versionCode, url: "", downloadUrl: "", latestUrl: "", sha256: "", sizeBytes: 0 },
   };
+  const carouselHistory = Array.isArray(existingManifest.carouselHistory)
+    ? [...existingManifest.carouselHistory] : [];
+  const existingVersionCode = Number(existingManifest.versionCode);
+  const nextSlides = versionedFeatureSlides(existingManifest.slides, versionCode);
+  if (existingVersionCode > 0 && existingVersionCode < versionCode &&
+      !nextSlides.some((slide) => slide.introducedVersionCode === existingVersionCode) &&
+      !carouselHistory.some((release) => release.versionCode === existingVersionCode) &&
+      (existingManifest.notes || existingManifest.changes?.length)) {
+    carouselHistory.push({
+      version: existingManifest.version,
+      versionCode: existingVersionCode,
+      notes: existingManifest.notes || "",
+      changes: existingManifest.changes || [],
+    });
+  }
   const nextManifest = {
     version,
     versionCode,
@@ -273,9 +296,8 @@ function cmdSyncFiles(flags) {
     ...(flags.silent ? { silent: true } : {}),
     notes,
     changes,
-    ...(Array.isArray(existingManifest.slides) && existingManifest.slides.length > 0
-      ? { slides: existingManifest.slides }
-      : {}),
+    ...(nextSlides.length > 0 ? { slides: nextSlides } : {}),
+    ...(carouselHistory.length > 0 ? { carouselHistory } : {}),
     platforms: existingPlatforms,
   };
   const manifestNew = `${JSON.stringify(nextManifest, null, 2)}\n`;
@@ -505,8 +527,10 @@ function cmdBuildManifest(flags) {
     notes: String(base.notes || "").trim(),
     changes: Array.isArray(base.changes) ? base.changes : [],
     ...(Array.isArray(base.slides) && base.slides.length > 0
-      ? { slides: base.slides }
+      ? { slides: versionedFeatureSlides(base.slides, versionCode) }
       : {}),
+    ...(Array.isArray(base.carouselHistory) && base.carouselHistory.length > 0
+      ? { carouselHistory: base.carouselHistory } : {}),
     platforms,
   };
 

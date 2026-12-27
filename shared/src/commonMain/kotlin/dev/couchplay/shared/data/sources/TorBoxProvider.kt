@@ -446,7 +446,7 @@ class TorBoxProvider(
     private suspend fun requestDownloadUrl(kind: CloudKind, containerId: Long, fileId: Long): String? {
         val url = "$API_BASE/${kind.apiSegment}/requestdl?token=${urlEncode(apiKey)}" +
             "&${kind.idParam}=$containerId&file_id=$fileId&zip_link=false"
-        val res = IpRelayClient.getWithFallback(
+        val res = IpRelayClient.request(
             http = http,
             directUrl = url,
             relayConfig = relayConfig,
@@ -467,7 +467,7 @@ class TorBoxProvider(
     }
 
     private suspend fun authedGet(url: String): String? {
-        val res = IpRelayClient.getWithFallback(
+        val res = IpRelayClient.request(
             http = http,
             directUrl = url,
             relayConfig = relayConfig,
@@ -540,7 +540,7 @@ class TorBoxProvider(
 
         fun isTorBoxStream(stream: StreamSource): Boolean {
             if (stream.isLive) return false
-            if (stream.isTorBox || stream.torboxContainerId > 0L) return true
+            if (stream.isTorBox || stream.torboxContainerId > 0L || IpRelayClient.isProtectedHost(stream.url)) return true
             if (stream.providerId.contains("torbox", ignoreCase = true) ||
                 stream.providerName.contains("torbox", ignoreCase = true) ||
                 stream.displayServerName.contains("torbox", ignoreCase = true)
@@ -636,17 +636,21 @@ class TorBoxProvider(
                 .map { it.trim().lowercase() }
                 .filter { it.length == 40 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
                 .distinct()
-                .take(40)
             if (normalized.isEmpty()) return@withContext null
-            val url = "$API_BASE/torrents/checkcached?hash=${urlEncode(normalized.joinToString(","))}&format=object&list_files=false"
             withTimeoutOrNull(3_000L) {
-                val res = IpRelayClient.getWithFallback(
-                    http = http,
-                    directUrl = url,
-                    relayConfig = relayConfig,
-                    upstreamBearerToken = cleanKey,
-                )
-                if (res != null && res.statusCode in 200..299) parseCheckCachedJson(res.body) else null
+                val cached = mutableSetOf<String>()
+                for (batch in normalized.chunked(40)) {
+                    val url = "$API_BASE/torrents/checkcached?hash=${urlEncode(batch.joinToString(","))}&format=object&list_files=false"
+                    val res = IpRelayClient.request(
+                        http = http,
+                        directUrl = url,
+                        relayConfig = relayConfig,
+                        upstreamBearerToken = cleanKey,
+                    )
+                    if (res == null || res.statusCode !in 200..299) return@withTimeoutOrNull null
+                    cached.addAll(parseCheckCachedJson(res.body) ?: return@withTimeoutOrNull null)
+                }
+                cached
             }
         }
 
@@ -710,7 +714,7 @@ class TorBoxProvider(
                 "?token=${urlEncode(cleanKey)}" +
                 "&id=$containerId&file_id=$fileId&type=$typeParam&chosen_resolution_index=$resolutionIndex"
             try {
-                val res = IpRelayClient.getWithFallback(
+                val res = IpRelayClient.request(
                     http = http,
                     directUrl = url,
                     relayConfig = relayConfig,
@@ -875,7 +879,7 @@ class TorBoxProvider(
             val clean = apiKey.trim()
             if (clean.isEmpty()) return@withContext UserInfo(false, error = "Enter your TorBox API key")
             try {
-                val res = IpRelayClient.getWithFallback(
+                val res = IpRelayClient.request(
                     http = http,
                     directUrl = "$API_BASE/user/me?settings=false",
                     relayConfig = relayConfig,

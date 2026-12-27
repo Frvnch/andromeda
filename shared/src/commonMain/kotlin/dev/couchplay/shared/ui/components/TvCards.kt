@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Star
@@ -59,6 +58,8 @@ import dev.couchplay.shared.platform.formatOneDecimal
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
+import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.outlined.Check as TablerCheck
 
 val LocalWatchedIndex = staticCompositionLocalOf { WatchedIndex.EMPTY }
 
@@ -102,7 +103,9 @@ fun PosterCard(
     val focusedState = remember { mutableStateOf(false) }
     var backdropFailed by remember(item.id, item.backdropUrl) { mutableStateOf(false) }
     var posterFailed by remember(item.id, item.posterUrl) { mutableStateOf(false) }
-    val isWatched = LocalWatchedIndex.current.isWatched(item)
+    val watchStatus = dev.couchplay.shared.ui.components.LocalWatchStatus.current?.status(item)
+    val isWatched = watchStatus == dev.couchplay.shared.model.WatchStatus.COMPLETED ||
+        watchStatus == null && LocalWatchedIndex.current.isWatched(item)
 
     val primaryUrl = if (!backdropFailed && !item.backdropUrl.isNullOrBlank()) {
         item.backdropUrl
@@ -238,10 +241,10 @@ fun PosterCard(
                     }
 
                     // Top-left matte micro-tilt tag badge (deep saturated Parallax Pills style)
-                    if (item.isNewSeason) {
+                    if (item.isNewSeason || item.isNewEpisode) {
                         AndromedaTag(
-                            text = strings.badgeNewSeason,
-                            tone = AndromedaTagTone.AMBER,
+                            text = if (item.isNewEpisode) strings.badgeNewEpisode else strings.badgeNewSeason,
+                            tone = if (item.isNewEpisode) AndromedaTagTone.TEAL else AndromedaTagTone.AMBER,
                             modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                             mark = AndromedaTagMark.CLAPPER,
                             compact = true,
@@ -268,8 +271,10 @@ fun PosterCard(
                         )
                     }
 
-                    if (isWatched && !item.isUnreleased && onRemove == null) {
+                    if (isWatched && !item.isUnreleased && !item.isNewEpisode && !item.isNewSeason && onRemove == null) {
                         WatchedCheckBadge(Modifier.align(Alignment.TopEnd).padding(8.dp))
+                    } else if (!item.isUnreleased && !item.isNewEpisode && !item.isNewSeason) {
+                        dev.couchplay.shared.ui.components.DynamicWatchBadge(watchStatus, Modifier.align(Alignment.TopEnd).padding(8.dp))
                     }
                 }
             }
@@ -292,12 +297,20 @@ fun PosterCard(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             val typeLabel = if (item.type == MediaType.SERIES) strings.mediaTypeTvShow else strings.mediaTypeMovie
-            if (item.isUnreleased || item.isNewSeason) {
+            if (item.isUnreleased || item.isNewSeason || item.isNewEpisode) {
                 val shortDt = item.releaseDate?.let { DiscoveryFeedProvider.formatShortDate(it, strings.isFrench) }
                 Text(
-                    text = if (shortDt != null) "${strings.outOnPrefix} $shortDt" else strings.comingSoonLabel,
+                    text = when {
+                        shortDt != null -> "${strings.outOnPrefix} $shortDt"
+                        item.isNewSeason -> if (strings.isFrench) "À déterminer" else "TBD"
+                        else -> strings.comingSoonLabel
+                    },
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = CouchColors.AccentStarlight.copy(alpha = 0.92f),
+                    color = when {
+                        item.isNewEpisode -> Color(0xFF67E8F9)
+                        item.isNewSeason -> Color(0xFFFBBF24)
+                        else -> Color(0xFFA5B4FC)
+                    },
                     maxLines = 1,
                 )
                 Text("·", style = MaterialTheme.typography.bodyMedium, color = CouchColors.TextMuted)
@@ -376,7 +389,7 @@ fun UnreleasedBadge(
         text = label,
         tone = AndromedaTagTone.INDIGO,
         modifier = modifier,
-        mark = AndromedaTagMark.HOURGLASS,
+        mark = AndromedaTagMark.NONE,
         compact = false,
         tilted = false,
     )
@@ -396,7 +409,7 @@ internal fun WatchedCheckBadge(modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.Rounded.Check,
+            imageVector = TablerIcons.Outlined.TablerCheck,
             contentDescription = LocalAppStrings.current.badgeWatched,
             tint = AndromedaTagTone.EMERALD.fg,
             modifier = Modifier.size(14.dp),
@@ -410,11 +423,12 @@ internal fun WatchedCheckBadge(modifier: Modifier = Modifier) {
 @Composable
 fun WatchedBadge(
     modifier: Modifier = Modifier,
+    watching: Boolean = false,
 ) {
     val strings = LocalAppStrings.current
     AndromedaTag(
-        text = strings.badgeWatchedUpper,
-        tone = AndromedaTagTone.EMERALD,
+        text = if (watching) strings.badgeWatching else strings.badgeWatchedUpper,
+        tone = if (watching) AndromedaTagTone.TEAL else AndromedaTagTone.EMERALD,
         modifier = modifier,
         mark = AndromedaTagMark.EYE,
         compact = false,
@@ -633,7 +647,14 @@ fun CurrentlyWatchingCard(
                 )
 
                 if (!badgeLabel.isNullOrBlank()) {
-                    val (badgeTone, badgeMark) = inferCardBadgeStyle(badgeLabel)
+                    val isCaughtUp = badgeLabel == dev.couchplay.shared.model.WatchStatus.CAUGHT_UP.label(strings.isFrench)
+                    val isEpisodeBadge = badgeLabel == strings.badgeNewEpisode ||
+                        badgeLabel == dev.couchplay.shared.model.WatchStatus.NEW_EPISODE.label(strings.isFrench)
+                    val (badgeTone, badgeMark) = when {
+                        isCaughtUp -> AndromedaTagTone.TEAL to AndromedaTagMark.DOUBLE_CHECK
+                        isEpisodeBadge -> AndromedaTagTone.TEAL to AndromedaTagMark.CLAPPER
+                        else -> inferCardBadgeStyle(badgeLabel)
+                    }
                     AndromedaTag(
                         text = badgeLabel,
                         tone = badgeTone,
@@ -661,7 +682,7 @@ fun CurrentlyWatchingCard(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = CouchColors.TextSecondary,
+                        color = if (badgeLabel == strings.badgeNewEpisode) Color(0xFF67E8F9) else CouchColors.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -700,6 +721,9 @@ fun CurrentlyWatchingCard(
 /**
  * Monochrome Apple TV+ Pill CTA with strict vertical & horizontal optical centering.
  */
+internal val SecondaryActionBackground = Color(0xFF262328)
+internal val SecondaryActionFocusedBackground = Color(0xFF484848)
+
 @Composable
 fun TvActionButton(
     label: String,
@@ -712,8 +736,8 @@ fun TvActionButton(
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAndromedaAccent.current
-    val baseBg = if (primary) accent.primary else Color(0xFF262328)
-    val focusBg = if (primary) lerp(accent.primary, accent.onPrimary, 0.14f) else Color(0xFF484848)
+    val baseBg = if (primary) accent.primary else SecondaryActionBackground
+    val focusBg = if (primary) lerp(accent.primary, accent.onPrimary, 0.14f) else SecondaryActionFocusedBackground
 
     FocusableSurface(
         onClick = onClick,

@@ -423,11 +423,14 @@ class DiscoveryFeedProvider(
                 val airDate = nextEp["air_date"]?.jsonPrimitive?.contentOrNull?.take(10)
                     ?.takeIf { it.length == 10 && it >= tomorrowIso } ?: return@async null
                 val seasonNum = nextEp["season_number"]?.jsonPrimitive?.intOrNull ?: 0
-                val isNewSeason = seasonNum > 1 || (root["number_of_seasons"]?.jsonPrimitive?.intOrNull ?: 0) > 1
+                val episodeNum = nextEp["episode_number"]?.jsonPrimitive?.intOrNull ?: 0
+                val isNewSeason = episodeNum <= 1 && (seasonNum > 1 || (root["number_of_seasons"]?.jsonPrimitive?.intOrNull ?: 0) > 1)
                 candidate.copy(
                     releaseDate = airDate,
                     isNewSeason = isNewSeason,
-                    isUnreleased = !isNewSeason,
+                    isUnreleased = !isNewSeason && episodeNum <= 1,
+                    upcomingSeason = seasonNum,
+                    upcomingEpisode = episodeNum,
                     badgeLabel = null,
                 )
             }

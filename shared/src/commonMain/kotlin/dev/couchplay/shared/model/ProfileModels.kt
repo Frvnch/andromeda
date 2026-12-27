@@ -107,6 +107,10 @@ data class SavedSimklListRef(
 
 @Serializable
 data class UserPreferences(
+    val localMovieWatchDates: Map<String, Set<Long>> = emptyMap(),
+    val localEpisodeRewatchDates: Map<String, Set<Long>> = emptyMap(),
+    val localWatchStatuses: Map<String, WatchStatus> = emptyMap(),
+    val caughtUpDates: Map<String, String> = emptyMap(),
     val contentLanguage: String = "en", // "en" | "fr"
     val uiLanguage: String = "en",      // "en" | "fr"
     val enabledCategories: Set<ContentCategory> = ContentCategory.entries.toSet(),
@@ -339,6 +343,7 @@ data class SimklProfileConfig(
     val thresholdPct: Int = 85,
     val autoDismissSec: Int = 20,
     val username: String = "",
+    val accountPlan: String? = null,
     val clientIdStored: Boolean = false,
     val connected: Boolean = false,
     val localWatchedBackfilledAtMs: Long = 0L,

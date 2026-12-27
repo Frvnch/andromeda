@@ -11,6 +11,9 @@ import dev.couchplay.shared.data.cloud.CloudSimklSecrets
 import dev.couchplay.shared.data.cloud.FeedbackReportDto
 import dev.couchplay.shared.data.cloud.IpRelayClient
 import dev.couchplay.shared.data.cloud.IpRelayConfig
+import dev.couchplay.shared.data.cloud.protectedPlayback
+import dev.couchplay.shared.data.cloud.PlaybackRoutes
+import dev.couchplay.shared.data.cloud.RelayPrefetch
 import dev.couchplay.shared.data.cloud.SeriesGraphShowRatings
 import dev.couchplay.shared.data.cloud.SportsAddonDto
 import dev.couchplay.shared.data.cloud.SubmitFeedbackResult
@@ -51,6 +54,8 @@ import dev.couchplay.shared.data.sources.TorBoxDurationValidator
 import dev.couchplay.shared.data.sources.TorBoxProvider
 import dev.couchplay.shared.data.storage.LocalProfileStore
 import dev.couchplay.shared.data.storage.SyncRepository
+import dev.couchplay.shared.data.update.installedReleaseCarousel
+import dev.couchplay.shared.data.update.readBundledReleaseManifest
 import dev.couchplay.shared.data.update.AppUpdateClient
 import dev.couchplay.shared.data.update.AppUpdateUiState
 import dev.couchplay.shared.data.update.ManifestFetchResult
@@ -68,6 +73,9 @@ import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.Episode
 import dev.couchplay.shared.model.EpisodeKey
 import dev.couchplay.shared.model.MediaDetail
+import dev.couchplay.shared.model.WatchStatus
+import dev.couchplay.shared.model.watchStatusKey
+import dev.couchplay.shared.model.withoutEpisode
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.HiddenCatalogRegistry
 import dev.couchplay.shared.model.isHiddenCatalogPlaceholder
@@ -95,9 +103,12 @@ import dev.couchplay.shared.model.UserProfile
 import dev.couchplay.shared.model.WatchProgress
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import dev.couchplay.shared.platform.isoUtcFromEpochMs
+import dev.couchplay.shared.platform.localDateIsoToday
 import dev.couchplay.shared.platform.InMemoryFileStore
 import dev.couchplay.shared.platform.KeyValueSecretStore
 import dev.couchplay.shared.platform.TextFileStore
@@ -371,10 +382,11 @@ class CouchPlayController(
     private val updateClient: AppUpdateClient = AppUpdateClient(),
     private val autoCheckUpdatesOnStartup: Boolean = true,
     private val extraLocalSportsAddons: List<SportsAddonDto> = emptyList(),
+    simklPendingStore: TextFileStore = InMemoryFileStore(),
 ) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val store: SyncRepository = LocalProfileStore(stateFileStore, secretStore)
-    private val sourceManager = SourceManager(secretStore)
+    private val sourceManager = SourceManager(secretStore, defaultRelay = { currentIpRelayConfig() })
     val cloudClient = CloudAccountClient()
     val watchPartyClient = dev.couchplay.shared.data.cloud.WatchPartyClient()
     private val _watchPartySession = MutableStateFlow<dev.couchplay.shared.data.cloud.WatchPartySession?>(null)
@@ -403,7 +415,7 @@ class CouchPlayController(
     val aniListProvider = AniListProvider()
     val liveSportsProvider = LiveSportsProvider()
     val espnSportsDirectory = EspnSportsDirectory(espnTeamsCacheStore)
-    val simklManager = SimklManager(store, secretStore, simklCacheStore)
+    val simklManager = SimklManager(store, secretStore, simklCacheStore, pendingFile = simklPendingStore)
 
     val activeProfileState: StateFlow<ProfileDataState> = store.activeProfileState
     val allProfiles: StateFlow<List<UserProfile>> = store.allProfiles
@@ -551,6 +563,16 @@ class CouchPlayController(
     val searchingExternalSubs: StateFlow<Boolean> = _searchingExternalSubs.asStateFlow()
 
     private var playbackSessionSeq: Long = 0L
+    private var rewatchMovieSession: Long? = null
+    private val movieHistoryLock = kotlinx.coroutines.sync.Mutex()
+
+    private fun beginMovieWatchSession(item: MediaItem) {
+        playbackSessionSeq++
+        rewatchMovieSession = playbackSessionSeq.takeIf {
+            item.type == MediaType.MOVIE && (combinedWatchedIndex().isWatched(item) ||
+                activeProfileState.value.preferences.localWatchStatuses[item.watchStatusKey] == WatchStatus.COMPLETED)
+        }
+    }
     private val autoMarkedWatchedSessions = HashSet<String>()
 
     private val categoryPageCounters = HashMap<String, Int>()
@@ -636,7 +658,7 @@ class CouchPlayController(
     private var lastIpFallbackNoticeMs: Long = 0L
     private var ipFallbackNoticeJob: Job? = null
 
-    fun notifyIpRelayFallback() {
+    private fun notifyIpRelayBlocked() {
         val now = currentTimeMillis()
         if (now - lastIpFallbackNoticeMs < 60_000L && _ipFallbackNotice.value != null) return
         if (now - lastIpFallbackNoticeMs < 60_000L) return
@@ -658,11 +680,27 @@ class CouchPlayController(
         _ipFallbackNotice.value = null
     }
 
+    private val _directAddonNoticeVisible = MutableStateFlow(false)
+    val directAddonNoticeVisible: StateFlow<Boolean> = _directAddonNoticeVisible.asStateFlow()
+    private var directAddonNoticeShown = false
+
+    private fun notifyDirectAddon() {
+        scope.launch {
+            if (directAddonNoticeShown) return@launch
+            directAddonNoticeShown = true
+            _directAddonNoticeVisible.value = true
+            delay(3_500L)
+            _directAddonNoticeVisible.value = false
+        }
+    }
+
     private fun currentIpRelayConfig(): IpRelayConfig = IpRelayConfig(
         enabled = activeProfileState.value.preferences.hideIpEnabled,
         workerBaseUrl = store.cloudBaseUrl.value,
         sessionToken = activeCloudSessionToken(),
-        onDirectFallback = { notifyIpRelayFallback() },
+        allowDirectAddonLookup = true,
+        onDirectAddonLookup = { notifyDirectAddon() },
+        onBlocked = { notifyIpRelayBlocked() },
     )
 
     private val _feedbackSubmitting = MutableStateFlow(false)
@@ -761,6 +799,9 @@ class CouchPlayController(
     private var lastAiRawResults: List<MediaItem> = emptyList()
     private var cloudSyncJob: Job? = null
     private var homeRefreshJob: Job? = null
+    private var homeProfileId: String? = null
+    private var homeProfilePullJob: Job? = null
+    private var homeSimklSyncJob: Job? = null
     private var deferredPreSearchJob: Job? = null
     private var categoryLoadJob: Job? = null
     private var discoverJob: Job? = null
@@ -912,8 +953,7 @@ class CouchPlayController(
                     _destination.value is AppDestination.Browse &&
                     !_updateUi.value.modalVisible
                 ) {
-                    store.saveUpdateCheckPersistence(persisted.copy(lastSeenVersionCode = installedCode))
-                    openWhatsNewCarousel()
+                    showInstalledWhatsNew(persisted.lastSeenVersionCode, preview = false)
                 } else if (persisted.lastSeenVersionCode == 0 && installedCode > 0 && !prefsDone) {
                     store.saveUpdateCheckPersistence(persisted.copy(lastSeenVersionCode = installedCode))
                 }
@@ -1441,20 +1481,43 @@ class CouchPlayController(
         }
     }
 
+    private fun resetProfileSync() {
+        homeProfilePullJob?.cancel()
+        homeSimklSyncJob?.cancel()
+        homeProfileId = null
+        simklManager.onActiveProfileChanged()
+    }
+
     fun refreshHome() {
         homeRefreshJob?.cancel()
         deferredPreSearchJob?.cancel()
+        val profileId = activeProfileState.value.profile.id
+        // Account refresh belongs to the profile lifetime, including when Home is left mid-load.
+        if (homeProfileId != profileId || homeSimklSyncJob?.isActive != true) {
+            homeProfilePullJob?.cancel()
+            homeSimklSyncJob?.cancel()
+            homeProfileId = profileId
+            val pullJob = scope.launch { pullActiveCloudStateSilent() }
+            homeProfilePullJob = pullJob
+            homeSimklSyncJob = scope.launch {
+                pullJob.join()
+                if (activeProfileState.value.profile.id == profileId) {
+                    simklManager.syncWatchingNow(checkOnOpen = true)
+                }
+            }
+        }
+        val pullJob = homeProfilePullJob
+        val simklJob = homeSimklSyncJob
         homeRefreshJob = trackTabJob(NavTab.HOME, scope.launch {
             _homeLoading.value = true
             try {
-                pullActiveCloudStateSilent()
+                pullJob?.join()
                 refreshRuntimeConfigSilent()
 
                 val prefs = activeProfileState.value.preferences
                 val baseUrl = store.cloudBaseUrl.value
                 val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
 
-                val simklJob = launch { simklManager.syncWatchingNow() }
                 val heroJob = launch {
                     _heroSlides.value = runCatching {
                         tmdbCatalog.loadTrendingTodayHero(baseUrl, prefs)
@@ -1474,7 +1537,7 @@ class CouchPlayController(
                 _homeRows.value = filteredRows
 
                 val customRowsJob = launch { refreshCustomHomeRows(prefs, baseUrl) }
-                simklJob.join()
+                simklJob?.join()
                 val bywJob = launch { refreshBecauseYouWatched(prefs, baseUrl) }
                 heroJob.join()
                 customRowsJob.join()
@@ -1657,23 +1720,6 @@ class CouchPlayController(
                     ContentCategory.ANIME -> aniListProvider.loadAnimeCategoryRows(isFrench = isFrench)
                     ContentCategory.TV_SERIES -> {
                         val tmdbRows = tmdbCatalog.loadCategoryRows(ContentCategory.TV_SERIES, baseUrl, prefs, providerId = activeProvider)
-                        val airingItems = if (activeProvider == null && activeProfileState.value.simkl.connected) {
-                            simklWatchingShows.value
-                                .filter { it.hasUnwatchedEpisodes }
-                                .map { it.toMediaItem() }
-                                .let { TmdbCatalogProvider.filterByPreferences(it, prefs) }
-                        } else {
-                            emptyList()
-                        }
-                        val airingRow = airingItems.takeIf { it.isNotEmpty() }?.let {
-                            CatalogRow(
-                                id = "tv_airing_next",
-                                title = if (isFrench) "Prochains épisodes" else "Airing Next",
-                                sourceId = "simkl",
-                                items = it,
-                                mediaType = MediaType.SERIES,
-                            )
-                        }
                         val bywTv = if (activeProvider == null) {
                             val existing = _becauseYouWatchedRows.value.filter { it.mediaType == MediaType.SERIES }
                             if (existing.isNotEmpty()) existing else {
@@ -1685,7 +1731,7 @@ class CouchPlayController(
                         } else {
                             emptyList()
                         }
-                        listOfNotNull(airingRow) + bywTv + tmdbRows
+                        bywTv + tmdbRows
                     }
                     ContentCategory.MOVIES -> {
                         val tmdbRows = tmdbCatalog.loadCategoryRows(ContentCategory.MOVIES, baseUrl, prefs, providerId = activeProvider)
@@ -2503,73 +2549,38 @@ class CouchPlayController(
                 headers = stream.headers,
             )
             return if (signed.success && signed.proxiedUrl.isNotBlank()) {
-                stream.copy(url = signed.proxiedUrl, directFallbackUrl = stream.url, headers = emptyMap())
+                stream.copy(url = signed.proxiedUrl, headers = emptyMap())
             } else {
                 stream
             }
         }
 
-        if (!activeProfileState.value.preferences.hideIpEnabled) return stream
-        if (!TorBoxProvider.isTorBoxStream(stream)) return stream
-        if (baseUrl.isBlank() || token.isBlank()) {
-            return stream
-        }
-        val signed = cloudClient.signProxiedStreamUrl(
-            rawBaseUrl = baseUrl,
-            sessionToken = token,
-            streamUrl = stream.url,
-            kind = "torbox",
-            headers = stream.headers,
-        )
-        return if (signed.success && signed.proxiedUrl.isNotBlank()) {
-            stream.copy(url = signed.proxiedUrl, directFallbackUrl = stream.url, headers = emptyMap())
-        } else {
-            if (signed.statusCode != 403 && signed.statusCode != 401) {
-                notifyIpRelayFallback()
-            }
-            stream
-        }
+        return stream
     }
 
-    private suspend fun maybeProxyStreams(streams: List<StreamSource>): List<StreamSource> {
-        if (!activeProfileState.value.preferences.hideIpEnabled) return streams
-        val baseUrl = store.cloudBaseUrl.value
-        val token = activeCloudSessionToken()
-        val eligibleIndices = streams.indices.filter { idx ->
-            val s = streams[idx]
-            !s.isLive &&
-                s.isDirectPlayable &&
-                s.url.isNotBlank() &&
-                !IpRelayClient.isProxiedStreamUrl(s.url) &&
-                TorBoxProvider.isTorBoxStream(s)
-        }.take(30)
-        if (eligibleIndices.isEmpty()) return streams
-        if (baseUrl.isBlank() || token.isBlank()) {
-            return streams
-        }
-        val res = cloudClient.signProxiedStreamUrlsBatch(
-            rawBaseUrl = baseUrl,
-            sessionToken = token,
-            streamUrls = eligibleIndices.map { streams[it].url },
-        )
-        if (!res.success) {
-            // Do not alarm the user during background Detail-page stream prefetch; playback will
-            // retry single-stream signing in maybeProxySingleStream() when the user presses Play.
-            return streams
-        }
-        val updated = streams.toMutableList()
-        eligibleIndices.forEachIndexed { pos, streamIdx ->
-            val proxied = res.proxiedUrls.getOrNull(pos)
-            if (!proxied.isNullOrBlank()) {
-                val orig = updated[streamIdx]
-                updated[streamIdx] = orig.copy(
-                    url = proxied,
-                    directFallbackUrl = orig.url,
-                    headers = emptyMap(),
-                )
-            }
-        }
-        return updated
+    private fun addonLimitMessage() = if (isUiFrench()) {
+        "Les fournisseurs limitent les requêtes. Réessayez dans une minute. TorBox reste protégé."
+    } else {
+        "Providers are limiting requests. Try again in a minute. TorBox stays protected."
+    }
+
+    private fun protectionError() =
+        stringsForLanguage(activeProfileState.value.preferences.uiLanguage).ipProtectionFallbackNotice
+
+    private suspend fun playbackRoutes(stream: StreamSource, alternatives: List<StreamSource>): PlaybackRoutes? {
+        if (stream.isLive) return PlaybackRoutes(maybeProxyStream(stream), alternatives)
+        val config = currentIpRelayConfig()
+        return protectedPlayback(stream, alternatives, config, signBatch = { urls ->
+            val result = cloudClient.signProxiedStreamUrlsBatch(config.workerBaseUrl, config.sessionToken, urls)
+            println("[IP] sign=batch status=${result.statusCode} requested=${urls.size}")
+            if (result.success) result.proxiedUrls else emptyList()
+        }, signOne = { source ->
+            val result = cloudClient.signProxiedStreamUrl(
+                config.workerBaseUrl, config.sessionToken, source.url, "torbox", source.headers,
+            )
+            println("[IP] sign=single status=${result.statusCode}")
+            result.proxiedUrl.takeIf { result.success }
+        })
     }
 
     suspend fun enrichHeroItem(item: MediaItem): MediaItem =
@@ -3214,14 +3225,20 @@ class CouchPlayController(
                             0
                         }
                         val preferredLang = activeProfileState.value.preferences.contentLanguage
+                        val probe = RelayPrefetch()
                         val rawStreams = runCatching {
-                            sourceManager.loadStreams(sources, loaded.item, s, e, relayConfig = currentIpRelayConfig())
-                        }.getOrDefault(emptyList())
+                            sourceManager.loadStreams(sources, loaded.item, s, e, relayConfig = currentIpRelayConfig().copy(prefetch = probe))
+                        }.getOrElse {
+                            ensureActive()
+                            probe.markIncomplete()
+                            emptyList()
+                        }
+                        ensureActive()
                         val rankedStreams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
                         if (_detailState.value?.item?.canonicalKey() == loaded.item.canonicalKey()) {
                             _loadedStreams.value = rankedStreams
                             _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(rankedStreams, loaded.item)
-                            if (hasActiveTorBox()) {
+                            if (hasActiveTorBox() && !probe.isIncomplete) {
                                 _detailTorBoxChecked.value = true
                                 _detailTorBoxUnavailable.value = rankedStreams.none { it.isDirectPlayable }
                             }
@@ -3519,15 +3536,19 @@ class CouchPlayController(
             _streamsLoading.value = true
             try {
                 val preferredLang = activeProfileState.value.preferences.contentLanguage
+                val probe = RelayPrefetch()
                 val rawStreams = sourceManager.loadStreams(
                     configs = activeProfileState.value.sources,
                     item = item,
                     season = season,
                     episode = episode,
-                    relayConfig = currentIpRelayConfig(),
+                    relayConfig = currentIpRelayConfig().copy(prefetch = probe),
                 )
                 val ranked = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
                 if (_detailState.value?.item?.canonicalKey() == item.canonicalKey()) {
+                    if (probe.isRateLimited && ranked.none { it.isDirectPlayable }) {
+                        emitToast(addonLimitMessage(), variant = AlertToastVariant.WARNING)
+                    }
                     _loadedStreams.value = ranked
                     if (ranked.isNotEmpty()) {
                         _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(ranked, item)
@@ -3660,7 +3681,9 @@ class CouchPlayController(
         }
 
         val preferredLang = activeProfileState.value.preferences.contentLanguage
-        val rawStreams = sourceManager.loadStreams(sources, resolvedItem, resolvedSeason, resolvedEpisode, relayConfig = currentIpRelayConfig())
+        val probe = RelayPrefetch()
+        val rawStreams = sourceManager.loadStreams(sources, resolvedItem, resolvedSeason, resolvedEpisode,
+            relayConfig = currentIpRelayConfig().copy(prefetch = probe))
         val streams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
         if (!isLaunchStillCurrent(reqId)) {
             _streamsLoading.value = false
@@ -3674,6 +3697,8 @@ class CouchPlayController(
 
         val playableStreams = streams.filter { it.isDirectPlayable }
         if (playableStreams.isEmpty()) {
+            if (probe.isRateLimited) error(addonLimitMessage())
+            if (probe.isIncomplete) error(protectionError())
             _detailTorBoxChecked.value = true
             _detailTorBoxUnavailable.value = true
             updatePlaybackLaunch(reqId) { st ->
@@ -3798,9 +3823,9 @@ class CouchPlayController(
             }
         ) return
 
-        val proxiedStreams = maybeProxyStreams(streams)
-        val firstPlayable = proxiedStreams.firstOrNull { it.id == rawBest.id }
-            ?: maybeProxyStream(rawBest)
+        val routes = playbackRoutes(rawBest, streams) ?: error(protectionError())
+        val proxiedStreams = routes.servers
+        val firstPlayable = routes.selected
         rememberShowStreamPreference(resolvedItem, firstPlayable)
 
         val (fetchedSubs, expectedRuntimeSec) = kotlinx.coroutines.coroutineScope {
@@ -3842,7 +3867,7 @@ class CouchPlayController(
             }
         ) return
 
-        playbackSessionSeq++
+        beginMovieWatchSession(resolvedItem)
         _destination.value = AppDestination.Player(
             item = resolvedItem,
             detail = resolvedDetail,
@@ -3927,7 +3952,11 @@ class CouchPlayController(
                 }
                 if (reqId != null && !isLaunchStillCurrent(reqId)) return@launch
 
-                val effectiveStream = maybeProxyStream(stream)
+                val routes = playbackRoutes(stream, allStreams) ?: run {
+                    if (reqId == null) notifyIpRelayBlocked()
+                    error(protectionError())
+                }
+                val effectiveStream = routes.selected
                 val pos = if (stream.isLive) 0L else {
                     startPositionMs ?: store.getProgressForItem(item, season, episode)?.let {
                         if (!it.completed && it.positionMs > 5_000L) it.positionMs else 0L
@@ -3963,13 +3992,13 @@ class CouchPlayController(
                     ) return@launch
                 }
                 if (!alreadyInPlayer) {
-                    playbackSessionSeq++
+                    beginMovieWatchSession(item)
                 }
                 _destination.value = AppDestination.Player(
                     item = item,
                     detail = resolvedDetail,
                     stream = effectiveStream,
-                    allStreams = allStreams,
+                    allStreams = routes.servers,
                     externalSubtitles = subs,
                     season = season,
                     episode = episode,
@@ -4239,15 +4268,13 @@ class CouchPlayController(
             existing?.completed == true &&
             !reachedThreshold &&
             clampedPos >= LocalProfileStore.MIN_CONTINUE_WATCHING_MS
-        val inRewatchSession = (existing?.isRewatch == true && !existing.completed) ||
-            activeRewatchStart > 0L ||
-            activelyRewatchingCompleted
+        val hasSavedRewatch = (existing?.isRewatch == true && !existing.completed) || activeRewatchStart > 0L
 
-        // Enforce 3-minute (180s) minimum playback threshold before adding/persisting Continue Watching.
-        // Exiting playback before 180s leaves Continue Watching completely untouched.
-        if (!reachedThreshold && !inRewatchSession && clampedPos < LocalProfileStore.MIN_CONTINUE_WATCHING_MS) {
-            return
-        }
+        // A repeat movie is a rewatch, with the same minimum resume threshold as a first viewing.
+        if (!reachedThreshold && !hasSavedRewatch && clampedPos < LocalProfileStore.MIN_CONTINUE_WATCHING_MS) return
+
+        val repeatMoviePlayback = item.type == MediaType.MOVIE && rewatchMovieSession == playbackSessionSeq
+        val inRewatchSession = hasSavedRewatch || activelyRewatchingCompleted || repeatMoviePlayback
 
         val effectiveRewatchStart = if (inRewatchSession) {
             existing?.rewatchStartedAtMs?.takeIf { it > 0L } ?: activeRewatchStart.takeIf { it > 0L } ?: currentTimeMillis()
@@ -4299,11 +4326,8 @@ class CouchPlayController(
                 }
             }
 
-            // When Simkl is connected and the item reached 90% completion, do NOT write watched flags
-            // to Andromeda's backend — Simkl is the sole source of truth for watched status.
-            if (simklConnected && reachedThreshold) {
-                store.removeProgress(canonicalKey, season, episode)
-            } else {
+            // Keep the resume row until SIMKL accepts the completion or it is durably queued.
+            if (!(simklConnected && reachedThreshold)) {
                 store.upsertProgress(
                     WatchProgress(
                         canonicalId = canonicalKey,
@@ -4366,12 +4390,131 @@ class CouchPlayController(
         }
         if (reachedThreshold) {
             val sessionKey = "${playbackSessionSeq}:${item.canonicalKey()}:S${season}E${episode}"
+            val movieRewatch = item.type == MediaType.MOVIE && inRewatchSession
+            val watchedAt = currentTimeMillis()
+            val profileId = activeProfileState.value.profile.id
             if (autoMarkedWatchedSessions.add(sessionKey)) {
                 scope.launch {
-                    autoMarkWatchedAtThreshold(item, season, episode, episodeTitle, isRewatch = inRewatchSession)
+                    if (activeProfileState.value.profile.id != profileId) return@launch
+                    if (!simklConnected && item.type == MediaType.MOVIE) {
+                        recordLocalMovieWatch(item, watchedAt, movieRewatch, profileId)
+                    } else if (!simklConnected && item.type == MediaType.SERIES && inRewatchSession && season > 0 && episode > 0) {
+                        recordLocalEpisodeRewatch(item, EpisodeKey(season, episode), watchedAt, profileId)
+                    } else {
+                        autoMarkWatchedAtThreshold(item, season, episode, episodeTitle, isRewatch = inRewatchSession,
+                            movieRewatchAt = watchedAt.takeIf { movieRewatch })
+                    }
                 }
             }
         }
+    }
+
+    private suspend fun recordLocalMovieWatch(item: MediaItem, at: Long, rewatch: Boolean, profileId: String) =
+        movieHistoryLock.withLock {
+            val profile = activeProfileState.value
+            if (profile.profile.id != profileId || profile.simkl.connected) return@withLock
+            val key = item.watchStatusKey
+            val history = profile.preferences.localMovieWatchDates
+            val previous = history[key].orEmpty().ifEmpty { if (rewatch) setOf(0L) else emptySet() }
+            store.updateUserPreferences(profile.preferences.copy(localMovieWatchDates = history + (key to (previous + at))))
+            scheduleCloudBackup()
+        }
+
+    fun addMovieRewatch(item: MediaItem, at: Long) {
+        if (item.type != MediaType.MOVIE || item.isUnreleased || item.isLiveEvent || at <= 0L || at > currentTimeMillis()) return
+        val profile = activeProfileState.value
+        scope.launch {
+            if (activeProfileState.value.profile.id != profile.profile.id) return@launch
+            if (profile.simkl.connected) {
+                val result = simklManager.logRewatch(item, at)
+                if (activeProfileState.value.profile.id == profile.profile.id) showRewatchResult(result)
+            } else {
+                recordLocalMovieWatch(item, at, rewatch = true, profileId = profile.profile.id)
+                emitToast(if (isUiFrench()) "Revisionnage enregistré" else "Rewatch saved on this device")
+            }
+        }
+    }
+
+    fun addEpisodeRewatch(item: MediaItem, episode: EpisodeKey, at: Long) {
+        if (item.type != MediaType.SERIES || episode.season <= 0 || episode.episode <= 0 || at <= 0 || at > currentTimeMillis()) return
+        val profile = activeProfileState.value
+        scope.launch {
+            if (activeProfileState.value.profile.id != profile.profile.id) return@launch
+            if (profile.simkl.connected) {
+                val result = simklManager.logRewatch(item, at, episode)
+                if (activeProfileState.value.profile.id == profile.profile.id) showRewatchResult(result)
+            } else {
+                recordLocalEpisodeRewatch(item, episode, at, profile.profile.id)
+            }
+        }
+    }
+
+    fun addSeriesRewatch(detail: MediaDetail, at: Long) {
+        val item = detail.item
+        if (item.type != MediaType.SERIES || item.isUnreleased || at <= 0 || at > currentTimeMillis()) return
+        val profile = activeProfileState.value
+        val known = combinedWatchedIndex()
+        val progress = ShowProgressResolver.resolve(detail, store.getAllProgressForItem(item), known,
+            simklConnected = profile.simkl.connected)
+        val watched = progress.watchedEpisodeKeys
+        val aired = detail.seasons.flatMap { it.episodes }.filter { episode ->
+            episode.season > 0 && episode.episode > 0 &&
+                !ShowProgressResolver.isEpisodeUnreleased(episode, detail, EpisodeKey(episode.season, episode.episode) in watched)
+        }
+        val keys = aired.map { EpisodeKey(it.season, it.episode) }.toSet()
+        if (keys.isEmpty() || !watched.containsAll(keys)) return
+        val now = currentTimeMillis()
+        val date = if (now - at < 60_000L) localDateIsoToday() else isoUtcFromEpochMs(at).take(10)
+        if (aired.any { ShowProgressResolver.parseIsoDate(it.released).orEmpty() > date }) {
+            emitToast(if (isUiFrench()) "Choisissez une date après la sortie de tous les épisodes."
+                else "Choose a date when all the episodes had already aired.")
+            return
+        }
+        scope.launch {
+            if (activeProfileState.value.profile.id != profile.profile.id) return@launch
+            if (profile.simkl.connected) {
+                val result = simklManager.logRewatch(item, at, seriesEpisodes = keys)
+                if (activeProfileState.value.profile.id != profile.profile.id) return@launch
+                if (result.confirmedRewatchId != null && !result.rewatchComplete) {
+                    emitToast(if (isUiFrench()) "SIMKL a enregistré un revisionnage partiel."
+                        else "SIMKL saved a partial rewatch. The full-series count is unchanged.")
+                } else showRewatchResult(result)
+            } else {
+                movieHistoryLock.withLock {
+                    val state = activeProfileState.value
+                    if (state.profile.id != profile.profile.id || state.simkl.connected) return@withLock
+                    val all = state.preferences.localEpisodeRewatchDates
+                    val updated = keys.associate { episode ->
+                        val key = item.watchStatusKey + ":S${episode.season}E${episode.episode}"
+                        key to (all[key].orEmpty() + at)
+                    }
+                    store.updateUserPreferences(state.preferences.copy(localEpisodeRewatchDates = all + updated))
+                    scheduleCloudBackup()
+                }
+            }
+        }
+    }
+
+    private suspend fun recordLocalEpisodeRewatch(item: MediaItem, episode: EpisodeKey, at: Long, profileId: String) =
+        movieHistoryLock.withLock {
+            val state = activeProfileState.value
+            if (state.profile.id != profileId || state.simkl.connected) return@withLock
+            val all = state.preferences.localEpisodeRewatchDates
+            val key = item.watchStatusKey + ":S${episode.season}E${episode.episode}"
+            store.updateUserPreferences(state.preferences.copy(localEpisodeRewatchDates = all + (key to (all[key].orEmpty() + at))))
+            scheduleCloudBackup()
+        }
+
+    private fun showRewatchResult(result: SimklMarkResult) {
+        val fr = isUiFrench()
+        val message = when {
+            result.confirmedRewatchId != null -> if (fr) "Revisionnage synchronisé" else "Rewatch synced to SIMKL"
+            result.status == SimklMarkStatus.QUEUED_OFFLINE -> if (fr) "Revisionnage en attente de synchronisation" else "Rewatch queued for SIMKL"
+            result.rewatchTooSoon -> if (fr) "SIMKL exige 48 h entre deux visionnages du même épisode ou film."
+                else "SIMKL requires 48 hours between watches of the same episode or movie."
+            else -> if (fr) "SIMKL n’a pas confirmé le revisionnage" else result.message.ifBlank { "SIMKL did not confirm the rewatch" }
+        }
+        emitToast(message)
     }
 
     fun isItemInActiveRewatch(item: MediaItem, season: Int = 0, episode: Int = 0): Boolean =
@@ -4483,21 +4626,52 @@ class CouchPlayController(
         episode: Int,
         episodeTitle: String,
         isRewatch: Boolean = false,
+        movieRewatchAt: Long? = null,
     ) {
         if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return
         val simkl = activeProfileState.value.simkl
         if (!simkl.connected) return
-        val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle, isRewatch = isRewatch) ?: return
-        simklManager.markWatched(candidate)
+        val pid = activeProfileState.value.profile.id
+        if (movieRewatchAt != null) {
+            val result = simklManager.logRewatch(item, movieRewatchAt)
+            if (pid == activeProfileState.value.profile.id) {
+                store.getProgressForItem(item, season, episode)?.let { store.removeProgress(it.canonicalId, season, episode) }
+                showRewatchResult(result)
+            }
+            return
+        }
+        if (isRewatch && item.type == MediaType.SERIES && season > 0 && episode > 0) {
+            val result = simklManager.logRewatch(item, currentTimeMillis(), EpisodeKey(season, episode))
+            if (pid == activeProfileState.value.profile.id) {
+                if (result.status in setOf(SimklMarkStatus.OK, SimklMarkStatus.QUEUED_OFFLINE)) {
+                    val previous = store.getProgressForItem(item, season, episode)
+                    if (previous != null) store.removeProgress(previous.canonicalId, season, episode)
+                }
+                showRewatchResult(result)
+            }
+            return
+        }
+        val candidate = simklManager.resolveForPrompt(item, season, episode, episodeTitle, isRewatch = isRewatch)
+        if (pid != activeProfileState.value.profile.id) return
+        val recorded = if (candidate != null) {
+            simklManager.markWatched(candidate).status in setOf(SimklMarkStatus.OK, SimklMarkStatus.QUEUED_OFFLINE)
+        } else {
+            val index = combinedWatchedIndex()
+            if (item.type == MediaType.SERIES) index.isEpisodeWatched(item, season, episode) else index.isWatched(item)
+        }
+        if (recorded && pid == activeProfileState.value.profile.id) {
+            val previous = store.getProgressForItem(item, season, episode)
+            if (previous != null) store.removeProgress(previous.canonicalId, season, episode)
+        }
     }
 
     fun combinedWatchedIndex(): WatchedIndex {
         // When Simkl is connected, Simkl is the single source of truth for watched status.
         // Never union-merge stale local/Andromeda watched flags so manual unchecks in Simkl are honored.
-        if (activeProfileState.value.simkl.connected) {
-            return simklCompletedIndex.value
-        }
-        val progress = activeProfileState.value.progress.filterNot { LocalProfileStore.isLiveSportsProgress(it) }
+        val state = activeProfileState.value
+        val progress = if (state.simkl.connected) {
+            simklManager.pendingHistory.forProfile(state.profile.id, state.simkl.username).filter { !it.remove && it.candidate.explicitRewatchAtMs == null }.map { it.progress() }
+        } else state.progress.filterNot { LocalProfileStore.isLiveSportsProgress(it) }
         val localCompletedMovies = progress
             .filter { (it.completed || it.previouslyWatched) && it.mediaType == MediaType.MOVIE }
             .map { wp ->
@@ -4538,7 +4712,13 @@ class CouchPlayController(
                     lastEpisode = maxEp?.episode ?: 0,
                 )
             }
-        return WatchedIndex.fromRecords(localCompletedMovies + localCompletedWholeShows, localShowHistories)
+        val local = WatchedIndex.fromRecords(localCompletedMovies + localCompletedWholeShows, localShowHistories)
+        return if (state.simkl.connected) {
+            simklManager.pendingHistory.forProfile(state.profile.id, state.simkl.username)
+                .filter { it.remove }.fold(simklCompletedIndex.value + local) { index, row ->
+                    index.withoutEpisode(row.item(), row.candidate.season, row.candidate.episode)
+                }
+        } else local
     }
 
     fun getContinueWatching(): List<WatchProgress> = store.getContinueWatching()
@@ -4549,6 +4729,7 @@ class CouchPlayController(
         seeds: List<WatchProgress>,
         resumeRows: List<WatchProgress>,
         profile: ProfileDataState,
+        cacheOnly: Boolean = false,
     ): List<WatchProgress> = coroutineScope {
         val metadataRequests = Semaphore(3)
         seeds.map { seed ->
@@ -4569,7 +4750,7 @@ class CouchPlayController(
                 val detail = metadataRequests.withPermit {
                     detailCache[key]?.takeIf {
                         it.value.seasons.isNotEmpty() && currentTimeMillis() - it.cachedAtMs < DETAIL_CACHE_TTL_MS
-                    }?.value ?: try {
+                    }?.value ?: if (cacheOnly) return@withPermit null else try {
                         sourceManager.loadDetail(profile.sources, show, language).also { loaded ->
                             ensureActive()
                             if (loaded.seasons.isNotEmpty()) {
@@ -4581,7 +4762,7 @@ class CouchPlayController(
                     } catch (_: Exception) {
                         return@async null
                     }
-                }
+                } ?: return@async null
                 val lastWatched = profile.progress.asSequence()
                     .filter { (it.completed || it.previouslyWatched) && it.season > 0 && it.episode > 0 }
                     .filter { ShowProgressResolver.matchesProgress(it, show) }
@@ -4717,7 +4898,7 @@ class CouchPlayController(
             } else {
                 stopAdminFeedbackPolling()
             }
-            simklManager.onActiveProfileChanged()
+            resetProfileSync()
             refreshHome()
         }
     }
@@ -4756,7 +4937,7 @@ class CouchPlayController(
             } else {
                 stopAdminFeedbackPolling()
             }
-            simklManager.onActiveProfileChanged()
+            resetProfileSync()
             refreshHome()
         }
     }
@@ -4836,7 +5017,7 @@ class CouchPlayController(
                 }
             }
             val remaining = store.signOutAndRemoveProfile(active.id)
-            simklManager.onActiveProfileChanged()
+            resetProfileSync()
             _onboardingUi.value = OnboardingUiState(
                 active = true,
                 mode = OnboardingMode.NEW_VIEWER,
@@ -4850,7 +5031,7 @@ class CouchPlayController(
     fun createProfile(name: String, colorHex: String) {
         scope.launch {
             store.createProfile(name, colorHex)
-            simklManager.onActiveProfileChanged()
+            resetProfileSync()
             refreshHome()
         }
     }
@@ -4860,7 +5041,7 @@ class CouchPlayController(
             val wasActive = activeProfileState.value.profile.id == profileId
             store.deleteProfile(profileId)
             if (wasActive) {
-                simklManager.onActiveProfileChanged()
+                resetProfileSync()
                 refreshHome()
             }
         }
@@ -5029,7 +5210,7 @@ class CouchPlayController(
             }
 
             // Reset & restore this viewer's personal Simkl credentials (for Returning Viewers!)
-            simklManager.onActiveProfileChanged()
+            resetProfileSync()
             if (res.simklSecrets.hasAny) {
                 simklManager.importSecretsForProfile(profile.id, res.simklSecrets)
             }
@@ -5141,7 +5322,7 @@ class CouchPlayController(
             val forceCloudRestore = createdNewAdmin || fromOnboarding || isUntouchedSeed
             val restoredAdminProfile = pullActiveCloudStateSilent(forceOverwrite = forceCloudRestore)
             if (restoredAdminProfile) {
-                simklManager.onActiveProfileChanged()
+                resetProfileSync()
             } else {
                 scheduleCloudBackup()
             }
@@ -5775,6 +5956,7 @@ class CouchPlayController(
         if (baseUrl.isBlank() || sessionToken.isBlank()) return false
 
         val res = cloudClient.pullProfileState(baseUrl, sessionToken)
+        if (activeProfileState.value.profile.id != pid) return false
         if (res.sessionRevoked) {
             if (isAdminSync) {
                 secretStore.removeSecret(KEY_ADMIN_TOKEN)
@@ -6950,6 +7132,11 @@ class CouchPlayController(
                 return@launch
             }
 
+            val routes = playbackRoutes(requireNotNull(resolvedStream), candidateStreams)
+            if (routes == null) {
+                onResult(dev.couchplay.shared.data.cloud.WatchPartyCreateResult(success = false, error = protectionError()))
+                return@launch
+            }
             val startInLobby = !alreadyInPlayer
             val guestStreamUrls = pickBrowserFriendlyGuestStreams(
                 streams = candidateStreams,
@@ -7039,8 +7226,8 @@ class CouchPlayController(
                 _destination.value = AppDestination.WatchPartyLobby(
                     item = item,
                     detail = detail,
-                    stream = resolvedStream!!,
-                    allStreams = candidateStreams.ifEmpty { listOf(resolvedStream) },
+                    stream = routes.selected,
+                    allStreams = routes.servers,
                     season = season,
                     episode = episode,
                     episodeTitle = episodeTitle,
@@ -7196,8 +7383,7 @@ class CouchPlayController(
                 onResult(res)
                 return@launch
             }
-            activateJoinedWatchParty(base, res.session)
-            onResult(res)
+            finishWatchPartyJoin(base, res, onResult)
         }
     }
 
@@ -7220,9 +7406,28 @@ class CouchPlayController(
                 onResult(res)
                 return@launch
             }
-            activateJoinedWatchParty(base, res.session)
-            onResult(res)
+            finishWatchPartyJoin(base, res, onResult)
         }
+    }
+
+    private suspend fun finishWatchPartyJoin(
+        base: String,
+        result: dev.couchplay.shared.data.cloud.WatchPartyJoinResult,
+        onResult: (dev.couchplay.shared.data.cloud.WatchPartyJoinResult) -> Unit,
+    ) {
+        val joined = requireNotNull(result.session)
+        val guestProxy = "${base.trimEnd('/')}/v1/watch-party/${joined.roomCode}/stream?token="
+        val session = if (joined.isGuest && joined.streamUrl.startsWith(guestProxy)) joined else {
+            val source = StreamSource("party", "watch_party", "Watch Party", joined.streamTitle, url = joined.streamUrl)
+            val routes = playbackRoutes(source, emptyList())
+            if (routes == null) {
+                onResult(result.copy(success = false, session = null, error = protectionError()))
+                return
+            }
+            joined.copy(streamUrl = routes.selected.url)
+        }
+        activateJoinedWatchParty(base, session)
+        onResult(result.copy(session = session))
     }
 
     private fun activateJoinedWatchParty(
@@ -7926,7 +8131,8 @@ class CouchPlayController(
         if (item.isLiveEvent || LocalProfileStore.isLiveSportsCanonicalId(item.canonicalKey())) return null
         // Never fire secondary <90% Simkl prompts during an active rewatch;
         // rewatches are logged to Simkl strictly at >= 90% completion in saveWatchProgress.
-        if (isItemInActiveRewatch(item, season, episode)) return null
+        if (isItemInActiveRewatch(item, season, episode) ||
+            (item.type == MediaType.MOVIE && rewatchMovieSession == playbackSessionSeq)) return null
         return simklManager.resolveForPrompt(item, season, episode, episodeTitle)
     }
 
@@ -7938,6 +8144,46 @@ class CouchPlayController(
      * updates local WatchProgress immediately (lighting up the ✓ WATCHED badge across all shelves),
      * backs up to Andromeda Cloud, and syncs to Simkl if connected.
      */
+    internal val watchStatusDetails = MutableStateFlow<List<MediaDetail>>(emptyList())
+
+    internal fun rememberWatchStatusDetail(detail: MediaDetail) {
+        if (detail.item.type != MediaType.SERIES || detail.seasons.isEmpty()) return
+        watchStatusDetails.value = (listOf(detail) +
+            watchStatusDetails.value.filterNot { it.item.sameSeries(detail.item) }).take(32)
+    }
+
+    fun rememberCaughtUp(profileId: String, items: List<MediaItem>, today: String) {
+        scope.launch {
+            val state = activeProfileState.value
+            if (state.profile.id != profileId) return@launch
+            val updated = state.preferences.caughtUpDates + items.associate { it.watchStatusKey to today }
+            if (updated != state.preferences.caughtUpDates) {
+                store.updateUserPreferences(state.preferences.copy(caughtUpDates = updated))
+            }
+        }
+    }
+
+    fun setItemWatchStatus(item: MediaItem, status: WatchStatus?) {
+        if (item.isLiveEvent || status != null && status !in WatchStatus.options(item.type)) return
+        scope.launch {
+            val state = activeProfileState.value
+            if (state.simkl.connected) {
+                if (!simklManager.setStatus(item, status)) {
+                    _statusBanner.value = if (isUiFrench()) "Synchronisation Simkl indisponible" else "SIMKL sync unavailable"
+                }
+            } else {
+                val key = item.watchStatusKey
+                val statuses = state.preferences.localWatchStatuses - key + listOfNotNull(status?.let { key to it }).toMap()
+                store.updateUserPreferences(state.preferences.copy(localWatchStatuses = statuses))
+                if (status == null) store.getAllProgressForItem(item).forEach {
+                    if (it.completed) store.removeProgress(it.canonicalId, it.season, it.episode)
+                    else if (it.previouslyWatched) store.upsertProgress(it.copy(previouslyWatched = false))
+                }
+                scheduleCloudBackup()
+            }
+        }
+    }
+
     fun toggleItemWatched(
         item: MediaItem,
         markWatched: Boolean,
@@ -7962,7 +8208,8 @@ class CouchPlayController(
                     )
                     var failureDetail = ""
                     if (candidate != null) {
-                        val res = simklManager.markWatched(candidate)
+                        val res = simklManager.markWatched(if (season > 0 && episode > 0) candidate.copy(rewatchId = 0, isLikelyRewatch = false)
+                            else candidate)
                         if (res.status == SimklMarkStatus.OK) {
                             _statusBanner.value = if (fr) {
                                 "« ${item.title} » marqué comme vu (synchronisé Simkl)"
@@ -7995,16 +8242,28 @@ class CouchPlayController(
                         }
                     }
                 } else {
-                    val synced = simklManager.unmarkWatched(item)
+                    val synced = if (item.type == MediaType.SERIES && season > 0 && episode > 0)
+                        simklManager.unmarkEpisode(item, season, episode, watchStatusDetails.value
+                            .firstOrNull { it.item.sameSeries(item) }
+                            ?.let { ShowProgressResolver.resolve(it, emptyList(), combinedWatchedIndex(), simklConnected = true).watchedEpisodeKeys }
+                            .orEmpty()) else simklManager.unmarkWatched(item)
                     _statusBanner.value = if (synced) {
                         if (fr) "« ${item.title} » marqué comme non vu (synchronisé Simkl)" else "Marked \"${item.title}\" as unwatched (synced to Simkl)"
                     } else {
-                        if (fr) "« ${item.title} » marqué comme non vu" else "Marked \"${item.title}\" as unwatched"
+                        if (fr) "Synchronisation Simkl indisponible" else "SIMKL sync unavailable"
                     }
                 }
                 return@launch
             }
 
+            if (season > 0 && episode > 0) {
+                val prefs = activeProfileState.value.preferences
+                val status = prefs.localWatchStatuses[item.watchStatusKey]
+                if (markWatched && status in setOf(WatchStatus.WATCHLIST, WatchStatus.DROPPED) ||
+                    !markWatched && status in setOf(WatchStatus.WATCHING, WatchStatus.COMPLETED)) {
+                    store.updateUserPreferences(prefs.copy(localWatchStatuses = prefs.localWatchStatuses - item.watchStatusKey))
+                }
+            }
             // Disconnected fallback: persist watched/unwatched status directly in Andromeda local + cloud storage.
             if (markWatched) {
                 store.upsertProgress(
@@ -8033,7 +8292,12 @@ class CouchPlayController(
                     "Marked \"${item.title}\" as watched"
                 }
             } else {
-                store.removeProgress(item.canonicalKey())
+                if (item.type == MediaType.SERIES && season > 0 && episode > 0) {
+                    store.getProgressForItem(item, season, episode)?.let {
+                        if (it.completed) store.removeProgress(it.canonicalId, season, episode)
+                        else if (it.previouslyWatched) store.upsertProgress(it.copy(previouslyWatched = false))
+                    }
+                } else store.removeProgress(item.canonicalKey())
                 scheduleCloudBackup()
                 _statusBanner.value = if (fr) {
                     "« ${item.title} » marqué comme non vu"
@@ -8364,8 +8628,9 @@ class CouchPlayController(
 
                 is ManifestFetchResult.Success -> {
                     val manifest = res.manifest
-                    val updatedPersist = persisted.copy(lastAutoCheckMs = now)
+                    val updatedPersist = store.getUpdateCheckPersistence().copy(lastAutoCheckMs = now)
                     store.saveUpdateCheckPersistence(updatedPersist)
+                    if (previewUpdateActive) return@launch
 
                     when (
                         val eval = AppUpdateClient.evaluateUpdate(
@@ -8528,143 +8793,36 @@ class CouchPlayController(
         }
     }
 
-    /**
-     * Opens the redesigned What's New visual feature carousel in preview mode so users can
-     * browse both the previous LIVE update and Prompts F-I highlights and toggle opt-ins anytime.
-     */
+    private var automaticWhatsNewCode: Int? = null
+    private var updateBeforeWhatsNew: AppUpdateUiState? = null
+
     fun openWhatsNewCarousel() {
+        scope.launch { showInstalledWhatsNew(store.getUpdateCheckPersistence().lastSeenVersionCode, preview = true) }
+    }
+
+    private suspend fun showInstalledWhatsNew(lastSeenCode: Int, preview: Boolean) {
+        if (platformUpdater === NoOpPlatformAppUpdater || previewUpdateActive || _updateUi.value.isBusy) return
+        val installedCode = platformUpdater.installedVersionCode
+        val bundled = readBundledReleaseManifest() ?: return
+        val manifest = installedReleaseCarousel(
+            bundled = bundled,
+            installedName = platformUpdater.installedVersionName,
+            installedCode = installedCode,
+            lastSeenCode = lastSeenCode,
+            isFrench = isUiFrench(),
+            preview = preview,
+        ) ?: return
         val current = _updateUi.value
-        val existingManifest = current.availableManifest?.takeIf {
-            it.slides.isNotEmpty() && it.versionCode > platformUpdater.installedVersionCode
-        }
-        val manifest = existingManifest ?: dev.couchplay.shared.data.update.ReleaseManifest(
-            version = platformUpdater.installedVersionName,
-            versionCode = platformUpdater.installedVersionCode,
-            slides = listOf(
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "new_avatars",
-                    icon = "avatars",
-                    accentHex = "#F59E0B",
-                    badgeEn = "New Avatars",
-                    badgeFr = "Nouveaux avatars",
-                    titleEn = "Redesigned Profile Avatars",
-                    titleFr = "Nouveaux avatars de profil",
-                    captionEn = "Choose one of eight colorful ink portraits to update your profile instantly.",
-                    captionFr = "Choisissez parmi huit portraits à l’encre en couleur pour mettre à jour votre profil instantanément.",
-                ),
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "ui_polish_simkl",
-                    icon = "polish",
-                    accentHex = "#F59E0B",
-                    badgeEn = "Polish & Sync",
-                    badgeFr = "Finition & Synchro",
-                    titleEn = "Cleaner UI, Visual Polish & Smarter Simkl Sync",
-                    titleFr = "Interface épurée, finition OLED et Simkl plus rapide",
-                    captionEn = "Unified Tabler icons, a sleeker profile menu, pure-OLED surfaces across all screens, and faster two-phase Simkl syncing without rate limits.",
-                    captionFr = "Icônes Tabler unifiées, menu de profil épuré, surfaces OLED pures et synchronisation Simkl en deux phases sans limites de requêtes.",
-                ),
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "device_optimization",
-                    icon = "speed",
-                    accentHex = "#22C55E",
-                    badgeEn = "Performance · All Devices",
-                    badgeFr = "Performance · Tous les appareils",
-                    titleEn = "Global Device Optimization",
-                    titleFr = "Optimisation sur tous les appareils",
-                    captionEn = "Faster lazy tab loading, lower RAM & GPU usage on macOS, Windows, and Android TV, plus smoother D-pad navigation.",
-                    captionFr = "Chargement paresseux des onglets, RAM et GPU réduits sur macOS, Windows et Android TV, et navigation TV plus fluide.",
-                ),
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "redesigned_tags",
-                    icon = "tag",
-                    accentHex = "#EC4899",
-                    badgeEn = "Visual Polish",
-                    badgeFr = "Finition visuelle",
-                    titleEn = "New Matte Tags & Badges",
-                    titleFr = "Nouveaux badges mats",
-                    captionEn = "Deep OLED-native tag colors with custom icons across cards, LIVE streams, server picker, and unreleased episodes.",
-                    captionFr = "Badges OLED aux couleurs profondes avec icônes dédiées sur les cartes, flux LIVE, serveurs et épisodes à venir.",
-                ),
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "live_hub",
-                    icon = "live",
-                    accentHex = "#FF2E55",
-                    badgeEn = "Previous Update · LIVE",
-                    badgeFr = "Mise à jour · LIVE",
-                    titleEn = "LIVE Streaming Hub",
-                    titleFr = "Espace LIVE",
-                    captionEn = "Watch Twitch, Kick, and YouTube live with smooth unified chat, phone QR sign-in, and multi-stream switching.",
-                    captionFr = "Regardez Twitch, Kick et YouTube en direct avec chat unifié fluide, connexion QR et multi-flux.",
-                    optInFeatureKey = "show_live_tab",
-                    optInPromptEn = "Show the new LIVE tab in your navigation?",
-                    optInPromptFr = "Afficher le nouvel onglet LIVE dans votre navigation ?",
-                    optInDefaultEnabled = true,
-                ),
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "universal_player",
-                    icon = "movie",
-                    accentHex = "#8B5CF6",
-                    badgeEn = "Universal Player",
-                    badgeFr = "Lecteur universel",
-                    titleEn = "Unified Cinema Player",
-                    titleFr = "Lecteur cinéma unifié",
-                    captionEn = "Consistent sleek controls across macOS, Windows, and Android TV with scrub preview, forced subtitles, and TV trailers.",
-                    captionFr = "Contrôles unifiés sur macOS, Windows et Android TV avec aperçu de recherche, sous-titres forcés et bandes-annonces.",
-                ),
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "simkl_lists",
-                    icon = "sparkles",
-                    accentHex = "#38BDF8",
-                    badgeEn = "Library & Simkl",
-                    badgeFr = "Bibliothèque & Simkl",
-                    titleEn = "Simkl Lists & Library Settings",
-                    titleFr = "Listes Simkl et Bibliothèque",
-                    captionEn = "Browse owned and shared Simkl lists, fixed newest-first Watched sorting, safe Rewatch, and Watchlist toasts.",
-                    captionFr = "Parcourez vos listes Simkl, tri récent des vus corrigé, mode Revoir sécurisé et alertes de liste à voir.",
-                ),
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "accent_wheel",
-                    icon = "palette",
-                    accentHex = "#F59E0B",
-                    badgeEn = "Personalization",
-                    badgeFr = "Personnalisation",
-                    titleEn = "Custom Accent Color Wheel",
-                    titleFr = "Roue de couleur personnalisée",
-                    captionEn = "Pick any color from the interactive HSV wheel with automatic contrast-safe labels across every screen.",
-                    captionFr = "Choisissez n'importe quelle couleur depuis la roue HSV avec texte contrasté automatique partout.",
-                ),
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "privacy_relay",
-                    icon = "shield",
-                    accentHex = "#10B981",
-                    badgeEn = "Privacy",
-                    badgeFr = "Confidentialité",
-                    titleEn = "Built-In IP Privacy",
-                    titleFr = "Protection IP intégrée",
-                    captionEn = "Hide your IP during addon lookups and playback via Andromeda's Cloudflare relay with seamless fallback.",
-                    captionFr = "Masquez votre IP lors de la recherche et de la lecture via le relais Cloudflare avec bascule automatique.",
-                    optInFeatureKey = "hide_ip",
-                    optInPromptEn = "Enable Hide my IP protection?",
-                    optInPromptFr = "Activer la protection Masquer mon IP ?",
-                    optInDefaultEnabled = true,
-                ),
-                dev.couchplay.shared.data.update.ReleaseFeatureSlide(
-                    id = "movie_previews",
-                    icon = "home",
-                    accentHex = "#06B6D4",
-                    badgeEn = "Discovery",
-                    badgeFr = "Découverte",
-                    titleEn = "Dynamic Backdrops & Fresh Picks",
-                    titleFr = "Décors dynamiques et sélections",
-                    captionEn = "Auto-rotating HD movie stills on Details, Simkl cast portrait fallback, and fresher Home recommendations.",
-                    captionFr = "Décors HD rotatifs sur les films, portraits Simkl manquants et recommandations renouvelées.",
-                ),
-            ),
-        )
+        if (previewUpdateActive || current.isBusy || (!preview &&
+                (current.modalVisible || _destination.value !is AppDestination.Browse))) return
+        updateBeforeWhatsNew = current
+        automaticWhatsNewCode = installedCode.takeUnless { preview }
+        previewUpdateActive = true
         _updateUi.value = current.copy(
             modalVisible = true,
             isPreviewOnly = true,
             availableManifest = manifest,
+            targetArtifact = null,
             phase = UpdateInstallPhase.AVAILABLE,
             errorMessage = null,
         )
@@ -8738,18 +8896,21 @@ class CouchPlayController(
             cancelUpdateDownload()
             return
         }
-        val wasPreview = _updateUi.value.isPreviewOnly
-        _updateUi.value = _updateUi.value.copy(
+        val seenCode = automaticWhatsNewCode
+        val previousUi = updateBeforeWhatsNew
+        automaticWhatsNewCode = null
+        updateBeforeWhatsNew = null
+        _updateUi.value = (previousUi ?: _updateUi.value).copy(
             modalVisible = false,
             isPreviewOnly = false,
+            checking = false,
             errorMessage = null,
         )
-        if (wasPreview) {
+        if (seenCode != null) {
             scope.launch {
-                val installedCode = platformUpdater.installedVersionCode
                 val existing = store.getUpdateCheckPersistence()
-                if (installedCode > 0 && existing.lastSeenVersionCode < installedCode) {
-                    store.saveUpdateCheckPersistence(existing.copy(lastSeenVersionCode = installedCode))
+                if (existing.lastSeenVersionCode < seenCode) {
+                    store.saveUpdateCheckPersistence(existing.copy(lastSeenVersionCode = seenCode))
                 }
             }
         }
@@ -8776,7 +8937,6 @@ class CouchPlayController(
             store.saveUpdateCheckPersistence(
                 existing.copy(
                     promptedOptInKeys = existing.promptedOptInKeys + key,
-                    lastSeenVersionCode = maxOf(existing.lastSeenVersionCode, platformUpdater.installedVersionCode),
                 ),
             )
             scheduleCloudBackup()

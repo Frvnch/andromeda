@@ -16,6 +16,10 @@ data class ShowProgressResolution(
     val isTargetUnreleased: Boolean = false,
     val targetAirDateIso: String? = null,
 ) {
+    fun showWatchingBadge(inWatchingList: Boolean, hasUpcoming: Boolean): Boolean =
+        !isRewatching && (inWatchingList || (watchedEpisodeKeys.isNotEmpty() &&
+            (isTargetUnreleased || hasUpcoming || !isFullyWatched)))
+
     fun primaryButtonLabel(mediaType: MediaType, isFrench: Boolean): String = when (mediaType) {
         MediaType.MOVIE -> when {
             isResume && isFrench -> "Reprendre"
@@ -279,9 +283,12 @@ object ShowProgressResolver {
         // Expand allAiredCompleted onto loaded regular aired episodes
         val watchedKeys = LinkedHashSet<EpisodeKey>(rawWatched)
         if (simklHistory?.allAiredCompleted == true) {
+            // Completion describes the last sync, not episodes that have since premiered.
+            val lastSeen = EpisodeKey(simklHistory.lastSeason, simklHistory.lastEpisode)
             for (season in regularSeasons) {
                 for (ep in season.episodes) {
                     val key = EpisodeKey(ep.season, ep.episode)
+                    if (lastSeen.season > 0 && lastSeen.episode > 0 && key > lastSeen) continue
                     if (!isEpisodeUnreleased(ep, detail, isWatched = key in watchedKeys, todayIso = todayIso)) {
                         watchedKeys.add(key)
                     }

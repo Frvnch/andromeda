@@ -35,7 +35,59 @@
   ],
   "slides": [
     {
+      "id": "watch_tracking",
+      "introducedVersionCode": 28,
+      "icon": "watch_tracking",
+      "badgeEn": "Watch Tracking",
+      "badgeFr": "Suivi de visionnement",
+      "titleEn": "A Better Way to Track Shows",
+      "titleFr": "Un meilleur suivi des séries",
+      "captionEn": "Use Mark As and episode checkmarks. See when you’re caught up and what’s next in Continue Watching and Upcoming.",
+      "captionFr": "Modifiez le statut ou cochez un épisode. Voyez où vous en êtes et ce qui s’en vient dans vos sections de suivi."
+    },
+    {
+      "id": "rewatch_history",
+      "introducedVersionCode": 28,
+      "icon": "rewatch_history",
+      "badgeEn": "Rewatches",
+      "badgeFr": "Revisionnage",
+      "titleEn": "Every Rewatch Counts",
+      "titleFr": "Chaque revisionnage compte",
+      "captionEn": "See total plays, count movie rewatches automatically, or log a dated rewatch for a movie, episode or series.",
+      "captionFr": "Consultez vos totaux. Le revisionnage des films est compté automatiquement, et vous pouvez aussi choisir une date."
+    },
+    {
+      "id": "simkl_sync_reliable",
+      "introducedVersionCode": 28,
+      "icon": "simkl_sync_reliable",
+      "badgeEn": "SIMKL",
+      "badgeFr": "SIMKL",
+      "titleEn": "SIMKL Sync on Launch",
+      "titleFr": "SIMKL se synchronise au lancement",
+      "captionEn": "Sync when you open the app with fewer requests. Watch tracking keeps working if you hit the SIMKL limit.",
+      "captionFr": "La synchro démarre à l’ouverture avec moins de requêtes. Le suivi continue même si vous atteignez la limite SIMKL."
+    },
+    {
+      "id": "relay_privacy",
+      "introducedVersionCode": 28,
+      "icon": "relay_privacy",
+      "badgeEn": "Privacy",
+      "badgeFr": "Confidentialité",
+      "titleEn": "TorBox Relay Protection",
+      "titleFr": "Protection TorBox par relais",
+      "captionEn": "With Hide my IP on, TorBox and its video require the relay. One small alert flags a direct Torrentio or Comet lookup.",
+      "captionFr": "Avec Masquer mon IP, TorBox et ses vidéos exigent le relais. Une alerte signale une recherche directe Torrentio ou Comet.",
+      "supersedesSlideIds": [
+        "privacy_relay"
+      ],
+      "optInFeatureKey": "hide_ip",
+      "optInPromptEn": "Enable Hide my IP protection?",
+      "optInPromptFr": "Activer la protection Masquer mon IP ?",
+      "optInDefaultEnabled": true
+    },
+    {
       "id": "new_avatars",
+      "introducedVersionCode": 27,
       "icon": "avatars",
       "accentHex": "#F59E0B",
       "badgeEn": "New Avatars",
@@ -47,17 +99,19 @@
     },
     {
       "id": "ui_polish_simkl",
+      "introducedVersionCode": 27,
       "icon": "polish",
       "accentHex": "#F59E0B",
-      "badgeEn": "Polish & Sync",
-      "badgeFr": "Finition & Synchro",
-      "titleEn": "Cleaner UI, Visual Polish & Smarter Simkl Sync",
-      "titleFr": "Interface épurée, finition OLED et Simkl plus rapide",
-      "captionEn": "Unified Tabler icons, a sleeker profile menu, pure-OLED surfaces across all screens, and faster two-phase Simkl syncing without rate limits.",
-      "captionFr": "Icônes Tabler unifiées, menu de profil épuré, surfaces OLED pures et synchronisation Simkl en deux phases sans limites de requêtes."
+      "badgeEn": "Visual Polish",
+      "badgeFr": "Finition visuelle",
+      "titleEn": "A Cleaner Interface",
+      "titleFr": "Une interface plus épurée",
+      "captionEn": "Unified Tabler icons, a sleeker profile menu and pure-OLED surfaces across the app.",
+      "captionFr": "Icônes Tabler unifiées, menu de profil épuré et surfaces OLED dans toute l’application."
     },
     {
       "id": "device_optimization",
+      "introducedVersionCode": 26,
       "icon": "speed",
       "accentHex": "#22C55E",
       "badgeEn": "Performance · All Devices",
@@ -69,6 +123,7 @@
     },
     {
       "id": "redesigned_tags",
+      "introducedVersionCode": 26,
       "icon": "tag",
       "accentHex": "#EC4899",
       "badgeEn": "Visual Polish",
@@ -80,6 +135,7 @@
     },
     {
       "id": "live_hub",
+      "introducedVersionCode": 23,
       "icon": "live",
       "accentHex": "#FF2E55",
       "badgeEn": "Previous Update · LIVE",
@@ -95,6 +151,7 @@
     },
     {
       "id": "universal_player",
+      "introducedVersionCode": 25,
       "icon": "movie",
       "accentHex": "#8B5CF6",
       "badgeEn": "Universal Player",
@@ -106,17 +163,19 @@
     },
     {
       "id": "simkl_lists",
+      "introducedVersionCode": 25,
       "icon": "sparkles",
       "accentHex": "#38BDF8",
       "badgeEn": "Library & Simkl",
       "badgeFr": "Bibliothèque & Simkl",
       "titleEn": "Simkl Lists & Library Settings",
       "titleFr": "Listes Simkl et Bibliothèque",
-      "captionEn": "Browse owned and shared Simkl lists, fixed newest-first Watched sorting, safe Rewatch, and Watchlist toasts.",
-      "captionFr": "Parcourez vos listes Simkl, tri récent des vus corrigé, mode Revoir sécurisé et alertes de liste à voir."
+      "captionEn": "Browse your own and shared SIMKL lists, with recent watches first and feedback when you add a title.",
+      "captionFr": "Parcourez vos listes SIMKL et les listes partagées, avec les visionnements récents en premier."
     },
     {
       "id": "accent_wheel",
+      "introducedVersionCode": 25,
       "icon": "palette",
       "accentHex": "#F59E0B",
       "badgeEn": "Personalization",
@@ -128,6 +187,7 @@
     },
     {
       "id": "privacy_relay",
+      "introducedVersionCode": 25,
       "icon": "shield",
       "accentHex": "#10B981",
       "badgeEn": "Privacy",
@@ -143,6 +203,7 @@
     },
     {
       "id": "movie_previews",
+      "introducedVersionCode": 25,
       "icon": "home",
       "accentHex": "#06B6D4",
       "badgeEn": "Discovery",

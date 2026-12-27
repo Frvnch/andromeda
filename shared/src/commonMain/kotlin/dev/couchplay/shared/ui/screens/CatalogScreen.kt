@@ -276,7 +276,7 @@ fun CatalogScreen(
                                             listState.firstVisibleItemScrollOffset,
                                         )
                                         viewStateStore.recordClickedCard(pageKey, moreKey)
-                                        val isFixed = row.id == "tv_airing_next" || row.sourceId == "simkl" || row.id.startsWith("byw_")
+                                        val isFixed = row.sourceId == "simkl" || row.id.startsWith("byw_")
                                         val gridSource = when {
                                             isFixed -> CategoryGridSource.FIXED_LIST
                                             category == ContentCategory.ANIME -> CategoryGridSource.ANILIST_ROW

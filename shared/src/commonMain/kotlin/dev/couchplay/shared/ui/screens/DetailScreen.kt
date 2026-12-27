@@ -38,11 +38,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -54,6 +51,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import dev.couchplay.shared.model.WatchStatus
+import dev.couchplay.shared.model.watchStatusKey
+import dev.couchplay.shared.model.resolveSeriesWatchStatus
+import dev.couchplay.shared.ui.components.LocalWatchStatus
+import dev.couchplay.shared.ui.components.label
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -88,6 +90,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,8 +108,6 @@ import dev.couchplay.shared.model.MediaDetail
 import androidx.compose.material.icons.rounded.Groups
 import dev.couchplay.shared.data.cloud.WatchPartyCreateResult
 import dev.couchplay.shared.ui.components.AndromedaTag
-import dev.couchplay.shared.ui.components.AndromedaTagMark
-import dev.couchplay.shared.ui.components.AndromedaTagTone
 import dev.couchplay.shared.ui.components.WatchPartyCreateModal
 import dev.couchplay.shared.ui.components.inferStreamTagStyle
 import dev.couchplay.shared.model.MediaItem
@@ -141,17 +143,10 @@ import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import dev.seyfarth.tablericons.TablerIcons
-import dev.seyfarth.tablericons.filled.Bookmark as TablerBookmarkFilled
 import dev.seyfarth.tablericons.filled.CircleCheck as TablerCircleCheckFilled
-import dev.seyfarth.tablericons.filled.PlayerPlay as TablerPlayFilled
-import dev.seyfarth.tablericons.outlined.Bookmark as TablerBookmark
-import dev.seyfarth.tablericons.outlined.Calendar as TablerCalendar
-import dev.seyfarth.tablericons.outlined.Check as TablerCheck
 import dev.seyfarth.tablericons.outlined.LayoutGrid as TablerLayoutGrid
 import dev.seyfarth.tablericons.outlined.ListCheck as TablerListCheck
-import dev.seyfarth.tablericons.outlined.Lock as TablerLock
 import dev.seyfarth.tablericons.outlined.PlaylistAdd as TablerPlaylistAdd
-import dev.seyfarth.tablericons.outlined.RotateClockwise as TablerRotate
 import dev.seyfarth.tablericons.outlined.Server as TablerServer
 import dev.seyfarth.tablericons.outlined.Users as TablerUsers
 import kotlinx.coroutines.delay
@@ -172,6 +167,7 @@ fun DetailScreen(
     streamsLoading: Boolean,
     multiRatings: MultiSourceRatings? = null,
     torBoxUnavailable: Boolean = false,
+    upcoming: MediaItem? = null,
     preferredQuality: String = "1080p",
     preferredLanguage: String = "en",
     simklConnected: Boolean = false,
@@ -183,9 +179,15 @@ fun DetailScreen(
     onFetchStreams: (season: Int, episode: Int) -> Unit,
     onPickStream: (stream: StreamSource, season: Int, episode: Int, episodeTitle: String) -> Unit,
     onToggleWatched: (markWatched: Boolean, season: Int, episode: Int, episodeTitle: String) -> Unit = { _, _, _, _ -> },
-    onStartRewatch: () -> Unit = {},
-    isInWatchlist: Boolean = false,
-    onToggleWatchlist: () -> Unit = {},
+    onAddSeriesRewatch: (Long) -> Unit = {},
+    totalMovieWatches: Int? = null,
+    onAddMovieRewatch: (Long) -> Unit = {},
+    episodeRewatchCounts: Map<EpisodeKey, Int> = emptyMap(),
+    completedSeriesRewatches: Int? = null,
+    onAddEpisodeRewatch: (EpisodeKey, Long) -> Unit = { _, _ -> },
+    onSetWatchStatus: (WatchStatus?) -> Unit = {},
+    caughtUpOn: Map<String, String> = emptyMap(),
+    onCaughtUp: (MediaItem, String) -> Unit = { _, _ -> },
     isInAnyCustomList: Boolean = false,
     onOpenAddToList: () -> Unit = {},
     onOpenEpisodeRatings: () -> Unit = {},
@@ -216,7 +218,7 @@ fun DetailScreen(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val isOverlayBlocking = focusTrapRegistry.hasRootBlockingOverlay
     val item = detail.item
-    val todayIso = remember { localDateIsoToday() }
+    val todayIso = rememberLibraryDate()
 
     val progressResolution = remember(detail, allProgress, watchedIndex, simklConnected, todayIso) {
         ShowProgressResolver.resolve(
@@ -227,6 +229,23 @@ fun DetailScreen(
             simklConnected = simklConnected,
         )
     }
+    val statusView = LocalWatchStatus.current
+    val baseStatus = statusView?.base(item)
+    val status = if (item.type == MediaType.SERIES && detail.seasons.isNotEmpty()) {
+        resolveSeriesWatchStatus(baseStatus, detail, progressResolution.watchedEpisodeKeys,
+            todayIso, caughtUpOn[item.watchStatusKey])
+    } else statusView?.status(item)
+    LaunchedEffect(item.watchStatusKey, status, todayIso) {
+        if (status == WatchStatus.CAUGHT_UP) onCaughtUp(item, todayIso)
+    }
+    val airedRegularEpisodes = remember(detail, todayIso, progressResolution.watchedEpisodeKeys) {
+        detail.seasons.filter { it.number > 0 }.flatMap { it.episodes }
+            .filter { !ShowProgressResolver.isEpisodeUnreleased(it, detail, EpisodeKey(it.season, it.episode) in progressResolution.watchedEpisodeKeys, todayIso) }
+            .map { EpisodeKey(it.season, it.episode) }.toSet()
+    }
+    val completedFirstSeriesWatch = airedRegularEpisodes.isNotEmpty() &&
+        airedRegularEpisodes.all { it in progressResolution.watchedEpisodeKeys }
+    val seriesRewatchCount = completedSeriesRewatches ?: airedRegularEpisodes.minOfOrNull { episodeRewatchCounts[it] ?: 0 } ?: 0
     val isSeriesTargetUnreleased = item.type == MediaType.SERIES && progressResolution.isTargetUnreleased
 
     var userPickedSeason by remember(item.canonicalKey()) { mutableStateOf(false) }
@@ -490,6 +509,7 @@ fun DetailScreen(
                             val playEpTitle = if (item.type == MediaType.SERIES) progressResolution.targetEpisodeTitle else ""
                             val primaryLabel = progressResolution.primaryButtonLabel(item.type, strings.isFrench)
 
+                            val secondaryActionHeight = if (isTv) 40.dp else 38.dp
                             val iconCircleW = if (isTv) 48.dp else 44.dp
                             val iconCircleH = if (isTv) 48.dp else 42.dp
                             val watchlistGreen = CouchColors.WatchedEmerald
@@ -503,6 +523,7 @@ fun DetailScreen(
                                     onClick = { onPlayTrailer(primaryTrailer.youtubeId, "${item.title} — ${primaryTrailer.title}") },
                                     modifier = Modifier.focusRequester(primaryFocus),
                                 )
+                                WatchStatusSelector(item.type, status, secondaryActionHeight, onSetWatchStatus)
                                 AndromedaTooltip(label = strings.checkServersBtn) {
                                     FocusableSurface(
                                         onClick = {
@@ -530,7 +551,6 @@ fun DetailScreen(
                             } else {
                                 when {
                                     isSeriesTargetUnreleased -> {
-                                        val hasKnownDate = progressResolution.targetAirDateIso != null
                                         val upcomingLabel = ShowProgressResolver.formatUpcomingHeroButtonLabel(
                                             season = playS,
                                             episode = playE,
@@ -560,14 +580,8 @@ fun DetailScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                Icon(
-                                                    imageVector = if (hasKnownDate) TablerIcons.Outlined.TablerCalendar else TablerIcons.Outlined.TablerLock,
-                                                    contentDescription = null,
-                                                    tint = fg,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
                                                 Text(
-                                                    text = upcomingLabel,
+                                                    text = upcomingLabel.uppercase(),
                                                     style = MaterialTheme.typography.labelLarge,
                                                     color = fg,
                                                     fontWeight = FontWeight.SemiBold,
@@ -596,12 +610,11 @@ fun DetailScreen(
                                         TvActionButton(
                                             label = if (item.isUnreleased) strings.checkServersBtn else primaryLabel,
                                             primary = true,
-                                            leadingIcon = TablerIcons.Filled.TablerPlayFilled,
                                             onClick = {
                                                 playbackReturnFocus.requester = primaryFocus
                                                 onPlayPrimary(playS, playE, playEpTitle)
                                             },
-                                            modifier = Modifier.focusRequester(primaryFocus),
+                                            modifier = Modifier.widthIn(min = 94.dp).focusRequester(primaryFocus),
                                         )
                                     }
                                 }
@@ -611,8 +624,22 @@ fun DetailScreen(
                                         primary = false,
                                         leadingIcon = null,
                                         onClick = { onPlayTrailer(primaryTrailer.youtubeId, "${item.title} — ${primaryTrailer.title}") },
-                                        modifier = if (torBoxUnavailable && !item.isUnreleased && !isSeriesTargetUnreleased) Modifier.focusRequester(primaryFocus) else Modifier,
+                                        modifier = Modifier.height(secondaryActionHeight).then(
+                                            if (torBoxUnavailable && !item.isUnreleased && !isSeriesTargetUnreleased) {
+                                                Modifier.focusRequester(primaryFocus)
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
                                     )
+                                }
+                                WatchStatusSelector(item.type, status, secondaryActionHeight, onSetWatchStatus)
+                                if (!item.isUnreleased) {
+                                    if (item.type == MediaType.MOVIE && status == WatchStatus.COMPLETED) {
+                                        RewatchCounter(totalMovieWatches, todayIso, onAddMovieRewatch)
+                                    } else if (item.type == MediaType.SERIES && completedFirstSeriesWatch) {
+                                        RewatchCounter(seriesRewatchCount + 1, todayIso, onAddSeriesRewatch)
+                                    }
                                 }
                                 if (canHostWatchParty && !item.isUnreleased && !isSeriesTargetUnreleased && !torBoxUnavailable) {
                                     AndromedaTooltip(label = strings.wpWatchTogetherBtn) {
@@ -657,116 +684,6 @@ fun DetailScreen(
                                                 imageVector = TablerIcons.Outlined.TablerLayoutGrid,
                                                 contentDescription = strings.episodeRatingsActionBtn,
                                                 tint = if (focused) accent.onPrimary else Color.White,
-                                                modifier = Modifier.size(19.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                // Watched status + Rewatch icon buttons:
-                                if (!item.isUnreleased) {
-                                    val fullyWatched = progressResolution.isFullyWatched
-                                    if (fullyWatched && !progressResolution.isRewatching) {
-                                        AndromedaTooltip(label = strings.rewatchBtn) {
-                                            FocusableSurface(
-                                                onClick = {
-                                                    userPickedSeason = false
-                                                    onStartRewatch()
-                                                },
-                                                modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
-                                                shape = RoundedCornerShape(999.dp),
-                                                containerColor = Color(0xCC18181D),
-                                                focusedContainerColor = accent.primary,
-                                                scaleOnFocus = 1.06f,
-                                                contentAlignment = Alignment.Center,
-                                            ) { focused ->
-                                                Icon(
-                                                    imageVector = TablerIcons.Outlined.TablerRotate,
-                                                    contentDescription = strings.rewatchBtn,
-                                                    tint = if (focused) accent.onPrimary else Color.White,
-                                                    modifier = Modifier.size(19.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (isTv) {
-                                        if (fullyWatched) {
-                                            DetailWatchedStatusPill(isFrench = strings.isFrench)
-                                        }
-                                    } else if (item.type == MediaType.SERIES) {
-                                        if (fullyWatched) {
-                                            DetailWatchedStatusPill(isFrench = strings.isFrench)
-                                        }
-                                    } else {
-                                        AndromedaTooltip(label = if (fullyWatched) strings.badgeWatched else strings.detailMarkWatchedShort) {
-                                            FocusableSurface(
-                                                onClick = {
-                                                    onToggleWatched(!fullyWatched, 0, 0, "")
-                                                },
-                                                modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
-                                                shape = RoundedCornerShape(999.dp),
-                                                containerColor = if (fullyWatched) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
-                                                focusedContainerColor = if (fullyWatched) watchlistGreen else accent.primary,
-                                                scaleOnFocus = 1.06f,
-                                            ) { focused ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .then(
-                                                            if (fullyWatched && !focused) {
-                                                                Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
-                                                            } else {
-                                                                Modifier
-                                                            },
-                                                        ),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (fullyWatched) TablerIcons.Filled.TablerCircleCheckFilled else TablerIcons.Outlined.TablerCheck,
-                                                        contentDescription = if (fullyWatched) strings.badgeWatched else strings.detailMarkWatchedShort,
-                                                        tint = when {
-                                                            focused && fullyWatched -> watchlistGreenInk
-                                                            focused -> accent.onPrimary
-                                                            fullyWatched -> watchlistGreen
-                                                            else -> Color.White
-                                                        },
-                                                        modifier = Modifier.size(19.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                // Compact Watchlist toggle button right beside action buttons (always crisp green when added)
-                                AndromedaTooltip(label = if (isInWatchlist) strings.detailInWatchlistBtn else strings.detailWatchlistBtn) {
-                                    FocusableSurface(
-                                        onClick = onToggleWatchlist,
-                                        modifier = Modifier.size(width = iconCircleW, height = iconCircleH),
-                                        shape = RoundedCornerShape(999.dp),
-                                        containerColor = if (isInWatchlist) watchlistGreen.copy(alpha = 0.22f) else Color(0xCC18181D),
-                                        focusedContainerColor = if (isInWatchlist) watchlistGreen else accent.primary,
-                                        scaleOnFocus = 1.06f,
-                                    ) { focused ->
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .then(
-                                                    if (isInWatchlist && !focused) {
-                                                        Modifier.border(1.dp, watchlistGreen.copy(alpha = 0.80f), RoundedCornerShape(999.dp))
-                                                    } else {
-                                                        Modifier
-                                                    },
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isInWatchlist) TablerIcons.Filled.TablerBookmarkFilled else TablerIcons.Outlined.TablerBookmark,
-                                                contentDescription = if (isInWatchlist) strings.detailInWatchlistBtn else strings.detailWatchlistBtn,
-                                                tint = when {
-                                                    focused && isInWatchlist -> watchlistGreenInk
-                                                    focused -> accent.onPrimary
-                                                    isInWatchlist -> watchlistGreen
-                                                    else -> Color.White
-                                                },
                                                 modifier = Modifier.size(19.dp),
                                             )
                                         }
@@ -954,7 +871,7 @@ fun DetailScreen(
                                     TvActionButton(
                                         label = localizedSeasonLabel(s.number, s.name, strings),
                                         primary = isSelected,
-                                        trailingIcon = if (isSeasonWatched) Icons.Rounded.CheckCircle else null,
+                                        trailingIcon = if (isSeasonWatched) TablerIcons.Filled.TablerCircleCheckFilled else null,
                                         trailingIconTint = CouchColors.WatchedEmerald,
                                         compact = true,
                                         modifier = if (isSelected) Modifier.focusRequester(activeSeasonFocus) else Modifier,
@@ -997,6 +914,13 @@ fun DetailScreen(
                                     firstEpisodeFocusRequester = if (isFirstEp) firstEpisodeFocus else null,
                                     upFocusRequester = if (isFirstEp) activeSeasonFocus else null,
                                     onPlay = { onPlayPrimary(ep.season, ep.episode, ep.title) },
+                                    onToggleWatched = if (ep.season > 0 && ep.episode > 0 && (!epUnreleased || epWatched)) {
+                                        { onToggleWatched(!epWatched, ep.season, ep.episode, ep.title) }
+                                    } else null,
+                                    rewatchCount = 1 + (episodeRewatchCounts[EpisodeKey(ep.season, ep.episode)] ?: 0),
+                                    onAddRewatch = if (epWatched && !epUnreleased && ep.season > 0 && ep.episode > 0) {
+                                        { at -> onAddEpisodeRewatch(EpisodeKey(ep.season, ep.episode), at) }
+                                    } else null,
                                     onUnreleasedClick = { onShowToast(strings.episodeNotReleasedToast) },
                                     onPickStreams = {
                                         if (epUnreleased) {
@@ -1184,20 +1108,62 @@ fun DetailScreen(
 }
 
 @Composable
-private fun DetailWatchedStatusPill(isFrench: Boolean) {
+private fun WatchStatusSelector(
+    type: MediaType,
+    status: WatchStatus?,
+    height: Dp,
+    onSelect: (WatchStatus?) -> Unit,
+) {
     val strings = LocalAppStrings.current
-    val _unused = isFrench
-    Box(
-        modifier = Modifier.height(44.dp),
-        contentAlignment = Alignment.Center,
+    val french = strings.isFrench
+    val focus = remember { FocusRequester() }
+    var open by remember { mutableStateOf(false) }
+    var restore by remember { mutableStateOf(false) }
+    fun close() { open = false; restore = true }
+    LaunchedEffect(restore) {
+        if (restore) {
+            withFrameNanos { }
+            focus.requestFocus()
+            restore = false
+        }
+    }
+    val label = status?.label(french) ?: if (french) "Marquer comme" else "Mark as"
+    val options = WatchStatus.options(type)
+    val initialOption = options.indexOf(status?.underlying).coerceAtLeast(0)
+    val optionFocus = remember { FocusRequester() }
+    DiscoverDropdownPill(
+        label = label.uppercase(),
+        active = status != null,
+        expanded = open,
+        onToggle = { if (open) close() else open = true },
+        onDismiss = { close() },
+        triggerModifier = Modifier.focusRequester(focus),
+        triggerHeight = height,
+        compact = true,
+        actionColors = true,
     ) {
-        AndromedaTag(
-            text = strings.badgeWatched,
-            tone = AndromedaTagTone.EMERALD,
-            mark = AndromedaTagMark.EYE,
-            compact = false,
-            tilted = false,
+        options.forEachIndexed { index, option ->
+            val active = status?.underlying == option
+            DropdownOptionCell(
+                label = option.label(french).uppercase(),
+                selected = active,
+                onClick = { close(); onSelect(if (active) null else option) },
+                modifier = if (index == initialOption) Modifier.focusRequester(optionFocus) else Modifier,
+                showSelectionIcon = false,
+                compact = true,
+            )
+        }
+        if (status != null) DropdownOptionCell(
+            label = if (french) "RETIRER LE STATUT" else "REMOVE STATUS",
+            selected = false,
+            onClick = { close(); onSelect(null) },
+            showSelectionIcon = false,
+                compact = true,
         )
+        LaunchedEffect(initialOption) {
+            withFrameNanos { }
+            optionFocus.requestFocus()
+        }
     }
 }
 
@@ -1241,11 +1207,16 @@ private fun EpisodeRow(
     onPlay: () -> Unit,
     onUnreleasedClick: () -> Unit,
     onPickStreams: () -> Unit,
+    onToggleWatched: (() -> Unit)? = null,
+    rewatchCount: Int = 1,
+    onAddRewatch: ((Long) -> Unit)? = null,
 ) {
     val playbackReturnFocus = LocalPlaybackReturnFocus.current
     val strings = LocalAppStrings.current
     val epFocus = firstEpisodeFocusRequester ?: remember(episode.id) { FocusRequester() }
-    val parsedAirDate = remember(episode.released) { ShowProgressResolver.parseIsoDate(episode.released) }
+    val watchActionLabel = if (strings.isFrench) {
+        if (isWatched) "Marquer l’épisode comme non vu" else "Marquer l’épisode comme vu"
+    } else if (isWatched) "Mark Episode as Unwatched" else "Mark Episode as Watched"
     val fallbackShowBackdrop = remember(showBackdropUrl) { TmdbImageUrls.capStillUrl(showBackdropUrl) }
     var epThumbFailed by remember(episode.id, episode.thumbnailUrl) { mutableStateOf(false) }
     var backdropFallbackFailed by remember(episode.id, showBackdropUrl) { mutableStateOf(false) }
@@ -1261,7 +1232,9 @@ private fun EpisodeRow(
         }
     }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth()
+            .background(if (isUnreleased) Color(0xB8121215) else Color(0xDE121215), RoundedCornerShape(14.dp))
+            .padding(end = if (onToggleWatched != null) 12.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1285,7 +1258,7 @@ private fun EpisodeRow(
                     },
                 ),
             shape = RoundedCornerShape(14.dp),
-            containerColor = if (isUnreleased) Color(0xB8121215) else Color(0xDE121215),
+            containerColor = Color.Transparent,
             focusedContainerColor = CouchColors.SurfaceElevated,
             scaleOnFocus = 1.015f,
             recomposeContentOnFocus = false,
@@ -1323,26 +1296,6 @@ private fun EpisodeRow(
                                     .fillMaxSize()
                                     .background(Color(0x9E09090B)),
                             )
-                        }
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xB809090B))
-                                    .border(1.dp, Color(0x38FFFFFF), CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (parsedAirDate != null) Icons.Rounded.CalendarMonth else Icons.Rounded.Lock,
-                                    contentDescription = unreleasedBadgeText,
-                                    tint = Color(0xFFE5E7EB),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
                         }
                     } else {
                         val primaryEpThumb = episode.thumbnailUrl?.takeIf { it.isNotBlank() && !epThumbFailed }
@@ -1414,14 +1367,7 @@ private fun EpisodeRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (isWatched) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = strings.badgeWatched,
-                                tint = CouchColors.WatchedEmerald,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
+
                     }
                     if (isUnreleased && unreleasedBadgeText.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
@@ -1434,14 +1380,8 @@ private fun EpisodeRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(
-                                imageVector = if (parsedAirDate != null) Icons.Rounded.CalendarMonth else Icons.Rounded.Lock,
-                                contentDescription = null,
-                                tint = Color(0xFFE5E7EB),
-                                modifier = Modifier.size(12.dp),
-                            )
                             Text(
-                                text = unreleasedBadgeText,
+                                text = unreleasedBadgeText.uppercase(),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color(0xFFE5E7EB),
                                 maxLines = 1,
@@ -1458,6 +1398,26 @@ private fun EpisodeRow(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+            }
+        }
+        if (onAddRewatch != null) RewatchCounter(rewatchCount, todayIso, onAddRewatch)
+        if (onToggleWatched != null) {
+            AndromedaTooltip(label = watchActionLabel) {
+                FocusableSurface(
+                    onClick = onToggleWatched,
+                    modifier = Modifier.size(44.dp),
+                    shape = CircleShape,
+                    containerColor = if (isWatched) CouchColors.WatchedEmerald.copy(alpha = 0.16f) else CouchColors.SurfaceDark,
+                    focusedContainerColor = CouchColors.SurfaceElevated,
+                ) { _ ->
+                    if (isWatched) {
+                        Icon(TablerIcons.Filled.TablerCircleCheckFilled, watchActionLabel,
+                            tint = CouchColors.WatchedEmerald, modifier = Modifier.size(22.dp))
+                    } else {
+                        Box(Modifier.size(19.dp).border(1.5.dp, CouchColors.TextSecondary, CircleShape)
+                            .semantics { contentDescription = watchActionLabel })
                     }
                 }
             }

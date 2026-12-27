@@ -185,6 +185,7 @@ fun main(args: Array<String>) {
                 stateFileStore = DesktopFileStore(dataDir.resolve("couchplay_state.json")),
                 secretStore = DesktopSecureStore(dataDir.resolve("secrets.json")),
                 simklCacheStore = DesktopFileStore(dataDir.resolve("simkl_watching_cache.json")),
+                simklPendingStore = DesktopFileStore(dataDir.resolve("simkl_pending_history.json")),
                 espnTeamsCacheStore = DesktopFileStore(dataDir.resolve("espn_teams_cache.json")),
                 platformUpdater = desktopUpdater,
                 extraLocalSportsAddons = extraLocalSports,
@@ -623,7 +624,6 @@ fun main(args: Array<String>) {
                                 rememberStream = false,
                             )
                         },
-                        onIpRelayDirectFallback = { controller.notifyIpRelayFallback() },
                         onPlayEpisode = { ep ->
                             dest.detail?.let { controller.playEpisode(it, ep) }
                         },

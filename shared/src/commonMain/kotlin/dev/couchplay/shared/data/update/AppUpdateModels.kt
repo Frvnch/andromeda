@@ -131,6 +131,8 @@ data class ReleasePlatformsDto(
 @Serializable
 data class ReleaseFeatureSlide(
     val id: String = "",
+    val introducedVersionCode: Int = 0,
+    val supersedesSlideIds: List<String> = emptyList(),
     val icon: String = "sparkles",
     val accentHex: String = "",
     val imageUrl: String = "",
@@ -163,6 +165,14 @@ data class ReleaseFeatureSlide(
 }
 
 @Serializable
+data class ReleaseCarouselSummary(
+    val version: String = "",
+    val versionCode: Int = 0,
+    val notes: String = "",
+    val changes: List<ReleaseChangeItem> = emptyList(),
+)
+
+@Serializable
 data class ReleaseManifest(
     val version: String = "",
     val versionCode: Int = 0,
@@ -171,6 +181,7 @@ data class ReleaseManifest(
     val notes: String = "",
     val changes: List<ReleaseChangeItem> = emptyList(),
     val slides: List<ReleaseFeatureSlide> = emptyList(),
+    val carouselHistory: List<ReleaseCarouselSummary> = emptyList(),
     val platforms: ReleasePlatformsDto = ReleasePlatformsDto(),
 ) {
     fun resolvedChanges(): List<ReleaseChangeItem> {

@@ -108,7 +108,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.couchplay.shared.data.cloud.IpRelayClient
 import dev.couchplay.shared.ui.components.AlertToastCard
 import dev.couchplay.shared.ui.components.AlertToastVariant
 import dev.couchplay.shared.ui.components.inferAlertToastVariant
@@ -284,7 +283,6 @@ internal fun WindowsEmbeddedPlayerScreen(
     onUpdateSettings: (PlayerSettings) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long, streamUrl: String) -> Unit,
     onSwitchStream: (StreamSource, Long) -> Unit,
-    onIpRelayDirectFallback: () -> Unit = {},
     onPlayEpisode: (Episode) -> Unit,
     onResolveSimklCandidate: suspend (MediaItem, Int, Int, String) -> SimklCandidate?,
     onConfirmSimklMark: suspend (SimklCandidate) -> Pair<Boolean, String>,
@@ -354,7 +352,7 @@ internal fun WindowsEmbeddedPlayerScreen(
             TorBoxProvider.selectBalancedStreams(
                 streams = allStreams,
                 perTierLimit = 6,
-                maxTotal = 24,
+                maxTotal = if (allStreams.any { it.isTorBox }) allStreams.size else 24,
                 pinnedStreamId = stream.id,
                 preferredLanguage = effectivePrefLang,
             )
@@ -433,7 +431,6 @@ internal fun WindowsEmbeddedPlayerScreen(
     val latestOnUpdateSettings by rememberUpdatedState(onUpdateSettings)
     val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
     val latestOnSwitchStream by rememberUpdatedState(onSwitchStream)
-    val latestOnIpRelayDirectFallback by rememberUpdatedState(onIpRelayDirectFallback)
     val latestOnPlayEpisode by rememberUpdatedState(onPlayEpisode)
     val latestOnExit by rememberUpdatedState(onExit)
     val latestWatchPartySession by rememberUpdatedState(watchPartySession)
@@ -756,22 +753,6 @@ internal fun WindowsEmbeddedPlayerScreen(
     }
 
     fun handleServerAttemptFailure(reason: String) {
-        val directFallbackUrl = latestActiveStream.directFallbackUrl
-            ?.takeIf { it.isNotBlank() && it != latestActiveStream.url && it !in failedStreamUrls }
-        val canFallbackDirect = !isLiveStream &&
-            directFallbackUrl != null &&
-            !currentStreamDurationRejectedRef.get() &&
-            IpRelayClient.isLikelyProxyFailureReason(reason)
-        if (canFallbackDirect && directFallbackUrl != null) {
-            failedStreamUrls = failedStreamUrls + latestActiveStream.url
-            showToast(Icons.Rounded.Warning, latestStrings.ipProtectionFallbackNotice, durationMs = 4_500L)
-            latestOnIpRelayDirectFallback()
-            switchServerInPlace(
-                latestActiveStream.copy(url = directFallbackUrl, directFallbackUrl = null),
-                manual = false,
-            )
-            return
-        }
         val failedNow = failedStreamIds + latestActiveStream.id
         val failedUrlsNow = failedStreamUrls + latestActiveStream.url
         failedStreamIds = failedNow

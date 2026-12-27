@@ -55,7 +55,23 @@ data class MediaItem(
     val originalLanguage: String? = null,
     val lastWatchedAt: String? = null,
     val addedToListAt: String? = null,
+    val upcomingSeason: Int = 0,
+    val upcomingEpisode: Int = 0,
+    val movieRewatchIds: Set<Long> = emptySet(),
 ) {
+    val isNewEpisode: Boolean get() = type == MediaType.SERIES && !isUnreleased && upcomingEpisode > 1
+
+    fun sameMovie(other: MediaItem): Boolean = type == MediaType.MOVIE && other.type == type &&
+        (canonicalKey() == other.canonicalKey() ||
+            (!imdbId.isNullOrBlank() && imdbId == other.imdbId) ||
+            (!tmdbId.isNullOrBlank() && tmdbId == other.tmdbId) ||
+            (simklId != null && simklId > 0L && simklId == other.simklId))
+
+    fun sameSeries(other: MediaItem): Boolean = type == MediaType.SERIES && other.type == type &&
+        ((simklId != null && simklId > 0 && simklId == other.simklId) ||
+            (!imdbId.isNullOrBlank() && imdbId == other.imdbId) ||
+            (!tmdbId.isNullOrBlank() && tmdbId == other.tmdbId) || canonicalKey() == other.canonicalKey())
+
     fun canonicalKey(): String = when {
         !imdbId.isNullOrBlank() -> imdbId
         !tmdbId.isNullOrBlank() -> "tmdb:$tmdbId"
@@ -164,6 +180,7 @@ internal fun MediaItem.isHiddenCatalogPlaceholder(): Boolean =
 
 internal fun MediaItem.isFutureUnreleased(todayIso: String): Boolean {
     if (isUnreleased) return true
+    if (isNewEpisode || isNewSeason) return false
     val rd = releaseDate?.takeIf { it.length == 10 }
     if (rd != null && todayIso.length == 10 && rd > todayIso) return true
     val todayYear = todayIso.take(4).toIntOrNull()
@@ -314,7 +331,6 @@ data class StreamSource(
     val torboxContainerId: Long = 0L,
     val torboxFileId: Long = 0L,
     val isTorBox: Boolean = false,
-    val directFallbackUrl: String? = null,
 )
 
 @Serializable

@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
             stateFileStore = stateStore,
             secretStore = secretStore,
             simklCacheStore = simklCache,
+            simklPendingStore = AndroidFileStore(File(filesDir, "simkl_pending_history.json")),
             espnTeamsCacheStore = espnTeamsCache,
             deviceMaxVideoQuality = deviceMaxVideoQuality,
             deviceSupportsDolbyVision = deviceSupportsDolbyVision,
@@ -326,7 +327,6 @@ class MainActivity : ComponentActivity() {
                                     rememberStream = false,
                                 )
                             },
-                            onIpRelayDirectFallback = { controller.notifyIpRelayFallback() },
                             onPlayEpisode = { ep ->
                                 dest.detail?.let { controller.playEpisode(it, ep) }
                             },

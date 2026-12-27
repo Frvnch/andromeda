@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import dev.couchplay.shared.ui.components.InsetToastStack
+import dev.couchplay.shared.model.watchStatusKey
 import dev.couchplay.shared.model.AppNotificationCategory
 import dev.couchplay.shared.model.AppNotificationItem
 import dev.couchplay.shared.model.isFutureUnreleased
@@ -197,6 +198,7 @@ fun CouchPlayApp(
         val simklCompletedIndex by controller.simklCompletedIndex.collectAsState()
         val statusBanner by controller.statusBanner.collectAsState()
         val ipFallbackNotice by controller.ipFallbackNotice.collectAsState()
+        val directAddonNoticeVisible by controller.directAddonNoticeVisible.collectAsState()
         val adminFeedbackToast by controller.adminFeedbackToast.collectAsState()
         val onboardingUi by controller.onboardingUi.collectAsState()
         val cloudBaseUrl by controller.cloudBaseUrl.collectAsState()
@@ -204,37 +206,9 @@ fun CouchPlayApp(
         val updateUi by controller.updateUi.collectAsState()
         val watchPartySession by controller.watchPartySession.collectAsState()
 
-        val watchedIndex = remember(profileState.progress, simklCompletedIndex) {
-            val localCompleted = profileState.progress
-                .filter { it.completed && it.mediaType == MediaType.MOVIE }
-                .map { wp ->
-                    WatchedTitleRecord(
-                        type = MediaType.MOVIE,
-                        title = wp.title,
-                        imdbId = wp.imdbId ?: wp.canonicalId.takeIf { it.startsWith("tt") },
-                        tmdbId = wp.tmdbId,
-                        canonicalId = wp.canonicalId,
-                    )
-                }
-            val localShowHistories = profileState.progress
-                .filter { it.completed && it.mediaType == MediaType.SERIES && it.season > 0 && it.episode > 0 }
-                .groupBy { it.canonicalId }
-                .values
-                .map { eps ->
-                    val rep = eps.first()
-                    val epSet = eps.map { EpisodeKey(it.season, it.episode) }.toSet()
-                    val maxEp = epSet.maxOrNull()
-                    ShowWatchedHistory(
-                        imdbId = rep.imdbId ?: rep.canonicalId.takeIf { it.startsWith("tt") },
-                        tmdbId = rep.tmdbId ?: rep.canonicalId.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:"),
-                        canonicalId = rep.canonicalId,
-                        title = rep.title,
-                        watchedEpisodes = epSet,
-                        lastSeason = maxEp?.season ?: 0,
-                        lastEpisode = maxEp?.episode ?: 0,
-                    )
-                }
-            simklCompletedIndex + WatchedIndex.fromRecords(localCompleted, localShowHistories)
+        val pendingHistory by controller.simklManager.pendingHistory.entries.collectAsState()
+        val watchedIndex = remember(profileState, simklCompletedIndex, pendingHistory) {
+            controller.combinedWatchedIndex()
         }
 
         val combinedReadNotifIds = remember(readNotificationIds, profileState.preferences.readAppNotificationIds) {
@@ -376,6 +350,26 @@ fun CouchPlayApp(
             pendingPlaybackCancelFocus = null
         }
 
+        val statusLibrary by controller.simklLibraryBundle.collectAsState()
+        val statusShows by controller.simklWatchingShows.collectAsState()
+        val statusToday = dev.couchplay.shared.ui.screens.rememberLibraryDate()
+        val statusPrefs = profileState.preferences
+        val knownStatusDetails by controller.watchStatusDetails.collectAsState()
+        val watchStatus = remember(statusLibrary, statusShows, watchedIndex, statusPrefs, statusToday, profileState.simkl.connected, knownStatusDetails) {
+            dev.couchplay.shared.ui.components.WatchStatusView(
+                if (profileState.simkl.connected) statusLibrary else dev.couchplay.shared.data.simkl.SimklLibraryBundle(),
+                if (profileState.simkl.connected) statusShows else emptyList(), watchedIndex,
+                if (profileState.simkl.connected) emptyMap() else statusPrefs.localWatchStatuses,
+                statusPrefs.caughtUpDates, statusToday, knownStatusDetails,
+            )
+        }
+        LaunchedEffect(watchStatus, statusShows, profileState.profile.id) {
+            val caught = statusShows.map { it.toMediaItem() }.filter {
+                watchStatus.status(it) == dev.couchplay.shared.model.WatchStatus.CAUGHT_UP
+            }
+            if (caught.isNotEmpty()) controller.rememberCaughtUp(profileState.profile.id, caught, statusToday)
+        }
+
         CompositionLocalProvider(
             LocalPlatformConfig provides platformConfig,
             LocalIsTvDevice provides isTvDevice,
@@ -385,6 +379,7 @@ fun CouchPlayApp(
             LocalFocusTrapRegistry provides focusTrapRegistry,
             LocalDesktopScrollAxisLock provides scrollAxisLock,
             LocalWatchedIndex provides watchedIndex,
+            dev.couchplay.shared.ui.components.LocalWatchStatus provides watchStatus,
             LocalAppStrings provides appStrings,
             LocalBrowseViewStateStore provides controller.browseViewState,
             LocalBringIntoViewSpec provides effectiveBringIntoViewSpec,
@@ -1024,6 +1019,7 @@ fun CouchPlayApp(
                     InsetToastStack(
                         items = toasts,
                         onDismiss = { id -> toasts.removeAll { it.id == id } },
+                        compactNotice = appStrings.directAddonIpNotice.takeIf { directAddonNoticeVisible },
                         modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 26.dp),
                     )
                 }
@@ -1124,14 +1120,11 @@ private fun DetailDestinationHost(
     val loadedStreams by controller.loadedStreams.collectAsState()
     val streamsLoading by controller.streamsLoading.collectAsState()
     val detailLibraryBundle by controller.simklLibraryBundle.collectAsState()
-    val detailPlanToWatch by controller.simklPlanToWatch.collectAsState()
     val detailProfileState by controller.activeProfileState.collectAsState()
     val detailHiddenListIds = detailProfileState.preferences.hiddenSimklListIds
 
     val activeDetail = detailState ?: MediaDetail(dest.item)
-    val isInWatchlist = remember(detailLibraryBundle, detailPlanToWatch, activeDetail.item) {
-        controller.isItemInWatchlist(activeDetail.item)
-    }
+    LaunchedEffect(activeDetail) { controller.rememberWatchStatusDetail(activeDetail) }
     val isInAnyCustomList = remember(detailLibraryBundle, detailHiddenListIds, activeDetail.item) {
         controller.customListIdsContaining(activeDetail.item).isNotEmpty()
     }
@@ -1210,13 +1203,35 @@ private fun DetailDestinationHost(
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
                 return@Box
             }
+            val movie = activeDetail.item
+            val confirmedMovie = detailLibraryBundle.watched.firstOrNull { it.sameMovie(movie) }
+            val totalMovieWatches = if (detailProfileState.simkl.connected) {
+                if (detailLibraryBundle.movieRewatchesLoaded || confirmedMovie?.movieRewatchIds?.isNotEmpty() == true)
+                    1 + confirmedMovie?.movieRewatchIds.orEmpty().size else null
+            } else detailProfileState.preferences.localMovieWatchDates[movie.watchStatusKey].orEmpty().size.coerceAtLeast(1)
+            val showSessions = if (movie.type == MediaType.SERIES && detailProfileState.simkl.connected)
+                detailLibraryBundle.seriesRewatches.filter { it.item.sameSeries(movie) } else emptyList()
+            val episodeCounts = if (detailProfileState.simkl.connected) {
+                showSessions.flatMap { it.episodes }.groupingBy { it }.eachCount()
+            } else activeDetail.seasons.flatMap { it.episodes }.associate { episode ->
+                val key = dev.couchplay.shared.model.EpisodeKey(episode.season, episode.episode)
+                key to detailProfileState.preferences.localEpisodeRewatchDates[
+                    movie.watchStatusKey + ":S${key.season}E${key.episode}"
+                ].orEmpty().size
+            }
             DetailScreen(
                 detail = if (useTextTitle) activeDetail.copy(item = activeDetail.item.copy(logoUrl = null)) else activeDetail,
                 loading = false,
+                totalMovieWatches = totalMovieWatches,
+                onAddMovieRewatch = { watchedAt -> controller.addMovieRewatch(movie, watchedAt) },
+                episodeRewatchCounts = episodeCounts,
+                completedSeriesRewatches = showSessions.count { it.completed }.takeIf { detailProfileState.simkl.connected },
+                onAddEpisodeRewatch = { episode, watchedAt -> controller.addEpisodeRewatch(movie, episode, watchedAt) },
                 streams = loadedStreams,
                 streamsLoading = streamsLoading,
                 multiRatings = detailMultiRatings,
                 torBoxUnavailable = detailTorBoxUnavailable,
+                upcoming = detailLibraryBundle.upcoming.firstOrNull { it.sameSeries(activeDetail.item) },
                 preferredQuality = preferredQuality,
                 preferredLanguage = preferredLanguage,
                 simklConnected = controller.activeProfileState.value.simkl.connected,
@@ -1256,13 +1271,10 @@ private fun DetailDestinationHost(
                         episodeTitle = epTitle,
                     )
                 },
-                onStartRewatch = {
-                    controller.startRewatch(activeDetail.item, activeDetail)
-                },
-                isInWatchlist = isInWatchlist,
-                onToggleWatchlist = {
-                    controller.toggleItemWatchlist(activeDetail.item)
-                },
+                onAddSeriesRewatch = { at -> controller.addSeriesRewatch(activeDetail, at) },
+                onSetWatchStatus = { controller.setItemWatchStatus(activeDetail.item, it) },
+                caughtUpOn = detailProfileState.preferences.caughtUpDates,
+                onCaughtUp = { item, today -> controller.rememberCaughtUp(detailProfileState.profile.id, listOf(item), today) },
                 isInAnyCustomList = isInAnyCustomList,
                 onOpenAddToList = {
                     onOpenAddToList(activeDetail.item)
@@ -1426,15 +1438,21 @@ private fun BrowseTabHost(
             val resumeRows = remember(profileState.profile.id, profileState.progress, dismissed) {
                 controller.getContinueWatching()
             }
-            val nextEpisodeSeeds = remember(profileState.profile.id, profileState.progress, dismissed, simklConnected) {
-                if (simklConnected) emptyList() else controller.getLocalNextEpisodeSeeds()
+            val pending by controller.simklManager.pendingHistory.entries.collectAsState()
+            val nextEpisodeSeeds = remember(profileState, dismissed, pending) {
+                if (!simklConnected) controller.getLocalNextEpisodeSeeds() else pending
+                    .filter { !it.remove && it.candidate.explicitRewatchAtMs == null && it.profileId == profileState.profile.id && it.username == profileState.simkl.username }
+                    .map { it.progress() }
+                    .filter { it.mediaType == MediaType.SERIES && it.episode > 0 && it.canonicalId !in dismissed }
+                    .sortedByDescending { it.updatedAtMs }
+                    .distinctBy { it.canonicalId }
             }
             val metadataLanguage = profileState.preferences.tmdbLanguageTag()
             var nextEpisodes by remember(profileState.profile.id, resumeRows, nextEpisodeSeeds, profileState.sources, metadataLanguage) {
                 mutableStateOf(emptyList<WatchProgress>())
             }
             LaunchedEffect(profileState.profile.id, resumeRows, nextEpisodeSeeds, profileState.sources, metadataLanguage) {
-                nextEpisodes = controller.resolveLocalNextEpisodes(nextEpisodeSeeds, resumeRows, profileState)
+                nextEpisodes = controller.resolveLocalNextEpisodes(nextEpisodeSeeds, resumeRows, profileState.copy(progress = profileState.progress + nextEpisodeSeeds), cacheOnly = simklConnected)
             }
             val continueWatching = remember(resumeRows, nextEpisodes) {
                 (resumeRows + nextEpisodes).sortedByDescending { it.updatedAtMs }.take(25)
@@ -1445,6 +1463,7 @@ private fun BrowseTabHost(
                 continueWatching = continueWatching,
                 simklConnected = profileState.simkl.connected,
                 simklWatchingShows = simklWatchingShows,
+                upcomingShows = controller.simklLibraryBundle.collectAsState().value.upcoming,
                 simklPlanToWatch = simklPlanToWatch,
                 simklRecommendations = filteredRecommendations,
                 becauseYouWatchedRows = visibleBywRows,

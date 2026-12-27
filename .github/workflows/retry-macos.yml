@@ -1,0 +1,88 @@
+name: Retry unassigned macOS release jobs
+
+on:
+  workflow_run:
+    workflows: ["Release Andromeda (macOS, Windows & Android TV)"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: retry-macos-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    steps:
+      # Do not check out or execute code from the triggering workflow.
+      - name: Retry hosted runner allocation failures for an unchanged release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=$(jq -c '.workflow_run' "$GITHUB_EVENT_PATH")
+          tag=$(jq -r .head_branch <<< "$run")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          [[ $(jq -r .path <<< "$run") == .github/workflows/release.yml ]] || exit 0
+          api="repos/$GITHUB_REPOSITORY"
+          id=$(jq -r .id <<< "$run")
+          attempt=$(jq -r .run_attempt <<< "$run")
+          sha=$(jq -r .head_sha <<< "$run")
+          run_url="$api/actions/runs/$id"
+          max_attempts=5
+
+          while (( attempt < max_attempts )); do
+            # A later event or a person may already have retried this run.
+            current=$(gh api "$run_url")
+            jq -e --argjson attempt "$attempt" '
+              .run_attempt == $attempt and .status == "completed" and .conclusion == "failure"
+            ' <<< "$current" >/dev/null || exit 0
+
+            job=$(gh api "$run_url/attempts/$attempt/jobs" --paginate --jq '
+              .jobs[] | select(.name == "Build macOS (Free Ed25519 Updater Signing)" and
+              (.conclusion == "cancelled" or .conclusion == "failure") and
+              (.runner_name // "") == "" and (.steps | length) == 0) | .id')
+            [[ "$job" =~ ^[0-9]+$ ]] || exit 0
+            annotations=$(gh api "$api/check-runs/$job/annotations" --paginate --jq '.[].message')
+            grep -Fq 'The job was not acquired by Runner of type hosted' <<< "$annotations" || exit 0
+
+            sleep "$((60 * attempt))"
+            current=$(gh api "$run_url")
+            jq -e --argjson attempt "$attempt" '
+              .run_attempt == $attempt and .status == "completed" and .conclusion == "failure"
+            ' <<< "$current" >/dev/null || exit 0
+            [[ $(gh api "$api/commits/$tag" --jq .sha) == "$sha" ]] || exit 0
+            echo "Requeueing macOS for $tag after runner allocation failed on attempt $attempt."
+            gh api --method POST "$api/actions/jobs/$job/rerun"
+            attempt=$((attempt + 1))
+            (( attempt < max_attempts )) || exit 0
+
+            # Monitor this attempt here without relying on GITHUB_TOKEN to trigger a new retry workflow.
+            for poll in {1..50}; do
+              sleep 30
+              current=$(gh api "$run_url")
+              seen_attempt=$(jq -r .run_attempt <<< "$current")
+              if (( seen_attempt > attempt )); then
+                exit 0
+              fi
+              if (( seen_attempt == attempt )) && [[ $(jq -r .status <<< "$current") == completed ]]; then
+                break
+              fi
+            done
+            if ! jq -e --argjson attempt "$attempt" '
+              .run_attempt == $attempt and .status == "completed"
+            ' <<< "$current" >/dev/null; then
+              echo "Mac retry is still running after 25 minutes. See the release run for its result."
+              exit 0
+            fi
+          done

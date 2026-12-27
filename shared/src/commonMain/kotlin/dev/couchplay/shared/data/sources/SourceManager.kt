@@ -23,6 +23,7 @@ import kotlinx.coroutines.coroutineScope
 class SourceManager(
     private val secretStore: KeyValueSecretStore,
     private val http: HttpClient = createPlatformHttpClient(),
+    private val defaultRelay: () -> IpRelayConfig? = { null },
 ) {
     private val detailCache = HashMap<String, MediaItem>()
     private val imdbEnricher = ImdbEnricher(http)
@@ -36,7 +37,7 @@ class SourceManager(
     private fun buildProviders(
         configs: List<MediaSourceConfig>,
         langTag: String = "en-US",
-        relayConfig: IpRelayConfig? = null,
+        relayConfig: IpRelayConfig? = defaultRelay(),
     ): List<MediaSourceProvider> {
         return configs
             .filter { it.enabled }
@@ -213,7 +214,7 @@ class SourceManager(
         item: MediaItem,
         season: Int = 0,
         episode: Int = 0,
-        relayConfig: IpRelayConfig? = null,
+        relayConfig: IpRelayConfig? = defaultRelay(),
     ): List<StreamSource> = coroutineScope {
         if (item.isHiddenCatalogPlaceholder()) return@coroutineScope emptyList()
         // Resolve IMDb tt-ID automatically for TMDB/Simkl items so Stremio stream addons always match

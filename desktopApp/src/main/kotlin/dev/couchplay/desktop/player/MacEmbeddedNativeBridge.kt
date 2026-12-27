@@ -252,7 +252,7 @@ class EmbeddedMacPlayerSession(
                 val balancedStreams = dev.couchplay.shared.data.sources.TorBoxProvider.selectBalancedStreams(
                     streams = allStreams,
                     perTierLimit = 6,
-                    maxTotal = 24,
+                    maxTotal = if (allStreams.any { it.isTorBox }) allStreams.size else 24,
                     pinnedStreamId = streamId,
                     preferredLanguage = preferredAudioLang,
                 )

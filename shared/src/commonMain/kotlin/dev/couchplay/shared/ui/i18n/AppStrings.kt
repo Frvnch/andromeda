@@ -43,6 +43,8 @@ interface AppStrings {
     val rowReshuffle: String
     val rowUpcomingAiring: String
     val rowLiveSportsNow: String
+    val badgeNewEpisode: String
+    val badgeWatching: String
     val badgeNewSeason: String
     // Discover
     val discoverEyebrow: String
@@ -208,6 +210,7 @@ interface AppStrings {
     val settingsHideIpLabel: String
     val settingsHideIpDesc: String
     val ipProtectionFallbackNotice: String
+    val directAddonIpNotice: String
     val resetAllSettings: String
     val resetAllSettingsDesc: String
     val resetBtn: String
@@ -920,6 +923,8 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val rowReshuffle = "Reshuffle"
     override val rowUpcomingAiring = "Upcoming & Airing Next"
     override val rowLiveSportsNow = "Live Sports Now"
+    override val badgeNewEpisode = "NEW EPISODE"
+    override val badgeWatching = "WATCHING"
     override val badgeNewSeason = "NEW SEASON"
     override val discoverEyebrow = "LIVE TMDB CATALOG"
     override val discoverHeading = "All Movies & TV Shows"
@@ -1078,8 +1083,9 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val settingsHidePre1995Label = "Hide Movies & Shows Before 1995"
     override val settingsHidePre1995Desc = "Hide movies and TV shows released before 1995 across Home, Discover, and recommendations. Search is unaffected."
     override val settingsHideIpLabel = "Hide my IP"
-    override val settingsHideIpDesc = "Routes TorBox, Torrentio, Comet, and video streams through Andromeda's Cloudflare Worker so your IP stays hidden."
-    override val ipProtectionFallbackNotice = "IP protection unavailable right now — connected directly"
+    override val settingsHideIpDesc = "TorBox and its video streams require the relay. If a lookup fails, Torrentio or Comet may see your IP during a direct retry."
+    override val ipProtectionFallbackNotice = "IP protection unavailable — direct connection blocked"
+    override val directAddonIpNotice = "IP public"
     override val resetAllSettings = "Reset all settings"
     override val resetAllSettingsDesc = "Put every setting on this device back to its default."
     override val resetBtn = "Reset"
@@ -1214,7 +1220,7 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val quickActionsSimklConnectHint = "Connect Simkl in Settings to sync lists"
     override val quickActionsBackHint = "Press Back to close"
     override val rewatchBtn = "Rewatch"
-    override val rewatchBadge = "REWATCH"
+    override val rewatchBadge = "REWATCHING"
     override val rewatchStartLabel = "Start from beginning"
     override val playerLiveBadge = "LIVE"
     override val playerBackToLive = "Back to Live"
@@ -1284,7 +1290,7 @@ val EnglishStrings: AppStrings = object : AppStrings {
     override val homeSimklMoviesToWatch = "Simkl · Movies to Watch"
     override val homeSimklShowsToWatch = "Simkl · Shows to Watch"
     override val homeMySimklWatchlist = "My Simkl Watchlist"
-    override val homeSimklWatchlistEmpty = "Your Plan to Watch list is empty — add movies or shows on Simkl and sync to see them here."
+    override val homeSimklWatchlistEmpty = "Your Watchlist is empty — add movies or shows on Simkl and sync to see them here."
     override val homeSimklConnectPrompt = "Connect Simkl to browse the movies and TV shows you want to watch right on Home."
     override val homeSimklSettingsBtn = "Simkl Settings"
     override val homeConnectSimklBtn = "Connect Simkl"
@@ -1761,6 +1767,8 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val rowReshuffle = "Mélanger"
     override val rowUpcomingAiring = "À venir & Prochains épisodes"
     override val rowLiveSportsNow = "Sports en direct maintenant"
+    override val badgeNewEpisode = "NOUVEL ÉPISODE"
+    override val badgeWatching = "EN COURS"
     override val badgeNewSeason = "NOUVELLE SAISON"
     override val discoverEyebrow = "CATALOGUE TMDB EN DIRECT"
     override val discoverHeading = "Tous les Films & Séries TV"
@@ -1919,8 +1927,9 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val settingsHidePre1995Label = "Masquer les films et séries avant 1995"
     override val settingsHidePre1995Desc = "Masque les films et séries sortis avant 1995 sur l'Accueil, Découvrir et les recommandations. La recherche n'est pas affectée."
     override val settingsHideIpLabel = "Masquer mon IP"
-    override val settingsHideIpDesc = "Fait passer TorBox, Torrentio, Comet et les flux vidéo par le Cloudflare Worker d'Andromeda pour masquer votre adresse IP."
-    override val ipProtectionFallbackNotice = "Protection IP indisponible — connexion directe"
+    override val settingsHideIpDesc = "TorBox et ses flux vidéo exigent le relais. Si une recherche échoue, Torrentio ou Comet peut voir votre IP lors d’un nouvel essai direct."
+    override val ipProtectionFallbackNotice = "Protection IP indisponible — connexion directe bloquée"
+    override val directAddonIpNotice = "IP publique"
     override val resetAllSettings = "Réinitialiser les paramètres"
     override val resetAllSettingsDesc = "Restaure tous les paramètres de cet appareil par défaut."
     override val resetBtn = "Réinitialiser"
@@ -2055,7 +2064,7 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val quickActionsSimklConnectHint = "Connectez Simkl dans les paramètres pour synchroniser"
     override val quickActionsBackHint = "Appuyez sur Retour pour fermer"
     override val rewatchBtn = "Revoir"
-    override val rewatchBadge = "REVOIR"
+    override val rewatchBadge = "REVISIONNAGE"
     override val rewatchStartLabel = "Recommencer au début"
     override val playerLiveBadge = "DIRECT"
     override val playerBackToLive = "Retour au direct"
@@ -2096,7 +2105,7 @@ val FrenchStrings: AppStrings = object : AppStrings {
     override val episodeNotReleasedToast = "Cet épisode n'est pas encore sorti"
     override val mediaTypeMovie = "Film"
     override val mediaTypeTvShow = "Série TV"
-    override val badgeUnreleased = "À VENIR"
+    override val badgeUnreleased = "NON SORTI"
     override val badgeWatched = "Vu"
     override val badgeWatchedUpper = "VU"
     override val badgeOutUpper = "SORTI"

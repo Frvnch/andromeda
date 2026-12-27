@@ -36,13 +36,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -86,8 +84,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import dev.couchplay.shared.data.sources.BrandEntity
@@ -132,6 +140,9 @@ import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.imageResource
+import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.outlined.ChevronRight as TablerChevronRight
+import dev.seyfarth.tablericons.outlined.Check as TablerCheck
 
 /**
  * CineLite Live TMDB Catalog Discover Tab (SPEC §8, matches 02-discover-catalog.png):
@@ -860,22 +871,30 @@ fun DiscoverScreen(
 }
 
 @Composable
-private fun DiscoverDropdownPill(
+internal fun DiscoverDropdownPill(
     label: String,
     active: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit,
     onDismiss: () -> Unit,
     triggerModifier: Modifier = Modifier,
+    triggerHeight: Dp = 36.dp,
+    compact: Boolean = false,
+    actionColors: Boolean = false,
     dropdownContent: @Composable () -> Unit,
 ) {
-    Box {
+    var anchorBottom by remember { mutableIntStateOf(0) }
+    Box(if (compact) Modifier.onGloballyPositioned { anchorBottom = it.boundsInWindow().bottom.toInt() } else Modifier) {
         FocusableSurface(
             onClick = onToggle,
             modifier = triggerModifier,
             shape = RoundedCornerShape(14.dp),
-            containerColor = if (active || expanded) Color(0xFF393639) else Color(0xFF252325),
-            focusedContainerColor = Color(0xFF3E3C3E),
+            containerColor = when {
+                actionColors -> dev.couchplay.shared.ui.components.SecondaryActionBackground
+                active || expanded -> Color(0xFF393639)
+                else -> Color(0xFF252325)
+            },
+            focusedContainerColor = if (actionColors) dev.couchplay.shared.ui.components.SecondaryActionFocusedBackground else Color(0xFF3E3C3E),
             scaleOnFocus = 1f,
         ) { focused ->
             val fg = if (active || expanded || focused) Color.White else CouchColors.TextSecondary
@@ -883,11 +902,11 @@ private fun DiscoverDropdownPill(
             // Center the chevron on the letters rather than on the font's line box.
             val labelCenterFromBaseline = with(LocalDensity.current) { (labelFontSize * 0.36f).roundToPx() }
             Box(
-                modifier = Modifier.height(36.dp),
+                modifier = Modifier.height(triggerHeight),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 17.5.dp),
+                    modifier = Modifier.padding(horizontal = if (compact) 10.dp else 17.5.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
@@ -899,10 +918,11 @@ private fun DiscoverDropdownPill(
                         modifier = Modifier.alignBy { it[FirstBaseline] - labelCenterFromBaseline },
                     )
                     Icon(
-                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        imageVector = TablerIcons.Outlined.TablerChevronRight,
                         contentDescription = null,
                         tint = fg,
-                        modifier = Modifier.size(15.dp).alignBy { it.measuredHeight / 2 },
+                        modifier = Modifier.size(15.dp).rotate(if (expanded) -90f else 90f)
+                            .alignBy { it.measuredHeight / 2 },
                     )
                 }
             }
@@ -913,39 +933,80 @@ private fun DiscoverDropdownPill(
             // Android popups have their own window. Keep the TV's 1360dp layout
             // scale from the trigger instead of using the system display density.
             val anchorDensity = LocalDensity.current
-            Popup(
-                alignment = Alignment.TopStart,
-                offset = IntOffset(0, with(anchorDensity) { 42.dp.roundToPx() }),
-                onDismissRequest = onDismiss,
-                properties = PopupProperties(focusable = true),
-            ) {
+            val windowHeight = LocalWindowInfo.current.containerSize.height
+            val gap = with(anchorDensity) { (if (compact) 4.dp else 6.dp).roundToPx() }
+            val compactMaxHeight = with(anchorDensity) {
+                (windowHeight - anchorBottom - gap).toDp().coerceIn(44.dp, 380.dp)
+            }
+            val panel: @Composable () -> Unit = {
                 CompositionLocalProvider(LocalDensity provides if (isTv) anchorDensity else LocalDensity.current) {
                     val menuFocus = remember { FocusRequester() }
+                    val shape = RoundedCornerShape(if (compact) 12.dp else 16.dp)
                     Box(
                         modifier = Modifier
-                            .then(if (isTv) Modifier.heightIn(max = 380.dp).focusRequester(menuFocus) else Modifier)
-                            .clip(RoundedCornerShape(16.dp))
+                            .then(if (isTv && !compact) Modifier.heightIn(max = 380.dp).focusRequester(menuFocus) else Modifier)
+                            .clip(shape)
                             .background(Color(0xFF211E24))
-                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(16.dp))
-                            .padding(if (isTv) 8.dp else 10.dp),
+                            .border(1.dp, Color(0x28FFFFFF), shape)
+                            .padding(if (compact) 4.dp else if (isTv) 8.dp else 10.dp),
                     ) {
-                        dropdownContent()
+                        if (compact) {
+                            Column(Modifier.width(IntrinsicSize.Max).heightIn(max = compactMaxHeight - 8.dp)
+                                .verticalScroll(rememberScrollState())) {
+                                dropdownContent()
+                            }
+                        } else {
+                            dropdownContent()
+                        }
                     }
-                    LaunchedEffect(isTv) {
-                        if (isTv) menuFocus.requestFocus()
+                    LaunchedEffect(isTv, compact) {
+                        if (isTv && !compact) menuFocus.requestFocus()
                     }
                 }
+            }
+            if (compact) {
+                val below = remember(gap) {
+                    object : PopupPositionProvider {
+                        override fun calculatePosition(
+                            anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+                            popupContentSize: IntSize,
+                        ): IntOffset {
+                            val x = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.left
+                                else anchorBounds.right - popupContentSize.width
+                            return IntOffset(
+                                x.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+                                anchorBounds.bottom + gap,
+                            )
+                        }
+                    }
+                }
+                Popup(
+                    popupPositionProvider = below,
+                    onDismissRequest = onDismiss,
+                    properties = PopupProperties(focusable = true, clippingEnabled = false),
+                    content = panel,
+                )
+            } else {
+                Popup(
+                    alignment = Alignment.TopStart,
+                    offset = IntOffset(0, with(anchorDensity) { triggerHeight.roundToPx() } + gap),
+                    onDismissRequest = onDismiss,
+                    properties = PopupProperties(focusable = true),
+                    content = panel,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun DropdownOptionCell(
+internal fun DropdownOptionCell(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showSelectionIcon: Boolean = true,
+    compact: Boolean = false,
 ) {
     val isTv = LocalIsTvDevice.current
     FocusableSurface(
@@ -959,7 +1020,8 @@ private fun DropdownOptionCell(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (isTv) 8.dp else 10.dp, vertical = if (isTv) 6.dp else 8.dp),
+                .padding(horizontal = if (compact || isTv) 8.dp else 10.dp,
+                    vertical = if (compact) 5.dp else if (isTv) 6.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -978,9 +1040,9 @@ private fun DropdownOptionCell(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (selected) {
+            if (selected && showSelectionIcon) {
                 Icon(
-                    imageVector = Icons.Rounded.Check,
+                    imageVector = TablerIcons.Outlined.TablerCheck,
                     contentDescription = null,
                     tint = CouchColors.TextPrimary,
                     modifier = Modifier.size(14.dp),
@@ -1354,7 +1416,9 @@ fun VerticalDiscoverPosterCard(
     val strings = LocalAppStrings.current
     val quickActions = LocalCardQuickActions.current
     val effectiveFocusRequester = focusRequester ?: if (isTv && quickActions != null) remember(item.id) { FocusRequester() } else null
-    val isWatched = LocalWatchedIndex.current.isWatched(item)
+    val watchStatus = dev.couchplay.shared.ui.components.LocalWatchStatus.current?.status(item)
+    val isWatched = watchStatus == dev.couchplay.shared.model.WatchStatus.COMPLETED ||
+        watchStatus == null && LocalWatchedIndex.current.isWatched(item)
     var posterFailed by remember(item.id, item.posterUrl) { mutableStateOf(false) }
     var backdropFailed by remember(item.id, item.backdropUrl) { mutableStateOf(false) }
     val art = when {
@@ -1454,10 +1518,10 @@ fun VerticalDiscoverPosterCard(
                                 tilted = true,
                             )
                         }
-                        item.isNewSeason -> {
+                        item.isNewSeason || item.isNewEpisode -> {
                             AndromedaTag(
-                                text = strings.badgeNewSeason,
-                                tone = AndromedaTagTone.AMBER,
+                                text = if (item.isNewEpisode) strings.badgeNewEpisode else strings.badgeNewSeason,
+                                tone = if (item.isNewEpisode) AndromedaTagTone.TEAL else AndromedaTagTone.AMBER,
                                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                                 mark = AndromedaTagMark.CLAPPER,
                                 compact = true,
@@ -1477,6 +1541,8 @@ fun VerticalDiscoverPosterCard(
                     }
                     if (isWatched && !item.isUnreleased) {
                         WatchedCheckBadge(Modifier.align(Alignment.TopEnd).padding(8.dp))
+                    } else if (!item.isUnreleased && !item.isNewEpisode && !item.isNewSeason) {
+                        dev.couchplay.shared.ui.components.DynamicWatchBadge(watchStatus, Modifier.align(Alignment.TopEnd).padding(8.dp))
                     }
                 }
             }
@@ -1492,7 +1558,7 @@ fun VerticalDiscoverPosterCard(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 val typeLabel = if (item.type == MediaType.SERIES) strings.mediaTypeTvShow else strings.mediaTypeMovie
-                if (item.isUnreleased || item.isNewSeason) {
+                if (item.isUnreleased || item.isNewSeason || item.isNewEpisode) {
                     val shortDt = remember(item.releaseDate, strings.isFrench) {
                         item.releaseDate?.let {
                             dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(it, strings.isFrench)
@@ -1500,7 +1566,7 @@ fun VerticalDiscoverPosterCard(
                     }
                     Text(
                         text = if (shortDt != null) "${strings.outOnPrefix} $shortDt" else strings.comingSoonLabel,
-                        color = CouchColors.AccentStarlight.copy(alpha = 0.92f),
+                        color = if (item.isNewEpisode) Color(0xFF67E8F9) else CouchColors.AccentStarlight.copy(alpha = 0.92f),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,

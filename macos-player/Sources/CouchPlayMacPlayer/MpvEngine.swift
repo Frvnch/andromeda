@@ -1092,15 +1092,16 @@ final class MpvEngine {
             switch ev.event_id {
             case MPV_EVENT_LOG_MESSAGE:
                 if let ptr = ev.data?.assumingMemoryBound(to: MpvEventLogMessageC.self) {
-                    let pref = ptr.pointee.prefix.map { String(cString: $0) } ?? ""
                     let lvl = ptr.pointee.level.map { String(cString: $0) } ?? ""
                     let txt = ptr.pointee.text.map { String(cString: $0) }.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
                     if !txt.isEmpty && (lvl == "error" || lvl == "fatal") {
                         stateLock.lock()
-                        lastWarnLog = txt
+                        // FFmpeg can include the entire signed URL and request headers in errors.
+                        let code = txt.range(of: #"\b[45][0-9]{2}\b"#, options: .regularExpression)
+                            .map { String(txt[$0]) }
+                        lastWarnLog = code.map { "HTTP " + $0 } ?? "Media request failed"
                         stateLock.unlock()
-                        mpvDiagLog("mpv [\(pref)/\(lvl)]: \(txt)")
-                        fputs("Andromeda mpv [\(lvl)]: \(txt)\n", stderr)
+                        mpvDiagLog("[IP] native=error status=" + (code ?? "unknown"))
                     }
                 }
 
@@ -1108,7 +1109,14 @@ final class MpvEngine {
                 stateLock.lock()
                 hasFileLoaded = true
                 stateLock.unlock()
-                mpvDiagLog("MPV_EVENT_FILE_LOADED")
+                let opened = getPropString(handle: handle!, "stream-open-filename") ?? ""
+                let route = URL(string: opened)
+                let isWorker = route?.scheme == "https" &&
+                    route?.host == "andromeda-cloud.andromeda-cinema.workers.dev" &&
+                    route?.path == "/proxy/torbox/stream"
+                let label = isWorker ? "worker" : (opened.isEmpty ? "unknown" : "other")
+                mpvDiagLog("[IP] native=loaded route=" + label)
+                fputs("[IP] native=loaded route=" + label + "\n", stderr)
                 refreshTracks(handle: handle!)
                 refreshVideoSize(handle: handle!)
                 DispatchQueue.main.async { [weak self] in

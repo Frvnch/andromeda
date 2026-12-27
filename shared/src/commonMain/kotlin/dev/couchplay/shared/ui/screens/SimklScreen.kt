@@ -137,6 +137,7 @@ import dev.couchplay.shared.data.simkl.SimklUserStats
 import dev.couchplay.shared.data.simkl.SimklWatchingShow
 import dev.couchplay.shared.model.ContentCategory
 import dev.couchplay.shared.model.MediaItem
+import dev.couchplay.shared.model.isFutureUnreleased
 import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.SimklProfileConfig
 import dev.couchplay.shared.model.UserPreferences
@@ -471,10 +472,8 @@ fun SimklScreen(
             return
         }
 
-        val todayIso = remember { localDateIsoToday() }
-        val todayYear = remember(todayIso) { todayIso.take(4).toIntOrNull() ?: 2026 }
-
-        val watchlistCombined = remember(libraryBundle.watchlist, libraryBundle.watching, planToWatch) {
+        val todayIso = rememberLibraryDate()
+        val allWatchlist = remember(libraryBundle.watchlist, libraryBundle.watching, planToWatch) {
             val base = if (libraryBundle.watchlist.isNotEmpty() || libraryBundle.watching.isNotEmpty()) {
                 libraryBundle.watchlist + libraryBundle.watching
             } else {
@@ -485,24 +484,25 @@ fun SimklScreen(
         val favoritesCombined = remember(libraryBundle.favoriteMovies, libraryBundle.favoriteShows) {
             libraryBundle.favoriteMovies + libraryBundle.favoriteShows
         }
-        val upcomingFromLibrary = remember(libraryBundle.upcoming, watchlistCombined, todayIso, todayYear) {
-            val resolved = libraryBundle.upcoming
-            val baseUpcoming = if (resolved.isNotEmpty()) {
-                resolved
-            } else {
-                watchlistCombined.mapNotNull { item ->
-                    val hasFutureDate = SimklClient.isValidIsoDate(item.releaseDate) && (item.releaseDate ?: "") > todayIso
-                    val hasFutureYear = item.year != null && item.year > todayYear
-                    val isUpcomingItem = item.isUnreleased || item.isNewSeason || hasFutureDate || hasFutureYear
-                    if (!isUpcomingItem) return@mapNotNull null
-                    when {
-                        item.isNewSeason -> item.copy(isNewSeason = true, isUnreleased = false, playlistRank = null)
-                        else -> item.copy(isUnreleased = true, isNewSeason = false, playlistRank = null)
-                    }
-                }
+        val watchlistCombined = remember(allWatchlist, libraryBundle.upcoming, todayIso) {
+            visibleLibraryWatchlist(allWatchlist, libraryBundle.upcoming, todayIso)
+        }
+        val watchStatus = dev.couchplay.shared.ui.components.LocalWatchStatus.current
+        val upcomingFromLibrary = remember(libraryBundle.upcoming, allWatchlist, watchingShows, watchStatus, todayIso) {
+            val fallback = allWatchlist.filter {
+                it.isNewEpisode || it.isNewSeason || it.isFutureUnreleased(todayIso)
+            }.map { it.copy(isUnreleased = !it.isNewSeason && !it.isNewEpisode, playlistRank = null) }
+            val scheduled = (libraryBundle.upcoming + fallback)
+                .filter { !SimklClient.isValidIsoDate(it.releaseDate) || it.releaseDate.orEmpty() > todayIso }
+            val undatedSeasons = watchingShows.mapNotNull { show ->
+                val item = show.undatedSeasonItem(scheduled, todayIso) ?: return@mapNotNull null
+                item.takeUnless { watchStatus?.status(it) in setOf(
+                    dev.couchplay.shared.model.WatchStatus.COMPLETED, dev.couchplay.shared.model.WatchStatus.NEW_EPISODE,
+                    dev.couchplay.shared.model.WatchStatus.DROPPED, dev.couchplay.shared.model.WatchStatus.WATCHLIST,
+                ) }
             }
             SimklClient.sortUpcomingChronologically(
-                items = baseUpcoming.distinctBy { "${it.type}:${it.canonicalKey()}" },
+                items = (scheduled + undatedSeasons).distinctBy { "${it.type}:${it.canonicalKey()}" },
                 excludeMissingDates = false,
             )
         }
@@ -1106,7 +1106,6 @@ fun SimklScreen(
                         LibraryIconButton(
                             icon = TablerIcons.Outlined.TablerEye,
                             contentDescription = strings.hiddenListsChipTemplate.replace("{n}", hiddenListsCount.toString()),
-                            badgeCount = hiddenListsCount,
                             onClick = onOpenSimklSettings,
                         )
                     }
@@ -2086,7 +2085,6 @@ private fun LibraryIconButton(
     icon: ImageVector,
     contentDescription: String,
     primary: Boolean = false,
-    badgeCount: Int? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -2110,25 +2108,6 @@ private fun LibraryIconButton(
                     tint = if (primary) accent.onPrimary else Color.White,
                     modifier = Modifier.size(if (isTv) 19.dp else 17.dp),
                 )
-                if (badgeCount != null && badgeCount > 0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(2.dp)
-                            .sizeIn(minWidth = 16.dp, minHeight = 16.dp)
-                            .background(accent.primary, CircleShape)
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = badgeCount.toString(),
-                            color = accent.onPrimary,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                        )
-                    }
-                }
             }
         }
     }
@@ -2236,5 +2215,33 @@ private fun LibraryFilterPill(
         ) {
             pillContent()
         }
+    }
+}
+
+// Refresh the device date while the screen stays open. This never triggers a sync.
+@Composable
+internal fun rememberLibraryDate(): String = androidx.compose.runtime.produceState(localDateIsoToday()) {
+    while (true) {
+        kotlinx.coroutines.delay(60_000L)
+        value = localDateIsoToday()
+    }
+}.value
+
+internal fun visibleLibraryWatchlist(
+    items: List<MediaItem>, calendar: List<MediaItem>, today: String,
+): List<MediaItem> = items.mapNotNull { item ->
+    val scheduled = calendar.firstOrNull {
+        it.type == item.type && (it.canonicalKey() == item.canonicalKey() ||
+            it.simklId != null && it.simklId > 0 && it.simklId == item.simklId ||
+            !it.tmdbId.isNullOrBlank() && it.tmdbId == item.tmdbId)
+    }
+    val air = scheduled ?: item
+    when {
+        air.isNewEpisode || air.isNewSeason -> item.copy(isUnreleased = false, isNewSeason = false,
+            upcomingSeason = 0, upcomingEpisode = 0, releaseDate = item.releaseDate?.takeIf { it <= today })
+        SimklClient.isValidIsoDate(air.releaseDate) && air.releaseDate.orEmpty() <= today ->
+            item.copy(isUnreleased = false, releaseDate = air.releaseDate)
+        air.isFutureUnreleased(today) -> null
+        else -> item
     }
 }

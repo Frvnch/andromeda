@@ -7,6 +7,7 @@ import dev.couchplay.shared.model.MediaType
 import dev.couchplay.shared.model.ShowWatchedHistory
 import dev.couchplay.shared.model.WatchedIndex
 import dev.couchplay.shared.model.WatchedTitleRecord
+import dev.couchplay.shared.model.WatchStatus
 import dev.couchplay.shared.model.isFutureUnreleased
 import dev.couchplay.shared.model.isHiddenCatalogPlaceholder
 import dev.couchplay.shared.platform.createPlatformHttpClient
@@ -70,7 +71,7 @@ data class SimklWatchingShow(
     val watchedEpisodesCount: Int = 0,
 ) {
     fun toMediaItem(): MediaItem {
-        val canonicalId = imdbId?.takeIf { it.startsWith("tt") } ?: "simkl_$simklId"
+        val canonicalId = imdbId?.takeIf { it.startsWith("tt") } ?: tmdbId?.let { "tmdb:$it" } ?: "simkl_$simklId"
         val badge = when {
             nextSeason > 0 && nextEpisode > 0 ->
                 "NEXT · S$nextSeason E${nextEpisode.toString().padStart(2, '0')}"
@@ -93,6 +94,41 @@ data class SimklWatchingShow(
             runtimeMinutes = runtimeMin.takeIf { it > 0 },
             badgeLabel = badge,
         )
+    }
+
+    fun continueWatchingItem(upcoming: List<MediaItem>, today: String): MediaItem? {
+        val media = toMediaItem()
+        val next = upcoming.firstOrNull { it.sameSeries(media) && !it.releaseDate.isNullOrBlank() }
+        if (next != null && next.releaseDate!! > today) {
+            if (next.isUnreleased || next.isNewSeason || next.upcomingSeason > lastSeason && lastSeason > 0) return null
+            if (next.isNewEpisode && (lastEpisode > 0 || watchedEpisodesCount > 0) &&
+                (lastEpisode == 0 || lastEpisode + 1 == next.upcomingEpisode)) {
+                return media.copy(releaseDate = next.releaseDate, upcomingSeason = next.upcomingSeason,
+                    upcomingEpisode = next.upcomingEpisode)
+            }
+        }
+        // A cached date can pass before the next SIMKL refresh.
+        if (next != null && next.releaseDate!! <= today && next.upcomingSeason > 0 &&
+            (next.upcomingSeason > lastSeason || next.upcomingSeason == lastSeason && next.upcomingEpisode > lastEpisode)) {
+            return media.copy(upcomingSeason = next.upcomingSeason, upcomingEpisode = next.upcomingEpisode)
+        }
+        return media.takeIf { hasUnwatchedEpisodes || isActiveRewatch }
+    }
+
+    fun undatedSeasonItem(upcoming: List<MediaItem>, today: String): MediaItem? {
+        if (hasUnwatchedEpisodes || isActiveRewatch || watchedEpisodesCount <= 0) return null
+        if (upcoming.any { it.sameSeries(toMediaItem()) && it.releaseDate.orEmpty() > today }) return null
+        return toMediaItem().copy(isNewSeason = true, releaseDate = null, badgeLabel = null)
+    }
+
+    fun dismissedFromHome(item: MediaItem, dismissed: Map<String, Long>): Boolean {
+        // Explicit SIMKL card removals include the show ID. A removed local resume
+        // point shouldn't suppress a separate reminder for the next scheduled episode.
+        if (simklId > 0 && "simkl_$simklId" in dismissed) return true
+        if (item.isNewEpisode && item.releaseDate != null) return false
+        val key = title.lowercase().replace(Regex("[^a-z0-9]"), "")
+        return item.canonicalKey() in dismissed || imdbId in dismissed ||
+            "tmdb:$tmdbId" in dismissed || (key.length >= 3 && "title:$key" in dismissed)
     }
 
     fun nextEpisodeSummary(): String = when {
@@ -118,7 +154,12 @@ data class SimklCandidate(
     val imdbId: String? = null,
     val tmdbId: String? = null,
     val isAnime: Boolean = false,
+    val movieRewatchAtMs: Long? = null,
+    val episodeRewatchAtMs: Long? = null,
+    val seriesRewatchEpisodes: Set<EpisodeKey> = emptySet(),
 ) {
+    val explicitRewatchAtMs get() = movieRewatchAtMs ?: episodeRewatchAtMs
+
     fun dedupeKey(): String {
         val base = when {
             simklId > 0L -> "id:$simklId"
@@ -126,10 +167,13 @@ data class SimklCandidate(
             !tmdbId.isNullOrBlank() -> "tmdb:${tmdbId.trim()}"
             else -> "t:${SimklClient.normalizeTitle(title)}"
         }
-        return if (isShow && season > 0 && episode > 0) {
-            "tv:$base:s${season}e$episode"
+        return if (seriesRewatchEpisodes.isNotEmpty()) {
+            val episodes = seriesRewatchEpisodes.sorted().joinToString(",") { "${it.season}.${it.episode}" }
+            "tv:$base:full-rewatch:$episodeRewatchAtMs:$episodes"
+        } else if (isShow && season > 0 && episode > 0) {
+            "tv:$base:s${season}e$episode" + (episodeRewatchAtMs?.let { ":rewatch:$it" } ?: "")
         } else {
-            (if (isShow) "tv:" else "mv:") + base
+            (if (isShow) "tv:" else "mv:") + base + (movieRewatchAtMs?.let { ":rewatch:$it" } ?: "")
         }
     }
 
@@ -218,8 +262,12 @@ data class SimklListMutationResult(
 
 data class SimklMarkResult(
     val status: SimklMarkStatus,
+    val retryAfterMs: Long = 0,
     val isRewatch: Boolean = false,
     val message: String = "",
+    val confirmedRewatchId: Long? = null,
+    val rewatchComplete: Boolean = false,
+    val rewatchTooSoon: Boolean = false,
 )
 
 @Serializable
@@ -352,6 +400,20 @@ data class SimklListFetchResult(
     val requiresAuthOrPro: Boolean = false,
 )
 
+@Serializable
+data class SimklSeriesRewatch(
+    val item: MediaItem,
+    val id: Long,
+    val episodes: Set<EpisodeKey> = emptySet(),
+    val completed: Boolean,
+)
+
+internal fun mergeSeriesRewatches(
+    previous: List<SimklSeriesRewatch>, incoming: List<SimklSeriesRewatch>,
+): List<SimklSeriesRewatch> = (previous + incoming).groupBy { it.id }.values.map { rows ->
+    rows.last().copy(episodes = rows.flatMap { it.episodes }.toSet())
+}
+
 data class SimklLibraryBundle(
     val watched: List<MediaItem> = emptyList(),
     val watchlist: List<MediaItem> = emptyList(),
@@ -363,6 +425,9 @@ data class SimklLibraryBundle(
     val customLists: List<SimklCustomList> = emptyList(),
     val episodesCount: Int = 0,
     val trackedUpcomingCandidates: List<SimklTrackedItem> = emptyList(),
+    val dropped: List<MediaItem> = emptyList(),
+    val movieRewatchesLoaded: Boolean = false,
+    val seriesRewatches: List<SimklSeriesRewatch> = emptyList(),
 ) {
     val allFavorites: List<MediaItem> get() = favoriteMovies + favoriteShows
 }
@@ -755,15 +820,24 @@ class SimklClient(
         runCatching { postForm("$API_BASE/oauth2/revoke", form, cleanId) }
     }
 
-    suspend fun fetchUsername(clientId: String, accessToken: String): String = withContext(Dispatchers.Default) {
-        val resp = executeHttp("GET", "$API_BASE/users/settings", null, null, clientId, accessToken)
-        if (resp.ioError || resp.code !in 200..299) return@withContext ""
-        return@withContext try {
-            val obj = json.parseToJsonElement(resp.body).jsonObject
-            obj["user"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull ?: ""
-        } catch (_: Throwable) {
-            ""
-        }
+    data class AccountSettings(val userId: Long?, val username: String, val plan: String?)
+
+    suspend fun fetchAccountSettings(clientId: String, accessToken: String): AccountSettings? = withContext(Dispatchers.Default) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext null
+        val response = executeHttp("GET", "$API_BASE/users/settings", null, null, clientId, accessToken)
+        if (response.ioError || response.code !in 200..299) return@withContext null
+        runCatching {
+            val root = json.parseToJsonElement(response.body).jsonObject
+            val account = root["account"]?.jsonObject
+            val user = root["user"]?.jsonObject
+            AccountSettings(
+                userId = account?.get("id")?.jsonPrimitive?.longOrNull
+                    ?: user?.get("id")?.jsonPrimitive?.longOrNull
+                    ?: user?.get("ids")?.jsonObject?.get("simkl")?.jsonPrimitive?.longOrNull,
+                username = user?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                plan = account?.get("type")?.jsonPrimitive?.contentOrNull?.lowercase(),
+            )
+        }.getOrNull()
     }
 
     suspend fun fetchWatchingShows(clientId: String, accessToken: String): List<SimklWatchingShow> =
@@ -1009,7 +1083,9 @@ class SimklClient(
                     tagged = tagged.copy(
                         releaseDate = nextAir.airDateIso,
                         isUnreleased = isSeasonOnePremiere,
-                        isNewSeason = !isSeasonOnePremiere,
+                        isNewSeason = !isSeasonOnePremiere && nextAir.episode <= 1,
+                        upcomingSeason = nextAir.season,
+                        upcomingEpisode = nextAir.episode,
                         imdbId = tagged.imdbId ?: nextAir.imdbId,
                         tmdbId = tagged.tmdbId ?: nextAir.tmdbId,
                     )
@@ -1571,48 +1647,32 @@ class SimklClient(
         if (clientId.isBlank() || accessToken.isBlank()) {
             return@withContext SimklMarkResult(SimklMarkStatus.NOT_SIGNED_IN, message = "Connect Simkl in Settings first") to null
         }
-        val payload = buildHistoryPayloadJson(candidate, isoUtcNow())
-        var resp = executeHttp(
+        val payload = buildHistoryPayloadJson(candidate, candidate.explicitRewatchAtMs?.let {
+            dev.couchplay.shared.platform.isoUtcFromEpochMs(it)
+        } ?: isoUtcNow())
+        val endpoint = if (candidate.isShow || candidate.movieRewatchAtMs != null)
+            "$API_BASE/sync/history?allow_rewatch=yes" else "$API_BASE/sync/history"
+        val resp = executeHttp(
             "POST",
-            "$API_BASE/sync/history?allow_rewatch=yes",
+            endpoint,
             "application/json",
             payload,
             clientId,
             accessToken,
         )
-        if (resp.code == 429 && !isDailyQuotaLimit(resp.code, resp.body)) {
-            val waitMs = resp.retryAfterSec.coerceIn(1L, 3L) * 1_000L
-            delay(waitMs)
-            resp = executeHttp(
-                "POST",
-                "$API_BASE/sync/history?allow_rewatch=yes",
-                "application/json",
-                payload,
-                clientId,
-                accessToken,
-            )
-        } else if (isWriteLockRateLimit(resp.code, resp.body)) {
-            delay(1_200L)
-            resp = executeHttp(
-                "POST",
-                "$API_BASE/sync/history?allow_rewatch=yes",
-                "application/json",
-                payload,
-                clientId,
-                accessToken,
-            )
-        }
-        if (resp.ioError || resp.code == 429 || resp.code >= 500) {
+        if (resp.ioError || resp.code == 429 || isWriteLockRateLimit(resp.code, resp.body) || resp.code >= 500) {
             val queuedMsg = when {
                 isDailyQuotaLimit(resp.code, resp.body) -> "Simkl daily API limit reached — queued"
                 resp.code == 429 -> "Simkl rate limit — queued for sync"
                 else -> "Offline — queued for Simkl"
             }
-            return@withContext SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE, message = queuedMsg) to payload
+            val retryMs = historyBackoffMs(resp.code, resp.body, resp.retryAfterSec)
+            return@withContext SimklMarkResult(SimklMarkStatus.QUEUED_OFFLINE, retryAfterMs = retryMs, message = queuedMsg) to payload
         }
         if (resp.code !in 200..299) {
             return@withContext SimklMarkResult(SimklMarkStatus.ERROR, message = "Simkl HTTP ${resp.code}") to null
         }
+        if (candidate.explicitRewatchAtMs != null) return@withContext parseMovieRewatchResult(resp.body, candidate.isShow) to null
         val bodyLow = resp.body.lowercase()
         val proBlocked = bodyLow.contains("\"pro_required\"")
         val tooSoon = bodyLow.contains("\"too_soon\"")
@@ -1634,6 +1694,35 @@ class SimklClient(
             else -> "Marked $label watched"
         }
         SimklMarkResult(SimklMarkStatus.OK, isRewatch = rewatch, message = msg) to null
+    }
+
+    internal fun parseMovieRewatchResult(body: String, episode: Boolean = false): SimklMarkResult {
+        val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        val added = root?.get("added") as? JsonObject
+        val rows = (added?.get("statuses") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject } +
+            (root?.get("errors") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val responses = rows.flatMap { row -> listOfNotNull(row["response"] as? JsonObject, row) } + listOfNotNull(root)
+        fun field(obj: JsonObject, key: String) = (obj[key] as? JsonPrimitive)?.contentOrNull
+        val confirmed = responses.firstNotNullOfOrNull { response ->
+            val status = field(response, "rewatch_status")
+            val id = field(response, "rewatch_id")?.toLongOrNull()?.takeIf { it > 0 }
+            if (id != null && (status == "completed" || episode && status in setOf("active", "closed"))) {
+                SimklMarkResult(SimklMarkStatus.OK, isRewatch = true, confirmedRewatchId = id,
+                    rewatchComplete = status == "completed")
+            } else null
+        }
+        if (confirmed != null) return confirmed
+        val reasons = responses.flatMap { listOfNotNull(field(it, "rewatch_status"), field(it, "code")) }.toSet()
+        if ("too_soon" in reasons) return SimklMarkResult(SimklMarkStatus.ERROR, rewatchTooSoon = true)
+        val message = when {
+            "pro_required" in reasons -> "SIMKL rewatches require PRO or VIP."
+            "first_watch" in reasons || "not_eligible" in reasons ->
+                "SIMKL did not find an eligible previous watch to rewatch."
+            added != null && field(added, if (episode) "episodes" else "movies") == "0" ->
+                "SIMKL did not add a rewatch for that date. Check that it is at least 48 hours after the previous viewing."
+            else -> "SIMKL did not confirm a new rewatch for this date."
+        }
+        return SimklMarkResult(SimklMarkStatus.ERROR, message = message)
     }
 
     suspend fun removeFromWatching(
@@ -1725,6 +1814,13 @@ class SimklClient(
             )
         }
         return json.encodeToString(JsonObject.serializer(), root)
+    }
+
+    suspend fun setListStatus(clientId: String, token: String, item: MediaItem, status: WatchStatus): Boolean {
+        if (status !in WatchStatus.options(item.type)) return false
+        val payload = buildItemSyncPayloadJson(item, toList = status.simklName)
+        val response = executeHttp("POST", "$API_BASE/sync/add-to-list", "application/json", payload, clientId, token)
+        return !response.ioError && response.code in 200..299
     }
 
     suspend fun removeWatchedHistory(
@@ -1954,17 +2050,26 @@ class SimklClient(
         SimklListMutationResult(ok = true, httpCode = resp.code)
     }
 
-    suspend fun postQueuedPayload(clientId: String, accessToken: String, payload: String): Boolean =
+    internal suspend fun postQueuedPayload(clientId: String, accessToken: String, payload: String, remove: Boolean = false, allowRewatch: Boolean = true): Long =
         withContext(Dispatchers.Default) {
             val resp = executeHttp(
                 "POST",
-                "$API_BASE/sync/history?allow_rewatch=yes",
+                when {
+                    remove -> "$API_BASE/sync/history/remove"
+                    allowRewatch -> "$API_BASE/sync/history?allow_rewatch=yes"
+                    else -> "$API_BASE/sync/history"
+                },
                 "application/json",
                 payload,
                 clientId,
                 accessToken,
             )
-            !resp.ioError && resp.code in 200..299
+            val backoff = historyBackoffMs(resp.code, resp.body, resp.retryAfterSec)
+            when {
+                !resp.ioError && resp.code in 200..299 -> 0L
+                remove && !resp.ioError && resp.code in 400..499 && backoff == 0L -> -1L
+                else -> backoff.coerceAtLeast(60_000L)
+            }
         }
 
     internal fun buildBatchHistoryPayloadJson(
@@ -2092,7 +2197,7 @@ class SimklClient(
         true
     }
 
-    internal fun buildHistoryPayloadJson(candidate: SimklCandidate, watchedAtIso: String): String {
+    internal fun buildHistoryPayloadJson(candidate: SimklCandidate, watchedAtIso: String?): String {
         val root = buildJsonObject {
             val tmdbLong = candidate.tmdbId?.trim()?.toLongOrNull()?.takeIf { it > 0L }
             val cleanImdb = candidate.imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
@@ -2106,41 +2211,34 @@ class SimklClient(
                 candidate.isShow -> "shows"
                 else -> "movies"
             }
-            if (candidate.isShow && candidate.season > 0 && candidate.episode > 0) {
-                put(
-                    bucketKey,
-                    buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                if (candidate.title.isNotBlank()) put("title", candidate.title)
-                                if (candidate.year > 1900) put("year", candidate.year)
-                                put("ids", ids)
-                                if (candidate.rewatchId > 0L) put("rewatch_id", candidate.rewatchId)
-                                put(
-                                    "seasons",
-                                    buildJsonArray {
-                                        add(
-                                            buildJsonObject {
-                                                put("number", candidate.season)
-                                                put(
-                                                    "episodes",
-                                                    buildJsonArray {
-                                                        add(
-                                                            buildJsonObject {
-                                                                put("number", candidate.episode)
-                                                                put("watched_at", watchedAtIso)
-                                                            },
-                                                        )
-                                                    },
-                                                )
-                                            },
-                                        )
-                                    },
-                                )
-                            },
-                        )
-                    },
-                )
+            val episodes = candidate.seriesRewatchEpisodes.ifEmpty {
+                setOfNotNull(EpisodeKey(candidate.season, candidate.episode)
+                    .takeIf { it.season > 0 && it.episode > 0 })
+            }
+            if (candidate.isShow && episodes.isNotEmpty()) {
+                put(bucketKey, buildJsonArray {
+                    add(buildJsonObject {
+                        if (candidate.title.isNotBlank()) put("title", candidate.title)
+                        if (candidate.year > 1900) put("year", candidate.year)
+                        put("ids", ids)
+                        if (candidate.rewatchId > 0L) put("rewatch_id", candidate.rewatchId)
+                        if (candidate.episodeRewatchAtMs != null) put("is_rewatch", true)
+                        if (candidate.seriesRewatchEpisodes.isNotEmpty() && watchedAtIso != null) put("watched_at", watchedAtIso)
+                        put("seasons", buildJsonArray {
+                            for ((season, seasonEpisodes) in episodes.sorted().groupBy { it.season }) {
+                                add(buildJsonObject {
+                                    put("number", season)
+                                    put("episodes", buildJsonArray {
+                                        for (episode in seasonEpisodes) add(buildJsonObject {
+                                            put("number", episode.episode)
+                                            if (watchedAtIso != null) put("watched_at", watchedAtIso)
+                                        })
+                                    })
+                                })
+                            }
+                        })
+                    })
+                })
             } else if (candidate.isShow) {
                 put(
                     bucketKey,
@@ -2151,7 +2249,7 @@ class SimklClient(
                                 if (candidate.year > 1900) put("year", candidate.year)
                                 put("ids", ids)
                                 if (candidate.rewatchId > 0L) put("rewatch_id", candidate.rewatchId)
-                                put("watched_at", watchedAtIso)
+                                if (watchedAtIso != null) put("watched_at", watchedAtIso)
                             },
                         )
                     },
@@ -2165,7 +2263,8 @@ class SimklClient(
                                 if (candidate.title.isNotBlank()) put("title", candidate.title)
                                 if (candidate.year > 1900) put("year", candidate.year)
                                 put("ids", ids)
-                                put("watched_at", watchedAtIso)
+                                if (candidate.movieRewatchAtMs != null) put("is_rewatch", true)
+                                if (watchedAtIso != null) put("watched_at", watchedAtIso)
                             },
                         )
                     },
@@ -2227,17 +2326,8 @@ class SimklClient(
         0L
     }
 
-    suspend fun fetchUserId(clientId: String, accessToken: String): Long? {
-        if (clientId.isBlank() || accessToken.isBlank()) return null
-        val settingsResp = executeHttp("GET", "$API_BASE/users/settings", null, null, clientId, accessToken)
-        if (settingsResp.ioError || settingsResp.code !in 200..299) return null
-        return runCatching {
-            val root = json.parseToJsonElement(settingsResp.body).jsonObject
-            root["account"]?.jsonObject?.get("id")?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
-                ?: root["user"]?.jsonObject?.get("id")?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
-                ?: root["user"]?.jsonObject?.get("ids")?.jsonObject?.get("simkl")?.jsonPrimitive?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
-        }.getOrNull()
-    }
+    suspend fun fetchUserId(clientId: String, accessToken: String): Long? =
+        fetchAccountSettings(clientId, accessToken)?.userId
 
     suspend fun fetchUserStats(
         clientId: String,
@@ -2435,7 +2525,16 @@ class SimklClient(
             (s.simklId > 0L && s.simklId in touchedSimklIds) ||
                 (s.imdbId != null && "${MediaType.SERIES}:${s.imdbId}" in touched)
 
-        val mergedWatched = (prevLibrary.watched.filterNot(::isTouchedItem) + delta.library.watched)
+        val priorMovies = prevLibrary.watched.filter { it.type == MediaType.MOVIE }
+            .associateBy { it.simklId?.let { id -> "simkl:$id" } ?: it.canonicalKey() }
+        val deltaWatched = delta.library.watched.map { item ->
+            val prior = if (item.type == MediaType.MOVIE) priorMovies[item.simklId?.let { "simkl:$it" } ?: item.canonicalKey()] else null
+            if (prior == null) item else item.copy(
+                movieRewatchIds = prior.movieRewatchIds + item.movieRewatchIds,
+                lastWatchedAt = item.lastWatchedAt ?: prior.lastWatchedAt,
+            )
+        }
+        val mergedWatched = (prevLibrary.watched.filterNot(::isTouchedItem) + deltaWatched)
             .sortedWith(
                 compareBy<MediaItem> { if (it.lastWatchedAt.isNullOrBlank()) 1 else 0 }
                     .thenByDescending { it.lastWatchedAt.orEmpty() }
@@ -2471,8 +2570,14 @@ class SimklClient(
         val mergedTrackedCandidates = (prevLibrary.trackedUpcomingCandidates.filterNot { isTouchedItem(it.item) } + delta.library.trackedUpcomingCandidates)
             .distinctBy { "${it.item.type}:${it.item.canonicalKey()}" }
 
-        val mergedShowHistories = WatchedIndex.mergeShowHistories(prevShowHistories, delta.showWatchedHistories)
+        val untouchedHistories = prevShowHistories.filterNot { history ->
+            val key = history.imdbId ?: history.canonicalId ?: history.simklId?.let { "simkl_$it" }
+            "SERIES:$key" in touched || history.simklId in touchedSimklIds
+        }
+        val mergedShowHistories = WatchedIndex.mergeShowHistories(untouchedHistories, delta.showWatchedHistories)
         val mergedLibrary = SimklLibraryBundle(
+            seriesRewatches = mergeSeriesRewatches(prevLibrary.seriesRewatches, delta.library.seriesRewatches),
+            dropped = (prevLibrary.dropped.filterNot(::isTouchedItem) + delta.library.dropped).distinctBy { it.canonicalKey() },
             watched = mergedWatched,
             watchlist = mergedWatchlist,
             watching = mergedWatching,
@@ -2734,10 +2839,19 @@ class SimklClient(
             val parsedShows = parseAllStatusItems(body, "shows", "show", MediaType.SERIES, isAnime = false)
             val parsedAnime = parseAllStatusItems(body, "anime", "show", MediaType.SERIES, isAnime = true)
 
-            val allEntries = parsedMovies + parsedShows + parsedAnime
-            val watched = allEntries
-                .filter { it.status == "completed" }
-                .map { it.item }
+            val seriesSessions = (parsedShows + parsedAnime).mapNotNull { it.seriesRewatch }
+            val allEntries = parsedMovies.filterNot { it.isMovieRewatch } +
+                (parsedShows + parsedAnime).filter { it.seriesRewatch == null }
+            val movieSessions = parsedMovies.filter { it.movieRewatchId != null }
+                .groupBy { it.item.simklId?.let { id -> "simkl:$id" } ?: it.item.canonicalKey() }
+            val watched = (allEntries.filter { it.status == "completed" }.map { it.item } +
+                movieSessions.values.map { it.first().item.copy(lastWatchedAt = null) })
+                .map { item ->
+                    if (item.type == MediaType.MOVIE) item.copy(movieRewatchIds = movieSessions[
+                        item.simklId?.let { "simkl:$it" } ?: item.canonicalKey()
+                    ].orEmpty().mapNotNull { it.movieRewatchId }.toSet())
+                    else item
+                }
                 .sortedWith(
                     compareBy<MediaItem> { if (it.lastWatchedAt.isNullOrBlank()) 1 else 0 }
                         .thenByDescending { it.lastWatchedAt.orEmpty() }
@@ -2812,8 +2926,10 @@ class SimklClient(
                 completedIndex = completedIndex,
                 library = SimklLibraryBundle(
                     watched = watched,
+                    seriesRewatches = mergeSeriesRewatches(emptyList(), seriesSessions),
                     watchlist = watchlist,
                     watching = watchingItems,
+                    dropped = allEntries.filter { it.status in setOf("dropped", "notinteresting") }.map { it.item },
                     collection = collection,
                     episodesCount = epCount,
                     trackedUpcomingCandidates = trackedCandidates,
@@ -3521,6 +3637,9 @@ class SimklClient(
         val watchedEpisodes: Int,
         val item: MediaItem,
         val tracked: SimklTrackedItem,
+        val movieRewatchId: Long? = null,
+        val isMovieRewatch: Boolean = false,
+        val seriesRewatch: SimklSeriesRewatch? = null,
     )
 
     private fun parseAllStatusItems(
@@ -3592,7 +3711,25 @@ class SimklClient(
                     watchedEpisodes = watchedEps,
                     item = item,
                 )
-                SimklStatusEntry(status, userRating, watchedEps, item, tracked)
+                val isMovieRewatch = mediaType == MediaType.MOVIE &&
+                    entry["is_rewatch"]?.jsonPrimitive?.contentOrNull == "true"
+                val movieRewatchId = if (isMovieRewatch &&
+                    entry["rewatch_status"]?.jsonPrimitive?.contentOrNull == "completed") {
+                    entry["rewatch_id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 }
+                } else null
+                val sessionId = entry["rewatch_id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 }
+                val seriesRewatch = if (mediaType == MediaType.SERIES && sessionId != null &&
+                    entry["is_rewatch"]?.jsonPrimitive?.contentOrNull == "true") {
+                    val keys = (entry["seasons"] as? JsonArray).orEmpty().flatMap { rawSeason ->
+                        val season = rawSeason.jsonObject["number"]?.jsonPrimitive?.intOrNull ?: 0
+                        (rawSeason.jsonObject["episodes"] as? JsonArray).orEmpty().mapNotNull { rawEpisode ->
+                            rawEpisode.jsonObject["number"]?.jsonPrimitive?.intOrNull
+                                ?.takeIf { season > 0 && it > 0 }?.let { EpisodeKey(season, it) }
+                        }
+                    }.toSet()
+                    SimklSeriesRewatch(item, sessionId, keys, entry["rewatch_status"]?.jsonPrimitive?.contentOrNull == "completed")
+                } else null
+                SimklStatusEntry(status, userRating, watchedEps, item, tracked, movieRewatchId, isMovieRewatch, seriesRewatch)
             }
         } catch (_: Throwable) {
             emptyList()
@@ -3827,7 +3964,7 @@ class SimklClient(
                     val (isUnreleased, isNewSeason) = classifyUpcomingEpisodeBadge(
                         season = effS,
                         episode = effE,
-                        hasAiredRegularEpisode = cand.watchedEpisodes > 0 && effS > 1,
+                        hasAiredRegularEpisode = cand.watchedEpisodes > 0,
                     )
                     return SimklUpcomingCacheEntry(
                         key = key,
@@ -3874,7 +4011,7 @@ class SimklClient(
                     val (isUnreleased, isNewSeason) = classifyUpcomingEpisodeBadge(
                         season = effS,
                         episode = effE,
-                        hasAiredRegularEpisode = cand.watchedEpisodes > 0 && effS > 1,
+                        hasAiredRegularEpisode = cand.watchedEpisodes > 0,
                     )
                     return SimklUpcomingCacheEntry(
                         key = key,
@@ -4045,10 +4182,12 @@ class SimklClient(
         if (validFutureDate == null && !entry.isUnreleased) return null
         val nextGenres = if (cand.item.genres.isNotEmpty()) cand.item.genres else entry.genres
         val isDoc = cand.item.isDocumentary || nextGenres.any { it.equals("Documentary", ignoreCase = true) }
-        val isNewSeason = entry.isNewSeason && !entry.isUnreleased
-        val isUnreleased = !isNewSeason
+        val isUnreleased = entry.isUnreleased
+        val isNewSeason = entry.isNewSeason && !isUnreleased && entry.episode <= 1
         return cand.item.copy(
             releaseDate = validFutureDate,
+            upcomingSeason = entry.season,
+            upcomingEpisode = entry.episode,
             isUnreleased = isUnreleased,
             isNewSeason = isNewSeason,
             imdbId = cand.item.imdbId ?: entry.imdbId,
@@ -4240,11 +4379,11 @@ class SimklClient(
         hasAiredRegularEpisode: Boolean,
     ): Pair<Boolean, Boolean> {
         // S01E01 (or Season 1 with no aired regular episodes yet) -> UNRELEASED
-        // S02E01+ (or returning/ongoing post-premiere episodes) -> NEW SEASON
+        // Only a returning season premiere gets the season tag.
         return if (season <= 1 && (episode <= 1 || !hasAiredRegularEpisode)) {
             true to false
         } else {
-            false to true
+            false to (episode <= 1)
         }
     }
 
@@ -4723,6 +4862,12 @@ class SimklClient(
             if (params.isEmpty()) return url
             val sep = if (url.contains('?')) '&' else '?'
             return url + sep + params.joinToString("&")
+        }
+
+        internal fun historyBackoffMs(code: Int, body: String, retryAfterSec: Long): Long = when {
+            isDailyQuotaLimit(code, body) -> retryAfterSec.coerceAtLeast(900L) * 1000L
+            code == 429 || isWriteLockRateLimit(code, body) -> retryAfterSec.coerceAtLeast(60L) * 1000L
+            else -> 0L
         }
 
         internal fun isDailyQuotaLimit(httpCode: Int, body: String): Boolean =
