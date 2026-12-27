@@ -114,40 +114,15 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.6.0",
-  "versionCode": 28,
-  "pub_date": "2026-12-27T01:02:33Z",
-  "notes": "[feature] Change a title’s status from one menu and mark individual episodes watched or unwatched.\n[feature] See total watches and log dated rewatches for movies, episodes and series.\n[fix] SIMKL syncs on launch with fewer requests. Watch tracking continues when SIMKL limits requests.\n[fix] With Hide my IP enabled, TorBox and its video require the relay. One compact warning flags direct Torrentio or Comet lookups.\n[ui] See upcoming episodes in Continue Watching and find shows between seasons in Upcoming.\n[ui] Unreleased titles move out of the Library Watchlist. Detail buttons, status badges and the Hidden Lists icon are easier to read.",
+  "version": "1.6.1",
+  "versionCode": 29,
+  "pub_date": "2026-12-27T01:25:11Z",
+  "notes": "[fix] Continue Watching remembers the next episode for caught-up shows when you open Andromeda, without a manual SIMKL sync.",
   "changes": [
     {
-      "category": "feature",
-      "en": "Change a title’s status from one menu and mark individual episodes watched or unwatched.",
-      "fr": "Changez le statut d’un titre dans un seul menu et cochez ou décochez chaque épisode."
-    },
-    {
-      "category": "feature",
-      "en": "See total watches and log dated rewatches for movies, episodes and series.",
-      "fr": "Consultez vos totaux et datez les revisionnages de films, d’épisodes et de séries."
-    },
-    {
       "category": "fix",
-      "en": "SIMKL syncs on launch with fewer requests. Watch tracking continues when SIMKL limits requests.",
-      "fr": "SIMKL se synchronise au lancement avec moins de requêtes. Le suivi continue si la limite SIMKL est atteinte."
-    },
-    {
-      "category": "fix",
-      "en": "With Hide my IP enabled, TorBox and its video require the relay. One compact warning flags direct Torrentio or Comet lookups.",
-      "fr": "Avec Masquer mon IP, TorBox et ses vidéos exigent le relais. Une petite alerte signale les recherches directes Torrentio ou Comet."
-    },
-    {
-      "category": "ui",
-      "en": "See upcoming episodes in Continue Watching and find shows between seasons in Upcoming.",
-      "fr": "Voyez les prochains épisodes dans À reprendre et les séries entre deux saisons dans À venir."
-    },
-    {
-      "category": "ui",
-      "en": "Unreleased titles move out of the Library Watchlist. Detail buttons, status badges and the Hidden Lists icon are easier to read.",
-      "fr": "Les titres non sortis quittent la liste de lecture de la bibliothèque. Les boutons, les badges et l’icône des listes masquées sont plus lisibles."
+      "en": "Continue Watching remembers the next episode for caught-up shows when you open Andromeda, without a manual SIMKL sync.",
+      "fr": "À reprendre retrouve le prochain épisode des séries à jour à l’ouverture, sans synchro SIMKL manuelle."
     }
   ],
   "slides": [
