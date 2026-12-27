@@ -114,43 +114,97 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.5.1",
-  "versionCode": 27,
-  "pub_date": "2026-12-26T00:19:06Z",
-  "notes": "[feature] Eight colorful profile avatars, selectable directly from What's New.\n[ui] Refreshed navigation, Library controls, profile menu and Details buttons.\n[ui] Refined OLED styling across desktop, Android TV, players and web.\n[ui] Frosted loading screens and sharper movie and series backdrops.\n[performance] Faster Simkl synchronization with fewer unnecessary requests.\n[fix] Improved cast portrait availability.\n[fix] Removed misleading IP protection warnings during background lookups.",
+  "version": "1.6.0",
+  "versionCode": 28,
+  "pub_date": "2026-12-27T01:02:33Z",
+  "notes": "[feature] Change a title’s status from one menu and mark individual episodes watched or unwatched.\n[feature] See total watches and log dated rewatches for movies, episodes and series.\n[fix] SIMKL syncs on launch with fewer requests. Watch tracking continues when SIMKL limits requests.\n[fix] With Hide my IP enabled, TorBox and its video require the relay. One compact warning flags direct Torrentio or Comet lookups.\n[ui] See upcoming episodes in Continue Watching and find shows between seasons in Upcoming.\n[ui] Unreleased titles move out of the Library Watchlist. Detail buttons, status badges and the Hidden Lists icon are easier to read.",
   "changes": [
     {
       "category": "feature",
-      "en": "Eight colorful profile avatars, selectable directly from What's New."
+      "en": "Change a title’s status from one menu and mark individual episodes watched or unwatched.",
+      "fr": "Changez le statut d’un titre dans un seul menu et cochez ou décochez chaque épisode."
     },
     {
-      "category": "ui",
-      "en": "Refreshed navigation, Library controls, profile menu and Details buttons."
-    },
-    {
-      "category": "ui",
-      "en": "Refined OLED styling across desktop, Android TV, players and web."
-    },
-    {
-      "category": "ui",
-      "en": "Frosted loading screens and sharper movie and series backdrops."
-    },
-    {
-      "category": "performance",
-      "en": "Faster Simkl synchronization with fewer unnecessary requests."
+      "category": "feature",
+      "en": "See total watches and log dated rewatches for movies, episodes and series.",
+      "fr": "Consultez vos totaux et datez les revisionnages de films, d’épisodes et de séries."
     },
     {
       "category": "fix",
-      "en": "Improved cast portrait availability."
+      "en": "SIMKL syncs on launch with fewer requests. Watch tracking continues when SIMKL limits requests.",
+      "fr": "SIMKL se synchronise au lancement avec moins de requêtes. Le suivi continue si la limite SIMKL est atteinte."
     },
     {
       "category": "fix",
-      "en": "Removed misleading IP protection warnings during background lookups."
+      "en": "With Hide my IP enabled, TorBox and its video require the relay. One compact warning flags direct Torrentio or Comet lookups.",
+      "fr": "Avec Masquer mon IP, TorBox et ses vidéos exigent le relais. Une petite alerte signale les recherches directes Torrentio ou Comet."
+    },
+    {
+      "category": "ui",
+      "en": "See upcoming episodes in Continue Watching and find shows between seasons in Upcoming.",
+      "fr": "Voyez les prochains épisodes dans À reprendre et les séries entre deux saisons dans À venir."
+    },
+    {
+      "category": "ui",
+      "en": "Unreleased titles move out of the Library Watchlist. Detail buttons, status badges and the Hidden Lists icon are easier to read.",
+      "fr": "Les titres non sortis quittent la liste de lecture de la bibliothèque. Les boutons, les badges et l’icône des listes masquées sont plus lisibles."
     }
   ],
   "slides": [
     {
+      "id": "watch_tracking",
+      "introducedVersionCode": 28,
+      "icon": "watch_tracking",
+      "badgeEn": "Watch Tracking",
+      "badgeFr": "Suivi de visionnement",
+      "titleEn": "A Better Way to Track Shows",
+      "titleFr": "Un meilleur suivi des séries",
+      "captionEn": "Use Mark As and episode checkmarks. See when you’re caught up and what’s next in Continue Watching and Upcoming.",
+      "captionFr": "Modifiez le statut ou cochez un épisode. Voyez où vous en êtes et ce qui s’en vient dans vos sections de suivi."
+    },
+    {
+      "id": "rewatch_history",
+      "introducedVersionCode": 28,
+      "icon": "rewatch_history",
+      "badgeEn": "Rewatches",
+      "badgeFr": "Revisionnage",
+      "titleEn": "Every Rewatch Counts",
+      "titleFr": "Chaque revisionnage compte",
+      "captionEn": "See total plays, count movie rewatches automatically, or log a dated rewatch for a movie, episode or series.",
+      "captionFr": "Consultez vos totaux. Le revisionnage des films est compté automatiquement, et vous pouvez aussi choisir une date."
+    },
+    {
+      "id": "simkl_sync_reliable",
+      "introducedVersionCode": 28,
+      "icon": "simkl_sync_reliable",
+      "badgeEn": "SIMKL",
+      "badgeFr": "SIMKL",
+      "titleEn": "SIMKL Sync on Launch",
+      "titleFr": "SIMKL se synchronise au lancement",
+      "captionEn": "Sync when you open the app with fewer requests. Watch tracking keeps working if you hit the SIMKL limit.",
+      "captionFr": "La synchro démarre à l’ouverture avec moins de requêtes. Le suivi continue même si vous atteignez la limite SIMKL."
+    },
+    {
+      "id": "relay_privacy",
+      "introducedVersionCode": 28,
+      "icon": "relay_privacy",
+      "badgeEn": "Privacy",
+      "badgeFr": "Confidentialité",
+      "titleEn": "TorBox Relay Protection",
+      "titleFr": "Protection TorBox par relais",
+      "captionEn": "With Hide my IP on, TorBox and its video require the relay. One small alert flags a direct Torrentio or Comet lookup.",
+      "captionFr": "Avec Masquer mon IP, TorBox et ses vidéos exigent le relais. Une alerte signale une recherche directe Torrentio ou Comet.",
+      "supersedesSlideIds": [
+        "privacy_relay"
+      ],
+      "optInFeatureKey": "hide_ip",
+      "optInPromptEn": "Enable Hide my IP protection?",
+      "optInPromptFr": "Activer la protection Masquer mon IP ?",
+      "optInDefaultEnabled": true
+    },
+    {
       "id": "new_avatars",
+      "introducedVersionCode": 27,
       "icon": "avatars",
       "accentHex": "#F59E0B",
       "badgeEn": "New Avatars",
@@ -162,17 +216,19 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "id": "ui_polish_simkl",
+      "introducedVersionCode": 27,
       "icon": "polish",
       "accentHex": "#F59E0B",
-      "badgeEn": "Polish & Sync",
-      "badgeFr": "Finition & Synchro",
-      "titleEn": "Cleaner UI, Visual Polish & Smarter Simkl Sync",
-      "titleFr": "Interface épurée, finition OLED et Simkl plus rapide",
-      "captionEn": "Unified Tabler icons, a sleeker profile menu, pure-OLED surfaces across all screens, and faster two-phase Simkl syncing without rate limits.",
-      "captionFr": "Icônes Tabler unifiées, menu de profil épuré, surfaces OLED pures et synchronisation Simkl en deux phases sans limites de requêtes."
+      "badgeEn": "Visual Polish",
+      "badgeFr": "Finition visuelle",
+      "titleEn": "A Cleaner Interface",
+      "titleFr": "Une interface plus épurée",
+      "captionEn": "Unified Tabler icons, a sleeker profile menu and pure-OLED surfaces across the app.",
+      "captionFr": "Icônes Tabler unifiées, menu de profil épuré et surfaces OLED dans toute l’application."
     },
     {
       "id": "device_optimization",
+      "introducedVersionCode": 26,
       "icon": "speed",
       "accentHex": "#22C55E",
       "badgeEn": "Performance · All Devices",
@@ -184,6 +240,7 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "id": "redesigned_tags",
+      "introducedVersionCode": 26,
       "icon": "tag",
       "accentHex": "#EC4899",
       "badgeEn": "Visual Polish",
@@ -195,6 +252,7 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "id": "live_hub",
+      "introducedVersionCode": 23,
       "icon": "live",
       "accentHex": "#FF2E55",
       "badgeEn": "Previous Update · LIVE",
@@ -210,6 +268,7 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "id": "universal_player",
+      "introducedVersionCode": 25,
       "icon": "movie",
       "accentHex": "#8B5CF6",
       "badgeEn": "Universal Player",
@@ -221,17 +280,19 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "id": "simkl_lists",
+      "introducedVersionCode": 25,
       "icon": "sparkles",
       "accentHex": "#38BDF8",
       "badgeEn": "Library & Simkl",
       "badgeFr": "Bibliothèque & Simkl",
       "titleEn": "Simkl Lists & Library Settings",
       "titleFr": "Listes Simkl et Bibliothèque",
-      "captionEn": "Browse owned and shared Simkl lists, fixed newest-first Watched sorting, safe Rewatch, and Watchlist toasts.",
-      "captionFr": "Parcourez vos listes Simkl, tri récent des vus corrigé, mode Revoir sécurisé et alertes de liste à voir."
+      "captionEn": "Browse your own and shared SIMKL lists, with recent watches first and feedback when you add a title.",
+      "captionFr": "Parcourez vos listes SIMKL et les listes partagées, avec les visionnements récents en premier."
     },
     {
       "id": "accent_wheel",
+      "introducedVersionCode": 25,
       "icon": "palette",
       "accentHex": "#F59E0B",
       "badgeEn": "Personalization",
@@ -243,6 +304,7 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "id": "privacy_relay",
+      "introducedVersionCode": 25,
       "icon": "shield",
       "accentHex": "#10B981",
       "badgeEn": "Privacy",
@@ -258,6 +320,7 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
     },
     {
       "id": "movie_previews",
+      "introducedVersionCode": 25,
       "icon": "home",
       "accentHex": "#06B6D4",
       "badgeEn": "Discovery",
