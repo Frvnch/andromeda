@@ -33,7 +33,8 @@ OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Andromeda"
 InstallDirRegKey HKCU "${UNINSTALL_REG_KEY}" "InstallLocation"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+; Independent compression keeps unchanged files reusable in installer deltas.
+SetCompressor lzma
 ShowInstDetails nevershow
 ShowUnInstDetails nevershow
 

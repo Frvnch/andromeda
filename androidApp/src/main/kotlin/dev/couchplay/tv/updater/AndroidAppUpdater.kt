@@ -14,6 +14,7 @@ import dev.andromeda.tv.BuildConfig
 import dev.couchplay.shared.data.update.PlatformAppUpdater
 import dev.couchplay.shared.data.update.PlatformReleaseArtifact
 import dev.couchplay.shared.data.update.ReleaseManifest
+import dev.couchplay.shared.data.update.UpdateDelta
 import dev.couchplay.shared.data.update.UpdateInstallOutcome
 import dev.couchplay.shared.data.update.UpdateInstallPhase
 import dev.couchplay.shared.data.update.UpdatePlatform
@@ -129,9 +130,41 @@ class AndroidAppUpdater(
             if (f.name.endsWith(".apk") || f.name.endsWith(".part")) f.delete()
         }
         val targetCode = manifest.effectiveVersionCode(UpdatePlatform.ANDROID_TV).takeIf { it > 0 } ?: manifest.versionCode
-        val partFile = File(updatesDir, "Andromeda-TV-v$targetCode.apk.part")
         val finalApk = File(updatesDir, "Andromeda-TV-v$targetCode.apk")
+        val base = File(context.applicationInfo.sourceDir)
+        val delta = artifact.deltaFrom(installedVersionCode)
+        val reconstructed = if (delta != null && UpdateDelta.hasMatchingBase(base, delta)) {
+            val patch = File(updatesDir, "Andromeda-TV-v$targetCode.delta")
+            try {
+                val error = downloadVerifiedFile(delta.url, patch, delta.sizeBytes, delta.sha256, onProgress, strictSize = true)
+                error == null && UpdateDelta.reconstruct(base, patch, finalApk, artifact, delta)
+            } finally {
+                patch.delete()
+            }
+        } else {
+            false
+        }
+        if (!reconstructed) {
+            val error = downloadVerifiedFile(url, finalApk, artifact.sizeBytes, artifact.sha256, onProgress)
+            if (error != null) return@withContext error
+        }
+        verifiedPendingApk = finalApk
 
+        if (!canInstallPackagesDirectly()) {
+            return@withContext UpdateInstallOutcome.NeedsInstallPermission
+        }
+        installVerifiedApk(finalApk, onProgress)
+    }
+
+    private suspend fun downloadVerifiedFile(
+        url: String,
+        destination: File,
+        sizeBytes: Long,
+        sha256: String,
+        onProgress: (UpdateProgressEvent) -> Unit,
+        strictSize: Boolean = false,
+    ): UpdateInstallOutcome.Error? {
+        val partFile = File(destination.parentFile, "${destination.name}.part")
         try {
             val request = Request.Builder()
                 .url(url)
@@ -142,11 +175,11 @@ class AndroidAppUpdater(
             val response = httpClient.newCall(request).execute()
             response.use { resp ->
                 if (!resp.isSuccessful) {
-                    return@withContext UpdateInstallOutcome.Error("APK download failed (HTTP ${resp.code}).")
+                    return UpdateInstallOutcome.Error("APK download failed (HTTP ${resp.code}).")
                 }
                 val body = resp.body
-                    ?: return@withContext UpdateInstallOutcome.Error("Empty response from update server.")
-                val totalBytes = body.contentLength().takeIf { it > 0L } ?: artifact.sizeBytes
+                    ?: return UpdateInstallOutcome.Error("Empty response from update server.")
+                val totalBytes = body.contentLength().takeIf { it > 0L } ?: sizeBytes
                 val digest = MessageDigest.getInstance("SHA-256")
                 var downloaded = 0L
                 var lastEmitMs = 0L
@@ -166,6 +199,7 @@ class AndroidAppUpdater(
                             coroutineContext.ensureActive()
                             val read = input.read(buffer)
                             if (read <= 0) break
+                            if (strictSize && downloaded + read > sizeBytes) error("Delta download exceeds its advertised size")
                             output.write(buffer, 0, read)
                             digest.update(buffer, 0, read)
                             downloaded += read
@@ -192,37 +226,32 @@ class AndroidAppUpdater(
                     ),
                 )
 
+                if (strictSize && downloaded != sizeBytes) error("Incomplete delta download")
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                val expectedSha = artifact.sha256.trim().lowercase()
+                val expectedSha = sha256.trim().lowercase()
                 if (expectedSha.isNotEmpty() && actualSha != expectedSha) {
                     partFile.delete()
-                    return@withContext UpdateInstallOutcome.Error(
+                    return UpdateInstallOutcome.Error(
                         "Checksum verification failed (SHA-256 mismatch). Download discarded for safety.",
                     )
                 }
 
-                if (finalApk.exists()) finalApk.delete()
-                if (!partFile.renameTo(finalApk)) {
-                    partFile.copyTo(finalApk, overwrite = true)
+                if (destination.exists()) destination.delete()
+                if (!partFile.renameTo(destination)) {
+                    partFile.copyTo(destination, overwrite = true)
                     partFile.delete()
                 }
-                verifiedPendingApk = finalApk
             }
+            return null
         } catch (ce: CancellationException) {
             partFile.delete()
             throw ce
         } catch (t: Throwable) {
             partFile.delete()
-            return@withContext UpdateInstallOutcome.Error(
+            return UpdateInstallOutcome.Error(
                 t.message?.takeIf { it.isNotBlank() } ?: "Unable to download Android TV update.",
             )
         }
-
-        if (!canInstallPackagesDirectly()) {
-            return@withContext UpdateInstallOutcome.NeedsInstallPermission
-        }
-
-        installVerifiedApk(finalApk, onProgress)
     }
 
     override suspend fun resumeInstallAfterPermission(

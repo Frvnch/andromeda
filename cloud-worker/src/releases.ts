@@ -13,7 +13,16 @@ export interface ReleaseChangeEntry {
   fr?: string;
 }
 
+export interface ReleaseDelta {
+  fromVersionCode: number;
+  baseSha256: string;
+  url: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
 export interface PlatformArtifact {
+  deltas?: ReleaseDelta[];
   url?: string;
   downloadUrl?: string;
   dmgUrl?: string;
@@ -385,6 +394,26 @@ function sanitizeArtifact(raw: unknown, nativeOnly = false): PlatformArtifact | 
     };
   }
 
+  const deltas: ReleaseDelta[] = Array.isArray(obj.deltas)
+    ? obj.deltas.slice(0, 8).flatMap((value) => {
+        if (!value || typeof value !== "object") return [];
+        const d = value as Record<string, unknown>;
+        if (typeof d.fromVersionCode !== "number" || !Number.isSafeInteger(d.fromVersionCode) ||
+            d.fromVersionCode <= 0 ||
+            typeof d.sizeBytes !== "number" || !Number.isSafeInteger(d.sizeBytes) ||
+            d.sizeBytes <= 0 || d.sizeBytes >= (sizeBytes ?? 0) ||
+            typeof d.baseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(d.baseSha256) ||
+            typeof d.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(d.sha256) ||
+            typeof d.url !== "string" || !d.url.startsWith("https://")) return [];
+        return [{
+          fromVersionCode: d.fromVersionCode,
+          sizeBytes: d.sizeBytes,
+          baseSha256: d.baseSha256,
+          sha256: d.sha256,
+          url: d.url,
+        }];
+      })
+    : [];
   const resolvedDownloadUrl = downloadUrl || url;
   return {
     ...(version ? { version } : {}),
@@ -398,6 +427,7 @@ function sanitizeArtifact(raw: unknown, nativeOnly = false): PlatformArtifact | 
     ...(signature ? { signature } : {}),
     ...(sha256Signature ? { sha256Signature } : {}),
     sizeBytes: sizeBytes ?? 0,
+    ...(deltas.length ? { deltas } : {}),
     ...(dmgSizeBytes ? { dmgSizeBytes } : {}),
   };
 }

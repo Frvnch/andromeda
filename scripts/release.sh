@@ -26,6 +26,7 @@ Required:
 
 Options:
   --version-code <int>      Explicit integer versionCode (default: current + 1)
+  --build-tag               Use vX.Y.Z-buildN for a new build of the same visible version
   --dry-run                 Validate version, notes, and pre-flight checks without changing files or git
   --local                   Build macOS + Android TV locally, compute SHA-256 hashes, and generate dist/latest.json
   --no-push                 Commit and tag locally without pushing to origin
@@ -46,6 +47,7 @@ NOTES=""
 NOTES_FILE=""
 CHANGES_JSON=""
 VERSION_CODE=""
+BUILD_TAG=false
 DRY_RUN=false
 LOCAL_BUILD=false
 NO_PUSH=false
@@ -74,6 +76,10 @@ while [[ $# -gt 0 ]]; do
     --version-code)
       VERSION_CODE="${2:-}"
       shift 2
+      ;;
+    --build-tag)
+      BUILD_TAG=true
+      shift
       ;;
     --dry-run)
       DRY_RUN=true
@@ -163,6 +169,13 @@ CURRENT_CODE="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.cu
 NEXT_VERSION="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.nextVersion);' "$VER_JSON")"
 NEXT_CODE="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.nextVersionCode);' "$VER_JSON")"
 TAG_NAME="v$NEXT_VERSION"
+if [[ "$BUILD_TAG" == "true" ]]; then
+  if [[ "$CURRENT_VERSION" != "$NEXT_VERSION" ]] || (( NEXT_CODE <= CURRENT_CODE )); then
+    echo "ERROR: --build-tag requires the same visible version and a higher --version-code." >&2
+    exit 1
+  fi
+  TAG_NAME="${TAG_NAME}-build${NEXT_CODE}"
+fi
 
 NOTES_JSON="$(node "$MANIFEST_TOOL" validate-notes "${NOTES_ARGS[@]}")"
 NORMALIZED_NOTES="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.notes);' "$NOTES_JSON")"

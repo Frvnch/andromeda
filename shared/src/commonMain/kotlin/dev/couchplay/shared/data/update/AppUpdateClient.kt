@@ -131,7 +131,9 @@ class AppUpdateClient(
                         bestAny = res
                     }
                     if (hasArtifact) {
-                        if (bestWithArtifact == null || isStrictlyNewerManifest(m, bestWithArtifact.manifest, platform)) {
+                        if (bestWithArtifact == null || isStrictlyNewerManifest(m, bestWithArtifact.manifest, platform) ||
+                            suppliesDeltasForSameArtifact(m, bestWithArtifact.manifest, platform)
+                        ) {
                             bestWithArtifact = res
                         }
                     }
@@ -212,6 +214,18 @@ class AppUpdateClient(
                 return compareSemver(remoteVersionName, installedVersionName) > 0
             }
             return remoteVersionCode > installedVersionCode
+        }
+
+        private fun suppliesDeltasForSameArtifact(
+            candidate: ReleaseManifest,
+            existing: ReleaseManifest,
+            platform: UpdatePlatform,
+        ): Boolean {
+            val better = candidate.artifactFor(platform) ?: return false
+            val current = existing.artifactFor(platform) ?: return false
+            return current.deltas.isEmpty() && better.deltas.isNotEmpty() && better.sha256.isNotBlank() &&
+                better.sha256 == current.sha256 &&
+                candidate.effectiveVersionCode(platform) == existing.effectiveVersionCode(platform)
         }
 
         private fun isStrictlyNewerManifest(

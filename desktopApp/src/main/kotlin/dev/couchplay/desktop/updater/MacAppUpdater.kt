@@ -5,6 +5,7 @@ import dev.couchplay.shared.data.update.AppUpdateClient
 import dev.couchplay.shared.data.update.PlatformAppUpdater
 import dev.couchplay.shared.data.update.PlatformReleaseArtifact
 import dev.couchplay.shared.data.update.ReleaseManifest
+import dev.couchplay.shared.data.update.UpdateDelta
 import dev.couchplay.shared.data.update.UpdateInstallOutcome
 import dev.couchplay.shared.data.update.UpdateInstallPhase
 import dev.couchplay.shared.data.update.UpdatePlatform
@@ -161,7 +162,9 @@ class DesktopAppUpdater(
         val targetCode = manifest.effectiveVersionCode(UpdatePlatform.MAC).takeIf { it > 0 } ?: manifest.versionCode
         val updatesDir = DesktopSecureStore.defaultDataDir().resolve("updates").apply { mkdirs() }
         val finalFile = File(updatesDir, "Andromeda-silent-v$targetCode.zip")
-        val downloadErr = downloadAndVerifyArtifact(
+        val downloadErr = downloadDesktopUpdate(
+            artifact = artifact,
+            allowDelta = true,
             chosenUrl = primaryUrl,
             finalFile = finalFile,
             expectedSizeBytes = artifact.sizeBytes,
@@ -198,7 +201,6 @@ class DesktopAppUpdater(
                 .start()
                 .waitFor()
         }
-        finalFile.delete()
         stagedSilentUpdate = StagedSilentUpdate.MacAppSwap(
             extractedApp = extractedApp,
             stageDir = stageDir,
@@ -219,7 +221,9 @@ class DesktopAppUpdater(
         val targetCode = manifest.effectiveVersionCode(UpdatePlatform.WINDOWS).takeIf { it > 0 } ?: manifest.versionCode
         val updatesDir = DesktopSecureStore.defaultDataDir().resolve("updates").apply { mkdirs() }
         val finalExe = File(updatesDir, "Andromeda-silent-v$targetCode-Setup.exe")
-        val downloadErr = downloadAndVerifyArtifact(
+        val downloadErr = downloadDesktopUpdate(
+            artifact = artifact,
+            allowDelta = true,
             chosenUrl = primaryUrl,
             finalFile = finalExe,
             expectedSizeBytes = artifact.sizeBytes,
@@ -349,7 +353,9 @@ class DesktopAppUpdater(
         val finalFile = File(updatesDir, "Andromeda-v$targetCode.$ext")
 
         val isPrimarySignedArtifact = chosenUrl == primaryUrl
-        val downloadErr = downloadAndVerifyArtifact(
+        val downloadErr = downloadDesktopUpdate(
+            artifact = artifact,
+            allowDelta = isPrimarySignedArtifact && isZip,
             chosenUrl = chosenUrl,
             finalFile = finalFile,
             expectedSizeBytes = if (isPrimarySignedArtifact) artifact.sizeBytes else artifact.dmgSizeBytes,
@@ -400,7 +406,9 @@ class DesktopAppUpdater(
         val updatesDir = DesktopSecureStore.defaultDataDir().resolve("updates").apply { mkdirs() }
         val finalExe = File(updatesDir, "Andromeda-v$targetCode-Setup.exe")
 
-        val downloadErr = downloadAndVerifyArtifact(
+        val downloadErr = downloadDesktopUpdate(
+            artifact = artifact,
+            allowDelta = true,
             chosenUrl = chosenUrl,
             finalFile = finalExe,
             expectedSizeBytes = artifact.sizeBytes,
@@ -425,6 +433,67 @@ class DesktopAppUpdater(
         return applyWindowsInstaller(finalExe, updatesDir, fallbackBrowserUrl)
     }
 
+    private suspend fun downloadDesktopUpdate(
+        artifact: PlatformReleaseArtifact,
+        allowDelta: Boolean,
+        chosenUrl: String,
+        finalFile: File,
+        expectedSizeBytes: Long,
+        expectedSha256: String,
+        expectedSignature: String,
+        expectedSha256Signature: String,
+        requireSignatureIfKeyConfigured: Boolean,
+        fallbackBrowserUrl: String,
+        onProgress: (UpdateProgressEvent) -> Unit,
+    ): UpdateInstallOutcome.Error? {
+        val delta = artifact.deltaFrom(installedVersionCode).takeIf { allowDelta }
+        val key = updatePublicKeySpkiB64.orEmpty()
+        if (delta != null && key.isNotBlank() && expectedSha256Signature.isNotBlank() &&
+            verifyEd25519Sha256Signature(artifact.sha256, expectedSha256Signature, key)
+        ) {
+            val suffix = if (platform == UpdatePlatform.MAC) ".zip" else "-Setup.exe"
+            val base = listOf("Andromeda-v", "Andromeda-silent-v")
+                .map { File(finalFile.parentFile, "$it$installedVersionCode$suffix") }
+                .firstOrNull { UpdateDelta.hasMatchingBase(it, delta) }
+            if (base != null) {
+                val patch = Files.createTempFile(finalFile.parentFile.toPath(), "andromeda-delta-", ".part").toFile()
+                try {
+                    val error = downloadAndVerifyArtifact(
+                        chosenUrl = delta.url,
+                        finalFile = patch,
+                        expectedSizeBytes = delta.sizeBytes,
+                        expectedSha256 = delta.sha256,
+                        expectedSignature = "",
+                        requireSignatureIfKeyConfigured = false,
+                        fallbackBrowserUrl = fallbackBrowserUrl,
+                        onProgress = onProgress,
+                        strictSize = true,
+                    )
+                    if (error == null && UpdateDelta.reconstruct(base, patch, finalFile, artifact, delta)) {
+                        pruneDesktopUpdateBases(finalFile.parentFile)
+                        return null
+                    }
+                } finally {
+                    patch.delete()
+                }
+            }
+        }
+        val error = downloadAndVerifyArtifact(
+            chosenUrl, finalFile, expectedSizeBytes, expectedSha256, expectedSignature,
+            expectedSha256Signature, requireSignatureIfKeyConfigured, fallbackBrowserUrl, onProgress,
+        )
+        if (error == null && allowDelta) pruneDesktopUpdateBases(finalFile.parentFile)
+        return error
+    }
+
+    private fun pruneDesktopUpdateBases(directory: File) {
+        val packageName = Regex("""Andromeda-(?:silent-)?v(\d+)(?:\.zip|-Setup\.exe)""")
+        directory.listFiles()?.forEach { file ->
+            val code = packageName.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+            if (code != null && code < installedVersionCode) file.delete()
+        }
+    }
+
     private suspend fun downloadAndVerifyArtifact(
         chosenUrl: String,
         finalFile: File,
@@ -435,6 +504,7 @@ class DesktopAppUpdater(
         requireSignatureIfKeyConfigured: Boolean,
         fallbackBrowserUrl: String,
         onProgress: (UpdateProgressEvent) -> Unit,
+        strictSize: Boolean = false,
     ): UpdateInstallOutcome.Error? = withContext(Dispatchers.IO) {
         val partFile = File(finalFile.parentFile, "${finalFile.name}.part")
         partFile.delete()
@@ -469,6 +539,9 @@ class DesktopAppUpdater(
                             coroutineContext.ensureActive()
                             val read = input.read(buffer)
                             if (read <= 0) break
+                            if (strictSize && downloaded + read > expectedSizeBytes) {
+                                error("Delta download exceeds its advertised size")
+                            }
                             output.write(buffer, 0, read)
                             digest.update(buffer, 0, read)
                             downloaded += read
@@ -495,6 +568,7 @@ class DesktopAppUpdater(
                     ),
                 )
 
+                if (strictSize && downloaded != expectedSizeBytes) error("Incomplete delta download")
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
                 val cleanExpectedSha = expectedSha256.trim().lowercase()
                 if (cleanExpectedSha.isNotEmpty() && actualSha != cleanExpectedSha) {

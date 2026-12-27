@@ -51,6 +51,15 @@ data class ReleaseChangeItem(
 }
 
 @Serializable
+data class ReleaseDelta(
+    val fromVersionCode: Int,
+    val baseSha256: String,
+    val url: String,
+    val sha256: String,
+    val sizeBytes: Long,
+)
+
+@Serializable
 data class PlatformReleaseArtifact(
     val url: String = "",
     val downloadUrl: String = "",
@@ -64,6 +73,7 @@ data class PlatformReleaseArtifact(
     val sha256Signature: String = "",
     val sizeBytes: Long = 0L,
     val dmgSizeBytes: Long = 0L,
+    val deltas: List<ReleaseDelta> = emptyList(),
 ) {
     fun primaryDownloadUrl(): String =
         downloadUrl.trim()
@@ -80,6 +90,16 @@ data class PlatformReleaseArtifact(
         val u = primaryDownloadUrl()
         return isSafeDownloadUrl(u)
     }
+
+    fun deltaFrom(installedCode: Int): ReleaseDelta? =
+        deltas.firstOrNull {
+            it.fromVersionCode == installedCode && it.url.startsWith("https://") &&
+                it.sizeBytes in 1 until sizeBytes && sha256.isUpdateDigest() &&
+                it.sha256.isUpdateDigest() && it.baseSha256.isUpdateDigest()
+        }
+
+    private fun String.isUpdateDigest(): Boolean =
+        length == 64 && all { it in '0'..'9' || it in 'a'..'f' }
 
     fun mergedWith(fallback: PlatformReleaseArtifact?): PlatformReleaseArtifact {
         if (fallback == null) return this

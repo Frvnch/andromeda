@@ -423,7 +423,7 @@ jobs:
           RUN_ID: ${{ inputs.source_run }}
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-build[0-9]+)?$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > /tmp/source-run.json
           jq -e '.path == ".github/workflows/release.yml" and (.event == "push" or .event == "workflow_dispatch") and .status == "completed"' /tmp/source-run.json
           SHA=$(jq -r .head_sha /tmp/source-run.json)
@@ -439,7 +439,7 @@ jobs:
 
       - name: Guard signed packages and version parity
         run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-build[0-9]+)?$ ]]
           gh release download -p latest.json -D /tmp/baseline
           git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
           git checkout FETCH_HEAD -- gradle.properties releases/latest.json
@@ -463,6 +463,10 @@ jobs:
             RELEASE_TAG="v${GRADLE_VER}"
           fi
           TAG_VER="${RELEASE_TAG#v}"
+          if [[ "$TAG_VER" == *-build* ]]; then
+            test "${TAG_VER##*-build}" = "$GRADLE_CODE"
+            TAG_VER="${TAG_VER%-build*}"
+          fi
           if [[ "$TAG_VER" != "$GRADLE_VER" ]]; then
             echo "::error::Git tag '${RELEASE_TAG}' does not match gradle.properties version '${GRADLE_VER}'. Use scripts/release.sh to keep versions synced."
             exit 1
@@ -497,6 +501,8 @@ jobs:
             --base-url "${BASE_URL}" \
             --latest-base-url "${LATEST_BASE_URL}"
 
+          node scripts/release-deltas.mjs release-assets /tmp/baseline/latest.json "$GITHUB_REPOSITORY"
+
           node scripts/release-manifest.mjs github-body \
             --manifest release-assets/latest.json > release-assets/RELEASE_NOTES.md
 
@@ -516,17 +522,20 @@ jobs:
           if [[ "$FINISH_MAC" != true ]]; then
             ASSETS+=(release-assets/Andromeda-Windows-Setup.exe release-assets/Andromeda-Windows-Setup.exe.sig release-assets/Andromeda-Windows-Setup.exe.sha256.sig release-assets/Andromeda-TV.apk)
           fi
+          for delta in release-assets/*.delta; do
+            [[ -s "$delta" ]] && ASSETS+=("$delta")
+          done
           ASSETS+=(release-assets/SHA256SUMS.txt release-assets/latest.json)
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release edit "${RELEASE_TAG}" \
-              --title "Andromeda ${RELEASE_TAG}" \
+              --title "Andromeda v${RELEASE_VERSION} (Build ${RELEASE_VERSION_CODE})" \
               --notes-file release-assets/RELEASE_NOTES.md
             gh release upload "${RELEASE_TAG}" "${ASSETS[@]:0:${#ASSETS[@]}-1}" --clobber
             gh release upload "${RELEASE_TAG}" release-assets/latest.json --clobber
           else
-            gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
+            gh release create "${RELEASE_TAG}" "${ASSETS[@]}" --latest \
               --target "${GITHUB_SHA}" \
-              --title "Andromeda ${RELEASE_TAG}" \
+              --title "Andromeda v${RELEASE_VERSION} (Build ${RELEASE_VERSION_CODE})" \
               --notes-file release-assets/RELEASE_NOTES.md
           fi
 

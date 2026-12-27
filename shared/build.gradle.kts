@@ -23,6 +23,9 @@ kotlin {
     }
 
     sourceSets {
+        androidMain { kotlin.srcDir("src/jvmMain/kotlin") }
+        named("desktopMain") { kotlin.srcDir("src/jvmMain/kotlin") }
+
         commonMain.dependencies {
             implementation(compose.runtime)
             implementation(compose.foundation)

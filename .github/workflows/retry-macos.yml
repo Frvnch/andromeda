@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           run=$(jq -c '.workflow_run' "$GITHUB_EVENT_PATH")
           tag=$(jq -r .head_branch <<< "$run")
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-build[0-9]+)?$ ]] || exit 0
           [[ $(jq -r .path <<< "$run") == .github/workflows/release.yml ]] || exit 0
           api="repos/$GITHUB_REPOSITORY"
           id=$(jq -r .id <<< "$run")
