@@ -13,7 +13,7 @@ import kotlin.test.assertTrue
 
 class UpdateDeltaTest {
     @Test
-    fun reconstructsSignedPackageBytesAndRejectsBadData() = runBlocking {
+    fun reconstructsSignedPackageBytesAndRejectsBadData(): Unit = runBlocking {
         val folder = Files.createTempDirectory("andromeda-delta-test").toFile()
         try {
             val base = folder.resolve("base.apk").apply { writeText("0123456789") }
