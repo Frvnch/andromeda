@@ -1615,6 +1615,7 @@ fun StreamPickerModal(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
+                                        if (group.isCamRip) TagChip("CAM", highlighted)
                                         if (group.isCached) TagChip(strings.streamInstantTag, highlighted)
                                         if (group.audioLanguage.isNotBlank()) TagChip(group.audioLanguage, highlighted)
                                         if (group.audioChannels.isNotBlank()) TagChip(group.audioChannels, highlighted)

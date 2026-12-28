@@ -361,6 +361,8 @@ fun SimklScreen(
     onSetSimklListHidden: (Long, Boolean) -> Unit = { _, _ -> },
     onRemoveAddedSimklList: (Long) -> Unit = {},
     onRefreshCustomLists: () -> Unit = {},
+    upcomingTheatricalMovies: Map<String, dev.couchplay.shared.data.sources.TheatricalMovieHomeReleaseInfo> = emptyMap(),
+    onRefreshUpcomingTheatricalMovies: (List<MediaItem>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
@@ -489,12 +491,36 @@ fun SimklScreen(
             visibleLibraryWatchlist(allWatchlist, libraryBundle.upcoming, todayIso)
         }
         val watchStatus = dev.couchplay.shared.ui.components.LocalWatchStatus.current
-        val upcomingFromLibrary = remember(libraryBundle.upcoming, allWatchlist, watchingShows, watchStatus, todayIso) {
+        LaunchedEffect(allWatchlist) {
+            if (allWatchlist.isNotEmpty()) {
+                onRefreshUpcomingTheatricalMovies(allWatchlist)
+            }
+        }
+        fun theatricalInfoFor(item: MediaItem): dev.couchplay.shared.data.sources.TheatricalMovieHomeReleaseInfo? {
+            if (upcomingTheatricalMovies.isEmpty() || item.type != MediaType.MOVIE) return null
+            upcomingTheatricalMovies[item.canonicalKey()]?.let { return it }
+            item.imdbId?.takeIf { it.isNotBlank() }?.let { upcomingTheatricalMovies[it]?.let { info -> return info } }
+            item.tmdbId?.takeIf { it.isNotBlank() }?.let { upcomingTheatricalMovies["tmdb:$it"]?.let { info -> return info } }
+            return null
+        }
+        val upcomingFromLibrary = remember(libraryBundle.upcoming, allWatchlist, watchingShows, watchStatus, todayIso, upcomingTheatricalMovies) {
             val fallback = allWatchlist.filter {
                 it.isNewEpisode || it.isNewSeason || it.isFutureUnreleased(todayIso)
             }.map { it.copy(isUnreleased = !it.isNewSeason && !it.isNewEpisode, playlistRank = null) }
             val scheduled = (libraryBundle.upcoming + fallback)
                 .filter { !SimklClient.isValidIsoDate(it.releaseDate) || it.releaseDate.orEmpty() > todayIso }
+            val scheduledKeys = scheduled.map { "${it.type}:${it.canonicalKey()}" }.toHashSet()
+            val theatricalWaitingHome = allWatchlist.mapNotNull { movie ->
+                if (movie.type != MediaType.MOVIE) return@mapNotNull null
+                if ("${movie.type}:${movie.canonicalKey()}" in scheduledKeys) return@mapNotNull null
+                if (watchStatus?.status(movie) == dev.couchplay.shared.model.WatchStatus.COMPLETED) return@mapNotNull null
+                val info = theatricalInfoFor(movie)?.takeIf { it.isTheatricalOnly } ?: return@mapNotNull null
+                movie.copy(
+                    isUnreleased = false,
+                    releaseDate = info.nextHomeReleaseDate,
+                    playlistRank = null,
+                )
+            }
             val undatedSeasons = watchingShows.mapNotNull { show ->
                 val item = show.undatedSeasonItem(scheduled, todayIso) ?: return@mapNotNull null
                 item.takeUnless { watchStatus?.status(it) in setOf(
@@ -503,7 +529,7 @@ fun SimklScreen(
                 ) }
             }
             SimklClient.sortUpcomingChronologically(
-                items = (scheduled + undatedSeasons).distinctBy { "${it.type}:${it.canonicalKey()}" },
+                items = (scheduled + theatricalWaitingHome + undatedSeasons).distinctBy { "${it.type}:${it.canonicalKey()}" },
                 excludeMissingDates = false,
             )
         }
@@ -1528,6 +1554,7 @@ fun SimklScreen(
                                 VerticalDiscoverPosterCard(
                                     item = media,
                                     focusRequester = effectiveFocus,
+                                    upcomingTheatricalInfo = if (section.key == "up_movies") theatricalInfoFor(media) else null,
                                     modifier = Modifier.tvGridColumnVerticalNav(
                                         enabled = isTv,
                                         navigator = gridNav,

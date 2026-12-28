@@ -256,7 +256,7 @@ class StremioAddonProvider(
                 baseId
             }
             val body = getText("$baseUrl/stream/$typeStr/${enc(streamId)}.json") ?: return@withContext emptyList()
-            parseStreamsJson(body)
+            parseStreamsJson(body, mediaTitle = item.title)
         }
 
     override suspend fun getSubtitles(
@@ -347,7 +347,7 @@ class StremioAddonProvider(
         null
     }
 
-    internal fun parseStreamsJson(body: String): List<StreamSource> = try {
+    internal fun parseStreamsJson(body: String, mediaTitle: String = ""): List<StreamSource> = try {
         val obj = json.parseToJsonElement(body).jsonObject
         val arr = obj["streams"]?.jsonArray ?: return emptyList()
         arr.mapIndexedNotNull { idx, el ->
@@ -365,11 +365,18 @@ class StremioAddonProvider(
             val codec = extractCodecTag(combined)
             val size = extractSizeTag(combined)
 
+            val behaviorHints = s["behaviorHints"]?.jsonObject
+            val behaviorFilename = behaviorHints?.get("filename")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val headers = HashMap<String, String>()
-            s["behaviorHints"]?.jsonObject?.get("proxyHeaders")?.jsonObject
+            behaviorHints?.get("proxyHeaders")?.jsonObject
                 ?.get("request")?.jsonObject?.forEach { (k, v) ->
                     v.jsonPrimitive.contentOrNull?.let { headers[k] = it }
                 }
+            val rawMetaForFlags = listOf(rawName, rawTitle, behaviorFilename).filter { it.isNotBlank() }.joinToString("\n")
+            val isCamRip = StreamMetadataParser.isCamRipText(rawMetaForFlags)
+            val isTrailerOrClip = StreamMetadataParser.isTrailerOrClipText(rawMetaForFlags, mediaTitle)
+            val hasExplicitCleanSource = StreamMetadataParser.hasExplicitCleanReleaseSource(rawMetaForFlags)
+            val hasTrustedDigitalSource = StreamMetadataParser.hasTrustedDigitalReleaseSource(rawMetaForFlags)
 
             val rawSubs = s["subtitles"]?.jsonArray?.mapIndexedNotNull { sIdx, subEl ->
                 val subObj = subEl.jsonObject
@@ -414,6 +421,10 @@ class StremioAddonProvider(
                 isHls = url.contains(".m3u8", ignoreCase = true),
                 isDirectPlayable = playable,
                 externalSubtitles = subs,
+                isCamRip = isCamRip,
+                isTrailerOrClip = isTrailerOrClip,
+                hasExplicitCleanSource = hasExplicitCleanSource,
+                hasTrustedDigitalSource = hasTrustedDigitalSource,
             )
             candidate.copy(isTorBox = TorBoxProvider.isTorBoxStream(candidate))
         }

@@ -2098,7 +2098,7 @@ final class CinemaRootView: NSView {
                         ? (isFr ? "Serveur \(idx + 1)" : "Server \(idx + 1)")
                         : parts.joined(separator: " · ")
                     if vm.durationRejectedStreamIds.contains(st.id) && st.id != vm.currentStreamId {
-                        label = "⏳ \(label) · \(isFr ? "En téléchargement" : "Downloading")"
+                        label = "⏳ \(label) · \(isFr ? "Trop court / Cache cloud" : "Too short / Cloud caching")"
                     } else if vm.failedStreamIds.contains(st.id) && st.id != vm.currentStreamId {
                         label = "✗ \(label)"
                     }

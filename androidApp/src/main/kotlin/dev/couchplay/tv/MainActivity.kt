@@ -8,8 +8,10 @@ import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.media.MediaCodecList
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.Display
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -74,14 +76,14 @@ class MainActivity : ComponentActivity() {
 
     private fun detectAndroidVideoCapabilities(): Pair<String?, Boolean> {
         var supports4K = false
-        var supportsDolbyVision = false
+        var codecSupportsDolbyVision = false
         runCatching {
             val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             for (info in codecs) {
                 if (info.isEncoder) continue
                 for (type in info.supportedTypes) {
                     if (type.equals("video/dolby-vision", ignoreCase = true)) {
-                        supportsDolbyVision = true
+                        codecSupportsDolbyVision = true
                     }
                     if (type.equals("video/hevc", ignoreCase = true) || type.equals("video/avc", ignoreCase = true)) {
                         val isHardware = !info.name.startsWith("c2.android.", ignoreCase = true) &&
@@ -96,8 +98,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val displaySupportsDolbyVision = runCatching {
+            @Suppress("DEPRECATION")
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display ?: windowManager.defaultDisplay
+            } else {
+                windowManager.defaultDisplay
+            }
+            val hdrTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                activeDisplay?.mode?.supportedHdrTypes
+            } else {
+                @Suppress("DEPRECATION")
+                activeDisplay?.hdrCapabilities?.supportedHdrTypes
+            }
+            hdrTypes?.contains(Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION) == true
+        }.getOrDefault(false)
+        val supportsDolbyVision = codecSupportsDolbyVision && displaySupportsDolbyVision
         val maxQ = if (supports4K) null else "1080p"
-        Log.i("AndromedaTV", "Hardware video caps: supports4K=$supports4K maxQuality=${maxQ ?: "4K"} supportsDolbyVision=$supportsDolbyVision")
+        Log.i(
+            "AndromedaTV",
+            "Hardware video caps: supports4K=$supports4K maxQuality=${maxQ ?: "4K"} " +
+                "codecDV=$codecSupportsDolbyVision displayDV=$displaySupportsDolbyVision supportsDolbyVision=$supportsDolbyVision",
+        )
         return maxQ to supportsDolbyVision
     }
 

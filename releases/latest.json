@@ -23,6 +23,39 @@
   ],
   "slides": [
     {
+      "id": "cam_theatrical",
+      "introducedVersionCode": 31,
+      "icon": "cam_theatrical",
+      "badgeEn": "New Update",
+      "badgeFr": "Nouveauté",
+      "titleEn": "CAM Badges & Theater Releases",
+      "titleFr": "Badges CAM et sorties en salle",
+      "captionEn": "Camrips only show when nothing clean exists, marked CAM. In-theater movies stay in Upcoming with their Streaming or DVD date.",
+      "captionFr": "Les camrips ne s’affichent qu’en absence de version propre, avec un badge CAM. Les films au cinéma restent dans À venir avec leur date en streaming ou DVD."
+    },
+    {
+      "id": "space_servers",
+      "introducedVersionCode": 31,
+      "icon": "space_servers",
+      "badgeEn": "New Update",
+      "badgeFr": "Nouveauté",
+      "titleEn": "Named Servers & Faster Search",
+      "titleFr": "Serveurs nommés et recherche rapide",
+      "captionEn": "Each server now has a distinct name. Search is faster with instant caching and results appearing right away.",
+      "captionFr": "Chaque serveur a maintenant un nom distinct. La recherche est plus rapide avec cache instantané et résultats immédiats."
+    },
+    {
+      "id": "playback_fixes_162",
+      "introducedVersionCode": 31,
+      "icon": "playback_fixes_162",
+      "badgeEn": "Fixes",
+      "badgeFr": "Correctifs",
+      "titleEn": "Playback, Badges & LIVE Chat Fixes",
+      "titleFr": "Correctifs lecture, badges et chat LIVE",
+      "captionEn": "Fixed Dolby Vision colors, bottom subtitles, straight TV badges, unified ratings, and animated TV LIVE chat emotes.",
+      "captionFr": "Couleurs Dolby Vision, sous-titres en bas, badges TV droits, notes unifiées et émotes animées du chat LIVE sur TV."
+    },
+    {
       "id": "watch_tracking",
       "introducedVersionCode": 28,
       "icon": "watch_tracking",

@@ -62,6 +62,28 @@ import dev.seyfarth.tablericons.TablerIcons
 import dev.seyfarth.tablericons.outlined.Check as TablerCheck
 
 val LocalWatchedIndex = staticCompositionLocalOf { WatchedIndex.EMPTY }
+val LocalCamOnlyKeys = androidx.compose.runtime.compositionLocalOf<Set<String>> { emptySet() }
+val LocalResolvedRatings = androidx.compose.runtime.compositionLocalOf<Map<String, dev.couchplay.shared.model.MultiSourceRatings>> { emptyMap() }
+
+fun Map<String, dev.couchplay.shared.model.MultiSourceRatings>.ratingsFor(
+    item: MediaItem,
+): dev.couchplay.shared.model.MultiSourceRatings? {
+    if (isEmpty() || item.isLiveEvent) return null
+    this[item.canonicalKey()]?.let { return it }
+    item.imdbId?.takeIf { it.isNotBlank() }?.let { this[it]?.let { r -> return r } }
+    item.tmdbId?.takeIf { it.isNotBlank() }?.let { this["tmdb:$it"]?.let { r -> return r } }
+    return null
+}
+
+fun Set<String>.isCamOnlyItem(item: MediaItem): Boolean {
+    if (isEmpty() || item.type != MediaType.MOVIE || item.isUnreleased || item.isLiveEvent) return false
+    if (item.canonicalKey() in this) return true
+    val imdb = item.imdbId?.takeIf { it.isNotBlank() }
+    if (imdb != null && imdb in this) return true
+    val tmdb = item.tmdbId?.takeIf { it.isNotBlank() }
+    if (tmdb != null && "tmdb:$tmdb" in this) return true
+    return false
+}
 
 private val CardBottomScrimBrush = Brush.verticalGradient(
     0.0f to Color.Transparent,
@@ -106,6 +128,7 @@ fun PosterCard(
     val watchStatus = dev.couchplay.shared.ui.components.LocalWatchStatus.current?.status(item)
     val isWatched = watchStatus == dev.couchplay.shared.model.WatchStatus.COMPLETED ||
         watchStatus == null && LocalWatchedIndex.current.isWatched(item)
+    val isCamOnly = LocalCamOnlyKeys.current.isCamOnlyItem(item)
 
     val primaryUrl = if (!backdropFailed && !item.backdropUrl.isNullOrBlank()) {
         item.backdropUrl
@@ -269,6 +292,25 @@ fun PosterCard(
                             compact = true,
                             tilted = true,
                         )
+                        if (isCamOnly && !item.badgeLabel.equals("CAM", ignoreCase = true)) {
+                            AndromedaTag(
+                                text = "CAM",
+                                tone = AndromedaTagTone.TANGERINE,
+                                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
+                                mark = AndromedaTagMark.CLAPPER,
+                                compact = true,
+                                tilted = true,
+                            )
+                        }
+                    } else if (isCamOnly) {
+                        AndromedaTag(
+                            text = "CAM",
+                            tone = AndromedaTagTone.TANGERINE,
+                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                            mark = AndromedaTagMark.CLAPPER,
+                            compact = true,
+                            tilted = true,
+                        )
                     }
 
                     if (isWatched && !item.isUnreleased && !item.isNewEpisode && !item.isNewSeason && onRemove == null) {
@@ -322,15 +364,16 @@ fun PosterCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
-                if (item.rating != null && item.rating > 0.0) {
+                val resolvedRating = LocalResolvedRatings.current.ratingsFor(item)?.let { it.imdbScore ?: it.tmdbScore } ?: item.rating
+                if (resolvedRating != null && resolvedRating > 0.0) {
                     Icon(
                         imageVector = Icons.Rounded.Star,
-                        contentDescription = "IMDb rating",
+                        contentDescription = "Rating",
                         tint = CouchColors.TextSecondary,
                         modifier = Modifier.size(12.dp),
                     )
                     Text(
-                        text = formatOneDecimal(item.rating),
+                        text = formatOneDecimal(resolvedRating),
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = CouchColors.TextSecondary,
                     )
@@ -646,17 +689,19 @@ fun CurrentlyWatchingCard(
                         .background(CwBottomScrimBrush),
                 )
 
-                if (!badgeLabel.isNullOrBlank()) {
-                    val isCaughtUp = badgeLabel == dev.couchplay.shared.model.WatchStatus.CAUGHT_UP.label(strings.isFrench)
-                    val isEpisodeBadge = badgeLabel == strings.badgeNewEpisode ||
-                        badgeLabel == dev.couchplay.shared.model.WatchStatus.NEW_EPISODE.label(strings.isFrench)
+                val effectiveCwBadge = badgeLabel?.takeIf { it.isNotBlank() }
+                    ?: if (mediaItem != null && LocalCamOnlyKeys.current.isCamOnlyItem(mediaItem)) "CAM" else null
+                if (!effectiveCwBadge.isNullOrBlank()) {
+                    val isCaughtUp = effectiveCwBadge == dev.couchplay.shared.model.WatchStatus.CAUGHT_UP.label(strings.isFrench)
+                    val isEpisodeBadge = effectiveCwBadge == strings.badgeNewEpisode ||
+                        effectiveCwBadge == dev.couchplay.shared.model.WatchStatus.NEW_EPISODE.label(strings.isFrench)
                     val (badgeTone, badgeMark) = when {
                         isCaughtUp -> AndromedaTagTone.TEAL to AndromedaTagMark.DOUBLE_CHECK
                         isEpisodeBadge -> AndromedaTagTone.TEAL to AndromedaTagMark.CLAPPER
-                        else -> inferCardBadgeStyle(badgeLabel)
+                        else -> inferCardBadgeStyle(effectiveCwBadge)
                     }
                     AndromedaTag(
-                        text = badgeLabel,
+                        text = effectiveCwBadge,
                         tone = badgeTone,
                         modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                         mark = badgeMark,

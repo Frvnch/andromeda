@@ -258,6 +258,7 @@ class EmbeddedMacPlayerSession(
                 )
                 balancedStreams.forEach { st ->
                     val richSpecs = listOf(
+                        if (st.isCamRip) "CAM" else "",
                         st.hdrTag,
                         st.codecTag,
                         st.audioChannels,

@@ -86,15 +86,20 @@ import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.theme.CouchColors
 import dev.couchplay.shared.ui.theme.LocalAndromedaAccent
 import dev.seyfarth.tablericons.TablerIcons
+import dev.seyfarth.tablericons.outlined.BadgeCc as TablerBadgeCc
 import dev.seyfarth.tablericons.outlined.Bell as TablerBell
+import dev.seyfarth.tablericons.outlined.Bolt as TablerBolt
 import dev.seyfarth.tablericons.outlined.Calendar as TablerCalendar
 import dev.seyfarth.tablericons.outlined.Checks as TablerChecks
 import dev.seyfarth.tablericons.outlined.Clock as TablerClock
 import dev.seyfarth.tablericons.outlined.LayoutGrid as TablerLayoutGrid
 import dev.seyfarth.tablericons.outlined.ListCheck as TablerListCheck
+import dev.seyfarth.tablericons.outlined.Message as TablerMessage
+import dev.seyfarth.tablericons.outlined.Movie as TablerMovie
 import dev.seyfarth.tablericons.outlined.PlayerPlay as TablerPlayerPlay
 import dev.seyfarth.tablericons.outlined.Refresh as TablerRefresh
 import dev.seyfarth.tablericons.outlined.RotateClockwise as TablerRotate
+import dev.seyfarth.tablericons.outlined.Search as TablerSearch
 import dev.seyfarth.tablericons.outlined.Server as TablerServer
 import dev.seyfarth.tablericons.outlined.Sparkles as TablerSparkles
 import kotlin.math.min
@@ -1476,6 +1481,21 @@ private fun releasePreviewTiles(iconKey: String, isFrench: Boolean): List<Previe
         PreviewTile(icon, if (isFrench) fr else en, if (isFrench) detailFr else detailEn)
 
     return when (iconKey) {
+        "cam_theatrical" -> listOf(
+            tile(TablerIcons.Outlined.TablerMovie, "CAM Badge", "Badge CAM", "Shown only when no clean version exists", "Affiché si aucune version propre n’existe"),
+            tile(TablerIcons.Outlined.TablerCalendar, "In Theaters", "Au cinéma", "Stays in Library Upcoming Movies", "Reste dans Films à venir"),
+            tile(TablerIcons.Outlined.TablerClock, "Streaming / DVD", "Streaming / DVD", "Shows release date or Coming Soon", "Affiche la date ou Bientôt"),
+        )
+        "space_servers" -> listOf(
+            tile(TablerIcons.Outlined.TablerServer, "Named Servers", "Serveurs nommés", "Distinct names for every server", "Un nom distinct par serveur"),
+            tile(TablerIcons.Outlined.TablerSearch, "Faster Search", "Recherche rapide", "Results appear right away", "Résultats affichés immédiatement"),
+            tile(TablerIcons.Outlined.TablerBolt, "Instant Cache", "Cache instantané", "No reload when switching filters", "Sans rechargement entre filtres"),
+        )
+        "playback_fixes_162" -> listOf(
+            tile(TablerIcons.Outlined.TablerSparkles, "Dolby Vision", "Dolby Vision", "Fixed green and pink colors", "Couleurs vertes et roses corrigées"),
+            tile(TablerIcons.Outlined.TablerBadgeCc, "Subtitles & Ratings", "Sous-titres et notes", "Bottom subtitles and matching scores", "Sous-titres en bas et notes unifiées"),
+            tile(TablerIcons.Outlined.TablerMessage, "TV LIVE Chat", "Chat LIVE TV", "Animated 7TV, BTTV & FFZ emotes", "Émotes animées 7TV, BTTV et FFZ"),
+        )
         "watch_tracking" -> listOf(
             tile(TablerIcons.Outlined.TablerListCheck, "Mark As", "Statut", "Show status and episode checkmarks", "Statut et cases des épisodes"),
             tile(TablerIcons.Outlined.TablerChecks, "Caught Up", "À jour", "Know when a new episode airs", "Voyez les nouveaux épisodes"),

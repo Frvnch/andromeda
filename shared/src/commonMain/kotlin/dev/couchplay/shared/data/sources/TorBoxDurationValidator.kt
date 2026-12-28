@@ -57,9 +57,9 @@ object TorBoxDurationValidator {
     }
 
     fun failoverToastMessage(isFrench: Boolean): String = if (isFrench) {
-        "Serveur TorBox en téléchargement — essai du suivant..."
+        "Serveur TorBox trop court ou en cache cloud — essai du suivant..."
     } else {
-        "TorBox stream still downloading — trying next server..."
+        "TorBox clip too short or caching on cloud — trying next server..."
     }
 
     fun manualShortClipWarning(isFrench: Boolean, actualDurationSec: Double): String {
@@ -67,9 +67,9 @@ object TorBoxDurationValidator {
         val mins = totalSec / 60
         val secs = totalSec % 60
         return if (isFrench) {
-            "Clip TorBox court (${mins}m ${secs}s) — peut-être encore en téléchargement"
+            "Clip TorBox court (${mins}m ${secs}s) — peut-être un extrait ou en cache cloud"
         } else {
-            "Short TorBox clip (${mins}m ${secs}s) — may still be downloading"
+            "Short TorBox clip (${mins}m ${secs}s) — may be a clip or still caching on TorBox cloud"
         }
     }
 }

@@ -331,6 +331,10 @@ data class StreamSource(
     val torboxContainerId: Long = 0L,
     val torboxFileId: Long = 0L,
     val isTorBox: Boolean = false,
+    val isCamRip: Boolean = false,
+    val isTrailerOrClip: Boolean = false,
+    val hasExplicitCleanSource: Boolean = false,
+    val hasTrustedDigitalSource: Boolean = false,
 )
 
 @Serializable
@@ -345,6 +349,7 @@ data class StreamServerGroup(
     val seeders: Int? = null,
     val hasSubtitles: Boolean = false,
     val forcedSubtitlesLabel: String = "",
+    val isCamRip: Boolean = false,
     val variants: List<StreamSource>,
 ) {
     val availableQualities: List<String>

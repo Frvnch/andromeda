@@ -68,6 +68,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.FilterQuality
 import dev.couchplay.shared.platform.serviceLogoBitmap
+import dev.couchplay.shared.ui.components.isCamOnlyItem
+import dev.couchplay.shared.ui.components.ratingsFor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -1427,6 +1429,7 @@ fun VerticalDiscoverPosterCard(
     focusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
     showRankBadge: Boolean = true,
+    upcomingTheatricalInfo: dev.couchplay.shared.data.sources.TheatricalMovieHomeReleaseInfo? = null,
 ) {
     val isTv = LocalIsTvDevice.current
     val strings = LocalAppStrings.current
@@ -1522,7 +1525,10 @@ fun VerticalDiscoverPosterCard(
                             )
                         }
                     }
-                    // Top-left badge: #1..#N playlist rank for Favorites (hidden in Custom Lists), or deep matte NEW SEASON / UNRELEASED tag
+                    // Top-left badge: #1..#N playlist rank for Favorites (hidden in Custom Lists), or deep matte NEW SEASON / UNRELEASED / IN THEATERS / CAM tag
+                    val isUpcomingTheatrical = upcomingTheatricalInfo?.isTheatricalOnly == true
+                    val isCamOnly = !isUpcomingTheatrical &&
+                        dev.couchplay.shared.ui.components.LocalCamOnlyKeys.current.isCamOnlyItem(item)
                     when {
                         showRankBadge && item.playlistRank != null -> {
                             AndromedaTag(
@@ -1532,6 +1538,26 @@ fun VerticalDiscoverPosterCard(
                                 mark = AndromedaTagMark.CROWN,
                                 compact = true,
                                 tilted = true,
+                            )
+                            if (isCamOnly) {
+                                AndromedaTag(
+                                    text = "CAM",
+                                    tone = AndromedaTagTone.TANGERINE,
+                                    modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
+                                    mark = AndromedaTagMark.CLAPPER,
+                                    compact = true,
+                                    tilted = true,
+                                )
+                            }
+                        }
+                        isUpcomingTheatrical -> {
+                            AndromedaTag(
+                                text = if (strings.isFrench) "AU CINÉMA" else "IN THEATERS",
+                                tone = AndromedaTagTone.COBALT,
+                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                                mark = AndromedaTagMark.CLAPPER,
+                                compact = true,
+                                tilted = false,
                             )
                         }
                         item.isNewSeason || item.isNewEpisode -> {
@@ -1550,6 +1576,16 @@ fun VerticalDiscoverPosterCard(
                                 tone = AndromedaTagTone.INDIGO,
                                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                                 mark = AndromedaTagMark.HOURGLASS,
+                                compact = true,
+                                tilted = true,
+                            )
+                        }
+                        isCamOnly -> {
+                            AndromedaTag(
+                                text = "CAM",
+                                tone = AndromedaTagTone.TANGERINE,
+                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                                mark = AndromedaTagMark.CLAPPER,
                                 compact = true,
                                 tilted = true,
                             )
@@ -1574,7 +1610,37 @@ fun VerticalDiscoverPosterCard(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 val typeLabel = if (item.type == MediaType.SERIES) strings.mediaTypeTvShow else strings.mediaTypeMovie
-                if (item.isUnreleased || item.isNewSeason || item.isNewEpisode) {
+                if (upcomingTheatricalInfo?.isTheatricalOnly == true) {
+                    val homeDate = upcomingTheatricalInfo.nextHomeReleaseDate
+                    val shortDt = remember(homeDate, strings.isFrench) {
+                        homeDate?.let {
+                            dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(it, strings.isFrench)
+                        }
+                    }
+                    val releaseLabel = when {
+                        shortDt != null && upcomingTheatricalInfo.nextHomeReleaseKind == dev.couchplay.shared.data.sources.HomeReleaseKind.STREAMING ->
+                            "Streaming · $shortDt"
+                        shortDt != null && upcomingTheatricalInfo.nextHomeReleaseKind == dev.couchplay.shared.data.sources.HomeReleaseKind.DVD ->
+                            "DVD · $shortDt"
+                        else -> strings.comingSoonLabel
+                    }
+                    Text(
+                        text = releaseLabel,
+                        color = Color(0xFF93C5FD),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text("·", color = CouchColors.TextMuted, fontSize = 11.sp)
+                    Text(
+                        text = typeLabel,
+                        color = CouchColors.TextMuted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (item.isUnreleased || item.isNewSeason || item.isNewEpisode) {
                     val shortDt = remember(item.releaseDate, strings.isFrench) {
                         item.releaseDate?.let {
                             dev.couchplay.shared.data.sources.DiscoveryFeedProvider.formatShortDate(it, strings.isFrench)
@@ -1596,7 +1662,9 @@ fun VerticalDiscoverPosterCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else {
-                    item.rating?.takeIf { it > 0.0 }?.let { r ->
+                    val resolvedRating = dev.couchplay.shared.ui.components.LocalResolvedRatings.current
+                        .ratingsFor(item)?.let { it.imdbScore ?: it.tmdbScore } ?: item.rating
+                    resolvedRating?.takeIf { it > 0.0 }?.let { r ->
                         Icon(
                             imageVector = Icons.Rounded.Star,
                             contentDescription = null,

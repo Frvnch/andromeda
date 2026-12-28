@@ -151,14 +151,33 @@ class SourceManager(
         query: String,
         mediaType: MediaType? = null,
         langTag: String = "en-US",
+        skipBuiltInTmdb: Boolean = false,
     ): List<MediaItem> = coroutineScope {
-        val upcomingDef = async { runCatching { discoveryProvider.ensureUpcomingIndex() }.getOrNull() }
-        val providers = buildProviders(configs, langTag = langTag)
+        val upcomingDef = async {
+            kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+                runCatching { discoveryProvider.ensureUpcomingIndex() }.getOrNull()
+            }
+        }
+        val effectiveConfigs = if (skipBuiltInTmdb) {
+            configs.filterNot {
+                it.baseUrl.contains("tmdb.elfhosted.com", ignoreCase = true) ||
+                    (LocalProfileStore.isBuiltInCatalogSource(it) && it.baseUrl.contains("tmdb", ignoreCase = true))
+            }
+        } else {
+            configs
+        }
+        val providers = buildProviders(effectiveConfigs, langTag = langTag)
         val imdbDef = async {
-            runCatching { imdbEnricher.searchSuggestions(query, mediaType) }.getOrDefault(emptyList())
+            kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                runCatching { imdbEnricher.searchSuggestions(query, mediaType) }.getOrDefault(emptyList())
+            }.orEmpty()
         }
         val providerDefs = providers.map { p ->
-            async { runCatching { p.search(query, mediaType) }.getOrDefault(emptyList()) }
+            async {
+                kotlinx.coroutines.withTimeoutOrNull(1_800L) {
+                    runCatching { p.search(query, mediaType) }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
         }
         val imdbHits = imdbDef.await()
         val providerLists = providerDefs.awaitAll()
@@ -241,7 +260,10 @@ class SourceManager(
                 if (TorBoxProvider.isUncachedOrDownloadingTorBoxStream(s)) s.copy(isCached = false) else s
             }
         }
-        TorBoxProvider.rankStreams(filtered)
+        val plausible = StreamMetadataParser.filterPlausibleStreams(filtered, resolvedItem)
+        val reconciled = StreamMetadataParser.reconcileStealthCamStreams(plausible, resolvedItem)
+        val camFiltered = StreamMetadataParser.filterCamRipStreams(reconciled)
+        StreamMetadataParser.assignSpaceServerNames(TorBoxProvider.rankStreams(camFiltered))
     }
 
     suspend fun loadExternalSubtitles(

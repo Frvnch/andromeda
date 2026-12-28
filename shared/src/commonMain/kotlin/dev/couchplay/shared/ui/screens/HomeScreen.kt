@@ -98,6 +98,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import dev.couchplay.shared.ui.components.isCamOnlyItem
+import dev.couchplay.shared.ui.components.ratingsFor
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import dev.couchplay.shared.data.simkl.SimklClient
@@ -1418,6 +1420,7 @@ fun InlineHeroMetadata(
     val status = statusView?.status(item)
     val isWatched = status == WatchStatus.COMPLETED ||
         statusView == null && (isWatchedOverride ?: LocalWatchedIndex.current.isWatched(item))
+    val isCamOnly = dev.couchplay.shared.ui.components.LocalCamOnlyKeys.current.isCamOnlyItem(item)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1425,6 +1428,15 @@ fun InlineHeroMetadata(
     ) {
         if (item.isUnreleased) {
             UnreleasedBadge(item.releaseDate)
+            Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
+        } else if (isCamOnly) {
+            dev.couchplay.shared.ui.components.AndromedaTag(
+                text = "CAM",
+                tone = dev.couchplay.shared.ui.components.AndromedaTagTone.TANGERINE,
+                mark = dev.couchplay.shared.ui.components.AndromedaTagMark.CLAPPER,
+                compact = true,
+                tilted = false,
+            )
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         } else if (showWatchedBadge && isWatched) {
             dev.couchplay.shared.ui.components.WatchedCheckBadge()
@@ -1434,10 +1446,11 @@ fun InlineHeroMetadata(
             dev.couchplay.shared.ui.components.DynamicWatchBadge(status)
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         }
-        if (showRatingLogosInline) {
-            val imdbScore = multiRatings?.imdbScore ?: item.rating?.takeIf { it > 0.0 }
-            val rtScore = multiRatings?.rtCritics ?: multiRatings?.rtAudience
-            val rawTmdbScore = multiRatings?.tmdbScore ?: item.rating?.takeIf { it > 0.0 }
+        val effectiveMultiRatings = multiRatings ?: dev.couchplay.shared.ui.components.LocalResolvedRatings.current.ratingsFor(item)
+        if (showRatingLogosInline || effectiveMultiRatings != null) {
+            val imdbScore = effectiveMultiRatings?.imdbScore
+            val rtScore = effectiveMultiRatings?.rtCritics ?: effectiveMultiRatings?.rtAudience
+            val rawTmdbScore = effectiveMultiRatings?.tmdbScore ?: item.rating?.takeIf { it > 0.0 }
             // Only show TMDB alongside IMDb when the displayed 1-decimal score actually differs
             val tmdbScore = rawTmdbScore?.takeIf { t ->
                 imdbScore == null || formatOneDecimal(t) != formatOneDecimal(imdbScore)
@@ -1505,7 +1518,22 @@ fun InlineHeroMetadata(
                 Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
             }
         } else if (item.rating != null && item.rating > 0.0) {
-            ImdbRatingBadge(item.rating)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Image(
+                    painter = painterResource(Res.drawable.rating_tmdb),
+                    contentDescription = "TMDB",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.height(14.dp),
+                )
+                Text(
+                    text = formatOneDecimal(item.rating),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                )
+            }
             Text("·", style = MaterialTheme.typography.labelLarge, color = CouchColors.TextMuted)
         }
         if (!availableLanguagesBadge.isNullOrBlank()) {

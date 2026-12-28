@@ -96,6 +96,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -1702,14 +1703,15 @@ private fun TwitchChatMessageRow(msg: TwitchChatMessage) {
                 val key = "e_$idx"
                 map[key] = InlineTextContent(
                     placeholder = Placeholder(
-                        width = 22.sp,
-                        height = 20.sp,
+                        width = 32.sp,
+                        height = 28.sp,
                         placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
                     ),
                 ) {
                     AsyncImage(
                         model = seg.url,
                         contentDescription = seg.name,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

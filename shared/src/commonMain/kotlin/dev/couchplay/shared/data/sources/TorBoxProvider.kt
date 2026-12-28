@@ -219,9 +219,10 @@ class TorBoxProvider(
 
             var combined = (cloudStreams + verifiedAddonStreams).distinctBy { it.url }
 
-            // Rare niche title fallback: if cached-only endpoints returned nothing, query broader TorBox list
+            // Rare niche title fallback: if cached-only endpoints returned nothing plausible, query broader TorBox list
             // ONLY keeping non-error, non-downloading entries (and confirmed cached when hash check succeeds).
-            if (combined.none { it.isDirectPlayable } && hasImdb) {
+            val plausibleInitial = StreamMetadataParser.filterPlausibleStreams(combined, item)
+            if (plausibleInitial.none { it.isDirectPlayable } && hasImdb) {
                 val rawFallback = runCatching {
                     StremioAddonProvider(
                         id = "${id}_torrentio_all",
@@ -251,7 +252,12 @@ class TorBoxProvider(
                 combined = (combined + verifiedFallback).distinctBy { it.url }
             }
 
-            rankStreams(combined).mapIndexed { idx, s -> StreamMetadataParser.enrichStream(s, idx).copy(isTorBox = true) }
+            val enriched = rankStreams(combined).mapIndexed { idx, s ->
+                StreamMetadataParser.enrichStream(s, idx, mediaTitle = item.title).copy(isTorBox = true)
+            }
+            val plausible = StreamMetadataParser.filterPlausibleStreams(enriched, item)
+            val reconciled = StreamMetadataParser.reconcileStealthCamStreams(plausible, item)
+            StreamMetadataParser.assignSpaceServerNames(StreamMetadataParser.filterCamRipStreams(reconciled))
         }
 
     private suspend fun fetchPersonalCloudStreams(
@@ -300,6 +306,10 @@ class TorBoxProvider(
                     isDirectPlayable = true,
                     isCached = true,
                     isTorBox = true,
+                    isCamRip = StreamMetadataParser.isCamRipText("${entry.containerName}\n${entry.shortName}"),
+                    isTrailerOrClip = StreamMetadataParser.isTrailerOrClipText("${entry.containerName}\n${entry.shortName}", item.title),
+                    hasExplicitCleanSource = StreamMetadataParser.hasExplicitCleanReleaseSource("${entry.containerName}\n${entry.shortName}"),
+                    hasTrustedDigitalSource = StreamMetadataParser.hasTrustedDigitalReleaseSource("${entry.containerName}\n${entry.shortName}"),
                     torboxCloudKind = entry.kind.apiSegment,
                     torboxContainerId = entry.containerId,
                     torboxFileId = entry.fileId,
@@ -513,7 +523,7 @@ class TorBoxProvider(
                 put("maxResultsPerResolution", 5)
                 put("maxSize", 0)
                 put("cachedOnly", cachedOnly)
-                put("removeTrash", true)
+                put("removeTrash", false)
                 put("resultFormat", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("all")) })
                 put(
                     "debridServices",
@@ -803,6 +813,7 @@ class TorBoxProvider(
                 .distinctBy { it.url }
                 .sortedWith(
                     compareByDescending<StreamSource> { it.isDirectPlayable }
+                        .thenBy { it.isCamRip }
                         .thenBy { isUncachedOrDownloadingTorBoxStream(it) }
                         .thenByDescending { isInstantCachedStream(it) }
                         .thenBy { StreamMetadataParser.languagePreferenceRank(it, preferredLanguage) }

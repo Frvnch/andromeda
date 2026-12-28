@@ -991,15 +991,25 @@ fun AndroidMedia3Player(
                 }
                 val style = latestPlayerSettings.subtitleStyle
                 val sv = playerViewRef?.subtitleView ?: return
-                if (!style.oneLineSubtitles && style.syncOffsetMs == 0L) return
-                val transformed = if (style.oneLineSubtitles) {
-                    cueGroup.cues.mapNotNull { cue ->
-                        val text = cue.text?.toString().orEmpty()
-                        val flat = SubtitleTextNormalizer.flattenToOneLine(text)
-                        if (flat.isBlank()) null else cue.buildUpon().setText(flat).build()
+                val hasCustomLine = cueGroup.cues.any { it.bitmap == null && it.line != androidx.media3.common.text.Cue.DIMEN_UNSET }
+                if (!style.oneLineSubtitles && style.syncOffsetMs == 0L && !hasCustomLine) return
+                val transformed = cueGroup.cues.mapNotNull { cue ->
+                    if (cue.bitmap != null) {
+                        cue
+                    } else {
+                        val builder = cue.buildUpon()
+                        if (cue.line != androidx.media3.common.text.Cue.DIMEN_UNSET) {
+                            builder
+                                .setLine(androidx.media3.common.text.Cue.DIMEN_UNSET, androidx.media3.common.text.Cue.TYPE_UNSET)
+                                .setLineAnchor(androidx.media3.common.text.Cue.TYPE_UNSET)
+                        }
+                        if (style.oneLineSubtitles) {
+                            val flat = SubtitleTextNormalizer.flattenToOneLine(cue.text?.toString().orEmpty())
+                            if (flat.isBlank()) return@mapNotNull null
+                            builder.setText(flat)
+                        }
+                        builder.build()
                     }
-                } else {
-                    cueGroup.cues
                 }
                 cueDelayJob?.cancel()
                 if (style.syncOffsetMs > 0L) {
@@ -3305,7 +3315,8 @@ private fun PlayerSideSheet(
                                 .trim()
                             val isRejectedShort = st.id in durationRejectedServerIds && st.id != currentStream.id
                             val tags = listOfNotNull(
-                                (if (strings.isFrench) "⏳ En téléchargement" else "⏳ Downloading").takeIf { isRejectedShort },
+                                (if (strings.isFrench) "⏳ Trop court / Cache cloud" else "⏳ Too short / Cloud caching").takeIf { isRejectedShort },
+                                "CAM".takeIf { st.isCamRip },
                                 strings.streamInstantTag.takeIf { st.isCached && !isRejectedShort },
                                 st.qualityTag.takeIf { it.isNotBlank() },
                                 st.hdrTag.takeIf { it.isNotBlank() },

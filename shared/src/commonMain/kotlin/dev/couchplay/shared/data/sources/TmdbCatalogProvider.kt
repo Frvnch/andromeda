@@ -308,7 +308,12 @@ class TmdbCatalogProvider(
         val similarItems: List<MediaItem> = emptyList(),
         val showStatus: String? = null,
         val firstAirDate: String? = null,
+        val isTheatricalOnly: Boolean = false,
+        val theatricalHomeRelease: TheatricalMovieHomeReleaseInfo = TheatricalMovieHomeReleaseInfo(),
     )
+
+    private val theatricalHomeReleaseCacheMutex = Mutex()
+    private val theatricalHomeReleaseCache = LinkedHashMap<String, TheatricalMovieHomeReleaseInfo>()
 
     private val brandLogoCacheMutex = Mutex()
     private val brandLogoUrlCache = HashMap<String, String>()
@@ -2208,7 +2213,7 @@ class TmdbCatalogProvider(
         val append = if (item.type == MediaType.SERIES) {
             "credits,recommendations,similar"
         } else {
-            "credits,recommendations,similar"
+            "credits,recommendations,similar,release_dates"
         }
         val detailObj = fetchTmdbJsonObject(
             "$base/v1/tmdb$path?append_to_response=$append&language=${urlEncode(lang)}",
@@ -2349,6 +2354,16 @@ class TmdbCatalogProvider(
         val showStatus = detailObj["status"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
         val firstAirDate = (if (item.type == MediaType.SERIES) detailObj["first_air_date"] else detailObj["release_date"])
             ?.jsonPrimitive?.contentOrNull?.trim()?.take(10)?.takeIf { it.length == 10 }
+        val theatricalHomeRelease = if (item.type == MediaType.MOVIE) {
+            parseTheatricalHomeReleaseInfo(
+                releaseDatesObj = detailObj["release_dates"]?.jsonObject,
+                fallbackReleaseDate = firstAirDate ?: item.releaseDate,
+                todayIso = localDateIsoToday(),
+            )
+        } else {
+            TheatricalMovieHomeReleaseInfo()
+        }
+        val isTheatricalOnly = theatricalHomeRelease.isTheatricalOnly
 
         val result = DetailExtrasResult(
             tmdbId = tmdbId,
@@ -2358,6 +2373,8 @@ class TmdbCatalogProvider(
             similarItems = ratedSimilar,
             showStatus = showStatus,
             firstAirDate = firstAirDate,
+            isTheatricalOnly = isTheatricalOnly,
+            theatricalHomeRelease = theatricalHomeRelease,
         )
         detailExtrasCacheMutex.withLock { putBounded(detailExtrasCache, cacheKey, result, 24) }
         result
@@ -2680,6 +2697,47 @@ class TmdbCatalogProvider(
         }
         bestDigital ?: item.releaseDate?.take(10)
     }
+
+    /**
+     * Checks whether a movie is currently in theaters only (released theatrically within the last
+     * 150 days, with NO Digital [type 4], Physical/Blu-Ray [type 5], or TV [type 6] release on or
+     * before today). Reuses cached detail extras when available.
+     */
+    suspend fun resolveTheatricalHomeReleaseInfo(
+        item: MediaItem,
+        cloudBaseUrl: String,
+        langTag: String,
+    ): TheatricalMovieHomeReleaseInfo = withContext(Dispatchers.Default) {
+        if (item.type != MediaType.MOVIE || item.isUnreleased || item.isLiveEvent) {
+            return@withContext TheatricalMovieHomeReleaseInfo()
+        }
+        val base = CloudAccountClient.normalizeBaseUrl(cloudBaseUrl).ifBlank {
+            CloudAccountClient.DEFAULT_CLOUD_BASE_URL
+        }
+        if (base.isBlank()) return@withContext TheatricalMovieHomeReleaseInfo()
+        val tmdbId = resolveNumericTmdbId(base, item, langTag)
+            ?: return@withContext TheatricalMovieHomeReleaseInfo()
+        theatricalHomeReleaseCacheMutex.withLock { theatricalHomeReleaseCache[tmdbId] }
+            ?.let { return@withContext it }
+        val cacheKey = "$langTag:${item.type}:$tmdbId"
+        detailExtrasCacheMutex.withLock { detailExtrasCache[cacheKey] }?.let { cached ->
+            theatricalHomeReleaseCacheMutex.withLock {
+                putBounded(theatricalHomeReleaseCache, tmdbId, cached.theatricalHomeRelease, 64)
+            }
+            return@withContext cached.theatricalHomeRelease
+        }
+        val obj = fetchTmdbJsonObject("$base/v1/tmdb/movie/$tmdbId/release_dates")
+            ?: return@withContext TheatricalMovieHomeReleaseInfo()
+        val info = parseTheatricalHomeReleaseInfo(obj, item.releaseDate, localDateIsoToday())
+        theatricalHomeReleaseCacheMutex.withLock { putBounded(theatricalHomeReleaseCache, tmdbId, info, 64) }
+        info
+    }
+
+    suspend fun checkMovieTheatricalOnly(
+        item: MediaItem,
+        cloudBaseUrl: String,
+        langTag: String,
+    ): Boolean = resolveTheatricalHomeReleaseInfo(item, cloudBaseUrl, langTag).isTheatricalOnly
 
     /**
      * Multi-page over-sampled pre-search trending pool (no artificial `.take(8)` cap).
@@ -4669,3 +4727,113 @@ internal fun selectRelevantRecommendations(
         .distinctBy { "${it.type}:${it.canonicalKey()}" }
         .take(limit)
 }
+
+enum class HomeReleaseKind {
+    STREAMING,
+    DVD,
+}
+
+data class TheatricalMovieHomeReleaseInfo(
+    val isTheatricalOnly: Boolean = false,
+    val nextHomeReleaseDate: String? = null,
+    val nextHomeReleaseKind: HomeReleaseKind? = null,
+)
+
+/**
+ * Parses TMDB `release_dates` to determine whether a movie is currently in theaters only
+ * (opened theatrically within the last 150 days with NO Digital [4], Physical/DVD [5], or TV [6]
+ * release on or before [todayIso]), and if so, returns the earliest upcoming Streaming (type 4) or
+ * DVD/Blu-ray (type 5) release date when announced (or null when TBD).
+ */
+internal fun parseTheatricalHomeReleaseInfo(
+    releaseDatesObj: JsonObject?,
+    fallbackReleaseDate: String?,
+    todayIso: String,
+): TheatricalMovieHomeReleaseInfo {
+    if (todayIso.length < 10) return TheatricalMovieHomeReleaseInfo()
+    fun approxDay(iso: String): Int? {
+        if (iso.length < 10) return null
+        val y = iso.substring(0, 4).toIntOrNull() ?: return null
+        val m = iso.substring(5, 7).toIntOrNull() ?: return null
+        val d = iso.substring(8, 10).toIntOrNull() ?: return null
+        if (m !in 1..12 || d !in 1..31) return null
+        return y * 365 + (m - 1) * 30 + d
+    }
+    val todayDays = approxDay(todayIso) ?: return TheatricalMovieHomeReleaseInfo()
+    var hasHomeRelease = false
+    var earliestTheatrical: String? = null
+    val preferredRegions = setOf("CA", "US", "FR", "GB")
+    var prefStreamingDate: String? = null
+    var anyStreamingDate: String? = null
+    var prefDvdDate: String? = null
+    var anyDvdDate: String? = null
+
+    val results = releaseDatesObj?.get("results")?.jsonArray
+    if (results != null) {
+        for (regionEl in results) {
+            val regionObj = regionEl as? JsonObject ?: continue
+            val iso = regionObj["iso_3166_1"]?.jsonPrimitive?.contentOrNull?.uppercase().orEmpty()
+            val isPreferred = iso in preferredRegions
+            val dates = regionObj["release_dates"]?.jsonArray ?: continue
+            for (dEl in dates) {
+                val dObj = dEl as? JsonObject ?: continue
+                val type = dObj["type"]?.jsonPrimitive?.intOrNull ?: continue
+                val date = dObj["release_date"]?.jsonPrimitive?.contentOrNull?.take(10)
+                    ?.takeIf { it.length == 10 } ?: continue
+                if (date <= todayIso) {
+                    when (type) {
+                        4, 5, 6 -> hasHomeRelease = true
+                        2, 3 -> {
+                            if (earliestTheatrical == null || date < earliestTheatrical!!) {
+                                earliestTheatrical = date
+                            }
+                        }
+                    }
+                } else {
+                    when (type) {
+                        4 -> {
+                            if (anyStreamingDate == null || date < anyStreamingDate!!) anyStreamingDate = date
+                            if (isPreferred && (prefStreamingDate == null || date < prefStreamingDate!!)) {
+                                prefStreamingDate = date
+                            }
+                        }
+                        5 -> {
+                            if (anyDvdDate == null || date < anyDvdDate!!) anyDvdDate = date
+                            if (isPreferred && (prefDvdDate == null || date < prefDvdDate!!)) {
+                                prefDvdDate = date
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (hasHomeRelease) return TheatricalMovieHomeReleaseInfo(isTheatricalOnly = false)
+    val effectiveTheatrical = earliestTheatrical
+        ?: fallbackReleaseDate?.take(10)?.takeIf { it.length == 10 && it <= todayIso }
+        ?: return TheatricalMovieHomeReleaseInfo(isTheatricalOnly = false)
+    val relDays = approxDay(effectiveTheatrical) ?: return TheatricalMovieHomeReleaseInfo(isTheatricalOnly = false)
+    if ((todayDays - relDays) !in 0..150) return TheatricalMovieHomeReleaseInfo(isTheatricalOnly = false)
+
+    val streamDate = prefStreamingDate ?: anyStreamingDate
+    val dvdDate = prefDvdDate ?: anyDvdDate
+    val (nextDate, nextKind) = when {
+        streamDate != null && dvdDate != null -> {
+            if (streamDate <= dvdDate) streamDate to HomeReleaseKind.STREAMING else dvdDate to HomeReleaseKind.DVD
+        }
+        streamDate != null -> streamDate to HomeReleaseKind.STREAMING
+        dvdDate != null -> dvdDate to HomeReleaseKind.DVD
+        else -> null to null
+    }
+    return TheatricalMovieHomeReleaseInfo(
+        isTheatricalOnly = true,
+        nextHomeReleaseDate = nextDate,
+        nextHomeReleaseKind = nextKind,
+    )
+}
+
+internal fun isTheatricalOnlyReleaseDates(
+    releaseDatesObj: JsonObject?,
+    fallbackReleaseDate: String?,
+    todayIso: String,
+): Boolean = parseTheatricalHomeReleaseInfo(releaseDatesObj, fallbackReleaseDate, todayIso).isTheatricalOnly

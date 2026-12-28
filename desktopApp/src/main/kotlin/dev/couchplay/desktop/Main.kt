@@ -180,6 +180,7 @@ fun main(args: Array<String>) {
                 }
             }
         }
+        val isMacOs = remember { System.getProperty("os.name").orEmpty().lowercase().contains("mac") }
         val controller = remember {
             CouchPlayController(
                 stateFileStore = DesktopFileStore(dataDir.resolve("couchplay_state.json")),
@@ -187,6 +188,9 @@ fun main(args: Array<String>) {
                 simklCacheStore = DesktopFileStore(dataDir.resolve("simkl_watching_cache.json")),
                 simklPendingStore = DesktopFileStore(dataDir.resolve("simkl_pending_history.json")),
                 espnTeamsCacheStore = DesktopFileStore(dataDir.resolve("espn_teams_cache.json")),
+                // macOS embedded vo=libmpv (OpenGL) cannot decode Dolby Vision Profile 5 (IPTPQc2);
+                // Windows uses vo=gpu-next (libplacebo) which tone-maps Profile 5 cleanly.
+                deviceSupportsDolbyVision = !isMacOs,
                 platformUpdater = desktopUpdater,
                 extraLocalSportsAddons = extraLocalSports,
             ).also { controllerHolder[0] = it }

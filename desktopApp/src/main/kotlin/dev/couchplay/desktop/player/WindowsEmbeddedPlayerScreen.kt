@@ -3141,8 +3141,9 @@ private fun WindowsFloatingPopoverCard(
                             .replace("\n", " · ")
                             .trim()
                         val meta = listOfNotNull(
-                            (if (isFrench) "En téléchargement" else "Downloading").takeIf { isRejectedShort },
+                            (if (isFrench) "Trop court / Cache cloud" else "Too short / Cloud caching").takeIf { isRejectedShort },
                             (if (isFrench) "Échec" else "Failed").takeIf { isFailed && !isRejectedShort },
+                            "CAM".takeIf { st.isCamRip },
                             st.qualityTag.takeIf { it.isNotBlank() },
                             st.hdrTag.takeIf { it.isNotBlank() },
                             st.codecTag.takeIf { it.isNotBlank() },

@@ -535,8 +535,24 @@ class CouchPlayController(
     private val _detailAvailableLanguages = MutableStateFlow(AvailableLanguagesInfo())
     val detailAvailableLanguages: StateFlow<AvailableLanguagesInfo> = _detailAvailableLanguages.asStateFlow()
 
+    private val _camOnlyKeys = MutableStateFlow<Set<String>>(emptySet())
+    val camOnlyKeys: StateFlow<Set<String>> = _camOnlyKeys.asStateFlow()
+    private val camProbedKeys = HashSet<String>()
+    private val theatricalOnlyKeys = HashSet<String>()
+    private val _upcomingTheatricalMovies = MutableStateFlow<Map<String, dev.couchplay.shared.data.sources.TheatricalMovieHomeReleaseInfo>>(emptyMap())
+    val upcomingTheatricalMovies: StateFlow<Map<String, dev.couchplay.shared.data.sources.TheatricalMovieHomeReleaseInfo>> =
+        _upcomingTheatricalMovies.asStateFlow()
+    private val upcomingTheatricalCheckedKeys = HashSet<String>()
+    private var upcomingTheatricalJob: Job? = null
+    private var camProbeJob: Job? = null
+    private var camBackgroundProbeCount: Int = 0
+
     private val _detailMultiRatings = MutableStateFlow<MultiSourceRatings?>(null)
     val detailMultiRatings: StateFlow<MultiSourceRatings?> = _detailMultiRatings.asStateFlow()
+
+    private val _resolvedRatings = MutableStateFlow<Map<String, MultiSourceRatings>>(emptyMap())
+    val resolvedRatings: StateFlow<Map<String, MultiSourceRatings>> = _resolvedRatings.asStateFlow()
+    private var heroRatingsJob: Job? = null
 
     private val _personFilmography = MutableStateFlow<PersonFilmography?>(null)
     val personFilmography: StateFlow<PersonFilmography?> = _personFilmography.asStateFlow()
@@ -1519,9 +1535,11 @@ class CouchPlayController(
                 val isFrench = prefs.uiLanguage.equals("fr", ignoreCase = true)
 
                 val heroJob = launch {
-                    _heroSlides.value = runCatching {
+                    val slides = runCatching {
                         tmdbCatalog.loadTrendingTodayHero(baseUrl, prefs)
                     }.getOrDefault(emptyList())
+                    _heroSlides.value = slides
+                    prefetchHeroRatings(slides)
                 }
 
                 val rawRows = sourceManager.loadHomeCatalogRows(activeProfileState.value.sources, baseUrl, prefs)
@@ -1535,6 +1553,7 @@ class CouchPlayController(
                     if (cleanItems.isEmpty()) null else row.copy(items = cleanItems)
                 }
                 _homeRows.value = filteredRows
+                probeRecentMoviesForCamOnly(filteredRows.flatMap { it.items })
 
                 val customRowsJob = launch { refreshCustomHomeRows(prefs, baseUrl) }
                 simklJob?.join()
@@ -1546,6 +1565,241 @@ class CouchPlayController(
                 _homeLoading.value = false
             }
         })
+    }
+
+    private fun recordResolvedRatings(item: MediaItem, ratings: MultiSourceRatings) {
+        if (item.isLiveEvent) return
+        val keys = camKeysFor(item)
+        if (keys.isEmpty()) return
+        val updated = LinkedHashMap(_resolvedRatings.value)
+        for (k in keys) {
+            updated[k] = ratings
+        }
+        _resolvedRatings.value = updated
+    }
+
+    private fun prefetchHeroRatings(slides: List<MediaItem>) {
+        if (slides.isEmpty()) return
+        val candidates = slides
+            .filter { !it.isLiveEvent }
+            .distinctBy { it.canonicalKey() }
+            .filter { item -> camKeysFor(item).none { it in _resolvedRatings.value } }
+            .take(6)
+        if (candidates.isEmpty()) return
+        heroRatingsJob?.cancel()
+        heroRatingsJob = scope.launch {
+            val base = cloudBaseUrl.value
+            for (slide in candidates) {
+                ensureActive()
+                val tmdbId = slide.tmdbId
+                    ?: slide.id.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:")
+                    ?: continue
+                val ratings = runCatching {
+                    cloudClient.fetchMultiSourceRatings(
+                        rawBaseUrl = base,
+                        mediaType = slide.type,
+                        tmdbId = tmdbId,
+                        imdbIdHint = slide.imdbId,
+                    )
+                }.getOrNull()
+                if (ratings != null) {
+                    recordResolvedRatings(slide, ratings)
+                }
+            }
+        }
+    }
+
+    private val standardSearchCache = LinkedHashMap<String, TimedCacheEntry<List<MediaItem>>>()
+
+    private fun standardSearchCacheKey(query: String, mediaType: MediaType?, langTag: String): String =
+        "${langTag.lowercase()}|${mediaType?.name ?: "ALL"}|${query.trim().lowercase()}"
+
+    private fun lookupStandardSearchCache(query: String, mediaType: MediaType?, langTag: String): List<MediaItem>? {
+        val now = currentTimeMillis()
+        val ttlMs = 5L * 60_000L
+        val exactKey = standardSearchCacheKey(query, mediaType, langTag)
+        standardSearchCache[exactKey]?.takeIf { now - it.cachedAtMs <= ttlMs }?.let { return it.value }
+        if (mediaType != null) {
+            val allKey = standardSearchCacheKey(query, null, langTag)
+            standardSearchCache[allKey]?.takeIf { now - it.cachedAtMs <= ttlMs }?.let { entry ->
+                val filtered = entry.value.filter { it.type == mediaType }
+                if (filtered.isNotEmpty()) return filtered
+            }
+        }
+        return null
+    }
+
+    private fun storeStandardSearchCache(query: String, mediaType: MediaType?, langTag: String, items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        val key = standardSearchCacheKey(query, mediaType, langTag)
+        standardSearchCache.remove(key)
+        standardSearchCache[key] = TimedCacheEntry(items, currentTimeMillis())
+        while (standardSearchCache.size > 48) {
+            val oldest = standardSearchCache.keys.firstOrNull() ?: break
+            standardSearchCache.remove(oldest)
+        }
+    }
+
+    private fun camKeysFor(item: MediaItem): Set<String> = buildSet {
+        add(item.canonicalKey())
+        item.imdbId?.takeIf { it.isNotBlank() }?.let { add(it) }
+        item.tmdbId?.takeIf { it.isNotBlank() }?.let { add("tmdb:$it") }
+    }
+
+    private fun recordTheatricalHomeRelease(
+        item: MediaItem,
+        info: dev.couchplay.shared.data.sources.TheatricalMovieHomeReleaseInfo,
+    ) {
+        if (item.type != MediaType.MOVIE || item.isLiveEvent) return
+        val keys = camKeysFor(item)
+        if (info.isTheatricalOnly) {
+            theatricalOnlyKeys.addAll(keys)
+            val updated = LinkedHashMap(_upcomingTheatricalMovies.value)
+            for (k in keys) updated[k] = info
+            _upcomingTheatricalMovies.value = updated
+        } else {
+            val cur = _upcomingTheatricalMovies.value
+            if (keys.any { it in cur }) {
+                val updated = LinkedHashMap(cur)
+                for (k in keys) updated.remove(k)
+                _upcomingTheatricalMovies.value = updated
+            }
+        }
+    }
+
+    /**
+     * Checks recently-released theatrical movies on the user's Watchlist (within 150 days) against
+     * TMDB `release_dates` so movies in theaters (without Digital/Streaming or DVD release yet)
+     * remain visible inside Library → Upcoming Movies with their Streaming/DVD date or Coming Soon.
+     */
+    fun refreshUpcomingTheatricalMovies(watchlistItems: List<MediaItem>) {
+        val todayIso = localDateIsoToday()
+        val todayDays = isoDateToApproxDayNumber(todayIso) ?: return
+        val todayYear = todayIso.take(4).toIntOrNull() ?: return
+        val candidates = watchlistItems
+            .asSequence()
+            .filter { item ->
+                if (item.type != MediaType.MOVIE || item.isUnreleased || item.isLiveEvent) return@filter false
+                val rd = item.releaseDate?.take(10)?.takeIf { it.length == 10 }
+                if (rd != null) {
+                    if (rd > todayIso) return@filter false
+                    val relDays = isoDateToApproxDayNumber(rd) ?: return@filter false
+                    (todayDays - relDays) in 0..150
+                } else {
+                    item.year != null && item.year in (todayYear - 1)..todayYear
+                }
+            }
+            .distinctBy { it.canonicalKey() }
+            .filter { item -> camKeysFor(item).none { it in upcomingTheatricalCheckedKeys } }
+            .take(12)
+            .toList()
+        if (candidates.isEmpty()) return
+        candidates.forEach { upcomingTheatricalCheckedKeys.addAll(camKeysFor(it)) }
+
+        val prev = upcomingTheatricalJob
+        upcomingTheatricalJob = scope.launch {
+            prev?.join()
+            val langTag = activeProfileState.value.preferences.tmdbLanguageTag()
+            val baseUrl = cloudBaseUrl.value
+            for (movie in candidates) {
+                ensureActive()
+                val info = runCatching {
+                    tmdbCatalog.resolveTheatricalHomeReleaseInfo(movie, baseUrl, langTag)
+                }.getOrDefault(dev.couchplay.shared.data.sources.TheatricalMovieHomeReleaseInfo())
+                recordTheatricalHomeRelease(movie, info)
+            }
+        }
+    }
+
+    private fun isKnownTheatricalOnly(item: MediaItem): Boolean =
+        item.type == MediaType.MOVIE && camKeysFor(item).any { it in theatricalOnlyKeys }
+
+    private fun recordCamOnlyStatus(item: MediaItem, streams: List<StreamSource>) {
+        if (item.type != MediaType.MOVIE || item.isLiveEvent) return
+        val keys = camKeysFor(item)
+        camProbedKeys.addAll(keys)
+        val isCamOnly = StreamMetadataParser.isCamOnlyStreamList(streams)
+        val hasClean = streams.any { !it.isLive && it.isDirectPlayable && !it.isCamRip }
+        if (isCamOnly) {
+            val cur = _camOnlyKeys.value
+            if (!cur.containsAll(keys)) {
+                _camOnlyKeys.value = cur + keys
+            }
+        } else if (hasClean) {
+            val cur = _camOnlyKeys.value
+            if (keys.any { it in cur }) {
+                _camOnlyKeys.value = cur - keys
+            }
+        }
+    }
+
+    private fun isoDateToApproxDayNumber(iso: String): Int? {
+        if (iso.length < 10) return null
+        val y = iso.substring(0, 4).toIntOrNull() ?: return null
+        val m = iso.substring(5, 7).toIntOrNull() ?: return null
+        val d = iso.substring(8, 10).toIntOrNull() ?: return null
+        if (m !in 1..12 || d !in 1..31) return null
+        return y * 365 + (m - 1) * 30 + d
+    }
+
+    private fun isWithinRecentTheatricalWindow(item: MediaItem, todayIso: String): Boolean {
+        if (item.type != MediaType.MOVIE || item.isUnreleased || item.isLiveEvent) return false
+        val rd = item.releaseDate?.take(10)
+        if (rd != null && rd.length == 10) {
+            if (rd > todayIso) return false
+            val todayDays = isoDateToApproxDayNumber(todayIso) ?: return false
+            val relDays = isoDateToApproxDayNumber(rd) ?: return false
+            return (todayDays - relDays) in 0..75
+        }
+        val todayYear = todayIso.take(4).toIntOrNull() ?: return false
+        return item.year != null && item.year == todayYear
+    }
+
+    private fun probeRecentMoviesForCamOnly(items: List<MediaItem>) {
+        if (!hasActiveTorBox() || camBackgroundProbeCount >= 24) return
+        val todayIso = localDateIsoToday()
+        val candidates = items
+            .asSequence()
+            .filter { isWithinRecentTheatricalWindow(it, todayIso) }
+            .distinctBy { it.canonicalKey() }
+            .filter { item -> camKeysFor(item).none { it in camProbedKeys } }
+            .take((24 - camBackgroundProbeCount).coerceIn(0, 8))
+            .toList()
+        if (candidates.isEmpty()) return
+        candidates.forEach { camProbedKeys.addAll(camKeysFor(it)) }
+        camBackgroundProbeCount += candidates.size
+
+        val prevJob = camProbeJob
+        camProbeJob = scope.launch {
+            prevJob?.join()
+            val sources = activeProfileState.value.sources
+            val langTag = activeProfileState.value.preferences.tmdbLanguageTag()
+            val baseUrl = cloudBaseUrl.value
+            for (movie in candidates) {
+                ensureActive()
+                val theatricalOnly = runCatching {
+                    tmdbCatalog.checkMovieTheatricalOnly(movie, baseUrl, langTag)
+                }.getOrDefault(false)
+                if (theatricalOnly) {
+                    theatricalOnlyKeys.addAll(camKeysFor(movie))
+                }
+                val probe = RelayPrefetch()
+                val rawStreams = runCatching {
+                    sourceManager.loadStreams(
+                        configs = sources,
+                        item = movie,
+                        season = 0,
+                        episode = 0,
+                        relayConfig = currentIpRelayConfig().copy(prefetch = probe),
+                    )
+                }.getOrDefault(emptyList())
+                val streams = StreamMetadataParser.applyTheatricalOnlyCamFallback(rawStreams, theatricalOnly)
+                if (streams.isNotEmpty()) {
+                    recordCamOnlyStatus(movie, streams)
+                }
+                delay(250L)
+            }
+        }
     }
 
     private val recentlyUsedBywSeedKeys = LinkedHashSet<String>()
@@ -2009,6 +2263,7 @@ class CouchPlayController(
                     val merged = (prev + paged.items).distinctBy { "${it.type}:${it.canonicalKey()}" }
                     val addedCount = merged.size - prev.size
                     _discoverItems.value = merged
+                    probeRecentMoviesForCamOnly(paged.items)
                     if (!append) {
                         activeDiscoverPage = 1
                         if (page == 1 && merged.isNotEmpty()) {
@@ -2643,12 +2898,30 @@ class CouchPlayController(
             }
             return
         }
+        val langTag = activeProfileState.value.preferences.tmdbLanguageTag()
+        lookupStandardSearchCache(trimmed, mediaType, langTag)?.let { cached ->
+            lastTmdbSearchKey = trimmed to mediaType
+            _searchResults.value = cached
+            _searchLoading.value = false
+            return
+        }
+
         val startedAtMs = currentTimeMillis()
         searchJob = trackTabJob(NavTab.SEARCH, scope.launch {
             _searchLoading.value = true
-            val merged = fetchStandardSearchResults(trimmed, mediaType)
+            // Short typing debounce prevents firing overlapping network bursts on every keystroke
+            delay(160L)
+            if (seq != searchSequence) return@launch
+
+            val merged = fetchStandardSearchResults(trimmed, mediaType) { fastPartial ->
+                if (seq == searchSequence && aiDisplayedForSequence != seq && fastPartial.isNotEmpty()) {
+                    _searchResults.value = fastPartial
+                    _searchLoading.value = false
+                }
+            }
             if (seq != searchSequence) return@launch
             lastTmdbSearchKey = trimmed to mediaType
+            storeStandardSearchCache(trimmed, mediaType, langTag, merged)
 
             val shouldAutoAi = HybridSearchHeuristics.shouldAutoTriggerAiAfterTyping(trimmed, merged)
             if (!shouldAutoAi) {
@@ -2776,10 +3049,31 @@ class CouchPlayController(
 
         searchJob?.cancel()
         searchJob = trackTabJob(NavTab.SEARCH, scope.launch {
+            val langTag = activeProfileState.value.preferences.tmdbLanguageTag()
+            val cached = lookupStandardSearchCache(trimmed, mediaType, langTag)
+            if (cached != null) {
+                if (seq != searchSequence) return@launch
+                lastTmdbSearchKey = trimmed to mediaType
+                _searchResults.value = cached
+                _searchLoading.value = false
+                if (HybridSearchHeuristics.areTmdbResultsWeakForQuery(trimmed, cached)) {
+                    inFlightAiKey = trimmed to mediaType
+                    aiSearchJob = trackTabJob(NavTab.SEARCH, scope.launch {
+                        runAiSearch(trimmed, mediaType, seq)
+                    })
+                }
+                return@launch
+            }
             _searchLoading.value = true
-            val merged = fetchStandardSearchResults(trimmed, mediaType)
+            val merged = fetchStandardSearchResults(trimmed, mediaType) { fastPartial ->
+                if (seq == searchSequence && aiDisplayedForSequence != seq && fastPartial.isNotEmpty()) {
+                    _searchResults.value = fastPartial
+                    _searchLoading.value = false
+                }
+            }
             if (seq != searchSequence) return@launch
             lastTmdbSearchKey = trimmed to mediaType
+            storeStandardSearchCache(trimmed, mediaType, langTag, merged)
             val weak = HybridSearchHeuristics.areTmdbResultsWeakForQuery(trimmed, merged)
             if (weak) {
                 if (merged.isEmpty() && aiDisplayedForSequence != seq) {
@@ -2805,9 +3099,11 @@ class CouchPlayController(
     private suspend fun fetchStandardSearchResults(
         q: String,
         mediaType: MediaType?,
+        onFastPartialResults: ((List<MediaItem>) -> Unit)? = null,
     ): List<MediaItem> = coroutineScope {
         val prefs = activeProfileState.value.preferences
         val preferLocalizedTmdbFirst = prefs.tmdbLanguageTag().startsWith("fr", ignoreCase = true)
+        val includeAnime = prefs.isCategoryEnabled(ContentCategory.ANIME)
         val tmdbDef = async {
             runCatching {
                 tmdbCatalog.searchLocalized(
@@ -2819,21 +3115,41 @@ class CouchPlayController(
             }.getOrDefault(emptyList())
         }
         val coreDef = async {
-            runCatching {
-                sourceManager.searchAll(
-                    configs = activeProfileState.value.sources,
-                    query = q,
-                    mediaType = mediaType,
-                    langTag = prefs.tmdbLanguageTag(),
-                )
-            }.getOrDefault(emptyList())
+            withTimeoutOrNull(2_000L) {
+                runCatching {
+                    sourceManager.searchAll(
+                        configs = activeProfileState.value.sources,
+                        query = q,
+                        mediaType = mediaType,
+                        langTag = prefs.tmdbLanguageTag(),
+                        skipBuiltInTmdb = true,
+                    )
+                }.getOrDefault(emptyList())
+            }.orEmpty()
         }
-        val animeDef = async {
-            runCatching { aniListProvider.searchAnime(q, limit = 14) }.getOrDefault(emptyList())
+        val animeDef = if (includeAnime) {
+            async {
+                withTimeoutOrNull(1_500L) {
+                    runCatching { aniListProvider.searchAnime(q, limit = 14) }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+        } else {
+            null
         }
         val tmdbHits = tmdbDef.await().filterNot { it.item.isLiveEvent }
+        if (tmdbHits.isNotEmpty() && onFastPartialResults != null) {
+            val fastOnly = mergeStandardSearchResults(
+                tmdbHits = tmdbHits,
+                core = emptyList(),
+                anime = emptyList(),
+                preferLocalizedTmdbFirst = preferLocalizedTmdbFirst,
+            )
+            if (fastOnly.isNotEmpty()) {
+                onFastPartialResults(fastOnly)
+            }
+        }
         val core = coreDef.await().filterNot { it.isLiveEvent }
-        val anime = animeDef.await().filter { !it.isLiveEvent && (mediaType == null || it.type == mediaType) }
+        val anime = animeDef?.await().orEmpty().filter { !it.isLiveEvent && (mediaType == null || it.type == mediaType) }
         // Strict Live Sports isolation: Live Sports never appears in global Search
         mergeStandardSearchResults(
             tmdbHits = tmdbHits,
@@ -3120,6 +3436,15 @@ class CouchPlayController(
                     )
                     _detailState.value = updated
                     detailCache[detailCacheKey] = TimedCacheEntry(updated, currentTimeMillis())
+                    recordTheatricalHomeRelease(updated.item, extras.theatricalHomeRelease)
+                    if (extras.isTheatricalOnly) {
+                        val curStreams = _loadedStreams.value
+                        if (curStreams.isNotEmpty()) {
+                            val patched = StreamMetadataParser.applyTheatricalOnlyCamFallback(curStreams, isTheatricalOnly = true)
+                            _loadedStreams.value = patched
+                            recordCamOnlyStatus(updated.item, patched)
+                        }
+                    }
 
                     // Non-blocking TMDB fallback for directors/cast missing profile photos (zero Simkl API calls)
                     val missingPortraits = updated.castMembers.filter { it.profileUrl.isNullOrBlank() }
@@ -3157,8 +3482,11 @@ class CouchPlayController(
                                 imdbIdHint = loaded.item.imdbId,
                             )
                         }.getOrNull()
-                        if (ratings != null && _detailState.value?.item?.canonicalKey() == targetKey) {
-                            _detailMultiRatings.value = ratings
+                        if (ratings != null) {
+                            recordResolvedRatings(loaded.item, ratings)
+                            if (_detailState.value?.item?.canonicalKey() == targetKey) {
+                                _detailMultiRatings.value = ratings
+                            }
                         }
                     }
                 }
@@ -3234,7 +3562,13 @@ class CouchPlayController(
                             emptyList()
                         }
                         ensureActive()
-                        val rankedStreams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
+                        val rankedStreams = StreamMetadataParser.assignSpaceServerNames(
+                            StreamMetadataParser.applyTheatricalOnlyCamFallback(
+                                TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang),
+                                isTheatricalOnly = isKnownTheatricalOnly(loaded.item),
+                            ),
+                        )
+                        recordCamOnlyStatus(loaded.item, rankedStreams)
                         if (_detailState.value?.item?.canonicalKey() == loaded.item.canonicalKey()) {
                             _loadedStreams.value = rankedStreams
                             _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(rankedStreams, loaded.item)
@@ -3544,7 +3878,13 @@ class CouchPlayController(
                     episode = episode,
                     relayConfig = currentIpRelayConfig().copy(prefetch = probe),
                 )
-                val ranked = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
+                val ranked = StreamMetadataParser.assignSpaceServerNames(
+                    StreamMetadataParser.applyTheatricalOnlyCamFallback(
+                        TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang),
+                        isTheatricalOnly = isKnownTheatricalOnly(item),
+                    ),
+                )
+                recordCamOnlyStatus(item, ranked)
                 if (_detailState.value?.item?.canonicalKey() == item.canonicalKey()) {
                     if (probe.isRateLimited && ranked.none { it.isDirectPlayable }) {
                         emitToast(addonLimitMessage(), variant = AlertToastVariant.WARNING)
@@ -3684,12 +4024,18 @@ class CouchPlayController(
         val probe = RelayPrefetch()
         val rawStreams = sourceManager.loadStreams(sources, resolvedItem, resolvedSeason, resolvedEpisode,
             relayConfig = currentIpRelayConfig().copy(prefetch = probe))
-        val streams = TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang)
+        val streams = StreamMetadataParser.assignSpaceServerNames(
+            StreamMetadataParser.applyTheatricalOnlyCamFallback(
+                TorBoxProvider.rankStreams(rawStreams, preferredLanguage = preferredLang),
+                isTheatricalOnly = isKnownTheatricalOnly(resolvedItem),
+            ),
+        )
         if (!isLaunchStillCurrent(reqId)) {
             _streamsLoading.value = false
             return
         }
         _loadedStreams.value = streams
+        recordCamOnlyStatus(resolvedItem, streams)
         if (_detailState.value?.item?.canonicalKey() == resolvedItem.canonicalKey() && streams.isNotEmpty()) {
             _detailAvailableLanguages.value = StreamMetadataParser.detectAvailableLanguages(streams, resolvedItem)
         }

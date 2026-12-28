@@ -732,10 +732,27 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
         notifyState()
     }
 
+    private func isLikelyDolbyVisionOnly(_ stream: SessionStreamOption) -> Bool {
+        let combined = "\(stream.title) \(stream.description) \(stream.codecTag)".uppercased()
+        let hasDv = combined.range(of: #"\b(DV|DOLBY[ ._-]?VISION|DOVI)\b"#, options: .regularExpression) != nil
+        let hasHdrFallback = combined.contains("HDR10") || combined.range(of: #"\bHDR\b"#, options: .regularExpression) != nil
+        return hasDv && !hasHdrFallback
+    }
+
     private func findNextUntriedServer() -> SessionStreamOption? {
         guard !streams.isEmpty else { return nil }
         let startIdx = (streams.firstIndex(where: { $0.id == currentStreamId }) ?? -1) + 1
-        // First scan forward from current index, then wrap around so every untried server gets tested
+        // Pass 1: Prefer untried servers that are NOT Dolby Vision-only (avoids green/purple Profile 5 in vo=libmpv)
+        for offset in 0..<streams.count {
+            let candidate = streams[(startIdx + offset) % streams.count]
+            if !failedStreamIds.contains(candidate.id) &&
+                !failedStreamUrls.contains(candidate.url) &&
+                !candidate.url.isEmpty &&
+                !isLikelyDolbyVisionOnly(candidate) {
+                return candidate
+            }
+        }
+        // Pass 2: Fall back to any remaining untried server
         for offset in 0..<streams.count {
             let candidate = streams[(startIdx + offset) % streams.count]
             if !failedStreamIds.contains(candidate.id) && !failedStreamUrls.contains(candidate.url) && !candidate.url.isEmpty {
@@ -819,6 +836,15 @@ final class PlayerViewModel: NSObject, AVPictureInPictureControllerDelegate, AVP
         currentStreamDurationRejected = false
         autoFailoverActive = true
         didFailoverFromInitial = false
+
+        engine.onUnsupportedDolbyVision = { [weak self] in
+            guard let self, !self.isCleanedUp else { return }
+            self.currentServerVerified = false
+            self.autoFailoverActive = true
+            self.statusNote = "Skipping Dolby Vision stream — switching server..."
+            self.notifyState()
+            self.handleServerAttemptFailure(reason: "Dolby Vision Profile 5 is not supported on macOS")
+        }
 
         engine.onFileLoaded = { [weak self] in
             guard let self, !self.isCleanedUp else { return }

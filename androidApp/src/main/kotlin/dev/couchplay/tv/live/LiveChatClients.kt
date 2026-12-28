@@ -413,7 +413,11 @@ class KickChatClient(
     private val idGen = AtomicLong(1L)
     private val dripBuffer = SmoothChatDripBuffer(scope = scope, target = _messages, minIntervalMs = 95L, maxIntervalMs = 320L)
     private var connectJob: Job? = null
+    private var emoteJob: Job? = null
     private var webSocket: WebSocket? = null
+
+    @Volatile
+    private var thirdPartyEmotes: Map<String, String> = emptyMap()
 
     fun connect(channel: String) {
         disconnect()
@@ -427,7 +431,7 @@ class KickChatClient(
         _messages.value = emptyList()
 
         connectJob = scope.launch(Dispatchers.IO) {
-            val chatroomId = runCatching {
+            val channelInfo = runCatching {
                 val req = Request.Builder()
                     .url("https://kick.com/api/v2/channels/$clean")
                     .header("User-Agent", CHAT_DESKTOP_UA)
@@ -435,13 +439,29 @@ class KickChatClient(
                 LIVE_CHAT_HTTP.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@runCatching null
                     val raw = resp.body?.string() ?: return@runCatching null
-                    JSONObject(raw).optJSONObject("chatroom")?.optLong("id")?.takeIf { it > 0L }
+                    val obj = JSONObject(raw)
+                    val chatroomId = obj.optJSONObject("chatroom")?.optLong("id")?.takeIf { it > 0L }
+                    val userId = obj.optLong("user_id").takeIf { it > 0L }?.toString()
+                    chatroomId?.let { it to userId }
                 }
             }.getOrNull()
 
-            if (chatroomId == null) {
+            if (channelInfo == null) {
                 _unavailable.value = true
                 return@launch
+            }
+            val (chatroomId, kickUserId) = channelInfo
+
+            emoteJob?.cancel()
+            emoteJob = scope.launch(Dispatchers.IO) {
+                val merged = LinkedHashMap<String, String>()
+                merged.putAll(TwitchChatClient.fetchGlobalThirdPartyEmotes())
+                if (!kickUserId.isNullOrBlank()) {
+                    merged.putAll(TwitchChatClient.fetchKickSevenTvEmotes(kickUserId))
+                }
+                if (isActive) {
+                    thirdPartyEmotes = merged
+                }
             }
 
             val wsReq = Request.Builder()
@@ -477,7 +497,7 @@ class KickChatClient(
 
                         val hexColor = sender?.optJSONObject("identity")?.optString("color").orEmpty()
                         val authorColor = parseHexColorOrNull(hexColor) ?: authorColorFor(author)
-                        val segments = parseKickEmotes(content)
+                        val segments = parseKickEmotes(content, thirdPartyEmotes)
                         if (segments.isEmpty()) return
 
                         val msg = TwitchChatMessage(
@@ -504,21 +524,31 @@ class KickChatClient(
     fun disconnect() {
         connectJob?.cancel()
         connectJob = null
+        emoteJob?.cancel()
+        emoteJob = null
         dripBuffer.clear()
         webSocket?.close(1000, "closed")
         webSocket = null
         _connected.value = false
         _unavailable.value = false
         _messages.value = emptyList()
+        thirdPartyEmotes = emptyMap()
     }
 
-    private fun parseKickEmotes(text: String): List<ChatSegment> {
+    private fun parseKickEmotes(
+        text: String,
+        thirdParty: Map<String, String>,
+    ): List<ChatSegment> {
         val regex = Regex("""\[emote:(\d+):([^\]]+)]""")
         val out = mutableListOf<ChatSegment>()
         var cursor = 0
         for (m in regex.findAll(text)) {
             if (m.range.first > cursor) {
-                out.add(ChatSegment.Text(text.substring(cursor, m.range.first)))
+                TwitchChatClient.appendThirdPartyEmoteTokens(
+                    text.substring(cursor, m.range.first),
+                    thirdParty,
+                    out,
+                )
             }
             val emoteId = m.groupValues[1]
             val emoteName = m.groupValues[2]
@@ -531,7 +561,11 @@ class KickChatClient(
             cursor = m.range.last + 1
         }
         if (cursor < text.length) {
-            out.add(ChatSegment.Text(text.substring(cursor)))
+            TwitchChatClient.appendThirdPartyEmoteTokens(
+                text.substring(cursor),
+                thirdParty,
+                out,
+            )
         }
         return out
     }

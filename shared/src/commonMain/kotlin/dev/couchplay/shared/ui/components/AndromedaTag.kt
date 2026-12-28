@@ -179,20 +179,12 @@ fun AndromedaTag(
     val isTv = LocalIsTvDevice.current
     val shape = RoundedCornerShape(if (compact) 7.dp else 8.dp)
     val painter = markPainter ?: mark.vector?.let { rememberVectorPainter(it) }
+    val _unusedTilted = tilted
+    val _unusedTiltDegrees = tiltDegrees
 
     Row(
         modifier = modifier
-            .then(
-                if (tilted) {
-                    Modifier.graphicsLayer {
-                        rotationZ = tiltDegrees
-                        this.shape = shape
-                        clip = true
-                    }
-                } else {
-                    Modifier.clip(shape)
-                },
-            )
+            .clip(shape)
             .background(tone.bg)
             .heightIn(min = if (compact) (if (isTv) 23.dp else 21.dp) else 26.dp)
             .padding(
@@ -234,9 +226,10 @@ private val LANGUAGE_TAG_TOKENS = setOf(
 fun inferStreamTagStyle(raw: String): Pair<AndromedaTagTone, AndromedaTagMark> {
     val s = raw.trim().lowercase()
     return when {
+        s == "cam" || s.contains("camrip") -> AndromedaTagTone.TANGERINE to AndromedaTagMark.CLAPPER
         s.contains("instant") -> AndromedaTagTone.TANGERINE to AndromedaTagMark.BOLT
         s.contains("4k") || s.contains("2160") -> AndromedaTagTone.AMBER to AndromedaTagMark.RESOLUTION_FRAME
-        s.contains("1080") || s.contains("720") || s == "sd" || s == "cam" ->
+        s.contains("1080") || s.contains("720") || s == "sd" ->
             AndromedaTagTone.SLATE to AndromedaTagMark.RESOLUTION_FRAME
         s.contains("dolby") || s == "dv" || s.contains("hdr") -> AndromedaTagTone.VIOLET to AndromedaTagMark.SUN_PRISM
         s.contains("atmos") || s.contains("truehd") || s.contains("dts") ||
@@ -259,6 +252,7 @@ fun inferStreamTagStyle(raw: String): Pair<AndromedaTagTone, AndromedaTagMark> {
 fun inferCardBadgeStyle(raw: String): Pair<AndromedaTagTone, AndromedaTagMark> {
     val s = raw.trim().lowercase()
     return when {
+        s == "cam" || s.contains("camrip") -> AndromedaTagTone.TANGERINE to AndromedaTagMark.CLAPPER
         s.contains("live") || s.contains("direct") -> AndromedaTagTone.CRIMSON to AndromedaTagMark.LIVE_SIGNAL
         s.contains("airing") || s.contains("en cours") -> AndromedaTagTone.EMERALD to AndromedaTagMark.LIVE_SIGNAL
         s.contains("rewatch") || s.contains("revoir") -> AndromedaTagTone.TANGERINE to AndromedaTagMark.REPLAY

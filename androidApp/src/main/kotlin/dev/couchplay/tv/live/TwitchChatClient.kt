@@ -5,6 +5,8 @@ import dev.couchplay.shared.model.LiveSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +65,10 @@ class TwitchChatClient(
     private var reconnectJob: Job? = null
     private var emoteJob: Job? = null
     private var activeChannel: String? = null
+    @Volatile
+    private var lastSources: Map<String, LiveSource> = emptyMap()
+    @Volatile
+    private var resolvedTwitchRoomId: String? = null
     private var authLogin: String? = null
     private var authToken: String? = null
     private var msgSeq: Long = 0L
@@ -81,15 +87,19 @@ class TwitchChatClient(
         if (activeChannel == clean && socket != null && authLogin == oauthLogin) return
         disconnect()
         activeChannel = clean
+        lastSources = allSources
+        resolvedTwitchRoomId = allSources["twitch"]?.channelId?.takeIf { it.isNotBlank() }
         authLogin = oauthLogin?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         authToken = oauthToken?.trim()?.removePrefix("oauth:")?.takeIf { it.isNotEmpty() }
         _messages.value = emptyList()
-        loadThirdPartyEmotes(allSources)
+        loadThirdPartyEmotes(allSources, resolvedTwitchRoomId)
         openSocket(clean)
     }
 
     fun disconnect() {
         activeChannel = null
+        lastSources = emptyMap()
+        resolvedTwitchRoomId = null
         reconnectJob?.cancel()
         reconnectJob = null
         emoteJob?.cancel()
@@ -165,10 +175,23 @@ class TwitchChatClient(
         when (command) {
             "PING" -> ws.send("PONG :${message.ifEmpty { "tmi.twitch.tv" }}")
             "RECONNECT" -> ws.close(1000, "reconnect")
-            "ROOMSTATE", "JOIN", "353" -> _connected.value = true
+            "ROOMSTATE" -> {
+                _connected.value = true
+                val roomId = parseTags(rawTags)["room-id"]?.takeIf { it.isNotBlank() }
+                if (roomId != null && roomId != resolvedTwitchRoomId) {
+                    resolvedTwitchRoomId = roomId
+                    loadThirdPartyEmotes(lastSources, twitchRoomId = roomId)
+                }
+            }
+            "JOIN", "353" -> _connected.value = true
             "PRIVMSG" -> {
                 _connected.value = true
                 val tags = parseTags(rawTags)
+                val roomId = tags["room-id"]?.takeIf { it.isNotBlank() }
+                if (roomId != null && roomId != resolvedTwitchRoomId) {
+                    resolvedTwitchRoomId = roomId
+                    loadThirdPartyEmotes(lastSources, twitchRoomId = roomId)
+                }
                 val displayName = tags["display-name"]?.takeIf { it.isNotBlank() }
                     ?: sender.substringBefore('!').ifBlank { "viewer" }
                 val color = parseAuthorColor(tags["color"], displayName)
@@ -185,50 +208,100 @@ class TwitchChatClient(
         }
     }
 
-    private fun loadThirdPartyEmotes(sources: Map<String, LiveSource>) {
+    private fun loadThirdPartyEmotes(
+        sources: Map<String, LiveSource>,
+        twitchRoomId: String? = null,
+    ) {
         emoteJob?.cancel()
         emoteJob = scope.launch(Dispatchers.IO) {
-            val map = LinkedHashMap<String, String>()
             fun fetchJson(url: String): String? = runCatching {
                 val req = Request.Builder().url(url).build()
-                client.newCall(req).execute().use { resp ->
+                HTTP_CLIENT.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) null else resp.body?.string()
                 }
             }.getOrNull()
 
-            // Global BetterTTV
-            fetchJson("https://api.betterttv.net/3/cached/emotes/global")?.let { raw ->
-                parseBetterTtvArray(raw, map)
-            }
-            // Global 7TV
-            fetchJson("https://api.7tv.app/v3/emote-sets/global")?.let { raw ->
-                runCatching { JSONObject(raw).optJSONArray("emotes") }.getOrNull()?.let { parseSevenTvArray(it, map) }
-            }
-            // Channel BetterTTV & 7TV when channel IDs are available
-            sources["twitch"]?.channelId?.takeIf { it.isNotBlank() }?.let { id ->
-                fetchJson("https://api.betterttv.net/3/cached/users/twitch/$id")?.let { raw ->
+            val twitchId = twitchRoomId?.takeIf { it.isNotBlank() }
+                ?: sources["twitch"]?.channelId?.takeIf { it.isNotBlank() }
+            val kickId = sources["kick"]?.channelId?.takeIf { it.isNotBlank() }
+
+            val merged = coroutineScope {
+                val globalsDeferred = async { fetchGlobalThirdPartyEmotes() }
+
+                val ffzChannelJob = twitchId?.let { id ->
+                    async { fetchJson("https://api.frankerfacez.com/v1/room/id/$id") }
+                }
+                val bttvChannelJob = twitchId?.let { id ->
+                    async { fetchJson("https://api.betterttv.net/3/cached/users/twitch/$id") }
+                }
+                val sevenTvChannelJob = twitchId?.let { id ->
+                    async { fetchJson("https://api.7tv.app/v3/users/twitch/$id") }
+                }
+                val sevenTvKickJob = kickId?.let { id ->
+                    async { fetchKickSevenTvEmotes(id) }
+                }
+
+                val out = LinkedHashMap<String, String>()
+                out.putAll(globalsDeferred.await())
+                ffzChannelJob?.await()?.let { parseFfzRoom(it, out) }
+                bttvChannelJob?.await()?.let { raw ->
                     runCatching {
                         val obj = JSONObject(raw)
-                        obj.optJSONArray("channelEmotes")?.let { parseBetterTtvJsonArray(it, map) }
-                        obj.optJSONArray("sharedEmotes")?.let { parseBetterTtvJsonArray(it, map) }
+                        obj.optJSONArray("channelEmotes")?.let { parseBetterTtvJsonArray(it, out) }
+                        obj.optJSONArray("sharedEmotes")?.let { parseBetterTtvJsonArray(it, out) }
                     }
                 }
-                fetchJson("https://api.7tv.app/v3/users/twitch/$id")?.let { raw ->
+                sevenTvChannelJob?.await()?.let { raw ->
                     runCatching {
                         JSONObject(raw).optJSONObject("emote_set")?.optJSONArray("emotes")
-                            ?.let { parseSevenTvArray(it, map) }
+                            ?.let { parseSevenTvArray(it, out) }
                     }
                 }
+                sevenTvKickJob?.await()?.let { out.putAll(it) }
+                out
             }
-            sources["kick"]?.channelId?.takeIf { it.isNotBlank() }?.let { id ->
-                fetchJson("https://api.7tv.app/v3/users/kick/$id")?.let { raw ->
-                    runCatching {
-                        JSONObject(raw).optJSONObject("emote_set")?.optJSONArray("emotes")
-                            ?.let { parseSevenTvArray(it, map) }
-                    }
+
+            if (isActive) {
+                thirdPartyEmotes = merged
+            }
+        }
+    }
+
+    private fun parseFfzGlobal(raw: String, out: MutableMap<String, String>) {
+        runCatching {
+            val obj = JSONObject(raw)
+            val sets = obj.optJSONObject("sets") ?: return
+            val defaultSets = obj.optJSONArray("default_sets") ?: return
+            for (i in 0 until defaultSets.length()) {
+                val setId = defaultSets.opt(i)?.toString() ?: continue
+                sets.optJSONObject(setId)?.optJSONArray("emoticons")?.let { parseFfzEmoticons(it, out) }
+            }
+        }
+    }
+
+    private fun parseFfzRoom(raw: String, out: MutableMap<String, String>) {
+        runCatching {
+            val sets = JSONObject(raw).optJSONObject("sets") ?: return
+            val keys = sets.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                sets.optJSONObject(key)?.optJSONArray("emoticons")?.let { parseFfzEmoticons(it, out) }
+            }
+        }
+    }
+
+    private fun parseFfzEmoticons(arr: JSONArray, out: MutableMap<String, String>) {
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val name = item.optString("name")
+            val urls = item.optJSONObject("urls") ?: continue
+            val picked = urls.optString("2").ifBlank { urls.optString("1") }
+            if (name.isNotBlank() && picked.isNotBlank()) {
+                val full = picked.replace(Regex("^//"), "https://")
+                if (full.startsWith("https://cdn.frankerfacez.com/")) {
+                    out[name] = full
                 }
             }
-            thirdPartyEmotes = map
         }
     }
 
@@ -333,26 +406,7 @@ class TwitchChatClient(
 
         val out = mutableListOf<ChatSegment>()
         fun appendPlain(slice: String) {
-            if (slice.isEmpty()) return
-            if (thirdParty.isEmpty()) {
-                out.add(ChatSegment.Text(slice))
-                return
-            }
-            val buf = StringBuilder()
-            val tokens = slice.split(Regex("(?<=\\s)|(?=\\s)"))
-            for (tok in tokens) {
-                val emoteUrl = thirdParty[tok]
-                if (emoteUrl != null) {
-                    if (buf.isNotEmpty()) {
-                        out.add(ChatSegment.Text(buf.toString()))
-                        buf.setLength(0)
-                    }
-                    out.add(ChatSegment.Emote(tok, emoteUrl))
-                } else {
-                    buf.append(tok)
-                }
-            }
-            if (buf.isNotEmpty()) out.add(ChatSegment.Text(buf.toString()))
+            appendThirdPartyEmoteTokens(slice, thirdParty, out)
         }
 
         fun slicePoints(from: Int, toExclusive: Int): String {
@@ -386,6 +440,146 @@ class TwitchChatClient(
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .pingInterval(30, TimeUnit.SECONDS)
                 .build()
+        }
+        private val HTTP_CLIENT: OkHttpClient by lazy {
+            SHARED_CLIENT.newBuilder()
+                .readTimeout(8, TimeUnit.SECONDS)
+                .callTimeout(10, TimeUnit.SECONDS)
+                .pingInterval(0, TimeUnit.MILLISECONDS)
+                .build()
+        }
+
+        @Volatile
+        private var cachedGlobalEmotes: Map<String, String>? = null
+
+        private fun fetchEmoteJson(url: String): String? = runCatching {
+            val req = Request.Builder().url(url).build()
+            HTTP_CLIENT.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull()
+
+        internal suspend fun fetchGlobalThirdPartyEmotes(): Map<String, String> {
+            cachedGlobalEmotes?.takeIf { it.isNotEmpty() }?.let { return it }
+            return coroutineScope {
+                val ffzGlobalJob = async { fetchEmoteJson("https://api.frankerfacez.com/v1/set/global") }
+                val bttvGlobalJob = async { fetchEmoteJson("https://api.betterttv.net/3/cached/emotes/global") }
+                val sevenTvGlobalJob = async { fetchEmoteJson("https://api.7tv.app/v3/emote-sets/global") }
+
+                val globals = LinkedHashMap<String, String>()
+                ffzGlobalJob.await()?.let { parseFfzGlobalStatic(it, globals) }
+                bttvGlobalJob.await()?.let { parseBetterTtvArrayStatic(it, globals) }
+                sevenTvGlobalJob.await()?.let { raw ->
+                    runCatching { JSONObject(raw).optJSONArray("emotes") }
+                        .getOrNull()
+                        ?.let { parseSevenTvArrayStatic(it, globals) }
+                }
+                if (globals.isNotEmpty()) cachedGlobalEmotes = globals
+                globals
+            }
+        }
+
+        internal fun fetchKickSevenTvEmotes(kickUserId: String): Map<String, String> {
+            val out = LinkedHashMap<String, String>()
+            fetchEmoteJson("https://api.7tv.app/v3/users/kick/$kickUserId")?.let { raw ->
+                runCatching {
+                    JSONObject(raw).optJSONObject("emote_set")?.optJSONArray("emotes")
+                        ?.let { parseSevenTvArrayStatic(it, out) }
+                }
+            }
+            return out
+        }
+
+        internal fun appendThirdPartyEmoteTokens(
+            slice: String,
+            thirdParty: Map<String, String>,
+            out: MutableList<ChatSegment>,
+        ) {
+            if (slice.isEmpty()) return
+            if (thirdParty.isEmpty()) {
+                out.add(ChatSegment.Text(slice))
+                return
+            }
+            val buf = StringBuilder()
+            val tokens = slice.split(Regex("(?<=\\s)|(?=\\s)"))
+            for (tok in tokens) {
+                val emoteUrl = thirdParty[tok]
+                if (emoteUrl != null) {
+                    if (buf.isNotEmpty()) {
+                        out.add(ChatSegment.Text(buf.toString()))
+                        buf.setLength(0)
+                    }
+                    out.add(ChatSegment.Emote(tok, emoteUrl))
+                } else {
+                    buf.append(tok)
+                }
+            }
+            if (buf.isNotEmpty()) out.add(ChatSegment.Text(buf.toString()))
+        }
+
+        private fun parseFfzGlobalStatic(raw: String, out: MutableMap<String, String>) {
+            runCatching {
+                val obj = JSONObject(raw)
+                val sets = obj.optJSONObject("sets") ?: return
+                val defaultSets = obj.optJSONArray("default_sets") ?: return
+                for (i in 0 until defaultSets.length()) {
+                    val setId = defaultSets.opt(i)?.toString() ?: continue
+                    sets.optJSONObject(setId)?.optJSONArray("emoticons")?.let { arr ->
+                        for (j in 0 until arr.length()) {
+                            val item = arr.optJSONObject(j) ?: continue
+                            val name = item.optString("name")
+                            val urls = item.optJSONObject("urls") ?: continue
+                            val picked = urls.optString("2").ifBlank { urls.optString("1") }
+                            if (name.isNotBlank() && picked.isNotBlank()) {
+                                val full = picked.replace(Regex("^//"), "https://")
+                                if (full.startsWith("https://cdn.frankerfacez.com/")) {
+                                    out[name] = full
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun parseBetterTtvArrayStatic(raw: String, out: MutableMap<String, String>) {
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val code = item.optString("code")
+                    val id = item.optString("id")
+                    if (code.isNotBlank() && id.isNotBlank()) {
+                        out[code] = "https://cdn.betterttv.net/emote/$id/2x.webp"
+                    }
+                }
+            }
+        }
+
+        private fun parseSevenTvArrayStatic(arr: JSONArray, out: MutableMap<String, String>) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val name = item.optString("name")
+                val host = item.optJSONObject("data")?.optJSONObject("host") ?: continue
+                val baseUrl = host.optString("url")
+                val files = host.optJSONArray("files") ?: continue
+                var picked: String? = null
+                for (j in 0 until files.length()) {
+                    val f = files.optJSONObject(j)?.optString("name").orEmpty()
+                    if (f == "2x.webp") {
+                        picked = f
+                        break
+                    } else if (f == "1x.webp" && picked == null) {
+                        picked = f
+                    }
+                }
+                if (name.isNotBlank() && baseUrl.isNotBlank() && picked != null) {
+                    val full = baseUrl.replace(Regex("^//"), "https://") + "/" + picked
+                    if (full.startsWith("https://cdn.7tv.app/") || full.startsWith("https://cdn.7tv.io/")) {
+                        out[name] = full
+                    }
+                }
+            }
         }
     }
 }

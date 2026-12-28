@@ -676,9 +676,11 @@ final class MpvEngine {
     private var preferredSubLang: String = "off"
     private var didAutoSelectAudioForCurrentFile: Bool = false
     private var didAutoSelectSubForCurrentFile: Bool = false
+    private var dvRejectedForCurrentFile: Bool = false
 
     // Callbacks (always delivered on main queue)
     var onFileLoaded: (() -> Void)?
+    var onUnsupportedDolbyVision: (() -> Void)?
     var onTimePosChanged: ((Double) -> Void)?
     var onDurationChanged: ((Double) -> Void)?
     var onLiveMetricsChanged: ((_ cacheEndSec: Double, _ seekable: Bool, _ detectedLive: Bool) -> Void)?
@@ -873,6 +875,7 @@ final class MpvEngine {
         hasFileLoaded = false
         didAutoSelectAudioForCurrentFile = false
         didAutoSelectSubForCurrentFile = false
+        dvRejectedForCurrentFile = false
         isLiveProfile = isLive
         lastObservedPos = 0
         lastObservedDur = 0
@@ -1056,12 +1059,12 @@ final class MpvEngine {
         let alphaByte = Int((max(0, min(1, bgOpacity)) * 255.0).rounded())
         setPropString("sub-back-color", String(format: "#%02X000000", alphaByte))
         setPropString("sub-delay", String(format: "%.2f", Double(delayMs) / 1000.0))
-        // Keep subtitles in the normal lower-third zone, anchored on their top line so
-        // shrinking/growing stays on the exact same line instead of dropping toward the bottom edge.
-        let subPos = max(72, min(90, 96 - Int((bottomMarginPct * 100.0).rounded())))
-        setPropString("sub-align-y", "top")
+        // Always anchor subtitles at the bottom of the screen and strip embedded {\an8}/{\pos(...)}
+        // tags so captions never jump to the top of the frame.
+        let subPos = max(76, min(98, 100 - Int((bottomMarginPct * 100.0).rounded())))
+        setPropString("sub-align-y", "bottom")
         setPropString("sub-pos", "\(subPos)")
-        setPropString("sub-ass-override", oneLine ? "strip" : "yes")
+        setPropString("sub-ass-override", "strip")
         let baseScale = clampedSize / 24.0
         let finalScale = max(0.48, min(1.50, oneLine ? baseScale * 0.90 : baseScale))
         setPropString("sub-scale", String(format: "%.2f", finalScale))
@@ -1119,6 +1122,7 @@ final class MpvEngine {
                 fputs("[IP] native=loaded route=" + label + "\n", stderr)
                 refreshTracks(handle: handle!)
                 refreshVideoSize(handle: handle!)
+                checkDolbyVisionProfile5(handle: handle!)
                 DispatchQueue.main.async { [weak self] in
                     self?.onFileLoaded?()
                 }
@@ -1130,6 +1134,7 @@ final class MpvEngine {
 
             case MPV_EVENT_VIDEO_RECONFIG:
                 refreshVideoSize(handle: handle!)
+                checkDolbyVisionProfile5(handle: handle!)
 
             case MPV_EVENT_END_FILE:
                 if let ptr = ev.data?.assumingMemoryBound(to: MpvEventEndFileC.self) {
@@ -1286,6 +1291,22 @@ final class MpvEngine {
             default:
                 break
             }
+        }
+    }
+
+    private func checkDolbyVisionProfile5(handle: MpvHandle) {
+        let matrix = (getPropString(handle: handle, "video-params/colormatrix") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard matrix == "dolbyvision" else { return }
+        stateLock.lock()
+        let alreadyRejected = dvRejectedForCurrentFile
+        dvRejectedForCurrentFile = true
+        stateLock.unlock()
+        guard !alreadyRejected else { return }
+        mpvDiagLog("Detected Dolby Vision Profile 5 (colormatrix=dolbyvision) in vo=libmpv — triggering failover")
+        DispatchQueue.main.async { [weak self] in
+            self?.onUnsupportedDolbyVision?()
         }
     }
 

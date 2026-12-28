@@ -315,7 +315,6 @@ class DesktopAppUpdater(
                 appendLine(":runinstall")
                 appendLine("echo [Andromeda Silent Updater] Running silent installer on exit... >> \"$logPath\"")
                 appendLine("\"$exePath\" /S /D=$targetDir >> \"$logPath\" 2>&1")
-                appendLine("del \"$exePath\" >NUL 2>&1")
                 appendLine("del \"%~f0\" >NUL 2>&1")
             },
         )

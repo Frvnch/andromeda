@@ -46,6 +46,7 @@ kotlin {
 
         androidMain.dependencies {
             implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
+            implementation("io.coil-kt.coil3:coil-gif:3.0.4")
             implementation("com.squareup.okhttp3:okhttp:4.12.0")
             implementation("io.ktor:ktor-client-okhttp:3.0.1")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

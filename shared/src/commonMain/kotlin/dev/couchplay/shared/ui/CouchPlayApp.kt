@@ -355,6 +355,8 @@ fun CouchPlayApp(
         val statusToday = dev.couchplay.shared.ui.screens.rememberLibraryDate()
         val statusPrefs = profileState.preferences
         val knownStatusDetails by controller.watchStatusDetails.collectAsState()
+        val camOnlyKeys by controller.camOnlyKeys.collectAsState()
+        val resolvedRatings by controller.resolvedRatings.collectAsState()
         val watchStatus = remember(statusLibrary, statusShows, watchedIndex, statusPrefs, statusToday, profileState.simkl.connected, knownStatusDetails) {
             dev.couchplay.shared.ui.components.WatchStatusView(
                 if (profileState.simkl.connected) statusLibrary else dev.couchplay.shared.data.simkl.SimklLibraryBundle(),
@@ -379,6 +381,8 @@ fun CouchPlayApp(
             LocalFocusTrapRegistry provides focusTrapRegistry,
             LocalDesktopScrollAxisLock provides scrollAxisLock,
             LocalWatchedIndex provides watchedIndex,
+            dev.couchplay.shared.ui.components.LocalCamOnlyKeys provides camOnlyKeys,
+            dev.couchplay.shared.ui.components.LocalResolvedRatings provides resolvedRatings,
             dev.couchplay.shared.ui.components.LocalWatchStatus provides watchStatus,
             LocalAppStrings provides appStrings,
             LocalBrowseViewStateStore provides controller.browseViewState,
@@ -1597,6 +1601,7 @@ private fun BrowseTabHost(
             val simklLibraryBundle by controller.simklLibraryBundle.collectAsState()
             val simklSyncStatus by controller.simklSyncStatus.collectAsState()
             val simklSyncErrorMessage by controller.simklSyncErrorMessage.collectAsState()
+            val upcomingTheatricalMovies by controller.upcomingTheatricalMovies.collectAsState()
             SimklScreen(
                 uiState = libraryUiState,
                 onUpdateUiState = { controller.updateLibraryUiState(it) },
@@ -1620,6 +1625,8 @@ private fun BrowseTabHost(
                 onSetSimklListHidden = { listId, hidden -> controller.setSimklListHidden(listId, hidden) },
                 onRemoveAddedSimklList = { listId -> controller.removeAddedSimklList(listId) },
                 onRefreshCustomLists = { controller.refreshSimklCustomLists() },
+                upcomingTheatricalMovies = upcomingTheatricalMovies,
+                onRefreshUpcomingTheatricalMovies = { controller.refreshUpcomingTheatricalMovies(it) },
             )
         }
 

@@ -431,8 +431,11 @@ internal class WindowsMpvEngine(
 
             // Embed video directly inside Andromeda's AWT Canvas HWND (zero-copy D3D11VA + smooth DWM flip-model pacing)
             mpv.mpv_set_option_string(ctx, "wid", hwnd.toString())
-            mpv.mpv_set_option_string(ctx, "vo", "gpu,direct3d")
+            // Prefer gpu-next (libplacebo) so Dolby Vision Profile 5 (IPTPQc2) tone-maps cleanly
+            // without green/magenta color corruption, falling back to gpu/direct3d if unavailable.
+            mpv.mpv_set_option_string(ctx, "vo", "gpu-next,gpu,direct3d")
             mpv.mpv_set_option_string(ctx, "gpu-api", "d3d11")
+            mpv.mpv_set_option_string(ctx, "tone-mapping", "auto")
             mpv.mpv_set_option_string(ctx, "hwdec", "d3d11va,auto-safe")
             mpv.mpv_set_option_string(ctx, "vd-lavc-dr", "yes")
             mpv.mpv_set_option_string(ctx, "video-sync", "audio")
@@ -1065,8 +1068,10 @@ internal class WindowsMpvEngine(
         val bgAlpha = (style.bgOpacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
         val bgColorHex = String.format("#%02X000000", bgAlpha)
         val delaySec = String.format(java.util.Locale.US, "%.2f", style.syncOffsetMs / 1000.0)
-        val subPos = (96 - (style.bottomMarginPct * 100f).roundToInt()).coerceIn(72, 90).toString()
-        val assOverride = if (style.oneLineSubtitles) "strip" else "yes"
+        // Always anchor subtitles at the bottom of the screen and strip embedded {\an8}/{\pos(...)}
+        // tags so captions never jump to the top of the frame.
+        val subPos = (100 - (style.bottomMarginPct * 100f).roundToInt()).coerceIn(76, 98).toString()
+        val assOverride = "strip"
         val baseScale = clampedSize / 24f
         val finalScale = (if (style.oneLineSubtitles) baseScale * 0.90f else baseScale).coerceIn(0.48f, 1.50f)
         val subScale = String.format(java.util.Locale.US, "%.2f", finalScale)
@@ -1080,7 +1085,7 @@ internal class WindowsMpvEngine(
             }
         }
 
-        setMpv("sub-align-y", "top")
+        setMpv("sub-align-y", "bottom")
         setMpv("sub-font-size", fontSize)
         setMpv("sub-color", colorHex)
         setMpv("sub-back-color", bgColorHex)
