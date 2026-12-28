@@ -123,29 +123,86 @@ export function formatNotesFromChanges(changes: ReleaseChangeEntry[]): string {
 
 // <RELEASE_MANIFEST_START>
 export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
-  "version": "1.6.1",
-  "versionCode": 30,
-  "pub_date": "2026-12-28T00:09:46Z",
-  "notes": "[ui] Smooth gliding scroll on TV and Chromecast whether Low Animation is on or off.\n[ui] Official Twitch, Kick, and YouTube logos on LIVE creator channel badges.\n[fix] Pressing Down or Up in grids and carousels on TV now stays in the same column instead of jumping back to the left.\n[fix] Top navigation bar stays visible while scrolling the Discover page on Android TV and Chromecast.",
+  "version": "1.6.2",
+  "versionCode": 31,
+  "pub_date": "2026-12-28T22:18:45Z",
+  "notes": "[feature] CAM badges & smart filtering — camrips only appear when no clean release exists, clearly badged CAM on thumbnails, details, and servers.\n[feature] Space-named servers — every server now carries a unique space name (Titan, Hubble, Europa, Saturn, and more) with no repeated provider labels.\n[feature] Upcoming Movies theater status — Watchlist movies still in theaters stay in Library → Upcoming with an IN THEATERS badge and their Streaming or DVD date.\n[performance] Faster Search — instant cached results, typing debounce, and progressive loading so titles appear right away.\n[fix] Fixed Dolby Vision green/pink video playback across macOS, Windows, and Android TV.\n[fix] Kept subtitles anchored cleanly at the bottom of the screen on every platform.\n[fix] Fixed crooked card badge text on Chromecast / Android TV and unified ratings between Home, cards, and Details.\n[fix] Fixed channel 7TV, BetterTTV, and FFZ animated emotes in Android TV LIVE chat and kept Windows delta update base cached.",
   "changes": [
     {
-      "category": "ui",
-      "en": "Smooth gliding scroll on TV and Chromecast whether Low Animation is on or off."
+      "category": "feature",
+      "en": "CAM badges & smart filtering — camrips only appear when no clean release exists, clearly badged CAM on thumbnails, details, and servers.",
+      "fr": "Badges CAM et filtrage intelligent — les camrips n’apparaissent que si aucune version propre n’existe, avec un badge CAM sur les vignettes, détails et serveurs."
     },
     {
-      "category": "ui",
-      "en": "Official Twitch, Kick, and YouTube logos on LIVE creator channel badges."
+      "category": "feature",
+      "en": "Space-named servers — every server now carries a unique space name (Titan, Hubble, Europa, Saturn, and more) with no repeated provider labels.",
+      "fr": "Serveurs spatiaux — chaque serveur porte désormais un nom spatial unique (Titan, Hubble, Europa, Saturn, etc.) sans répéter le fournisseur."
+    },
+    {
+      "category": "feature",
+      "en": "Upcoming Movies theater status — Watchlist movies still in theaters stay in Library → Upcoming with an IN THEATERS badge and their Streaming or DVD date.",
+      "fr": "Statut cinéma dans À venir — les films de votre liste encore en salle restent dans Bibliothèque → À venir avec un badge AU CINÉMA et leur date en streaming ou DVD."
+    },
+    {
+      "category": "performance",
+      "en": "Faster Search — instant cached results, typing debounce, and progressive loading so titles appear right away.",
+      "fr": "Recherche plus rapide — résultats en cache instantanés, anti-rebond et chargement progressif pour afficher les titres tout de suite."
     },
     {
       "category": "fix",
-      "en": "Pressing Down or Up in grids and carousels on TV now stays in the same column instead of jumping back to the left."
+      "en": "Fixed Dolby Vision green/pink video playback across macOS, Windows, and Android TV.",
+      "fr": "Correction des couleurs Dolby Vision vertes/roses sur macOS, Windows et Android TV."
     },
     {
       "category": "fix",
-      "en": "Top navigation bar stays visible while scrolling the Discover page on Android TV and Chromecast."
+      "en": "Kept subtitles anchored cleanly at the bottom of the screen on every platform.",
+      "fr": "Les sous-titres restent maintenant ancrés proprement en bas de l’écran sur toutes les plateformes."
+    },
+    {
+      "category": "fix",
+      "en": "Fixed crooked card badge text on Chromecast / Android TV and unified ratings between Home, cards, and Details.",
+      "fr": "Correction du texte incliné sur les badges Chromecast / Android TV et unification des notes entre l’accueil, les cartes et les détails."
+    },
+    {
+      "category": "fix",
+      "en": "Fixed channel 7TV, BetterTTV, and FFZ animated emotes in Android TV LIVE chat and kept Windows delta update base cached.",
+      "fr": "Correction des émotes animées 7TV, BetterTTV et FFZ dans le chat LIVE sur Android TV et conservation du cache delta sur Windows."
     }
   ],
   "slides": [
+    {
+      "id": "cam_theatrical",
+      "introducedVersionCode": 31,
+      "icon": "cam_theatrical",
+      "badgeEn": "New Update",
+      "badgeFr": "Nouveauté",
+      "titleEn": "CAM Badges & Theater Releases",
+      "titleFr": "Badges CAM et sorties en salle",
+      "captionEn": "Camrips only show when nothing clean exists, marked CAM. In-theater movies stay in Upcoming with their Streaming or DVD date.",
+      "captionFr": "Les camrips ne s’affichent qu’en absence de version propre, avec un badge CAM. Les films au cinéma restent dans À venir avec leur date en streaming ou DVD."
+    },
+    {
+      "id": "space_servers",
+      "introducedVersionCode": 31,
+      "icon": "space_servers",
+      "badgeEn": "New Update",
+      "badgeFr": "Nouveauté",
+      "titleEn": "Named Servers & Faster Search",
+      "titleFr": "Serveurs nommés et recherche rapide",
+      "captionEn": "Each server now has a distinct name. Search is faster with instant caching and results appearing right away.",
+      "captionFr": "Chaque serveur a maintenant un nom distinct. La recherche est plus rapide avec cache instantané et résultats immédiats."
+    },
+    {
+      "id": "playback_fixes_162",
+      "introducedVersionCode": 31,
+      "icon": "playback_fixes_162",
+      "badgeEn": "Fixes",
+      "badgeFr": "Correctifs",
+      "titleEn": "Playback, Badges & LIVE Chat Fixes",
+      "titleFr": "Correctifs lecture, badges et chat LIVE",
+      "captionEn": "Fixed Dolby Vision colors, bottom subtitles, straight TV badges, unified ratings, and animated TV LIVE chat emotes.",
+      "captionFr": "Couleurs Dolby Vision, sous-titres en bas, badges TV droits, notes unifiées et émotes animées du chat LIVE sur TV."
+    },
     {
       "id": "watch_tracking",
       "introducedVersionCode": 28,
@@ -341,6 +398,29 @@ export const DEFAULT_RELEASE_MANIFEST: ReleaseManifest = {
           "category": "feature",
           "en": "Future updates can use smaller downloads on macOS, Windows and Android TV when a compatible installer is available.",
           "fr": "Les prochaines mises à jour pourront télécharger moins de données sur macOS, Windows et Android TV si un installateur compatible est disponible."
+        }
+      ]
+    },
+    {
+      "version": "1.6.1",
+      "versionCode": 30,
+      "notes": "[ui] Smooth gliding scroll on TV and Chromecast whether Low Animation is on or off.\n[ui] Official Twitch, Kick, and YouTube logos on LIVE creator channel badges.\n[fix] Pressing Down or Up in grids and carousels on TV now stays in the same column instead of jumping back to the left.\n[fix] Top navigation bar stays visible while scrolling the Discover page on Android TV and Chromecast.",
+      "changes": [
+        {
+          "category": "ui",
+          "en": "Smooth gliding scroll on TV and Chromecast whether Low Animation is on or off."
+        },
+        {
+          "category": "ui",
+          "en": "Official Twitch, Kick, and YouTube logos on LIVE creator channel badges."
+        },
+        {
+          "category": "fix",
+          "en": "Pressing Down or Up in grids and carousels on TV now stays in the same column instead of jumping back to the left."
+        },
+        {
+          "category": "fix",
+          "en": "Top navigation bar stays visible while scrolling the Discover page on Android TV and Chromecast."
         }
       ]
     }
