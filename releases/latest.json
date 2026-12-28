@@ -1,18 +1,24 @@
 {
-  "version": "1.6.0",
-  "versionCode": 29,
-  "pub_date": "2026-12-27T01:34:02Z",
-  "notes": "[fix] Continue Watching restores the next episode for caught-up shows at launch, without a manual SIMKL sync.\n[feature] Future updates can use smaller downloads on macOS, Windows and Android TV when a compatible installer is available.",
+  "version": "1.6.1",
+  "versionCode": 30,
+  "pub_date": "2026-12-28T00:09:46Z",
+  "notes": "[ui] Smooth gliding scroll on TV and Chromecast whether Low Animation is on or off.\n[ui] Official Twitch, Kick, and YouTube logos on LIVE creator channel badges.\n[fix] Pressing Down or Up in grids and carousels on TV now stays in the same column instead of jumping back to the left.\n[fix] Top navigation bar stays visible while scrolling the Discover page on Android TV and Chromecast.",
   "changes": [
     {
-      "category": "fix",
-      "en": "Continue Watching restores the next episode for caught-up shows at launch, without a manual SIMKL sync.",
-      "fr": "À reprendre retrouve le prochain épisode des séries à jour à l’ouverture, sans synchro SIMKL manuelle."
+      "category": "ui",
+      "en": "Smooth gliding scroll on TV and Chromecast whether Low Animation is on or off."
     },
     {
-      "category": "feature",
-      "en": "Future updates can use smaller downloads on macOS, Windows and Android TV when a compatible installer is available.",
-      "fr": "Les prochaines mises à jour pourront télécharger moins de données sur macOS, Windows et Android TV si un installateur compatible est disponible."
+      "category": "ui",
+      "en": "Official Twitch, Kick, and YouTube logos on LIVE creator channel badges."
+    },
+    {
+      "category": "fix",
+      "en": "Pressing Down or Up in grids and carousels on TV now stays in the same column instead of jumping back to the left."
+    },
+    {
+      "category": "fix",
+      "en": "Top navigation bar stays visible while scrolling the Discover page on Android TV and Chromecast."
     }
   ],
   "slides": [
@@ -194,6 +200,25 @@
       "titleFr": "Décors dynamiques et sélections",
       "captionEn": "Auto-rotating HD movie stills on Details, Simkl cast portrait fallback, and fresher Home recommendations.",
       "captionFr": "Décors HD rotatifs sur les films, portraits Simkl manquants et recommandations renouvelées."
+    }
+  ],
+  "carouselHistory": [
+    {
+      "version": "1.6.0",
+      "versionCode": 29,
+      "notes": "[fix] Continue Watching restores the next episode for caught-up shows at launch, without a manual SIMKL sync.\n[feature] Future updates can use smaller downloads on macOS, Windows and Android TV when a compatible installer is available.",
+      "changes": [
+        {
+          "category": "fix",
+          "en": "Continue Watching restores the next episode for caught-up shows at launch, without a manual SIMKL sync.",
+          "fr": "À reprendre retrouve le prochain épisode des séries à jour à l’ouverture, sans synchro SIMKL manuelle."
+        },
+        {
+          "category": "feature",
+          "en": "Future updates can use smaller downloads on macOS, Windows and Android TV when a compatible installer is available.",
+          "fr": "Les prochaines mises à jour pourront télécharger moins de données sur macOS, Windows et Android TV si un installateur compatible est disponible."
+        }
+      ]
     }
   ],
   "platforms": {
