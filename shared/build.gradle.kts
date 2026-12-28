@@ -65,6 +65,12 @@ kotlin {
             implementation(kotlin("test"))
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
         }
+
+        val desktopTest by getting {
+            dependencies {
+                runtimeOnly(compose.desktop.currentOs)
+            }
+        }
     }
 }
 

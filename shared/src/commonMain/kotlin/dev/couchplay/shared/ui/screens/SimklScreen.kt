@@ -160,6 +160,7 @@ import dev.couchplay.shared.ui.components.PixelStarsBackground
 import dev.couchplay.shared.ui.components.QuickActionsKeyGate
 import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.tvGridColumnVerticalNav
 import dev.couchplay.shared.ui.components.TvDialogWrapper
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
 import dev.couchplay.shared.ui.components.TvSelectHoldTracker
@@ -1214,6 +1215,7 @@ fun SimklScreen(
                     val listsPageKey = "${pageKey}_lists"
                     val listsPendingFocusKey = rememberPendingFocusKeyFor(listsPageKey)
                     val listGridState = rememberPersistentLazyGridState(key = listsPageKey, itemCount = filteredLists.size)
+                    val listGridNav = dev.couchplay.shared.ui.components.rememberTvGridColumnNavigator(listGridState)
                     dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
                         isAtTop = { listGridState.firstVisibleItemIndex == 0 && listGridState.firstVisibleItemScrollOffset == 0 },
                     ) {
@@ -1236,7 +1238,21 @@ fun SimklScreen(
                         ) { idx, list ->
                             val cardKey = "list_${list.id}"
                             val restoreFocus = rememberCardRestoreFocusRequester(listsPageKey, cardKey, listsPendingFocusKey)
-                            val effectiveFocus = restoreFocus ?: if (idx == 0) firstGridCardFocus else remember(list.id) { FocusRequester() }
+                            val baseFocus = restoreFocus ?: if (idx == 0) firstGridCardFocus else remember(list.id) { FocusRequester() }
+                            val effectiveFocus = dev.couchplay.shared.ui.components.rememberTvGridItemFocusRequester(
+                                navigator = listGridNav,
+                                gridIndex = idx,
+                                externalRequester = baseFocus,
+                            )
+                            Box(
+                                modifier = Modifier.tvGridColumnVerticalNav(
+                                    enabled = isTv,
+                                    navigator = listGridNav,
+                                    gridIndex = idx,
+                                    firstCardGridIndex = 0,
+                                    cardCount = filteredLists.size,
+                                ),
+                            ) {
                             SimklListThumbnailCard(
                                 list = list,
                                 focusRequester = effectiveFocus,
@@ -1278,6 +1294,7 @@ fun SimklScreen(
                                     null
                                 },
                             )
+                            }
                         }
                     }
                     }
@@ -1462,6 +1479,7 @@ fun SimklScreen(
                         gridState.scrollToItem(0, 0)
                     }
                 }
+                val gridNav = dev.couchplay.shared.ui.components.rememberTvGridColumnNavigator(gridState)
                 dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
                     isAtTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
                 ) {
@@ -1478,7 +1496,11 @@ fun SimklScreen(
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     if (isDividedStatus && dividedSections.isNotEmpty()) {
+                        var runningGridOffset = 0
                         dividedSections.forEachIndexed { secIdx, section ->
+                            val sectionHeaderIndex = runningGridOffset
+                            val sectionFirstCardIndex = sectionHeaderIndex + 1
+                            runningGridOffset += 1 + section.items.size
                             item(key = "hdr_${section.key}", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
                                 Text(
                                     text = section.title,
@@ -1496,11 +1518,23 @@ fun SimklScreen(
                                 contentType = { _, _ -> "poster_card" },
                             ) { itemIdx, media ->
                                 val cardKey = "lib_${section.key}_${media.type}:${media.canonicalKey()}"
+                                val gridIdx = sectionFirstCardIndex + itemIdx
                                 val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
-                                val effectiveFocus = restoreFocus ?: if (secIdx == 0 && itemIdx == 0) firstGridCardFocus else null
+                                val effectiveFocus = dev.couchplay.shared.ui.components.rememberTvGridItemFocusRequester(
+                                    navigator = gridNav,
+                                    gridIndex = gridIdx,
+                                    externalRequester = restoreFocus ?: if (secIdx == 0 && itemIdx == 0) firstGridCardFocus else null,
+                                )
                                 VerticalDiscoverPosterCard(
                                     item = media,
                                     focusRequester = effectiveFocus,
+                                    modifier = Modifier.tvGridColumnVerticalNav(
+                                        enabled = isTv,
+                                        navigator = gridNav,
+                                        gridIndex = gridIdx,
+                                        firstCardGridIndex = sectionFirstCardIndex,
+                                        cardCount = section.items.size,
+                                    ),
                                     onClick = {
                                         viewStateStore.saveScrollPosition(
                                             pageKey,
@@ -1521,11 +1555,22 @@ fun SimklScreen(
                         ) { itemIdx, media ->
                             val cardKey = "lib_${media.type}:${media.canonicalKey()}"
                             val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
-                            val effectiveFocus = restoreFocus ?: if (itemIdx == 0) firstGridCardFocus else null
+                            val effectiveFocus = dev.couchplay.shared.ui.components.rememberTvGridItemFocusRequester(
+                                navigator = gridNav,
+                                gridIndex = itemIdx,
+                                externalRequester = restoreFocus ?: if (itemIdx == 0) firstGridCardFocus else null,
+                            )
                             VerticalDiscoverPosterCard(
                                 item = media,
                                 focusRequester = effectiveFocus,
                                 showRankBadge = statusFilter != LibraryStatusFilter.LISTS,
+                                modifier = Modifier.tvGridColumnVerticalNav(
+                                    enabled = isTv,
+                                    navigator = gridNav,
+                                    gridIndex = itemIdx,
+                                    firstCardGridIndex = 0,
+                                    cardCount = displayedItems.size,
+                                ),
                                 onClick = {
                                     viewStateStore.saveScrollPosition(
                                         pageKey,

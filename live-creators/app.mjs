@@ -301,14 +301,11 @@ function creatorCard(creator) {
     live: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><circle cx="16" cy="16" r="3.4"/><path d="M10.1 10.1a8.3 8.3 0 0 0 0 11.8l2-2a5.5 5.5 0 0 1 0-7.8l-2-2Zm11.8 0-2 2a5.5 5.5 0 0 1 0 7.8l2 2a8.3 8.3 0 0 0 0-11.8ZM6.1 6.1a14 14 0 0 0 0 19.8l2-2a11.1 11.1 0 0 1 0-15.8l-2-2Zm19.8 0-2 2a11.1 11.1 0 0 1 0 15.8l2 2a14 14 0 0 0 0-19.8Z"/></svg>',
     offline: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M21.5 21.8A10.5 10.5 0 0 1 10.8 6.3 11.5 11.5 0 1 0 25.7 21a10.4 10.4 0 0 1-4.2.8Z"/></svg>',
     streams: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M5 6h17a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm5.6 4.2v6.6l6-3.3-6-3.3ZM9 24.5h15.2a2.8 2.8 0 0 0 2.8-2.8V10.5h-2.8v11.2H9v2.8Z" fill-rule="evenodd"/></svg>',
-    kick: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M7 5h6.5v7.2L20.2 5H26l-7.8 8.3L26.4 27h-6l-6.9-9.1V27H7V5Z"/></svg>',
-    twitch: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M6.5 4H26v13.2l-5.2 5.2h-4.6l-3.7 3.7V22.4H6.5V4Zm4 3.5v11.4h4.5v2.6l2.6-2.6h4.9V7.5h-12Zm8 2.7h2.7v5.2h-2.7v-5.2Zm-4.8 0h2.7v5.2h-2.7v-5.2Z" fill-rule="evenodd"/></svg>',
-    youtube: '<svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M11 7.5 26 16 11 24.5v-17Z"/></svg>',
   };
   const tagMark = kind => tagMarks[kind] ?? '';
   const platformBadges = available.map(key => {
     const isPlatLive = profileFor(creator.sources[key]).live === true;
-    return `<span class="plat-badge plat-${key}${isPlatLive ? ' is-live' : ''}"><span>${text(names[key])}</span>${tagMark(key)}</span>`;
+    return `<span class="plat-badge plat-${key}${isPlatLive ? ' is-live' : ''}"><span>${text(names[key])}</span><span class="plat-logo" aria-hidden="true"></span></span>`;
   }).join('');
   const streamsBadge = live && ytStreams > 1
     ? `<span class="streams-pill"><span>${ytStreams} ${state.language === 'fr' ? 'FLUX' : 'STREAMS'}</span>${tagMark('streams')}</span>`

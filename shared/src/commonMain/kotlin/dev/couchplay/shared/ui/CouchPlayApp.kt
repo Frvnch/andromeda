@@ -119,7 +119,7 @@ import dev.couchplay.shared.ui.components.TvActionButton
 import dev.couchplay.shared.ui.components.TvBrowseNavCoordinator
 import dev.couchplay.shared.ui.components.TvDialogWrapper
 import dev.couchplay.shared.ui.components.TvModalFocusEffect
-import dev.couchplay.shared.ui.components.TvPivotBringIntoViewSpec
+import dev.couchplay.shared.ui.components.tvBringIntoViewSpec
 import dev.couchplay.shared.ui.components.UpdatePromptModal
 import dev.couchplay.shared.ui.components.blockFocusWhen
 import dev.couchplay.shared.ui.components.desktopScrollAxisCoordinator
@@ -328,7 +328,7 @@ fun CouchPlayApp(
             (profileState.profile.isAdmin || profileState.profile.isOwner)
 
         val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
-        val effectiveBringIntoViewSpec = if (isTvDevice) TvPivotBringIntoViewSpec else defaultBringIntoViewSpec
+        val effectiveBringIntoViewSpec = if (isTvDevice) tvBringIntoViewSpec(reduceAnimations) else defaultBringIntoViewSpec
         val tvNavCoordinator = remember { TvBrowseNavCoordinator() }
         val playbackReturnFocus = remember { PlaybackReturnFocusHolder() }
         var pendingPlaybackCancelFocus by remember { mutableStateOf<FocusRequester?>(null) }
@@ -396,7 +396,8 @@ fun CouchPlayApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(if (creatorsFullscreen && isTvDevice) Color.Transparent else CouchColors.BgVoid)
-                    .desktopScrollAxisCoordinator(scrollAxisLock),
+                    .desktopScrollAxisCoordinator(scrollAxisLock)
+                    .desktopTvArrowNavigation(platformConfig.isSimulatedTvOnDesktop),
             ) {
                 val activeWp = watchPartySession
                 val isGuestPartyLocked = activeWp?.isGuest == true &&
@@ -505,18 +506,20 @@ fun CouchPlayApp(
                                 val searchBtnFocus = remember { FocusRequester() }
 
                                 val topNavScrollState = remember { TopNavScrollState() }
+                                val keepTopNavVisible = isTvDevice && selectedTab == NavTab.DISCOVER
                                 var navBarHasFocus by remember { mutableStateOf(false) }
                                 var navBarHovered by remember { mutableStateOf(false) }
                                 var pendingNavBarFocus by remember { mutableStateOf(false) }
                                 val pendingRestore by controller.browseViewState.pendingFocusRestore.collectAsState()
 
-                                val topNavNestedScroll = remember(topNavScrollState, isTvDevice) {
+                                val topNavNestedScroll = remember(topNavScrollState, isTvDevice, keepTopNavVisible) {
                                     object : NestedScrollConnection {
                                         override fun onPostScroll(
                                             consumed: Offset,
                                             available: Offset,
                                             source: NestedScrollSource,
                                         ): Offset {
+                                            if (keepTopNavVisible) return Offset.Zero
                                             // Treat TV mode and programmatic/focus BringIntoView scrolling as D-pad
                                             // so climbing cards upward below the fold never pops the nav bar down.
                                             val isDpad = isTvDevice || source == NestedScrollSource.SideEffect
@@ -554,7 +557,7 @@ fun CouchPlayApp(
 
                                 // Bridge TvBrowseNavCoordinator so Up from top content & Details-back fallbacks
                                 // always reveal & focus TopNavBar and keep scroll-at-top state synchronized.
-                                DisposableEffect(tvNavCoordinator, topNavScrollState, selectedTab) {
+                                DisposableEffect(tvNavCoordinator, topNavScrollState, selectedTab, keepTopNavVisible) {
                                     tvNavCoordinator.requestTopNavFocus = {
                                         topNavScrollState.revealForRemoteBack()
                                         pendingNavBarFocus = true
@@ -564,7 +567,9 @@ fun CouchPlayApp(
                                         topNavScrollState.syncScrolledToTop()
                                     }
                                     tvNavCoordinator.onScrolledBelowTop = {
-                                        topNavScrollState.markScrolledBelowTop()
+                                        if (!keepTopNavVisible) {
+                                            topNavScrollState.markScrolledBelowTop()
+                                        }
                                     }
                                     onDispose {
                                         tvNavCoordinator.requestTopNavFocus = null
@@ -711,7 +716,7 @@ fun CouchPlayApp(
                                         onDownPressed = {
                                             val moved = tvNavCoordinator.focusFirstContent() ||
                                                 focusManager.moveFocus(FocusDirection.Down)
-                                            if (moved && topNavScrollState.isScrolledDown) {
+                                            if (moved && topNavScrollState.isScrolledDown && !keepTopNavVisible) {
                                                 topNavScrollState.hideAfterRemoteDown()
                                             }
                                             moved
@@ -728,7 +733,7 @@ fun CouchPlayApp(
                                                 }
                                             }
                                         },
-                                        hidden = topNavScrollState.isHidden && !navBarHasFocus && !showProfileSwitcher && !showQuickAvatarPicker,
+                                        hidden = !keepTopNavVisible && topNavScrollState.isHidden && !navBarHasFocus && !showProfileSwitcher && !showQuickAvatarPicker,
                                         modifier = Modifier.align(Alignment.TopCenter),
                                     )
                                 }

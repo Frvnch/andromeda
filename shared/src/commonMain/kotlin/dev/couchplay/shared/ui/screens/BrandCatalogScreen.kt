@@ -55,6 +55,7 @@ import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.RequestInitialFocusEffect
 import dev.couchplay.shared.ui.components.SegmentedPillRow
 import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.tvGridColumnVerticalNav
 import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
 import dev.couchplay.shared.ui.i18n.LocalAppStrings
 import dev.couchplay.shared.ui.rememberCardRestoreFocusRequester
@@ -218,6 +219,7 @@ fun BrandCatalogScreen(
                     )
                 }
                 else -> {
+                    val gridNav = dev.couchplay.shared.ui.components.rememberTvGridColumnNavigator(gridState)
                     dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
                         isAtTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
                     ) {
@@ -240,9 +242,21 @@ fun BrandCatalogScreen(
                             }
                             val cardKey = "card_${media.type}:${media.canonicalKey()}"
                             val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
+                            val itemFocus = dev.couchplay.shared.ui.components.rememberTvGridItemFocusRequester(
+                                navigator = gridNav,
+                                gridIndex = index,
+                                externalRequester = restoreFocus ?: if (index == 0) initialBrandFocus else null,
+                            )
                             VerticalDiscoverPosterCard(
                                 item = media,
-                                focusRequester = restoreFocus ?: if (index == 0) initialBrandFocus else null,
+                                focusRequester = itemFocus,
+                                modifier = Modifier.tvGridColumnVerticalNav(
+                                    enabled = isTv,
+                                    navigator = gridNav,
+                                    gridIndex = index,
+                                    firstCardGridIndex = 0,
+                                    cardCount = uiState.items.size,
+                                ),
                                 onClick = {
                                     viewStateStore.saveScrollPosition(
                                         pageKey,

@@ -620,10 +620,16 @@ internal class LiveCreatorsPane private constructor(private val executable: File
     }
 
     companion object {
-        fun bundled(profile: UserProfile): LiveCreatorsPane? {
+        fun hotReloadExecutable(): File? {
+            if (!java.lang.Boolean.getBoolean("compose.reload.isActive")) return null
+            return File("../build/live-helper/preview-launcher").takeIf { it.canExecute() }
+        }
+
+        fun bundled(profile: UserProfile, hotReloadExecutable: File? = null): LiveCreatorsPane? {
             val appDir = System.getProperty("jpackage.app-path")?.let { File(it).parentFile }
             val file = when {
-                appDir == null -> System.getenv("ANDROMEDA_LIVE_EXECUTABLE")?.let { File(it) } ?: return null
+                appDir == null -> System.getenv("ANDROMEDA_LIVE_EXECUTABLE")?.let { File(it) }
+                    ?: hotReloadExecutable ?: return null
                 File.separatorChar == '/' -> File(appDir.parentFile,
                     "Helpers/Andromeda Live Creators.app/Contents/MacOS/Andromeda Live Creators")
                 else -> File(appDir, "Helpers/Live/Andromeda Live Creators.exe")

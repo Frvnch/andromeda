@@ -1,5 +1,7 @@
 package dev.couchplay.shared.ui.components
 
+import androidx.compose.animation.core.TargetBasedAnimation
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.ExperimentalFoundationApi
 import dev.couchplay.shared.model.MediaItem
 import dev.couchplay.shared.model.MediaType
@@ -509,6 +511,25 @@ class TvModeAndNavigationTest {
                 secondDelta,
                 "BringIntoView must reach a fixed point in 1 step (container=$containerSize, card=$cardSize, start=$startOffset, settled=$settledOffset)",
             )
+        }
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    @Test
+    fun tvFocusScrollGlidesSmoothlyRegardlessOfLowAnimationSetting() {
+        val reduced = tvBringIntoViewSpec(smoothScroll = true)
+        val standard = tvBringIntoViewSpec(smoothScroll = false)
+        val distance = standard.calculateScrollDistance(offset = 720f, size = 120f, containerSize = 720f)
+        assertEquals(distance, reduced.calculateScrollDistance(offset = 720f, size = 120f, containerSize = 720f))
+
+        for (spec in listOf(reduced, standard)) {
+            val topLocked = TopLockedTvBringIntoViewSpec(isAtTop = { true }, pivot = spec)
+            assertEquals(0f, topLocked.calculateScrollDistance(offset = 0f, size = 120f, containerSize = 720f))
+            assertEquals(distance, topLocked.calculateScrollDistance(offset = 720f, size = 120f, containerSize = 720f))
+            val animation = TargetBasedAnimation(topLocked.scrollAnimationSpec, Float.VectorConverter, distance, 0f)
+            val earlyFrame = animation.getValueFromNanos(32_000_000)
+            assertTrue(earlyFrame > 0f && earlyFrame < distance)
+            assertEquals(0f, animation.getValueFromNanos(350_000_000))
         }
     }
 

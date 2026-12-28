@@ -1,7 +1,6 @@
 package dev.couchplay.shared.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -298,7 +297,6 @@ fun FluidShelfSection(
                 horizontalArrangement = Arrangement.spacedBy(itemSpacing),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (isTv) Modifier.focusGroup() else Modifier)
                     .then(
                         if (isTv && onUpFromRow != null) {
                             Modifier.onPreviewKeyEvent { ev ->

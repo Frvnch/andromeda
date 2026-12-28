@@ -129,6 +129,7 @@ import dev.couchplay.shared.ui.components.LocalWatchedIndex
 import dev.couchplay.shared.ui.components.ResilientCardImage
 import dev.couchplay.shared.ui.components.SegmentedPillRow
 import dev.couchplay.shared.ui.components.TvActionButton
+import dev.couchplay.shared.ui.components.tvGridColumnVerticalNav
 import dev.couchplay.shared.ui.components.TvPivotBringIntoViewSpec
 import dev.couchplay.shared.ui.components.fluidHorizontalWheelScroll
 import dev.couchplay.shared.ui.components.rememberTopLockedTvBringIntoViewSpec
@@ -749,6 +750,8 @@ fun DiscoverScreen(
                             gridState.scrollToItem(0, 0)
                         }
                     }
+                    val gridNav = dev.couchplay.shared.ui.components.rememberTvGridColumnNavigator(gridState)
+                    val firstCardGridIndex = if (activeBywRow != null) 1 else 0
                     dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
                         isAtTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
                     ) {
@@ -823,10 +826,23 @@ fun DiscoverScreen(
                                 LaunchedEffect(visibleItems.size, filterLoadKey) { onLoadNextPage() }
                             }
                             val cardKey = "card_${media.type}:${media.canonicalKey()}"
+                            val gridIdx = firstCardGridIndex + index
                             val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
+                            val itemFocus = dev.couchplay.shared.ui.components.rememberTvGridItemFocusRequester(
+                                navigator = gridNav,
+                                gridIndex = gridIdx,
+                                externalRequester = restoreFocus,
+                            )
                             VerticalDiscoverPosterCard(
                                 item = media,
-                                focusRequester = restoreFocus,
+                                focusRequester = itemFocus,
+                                modifier = Modifier.tvGridColumnVerticalNav(
+                                    enabled = isTv,
+                                    navigator = gridNav,
+                                    gridIndex = gridIdx,
+                                    firstCardGridIndex = firstCardGridIndex,
+                                    cardCount = visibleItems.size,
+                                ),
                                 onClick = {
                                     viewStateStore.saveScrollPosition(
                                         pageKey,

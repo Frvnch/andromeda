@@ -84,6 +84,7 @@ import dev.couchplay.shared.ui.components.FocusableSurface
 import dev.couchplay.shared.ui.components.LocalIsTvDevice
 import dev.couchplay.shared.ui.components.LocalTvBrowseNavCoordinator
 import dev.couchplay.shared.ui.components.PosterCard
+import dev.couchplay.shared.ui.components.tvGridColumnVerticalNav
 import dev.couchplay.shared.ui.components.RegisterTvTextEditBackHandler
 import dev.couchplay.shared.ui.components.SegmentedPillRow
 import dev.couchplay.shared.ui.components.isTvSelectKey
@@ -816,6 +817,7 @@ fun SearchScreen(
                             else navCoordinator.onScrolledBelowTop?.invoke()
                         }
                     }
+                    val resGridNav = dev.couchplay.shared.ui.components.rememberTvGridColumnNavigator(resGridState)
                     dev.couchplay.shared.ui.components.ProvideTopLockedTvBringIntoViewSpec(
                         isAtTop = { resGridState.firstVisibleItemIndex == 0 && resGridState.firstVisibleItemScrollOffset == 0 },
                     ) {
@@ -838,7 +840,20 @@ fun SearchScreen(
                         ) { index, item ->
                             val cardKey = "res_${item.type}:${item.canonicalKey()}"
                             val restoreFocus = rememberCardRestoreFocusRequester(pageKey, cardKey, pendingFocusKey)
-                            val effectiveFocus = restoreFocus ?: if (index == 0) firstResultOrRowFocus else null
+                            val effectiveFocus = dev.couchplay.shared.ui.components.rememberTvGridItemFocusRequester(
+                                navigator = resGridNav,
+                                gridIndex = index,
+                                externalRequester = restoreFocus ?: if (index == 0) firstResultOrRowFocus else null,
+                            )
+                            Box(
+                                modifier = Modifier.tvGridColumnVerticalNav(
+                                    enabled = isTv,
+                                    navigator = resGridNav,
+                                    gridIndex = index,
+                                    firstCardGridIndex = 0,
+                                    cardCount = results.size,
+                                ),
+                            ) {
                             PosterCard(
                                 item = item,
                                 cardWidth = null,
@@ -853,6 +868,7 @@ fun SearchScreen(
                                     onOpenDetail(item)
                                 },
                             )
+                            }
                         }
                     }
                     }

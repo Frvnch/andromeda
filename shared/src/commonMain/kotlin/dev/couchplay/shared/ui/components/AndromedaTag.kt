@@ -15,7 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -172,10 +174,11 @@ fun AndromedaTag(
     compact: Boolean = false,
     tilted: Boolean = false,
     tiltDegrees: Float = tone.defaultTilt,
+    markPainter: Painter? = null,
 ) {
     val isTv = LocalIsTvDevice.current
     val shape = RoundedCornerShape(if (compact) 7.dp else 8.dp)
-    val iconVector = mark.vector
+    val painter = markPainter ?: mark.vector?.let { rememberVectorPainter(it) }
 
     Row(
         modifier = modifier
@@ -194,7 +197,7 @@ fun AndromedaTag(
             .heightIn(min = if (compact) (if (isTv) 23.dp else 21.dp) else 26.dp)
             .padding(
                 start = if (compact) 7.dp else 10.dp,
-                end = if (iconVector != null) (if (compact) 6.dp else 8.dp) else (if (compact) 7.dp else 10.dp),
+                end = if (painter != null) (if (compact) 6.dp else 8.dp) else (if (compact) 7.dp else 10.dp),
                 top = if (compact) 3.dp else 5.dp,
                 bottom = if (compact) 3.dp else 5.dp,
             ),
@@ -211,9 +214,9 @@ fun AndromedaTag(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (iconVector != null) {
+        if (painter != null) {
             Icon(
-                imageVector = iconVector,
+                painter = painter,
                 contentDescription = null,
                 tint = tone.fg,
                 modifier = Modifier.size(if (compact) 11.dp else 13.dp),

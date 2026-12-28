@@ -385,8 +385,9 @@ fun main(args: Array<String>) {
             val profileState by controller.activeProfileState.collectAsState()
 
             val profile = profileState.profile
-            val creators = remember(profile.id, profile.cloudUserId, isMac) {
-                if (isMac || isWindows) LiveCreatorsPane.bundled(profile)?.apply {
+            val livePreviewExecutable = LiveCreatorsPane.hotReloadExecutable()
+            val creators = remember(profile.id, profile.cloudUserId, isMac, livePreviewExecutable) {
+                if (isMac || isWindows) LiveCreatorsPane.bundled(profile, livePreviewExecutable)?.apply {
                     onLibrary = { controller.updateLiveLibrary(profile.id, profile.cloudUserId, it) }
                 } else null
             }

@@ -1,21 +1,31 @@
 package dev.couchplay.shared.ui.components
 
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
@@ -30,7 +40,11 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.size.Precision
 import dev.couchplay.shared.model.TmdbImageUrls
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Runtime target platform for Andromeda's shared UI layer.
@@ -183,9 +197,7 @@ class PlaybackReturnFocusHolder {
 val LocalPlaybackReturnFocus = staticCompositionLocalOf { PlaybackReturnFocusHolder() }
 
 /**
- * Snappy, oscillation-free TV pivot [BringIntoViewSpec] for Chromecast / Android TV D-pad scrolling.
- * Uses immediate `snap()` alignment so rapid D-pad presses never queue multi-second scroll
- * animation lag on Mali-G31 / Chromecast HD.
+ * TV pivot [BringIntoViewSpec] for Chromecast / Android TV D-pad scrolling.
  *
  * Guarantees a mathematically non-empty fixed-point deadband `[minOffset, maxOffset]` for every
  * `(size, containerSize)` pair so focusing tall cards inside a shorter viewport (such as Library ->
@@ -194,7 +206,12 @@ val LocalPlaybackReturnFocus = staticCompositionLocalOf { PlaybackReturnFocusHol
  */
 @OptIn(ExperimentalFoundationApi::class)
 object TvPivotBringIntoViewSpec : BringIntoViewSpec {
-    override val scrollAnimationSpec: AnimationSpec<Float> = snap()
+    // Smooth retargetable spring for repeated D-pad presses (both Low Animation ON and OFF).
+    override val scrollAnimationSpec: AnimationSpec<Float> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 1100f,
+        visibilityThreshold = 1f,
+    )
 
     override fun calculateScrollDistance(
         offset: Float,
@@ -232,6 +249,10 @@ object TvPivotBringIntoViewSpec : BringIntoViewSpec {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+internal fun tvBringIntoViewSpec(@Suppress("UNUSED_PARAMETER") smoothScroll: Boolean): BringIntoViewSpec =
+    TvPivotBringIntoViewSpec
+
 /**
  * TV vertical [BringIntoViewSpec] that prevents vertical screen shifts when moving focus
  * horizontally across elements that are already fully visible at the top of the screen
@@ -242,8 +263,9 @@ object TvPivotBringIntoViewSpec : BringIntoViewSpec {
 internal class TopLockedTvBringIntoViewSpec(
     private val isAtTop: () -> Boolean,
     private val lockAllVisible: () -> Boolean = { false },
+    private val pivot: BringIntoViewSpec = TvPivotBringIntoViewSpec,
 ) : BringIntoViewSpec {
-    override val scrollAnimationSpec: AnimationSpec<Float> = snap()
+    override val scrollAnimationSpec: AnimationSpec<Float> = pivot.scrollAnimationSpec
 
     override fun calculateScrollDistance(
         offset: Float,
@@ -253,7 +275,7 @@ internal class TopLockedTvBringIntoViewSpec(
         if (containerSize <= 0f || size <= 0f) return 0f
         if (lockAllVisible()) return 0f
         if (isAtTop() && offset >= 0f && offset + size <= containerSize) return 0f
-        return TvPivotBringIntoViewSpec.calculateScrollDistance(offset, size, containerSize)
+        return pivot.calculateScrollDistance(offset, size, containerSize)
     }
 }
 
@@ -268,10 +290,12 @@ fun rememberTopLockedTvBringIntoViewSpec(
     val currentIsAtTop by rememberUpdatedState(isAtTop)
     val currentLockAll by rememberUpdatedState(lockAllVisible)
     return if (isTv) {
-        remember {
+        val pivot = tvBringIntoViewSpec(LocalReduceAnimations.current)
+        remember(pivot) {
             TopLockedTvBringIntoViewSpec(
                 isAtTop = { currentIsAtTop() },
                 lockAllVisible = { currentLockAll() },
+                pivot = pivot,
             )
         }
     } else {
@@ -296,7 +320,11 @@ fun ProvideTopLockedTvBringIntoViewSpec(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ProvideTvPivotRowBringIntoViewSpec(content: @Composable () -> Unit) {
-    val spec = if (LocalIsTvDevice.current) TvPivotBringIntoViewSpec else LocalBringIntoViewSpec.current
+    val spec = if (LocalIsTvDevice.current) {
+        tvBringIntoViewSpec(LocalReduceAnimations.current)
+    } else {
+        LocalBringIntoViewSpec.current
+    }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalBringIntoViewSpec provides spec,
         content = content,
@@ -527,4 +555,142 @@ fun ResilientCardImage(
         alignment = alignment,
         modifier = modifier,
     )
+}
+
+/**
+ * Preserves the active column when pressing D-pad Up/Down inside any [androidx.compose.foundation.lazy.grid.LazyVerticalGrid]
+ * on Android TV / simulated TV mode.
+ *
+ * Works around Jetpack Compose's LazyVerticalGrid BeyondBounds focus bug (#363984115 / #385774015),
+ * where pressing Down toward an offscreen row composes only column 0 of that row and jumps focus
+ * back to the far-left card instead of moving straight down.
+ */
+class TvGridColumnNavigator(
+    private val gridState: LazyGridState,
+    private val scope: CoroutineScope,
+) {
+    private val requesters = HashMap<Int, FocusRequester>()
+    private var pendingScrollJob: Job? = null
+
+    fun register(gridIndex: Int, requester: FocusRequester) {
+        requesters[gridIndex] = requester
+    }
+
+    fun unregister(gridIndex: Int, requester: FocusRequester) {
+        if (requesters[gridIndex] === requester) {
+            requesters.remove(gridIndex)
+        }
+    }
+
+    fun handleVerticalKey(
+        gridIndex: Int,
+        firstCardGridIndex: Int,
+        cardCount: Int,
+        down: Boolean,
+    ): Boolean {
+        val layoutInfo = gridState.layoutInfo
+        val visible = layoutInfo.visibleItemsInfo
+        val current = visible.firstOrNull { it.index == gridIndex } ?: return false
+        val columns = visible
+            .filter { it.index >= firstCardGridIndex && it.index < firstCardGridIndex + cardCount }
+            .maxOfOrNull { it.column + 1 }
+            ?: return false
+        if (columns <= 1) return false
+
+        val lastCardGridIndex = firstCardGridIndex + cardCount - 1
+        val targetRow = current.row + if (down) 1 else -1
+
+        // 1. If the target row is already composed & visible, focus the exact same column directly.
+        val visibleInTargetRow = visible.filter {
+            it.row == targetRow && it.index in firstCardGridIndex..lastCardGridIndex
+        }
+        if (visibleInTargetRow.isNotEmpty()) {
+            val target = visibleInTargetRow.firstOrNull { it.column == current.column }
+                ?: visibleInTargetRow.minByOrNull { abs(it.column - current.column) }
+                ?: return false
+            val req = requesters[target.index] ?: return false
+            pendingScrollJob?.cancel()
+            return runCatching { req.requestFocus(); true }.getOrDefault(false)
+        }
+
+        // 2. Target row is offscreen: compute the exact target index in the same column,
+        //    scroll by one row so the entire target row composes, then focus it cleanly.
+        val targetIndex = if (down) {
+            val nextRowStart = gridIndex + (columns - current.column)
+            if (nextRowStart > lastCardGridIndex) return false
+            (gridIndex + columns).coerceAtMost(lastCardGridIndex)
+        } else {
+            val candidate = gridIndex - columns
+            if (candidate < firstCardGridIndex) return false
+            candidate
+        }
+
+        val stepPx = (current.size.height + layoutInfo.mainAxisItemSpacing).coerceAtLeast(1).toFloat()
+        val deltaPx = if (down) stepPx else -stepPx
+
+        pendingScrollJob?.cancel()
+        pendingScrollJob = scope.launch {
+            gridState.scrollBy(deltaPx)
+            withFrameNanos { }
+            val focusedNow = requesters[targetIndex]?.let { req ->
+                runCatching { req.requestFocus(); true }.getOrDefault(false)
+            } ?: false
+            if (!focusedNow) {
+                gridState.scrollToItem(targetIndex)
+                withFrameNanos { }
+                requesters[targetIndex]?.let { req ->
+                    runCatching { req.requestFocus() }
+                }
+            }
+        }
+        return true
+    }
+}
+
+@Composable
+fun rememberTvGridColumnNavigator(gridState: LazyGridState): TvGridColumnNavigator {
+    val scope = rememberCoroutineScope()
+    return remember(gridState, scope) { TvGridColumnNavigator(gridState, scope) }
+}
+
+@Composable
+fun rememberTvGridItemFocusRequester(
+    navigator: TvGridColumnNavigator,
+    gridIndex: Int,
+    externalRequester: FocusRequester? = null,
+): FocusRequester {
+    val requester = externalRequester ?: remember(gridIndex) { FocusRequester() }
+    DisposableEffect(navigator, gridIndex, requester) {
+        navigator.register(gridIndex, requester)
+        onDispose { navigator.unregister(gridIndex, requester) }
+    }
+    return requester
+}
+
+fun Modifier.tvGridColumnVerticalNav(
+    enabled: Boolean,
+    navigator: TvGridColumnNavigator,
+    gridIndex: Int,
+    firstCardGridIndex: Int = 0,
+    cardCount: Int,
+): Modifier {
+    if (!enabled) return this
+    return onPreviewKeyEvent { ev ->
+        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        when (ev.key) {
+            Key.DirectionDown -> navigator.handleVerticalKey(
+                gridIndex = gridIndex,
+                firstCardGridIndex = firstCardGridIndex,
+                cardCount = cardCount,
+                down = true,
+            )
+            Key.DirectionUp -> navigator.handleVerticalKey(
+                gridIndex = gridIndex,
+                firstCardGridIndex = firstCardGridIndex,
+                cardCount = cardCount,
+                down = false,
+            )
+            else -> false
+        }
+    }
 }

@@ -107,6 +107,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -123,6 +124,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Precision
+import dev.andromeda.tv.R
 import dev.couchplay.shared.data.live.LiveBroadcastStream
 import dev.couchplay.shared.data.live.LiveChannelStatus
 import dev.couchplay.shared.data.live.LiveCreatorsMetadataProvider
@@ -1008,11 +1010,18 @@ private fun LiveChannelCard(
                             "kick" -> if (platformLive) AndromedaTagTone.EMERALD else AndromedaTagTone.CHARCOAL
                             else -> if (platformLive) AndromedaTagTone.CRIMSON else AndromedaTagTone.CHARCOAL
                         }
+                        val logo = when (platform) {
+                            "twitch" -> R.drawable.live_platform_twitch
+                            "kick" -> R.drawable.live_platform_kick
+                            "youtube" -> R.drawable.live_platform_youtube
+                            else -> null
+                        }
                         AndromedaTag(
                             text = LiveCreatorsModel.platformDisplayName(platform),
                             tone = platTone,
                             compact = true,
                             tilted = false,
+                            markPainter = logo?.let { painterResource(it) },
                         )
                     }
                 }
