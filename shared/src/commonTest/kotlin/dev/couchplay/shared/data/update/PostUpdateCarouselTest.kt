@@ -73,6 +73,7 @@ class PostUpdateCarouselTest {
             versionCode = 29,
             notes = "",
             changes = listOf(ReleaseChangeItem(category = "fix", en = "Restore upcoming episodes at launch")),
+            carouselHistory = emptyList(),
         )
         val fromPreviousVersion = assertNotNull(installedReleaseCarousel(patch, patch.version, 29, 28, false))
         assertEquals(listOf(29), fromPreviousVersion.slides.map { it.introducedVersionCode })
