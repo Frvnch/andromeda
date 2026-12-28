@@ -24,6 +24,14 @@ on:
         description: "Optional release run ID with successful Windows and TV jobs for the same tag"
         type: string
         required: false
+      macos_runner:
+        description: "macOS runner label (defaults to macos-15; automatic fallback switches to macos-26 after 2 failed allocation attempts)"
+        required: false
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
 
 permissions:
   actions: read
@@ -67,9 +75,9 @@ jobs:
   #    ZERO paid Apple certificates or notarization required!
   # ---------------------------------------------------------------------------
   build-macos:
-    if: ${{ inputs.finish_mac == true || !inputs.source_run }}
+    if: ${{ inputs.finish_mac == true || !inputs.source_run || inputs.macos_runner == 'macos-26' }}
     name: Build macOS (Free Ed25519 Updater Signing)
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -389,12 +397,13 @@ jobs:
     if: >-
       always() && !cancelled() && needs.verify-cloud-api.result == 'success' &&
       ((inputs.finish_mac && needs.build-macos.result == 'success') ||
-       (!inputs.finish_mac && (inputs.source_run != '' ||
+       (!inputs.finish_mac && ((inputs.source_run != '' && (inputs.macos_runner != 'macos-26' || needs.build-macos.result == 'success')) ||
          (needs.build-macos.result == 'success' && needs.build-windows.result == 'success' && needs.build-android-tv.result == 'success'))))
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       FINISH_MAC: ${{ inputs.finish_mac || false }}
       SOURCE_RUN: ${{ inputs.source_run || '' }}
+      MACOS_RUNNER: ${{ inputs.macos_runner || 'macos-15' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     name: Publish GitHub Release & latest.json
     runs-on: ubuntu-latest
@@ -411,7 +420,7 @@ jobs:
           node-version: "20"
 
       - name: Download freshly signed artifacts
-        if: inputs.finish_mac || !inputs.source_run
+        if: inputs.finish_mac || !inputs.source_run || inputs.macos_runner == 'macos-26'
         uses: actions/download-artifact@v8
         with:
           path: release-assets
@@ -448,7 +457,7 @@ jobs:
             gh release download "$RELEASE_TAG" -D release-assets -p 'Andromeda-Windows*' -p 'Andromeda-TV.apk' -p SHA256SUMS.txt
             (cd release-assets && sha256sum --check SHA256SUMS.txt)
           fi
-          if [[ "$FINISH_MAC" == true || -z "${SOURCE_RUN:-}" ]]; then
+          if [[ "$FINISH_MAC" == true || -z "${SOURCE_RUN:-}" || "$MACOS_RUNNER" == "macos-26" ]]; then
             for f in Andromeda-macOS.zip Andromeda-macOS.zip.sig Andromeda-macOS.zip.sha256.sig Andromeda-macOS.dmg; do
               test -s "release-assets/$f"
             done
