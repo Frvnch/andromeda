@@ -708,6 +708,16 @@ async function req(
 }
 
 describe("Andromeda Cloud Worker", () => {
+  it("routes title admin and viewer requests through session checks", async () => {
+    const env = makeEnv();
+    for (const path of ["/v1/admin/title-popups", "/v1/admin/cam-overrides"]) {
+      expect((await req(env, "GET", path)).status).toBe(401);
+      expect((await req(env, "POST", path, {})).status).toBe(401);
+      expect((await req(env, "DELETE", path + "/missing")).status).toBe(401);
+    }
+    expect((await req(env, "GET", "/v1/notifications/title-popups")).status).toBe(401);
+  });
+
   it("enforces strict one-time-only invite codes and restores full cloud state for Returning Viewers", async () => {
     const env = makeEnv();
 
@@ -1058,6 +1068,9 @@ describe("Andromeda Cloud Worker", () => {
     expect(isSsrfSafeHttpUrl("http://169.254.169.254/latest/meta-data").ok).toBe(false);
     expect(isSsrfSafeHttpUrl("https://cdn.torbox.app/file.mkv").ok).toBe(true);
     expect(isAllowedTorBoxHost("store-01.torbox.app")).toBe(true);
+    expect(isAllowedTorBoxHost("nexus.erth.tb-cdn.earth")).toBe(true);
+    expect(isAllowedTorBoxHost("tb-cdn.earth.example.org")).toBe(false);
+    expect(isAllowedTorBoxHost("fake-tb-cdn.earth")).toBe(false);
     expect(isAllowedTorBoxHost("evil-open-proxy.example")).toBe(false);
     expect(normalizeStremioManifestUrl("stremio://sports.example.com/addon")).toBe(
       "https://sports.example.com/addon/manifest.json"
@@ -1910,6 +1923,15 @@ describe("Andromeda Cloud Worker", () => {
       if (urlStr.startsWith("https://torrentio.strem.fun/")) {
         expect(headers.get("CF-Connecting-IP")).toBeNull();
         expect(headers.get("X-Forwarded-For")).toBeNull();
+        if (urlStr.includes("ratebanner")) {
+          return Response.json({ streams: [{ title: "Rate limited", url: "https://example.org/error.mp4" }] });
+        }
+        if (urlStr.includes("ratelimited")) {
+          return new Response("Too Many Requests", {
+            status: 429,
+            headers: { "Retry-After": "30" },
+          });
+        }
         if (urlStr.includes("blocked")) {
           return new Response("<!DOCTYPE html><html><title>Just a moment...</title></html>", {
             status: 403,
@@ -1976,13 +1998,19 @@ describe("Andromeda Cloud Worker", () => {
         env,
         "POST",
         "/v1/stream/sign-batch",
-        { urls: ["https://tb-cdn.io/movie.mp4", "https://evil.example/video.mp4"] },
+        { urls: [
+          "https://tb-cdn.io/movie.mp4",
+          "https://node.tb-cdn.invalid/movie.mp4",
+          ...["cx", "pw", "sh", "st", "to", "earth"].map(tld => `https://node.tb-cdn.${tld}/movie.mp4`),
+        ] },
         adminToken
       );
       expect(batch.status).toBe(200);
       const proxiedList = batch.json.proxiedUrls as Array<string | null>;
       expect(proxiedList[0]).toContain("/proxy/torbox/stream?url=");
       expect(proxiedList[1]).toBeNull();
+      expect(proxiedList).toHaveLength(8);
+      for (const url of proxiedList.slice(2)) expect(url).toContain("/proxy/torbox/stream?url=");
 
       // 3. TorBox stream relay enforces allowlist & preserves 206 Range + If-Range
       const evilStream = await handleRequest(
@@ -2010,7 +2038,7 @@ describe("Andromeda Cloud Worker", () => {
       expect(signedStream.headers.get("Content-Type")).toBe("video/mp4");
       expect(await signedStream.text()).toBe("01234567890");
 
-      // 4. Torrentio & Comet relay + structured upstream_blocked detection
+      // 4. Torrentio & Comet relay + caching + 429 cooldown + structured upstream_blocked detection
       const torrentioOk = await handleRequest(
         new Request("https://andromeda-cloud.test/proxy/addon/torrentio/stream/movie/tt1234567.json", {
           headers: { Authorization: `Bearer ${adminToken}`, "CF-Connecting-IP": "9.9.9.9" },
@@ -2018,7 +2046,29 @@ describe("Andromeda Cloud Worker", () => {
         env
       );
       expect(torrentioOk.status).toBe(200);
+      expect(torrentioOk.headers.get("X-Andromeda-Relay-Cache")).toBe("MISS");
       expect(await torrentioOk.json()).toMatchObject({ streams: [{ name: "TB+ 1080p" }] });
+
+      const callsBeforeCacheHit = fetchMock.mock.calls.length;
+      const torrentioCached = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/addon/torrentio/stream/movie/tt1234567.json", {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env
+      );
+      expect(torrentioCached.status).toBe(200);
+      expect(torrentioCached.headers.get("X-Andromeda-Relay-Cache")).toBe("HIT");
+      expect(fetchMock.mock.calls.length).toBe(callsBeforeCacheHit);
+
+      for (const suffix of ["?variant=2", "?ratebanner", "?ratebanner"]) {
+        const response = await handleRequest(
+          new Request("https://andromeda-cloud.test/proxy/addon/torrentio/stream/movie/tt1234567.json" + suffix, {
+            headers: { Authorization: `Bearer ${adminToken}` },
+          }), env
+        );
+        expect(response.status).toBe(200);
+        expect(response.headers.get("X-Andromeda-Relay-Cache")).toBe("MISS");
+      }
 
       const torrentioBlocked = await handleRequest(
         new Request("https://andromeda-cloud.test/proxy/addon/torrentio/blocked/stream/movie/tt1234567.json", {
@@ -2028,6 +2078,35 @@ describe("Andromeda Cloud Worker", () => {
       );
       expect(torrentioBlocked.status).toBe(502);
       expect(await torrentioBlocked.json()).toMatchObject({ error: "upstream_blocked", provider: "torrentio" });
+
+      const torrentioRateLimited = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/addon/torrentio/ratelimited/stream/movie/tt1234567.json", {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env
+      );
+      expect(torrentioRateLimited.status).toBe(502);
+      expect(await torrentioRateLimited.json()).toMatchObject({
+        error: "upstream_blocked",
+        provider: "torrentio",
+        upstreamStatus: 429,
+      });
+
+      const callsBeforeCooldown = fetchMock.mock.calls.length;
+      const torrentioCooldownHit = await handleRequest(
+        new Request("https://andromeda-cloud.test/proxy/addon/torrentio/after429/stream/movie/tt9999999.json", {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env
+      );
+      expect(torrentioCooldownHit.status).toBe(502);
+      expect(await torrentioCooldownHit.json()).toMatchObject({
+        error: "upstream_blocked",
+        provider: "torrentio",
+        upstreamStatus: 429,
+        cachedCooldown: true,
+      });
+      expect(fetchMock.mock.calls.length).toBe(callsBeforeCooldown);
 
       const cometChallenge = await handleRequest(
         new Request("https://andromeda-cloud.test/proxy/addon/comet/challenge/stream/movie/tt1234567.json", {

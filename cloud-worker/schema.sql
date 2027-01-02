@@ -160,3 +160,40 @@ CREATE TABLE IF NOT EXISTS worker_daily_usage (
     request_count INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS cam_badge_overrides (
+    id TEXT PRIMARY KEY,
+    tmdb_id TEXT NOT NULL DEFAULT '',
+    imdb_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    media_type TEXT NOT NULL DEFAULT 'movie',
+    preferred_server TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cam_badge_overrides_updated
+    ON cam_badge_overrides(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS title_corner_notifications (
+    id TEXT PRIMARY KEY,
+    tmdb_id TEXT NOT NULL DEFAULT '',
+    imdb_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    media_type TEXT NOT NULL DEFAULT 'movie',
+    poster_url TEXT NOT NULL DEFAULT '',
+    year INTEGER,
+    headline TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    linked_server TEXT NOT NULL DEFAULT '',
+    trigger_mode TEXT NOT NULL DEFAULT 'both',
+    duration_ms INTEGER NOT NULL DEFAULT 5000,
+    expires_at INTEGER,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_title_corner_notifications_active_created
+    ON title_corner_notifications(active, created_at DESC);

@@ -1,3 +1,4 @@
+import { handleTitleAdminOverridesRoute } from "./titleAdminOverrides";
 import {
   decryptSecret,
   encryptSecret,
@@ -3017,6 +3018,43 @@ const RELAY_ADDON_ORIGINS: Record<"torrentio" | "comet", string> = {
   comet: "https://comet.elfhosted.com",
 };
 
+const ADDON_RELAY_CACHE_TTL_MS = 5 * 60 * 1000;
+// Keep cached payloads under 8 MiB per isolate, even with large results.
+const ADDON_RELAY_CACHE_MAX_ENTRIES = 16;
+const ADDON_RELAY_CACHE_MAX_BODY_BYTES = 512 * 1024;
+const ADDON_RATE_LIMIT_BANNER_RE = /\brate[\s_-]*limit(?:ed|ing|s)?\b|too many requests/i;
+const addonRelayCache = new Map<string, { expiresAt: number; body: string }>();
+const addonUpstreamCooldownUntil = new Map<"torrentio" | "comet", number>();
+
+function isCacheableAddonStreamJson(bodyText: string): boolean {
+  if (!bodyText || bodyText.length > ADDON_RELAY_CACHE_MAX_BODY_BYTES ||
+      new TextEncoder().encode(bodyText).byteLength > ADDON_RELAY_CACHE_MAX_BODY_BYTES) return false;
+  try {
+    const parsed = JSON.parse(bodyText) as { streams?: unknown };
+    if (!Array.isArray(parsed?.streams) || parsed.streams.length === 0) return false;
+    let hasStream = false;
+    for (const row of parsed.streams) {
+      if (!row || typeof row !== "object") continue;
+      const obj = row as Record<string, unknown>;
+      const msg = `${typeof obj.name === "string" ? obj.name : ""} ${typeof obj.title === "string" ? obj.title : ""} ${typeof obj.description === "string" ? obj.description : ""}`;
+      if (ADDON_RATE_LIMIT_BANNER_RE.test(msg)) return false;
+      if ((typeof obj.url === "string" && obj.url.trim()) ||
+          (typeof obj.infoHash === "string" && obj.infoHash.trim())) hasStream = true;
+    }
+    return hasStream;
+  } catch {
+    return false;
+  }
+}
+
+function parseRetryAfterMs(headerVal: string | null): number {
+  const secs = headerVal ? Number(headerVal.trim()) : NaN;
+  if (Number.isFinite(secs) && secs > 0) {
+    return Math.min(60_000, Math.max(15_000, Math.round(secs * 1000)));
+  }
+  return 30_000;
+}
+
 function isCloudflareBlockHtml(contentType: string, bodyText: string): boolean {
   const ct = contentType.toLowerCase();
   const sample = bodyText.slice(0, 4096).trim().toLowerCase();
@@ -3333,6 +3371,32 @@ export async function handleRequest(
         return errorResponse("Blocked non-allowlisted addon target.", 403, "host_not_allowed");
       }
 
+      const cacheKey = await sha256Hex(JSON.stringify([auth.session.user_id, provider, target.href]));
+      const nowMs = Date.now();
+      const cached = addonRelayCache.get(cacheKey);
+      if (cached) {
+        if (cached.expiresAt > nowMs) {
+          return new Response(cached.body, {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store",
+              "X-Andromeda-Relay-Cache": "HIT",
+            },
+          });
+        }
+        addonRelayCache.delete(cacheKey);
+      }
+
+      const cooldownUntil = addonUpstreamCooldownUntil.get(provider) ?? 0;
+      if (cooldownUntil > nowMs) {
+        return jsonResponse(
+          { ok: false, error: "upstream_blocked", provider, upstreamStatus: 429, cachedCooldown: true },
+          502
+        );
+      }
+
       const outboundHeaders = new Headers();
       outboundHeaders.set("Accept", "application/json, text/plain, */*");
       outboundHeaders.set("Accept-Language", "en-US,en;q=0.9");
@@ -3349,6 +3413,12 @@ export async function handleRequest(
           signal: AbortSignal.timeout(8000),
         });
         if (upstream.status === 403 || upstream.status === 429 || upstream.status === 503) {
+          if (upstream.status === 429) {
+            addonUpstreamCooldownUntil.set(
+              provider,
+              Date.now() + parseRetryAfterMs(upstream.headers.get("Retry-After"))
+            );
+          }
           try {
             await upstream.body?.cancel();
           } catch {
@@ -3367,12 +3437,23 @@ export async function handleRequest(
             502
           );
         }
+        if (upstream.status === 200 && isCacheableAddonStreamJson(bodyText)) {
+          if (addonRelayCache.size >= ADDON_RELAY_CACHE_MAX_ENTRIES) {
+            const oldestKey = addonRelayCache.keys().next().value;
+            if (oldestKey) addonRelayCache.delete(oldestKey);
+          }
+          addonRelayCache.set(cacheKey, {
+            expiresAt: Date.now() + ADDON_RELAY_CACHE_TTL_MS,
+            body: bodyText,
+          });
+        }
         return new Response(bodyText, {
           status: upstream.status,
           headers: {
             ...CORS_HEADERS,
             "Content-Type": "application/json; charset=utf-8",
             "Cache-Control": "no-store",
+            "X-Andromeda-Relay-Cache": "MISS",
           },
         });
       } catch {
@@ -5424,6 +5505,16 @@ export async function handleRequest(
       await env.DB.prepare("DELETE FROM admin_announcements WHERE id = ?").bind(annId).run();
       return jsonResponse({ ok: true, id: annId });
     }
+
+    const titleAdminResponse = await handleTitleAdminOverridesRoute(request, path, {
+      db: env.DB,
+      requireSession: (req, role) => requireSession(req, env, role),
+      readJsonBody,
+      jsonResponse,
+      errorResponse,
+      randomId,
+    });
+    if (titleAdminResponse) return titleAdminResponse;
 
     // ── Hidden Catalog Titles (Live Zero-Update Blocklist Across All Clients) ─
     if (method === "GET" && (path === "/catalog/hidden-titles" || path === "/v1/catalog/hidden-titles")) {
